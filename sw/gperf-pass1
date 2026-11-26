@@ -8,9 +8,12 @@ VERSION=3.3
 # makes them with gperf.  The final gperf comes after gettext and is
 # built with the final bash, grep and sed, which need gettext: this pass
 # breaks that cycle, built with the temporary tools.  Beyond LFS, which
-# builds gettext from its release tarball.
+# builds gettext from its release tarball.  Built straight from Fluffy's
+# branch, as gperf is.
 ARCHIVES=(
-    fd87e0aba7e43ae054837afd6cd4db03a3f2693deb3619085e6ed9d8d9604ad8 https://github.com/fluffy-linux/gperf/releases/download/v$VERSION/gperf-$VERSION.tar.gz
+    6cece32ea0e75bd8c700d3b62c84f09ac4882091 https://github.com/fluffy-linux/gperf.git#refs/heads/fluffy/v$VERSION
+    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
+    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17
 )
 
 NEEDS=(
@@ -36,16 +39,30 @@ BUILD_NEEDS=(
     make-pass1
     sed-pass1
     tar-pass1
+    texinfo-pass1
     xz-pass1
 )
 
+source sw/autoconf.common
+source sw/automake.common
+
 MAKE() {
     export CONFIG_SHELL=/sw/bash/bin/bash
+    autoconf_build
+    automake_build
+    # autogen.sh runs make -f Makefile.devel, whose rules run autoconf
+    # and autoheader in the same directories: not in parallel.
+    MAKEFLAGS= $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/gperf
-    make
+    gperf_make
+}
+
+# As gperf's: the manuals dated by the release; no PDF.
+gperf_make() {
+    SOURCE_DATE_EPOCH=1744761600 make TEXI2PDF=: "$@"
 }
 
 INSTALL() {
-    make install
+    gperf_make install
 }
