@@ -7,9 +7,18 @@ fi
 
 VERSION=4.21.0
 
+# Built straight from Fluffy's branch (our commits on upstream's v4.21.0
+# tag): swctl fetches the pinned commit, and the gnulib commit it pins,
+# with git.  The tag has no configure, Makefile.in, gnulib files, ASN.1
+# parser or manuals, so MAKE runs gnulib's bootstrap with the autoconf,
+# automake and libtool the release tarball was made with (2.72, 1.17,
+# 2.4.7), and make writes the parser with bison, the man pages with
+# help2man and gdoc, and the manual with makeinfo.
 ARCHIVES=(
-    1d8a444a223cc5464240777346e125de51d8e6abf0b8bac742ac84609167dc87 https://github.com/fluffy-linux/libtasn1/releases/download/v$VERSION/libtasn1-$VERSION.tar.gz
-    7b26ae0d835b6bb1d1ca18c62c4d6767e733df4486313f9bed1dca3078c89982 file://libtasn1-$VERSION-fluffy-test.patch
+    548033ea48b20cb489f60ebb068a34dfe23cfbaf https://github.com/fluffy-linux/libtasn1.git#refs/heads/fluffy/v$VERSION
+    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
+    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17
+    5701545cd124abd3c70ddf77a4339c43d4e3e4e7 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.4.7
 )
 
 NEEDS=(
@@ -30,12 +39,15 @@ then
         glibc
         grep
         gzip
+        help2man
         libgcc
         linux-headers
         make
         patch
+        perl
         sed
         tar
+        texinfo
     )
 else
     BUILD_NEEDS=(
@@ -50,21 +62,35 @@ else
         glibc
         grep
         gzip
+        help2man
         libgcc
         linux-headers
         make
         patch
+        perl
         sed
         tar
+        texinfo
     )
 fi
 
+source sw/autoconf.common
+source sw/automake.common
+source sw/libtool.common
+
 MAKE() {
-    patch -Z -Np1 -i ../libtasn1-$VERSION-fluffy-test.patch
     export CONFIG_SHELL=/sw/bash/bin/bash
+    autoconf_build
+    automake_build
+    libtool_build
+    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
+    # configure dates the man pages and the manual by the last commit, when
+    # it can ask git: the release's, the v4.21.0 tag (2026-01-08).
+    SOURCETIME_HELP2MAN=1767874762 \
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/libtasn1 \
         --disable-static
+    TZ=UTC0 touch -m -t 202601081219.22 NEWS.md doc/libtasn1.texi
     make
 }
 
