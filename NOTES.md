@@ -547,6 +547,23 @@ The question Fluffy asks is "how far can I push squashfs packages using glob() a
   - **Open:** whether a failing smoke test blocks promotion like CHECK or only reports; whether the booted tier runs every build or only when a booted package changed; recipes as the home (`SMOKE()` beside `CHECK()`).
   - **User (2026-11-26):** "I'm not sure yet", so noted here to think about more.
 
+### Upstream submissions to make (noted 2026-11-28)
+
+Fixes Fluffy carries that belong upstream, for when there is time:
+
+- **shadow, chpasswd's hash method under -R/-P** (fork commit 3c97ed28 on
+  fluffy/4.20.2): chpasswd reads login.defs' ENCRYPT_METHOD before it
+  switches to the target root or prefix, so passwords land in the target
+  hashed with the host's method.  Reported still in upstream master by the
+  porting agent (not re-checked).  shadow takes pull requests on GitHub
+  (shadow-maint/shadow): the commit plus a test in their suite.
+- **glibc/gnulib glob, a literal `name/` matching a regular file**, and
+  **glob's prefix_array double free on malloc failure**: both carried in
+  glibc's fork; see the user's notes on submitting (Bugzilla entry plus a
+  patch with a test to libc-alpha, CC bug-gnulib, DCO as Toushun;
+  plain-text mail, e.g. git send-email through Proton Mail Bridge).
+  Re-check both against current master first.
+
 ### Idea: parallel mounts (measured 2026-11-27, not planned)
 
 If mounting is ever worth speeding up, this is what was found:
