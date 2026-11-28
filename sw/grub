@@ -7,9 +7,20 @@ fi
 
 VERSION=2.14
 
+# Built straight from Fluffy's branch (our commits on upstream's grub-2.14
+# tag, LFS's --image-base edit among them): swctl fetches the pinned
+# commit, and the gnulib and translationproject commits it pins, with git.
+# The tag has no configure, Makefile.in, gnulib files, libgcrypt and
+# libtasn1 imports or translations, so MAKE bootstraps it as the release
+# was made: with the autoconf and automake the release names (2.71,
+# 1.16.5), from their Fluffy branches, autoconf-archive's macros
+# (configure.ac needs its AX_CHECK_LINK_FLAG), gettext's autopoint, and
+# python for autogen.sh's imports.
 ARCHIVES=(
-    bc8d3c73535b8838d8c8e2654d73edc4e6ae8c8acdb45d5df5dc9a1547446d43 https://github.com/fluffy-linux/grub/releases/download/grub-$VERSION/grub-$VERSION.tar.xz
-    6ab40604c289b8dedb1dec75eecfe3f985a0bef2ff11d06fdf18e8ff8a61fd89 file://grub-$VERSION-fluffy-source.patch
+    f128e3ecfb42e783a3c3bdc50e7e367a7ffe3662 https://github.com/fluffy-linux/grub.git#refs/heads/fluffy/grub-$VERSION
+    f34e77a91cea33634e90ced37d73f02f9b05d6b1 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.71
+    b45fb58505e7b8dad5e15ddddf1cdc105b1dd0f8 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.16.5
+    6e1487568900ecd430fdaa7f7b03a24987b50088 https://github.com/fluffy-linux/autoconf-archive.git#refs/heads/fluffy/v2022.09.03 autoconf-archive
 )
 
 NEEDS=(
@@ -37,6 +48,7 @@ then
         linux-headers
         make-pass1
         patch-pass1
+        pkgconf
         python
         sed
         tar-pass1
@@ -61,6 +73,7 @@ else
         linux-headers
         make
         patch
+        pkgconf
         python
         sed
         tar
@@ -68,23 +81,48 @@ else
     )
 fi
 
-MAKE() {
-    patch -Z -Np1 -i ../grub-$VERSION-fluffy-source.patch
+source sw/autoconf.common
+source sw/automake.common
 
+MAKE() {
     export CONFIG_SHELL=/sw/bash/bin/bash
+    autoconf_build
+    automake_build
+    # gettext installs autopoint with a #!/bin/sh line (gettext's bug).
+    export AUTOPOINT="$CONFIG_SHELL /sw/gettext/bin/autopoint"
+    # autoconf-archive's macros, for aclocal.
+    mv ../autoconf-archive .
+    export ACLOCAL_PATH="$PWD/autoconf-archive/m4"
+    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
+
     $CONFIG_SHELL ./configure \
         --prefix=/sw/grub \
         --sysconfdir=/sw/grub/etc \
         --sbindir=/sw/grub/bin \
         --disable-efiemu \
         --disable-werror
-    make
+    # The translations as make dist merges them, with the release's
+    # grub.pot: update-po's update of each translation and of en@quot and
+    # en@piglatin, without its grub.pot-update, which would stamp a new
+    # grub.pot (Fluffy's squash4 change moves source lines) and so a new
+    # date in every catalog.  make itself writes the other languages
+    # po/LINGUAS names (de_CH, de@hebrew, en@arabic ...) from grub.pot.
+    make -C po $(cd po && ls *.po | sed 's/\.po$/.po-update/') \
+        en@quot.po-update en@piglatin.po-update
+    make $NO_DOCS
 }
 
+# No documentation: the manual is left out of every make (and the man
+# pages are not made without help2man).
+NO_DOCS='INFO_DEPS='
+
+# LFS runs no tests: most need tools LFS (and Fluffy) doesn't have.
+# tests/squashfs_test, which covers Fluffy's zstd support, needs
+# mksquashfs, which Fluffy's builds have not either.
 CHECK() {
     true
 }
 
 INSTALL() {
-    make install
+    make $NO_DOCS install
 }
