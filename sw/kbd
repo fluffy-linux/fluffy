@@ -7,11 +7,20 @@ fi
 
 VERSION=2.10.0
 
+# Built straight from Fluffy's branch (our commits on upstream's v2.10.0
+# tag, LFS's backspace patch and resizecons edits among them): swctl
+# fetches the pinned commit with git.  The tag has no configure,
+# Makefile.in, gettext files, parser or charset headers, so MAKE runs
+# autogen.sh, as upstream makes its release tarball, with the autoconf,
+# automake and libtool the release was made with (2.73, 1.18.1, 2.5.4),
+# from their Fluffy branches, and gettext's autopoint; make writes the
+# parser and scanner with bison and flex, and the charset headers with
+# perl.
 ARCHIVES=(
-    6e5ca4f8d76ee9e3a8db700b667f13e12aac9933828a64e1aaad93d26be9b479 https://github.com/fluffy-linux/kbd/releases/download/v$VERSION/kbd-$VERSION.tar.xz
-    8be28dcb11420624a500f2ea4fe975f771174bffee50e54ec8cd295a2dec104e file://kbd-$VERSION-backspace-1.patch
-    0be43a7780f58b0d54b229b373fc6109be7823ac542c4961ff62bcc924075387 file://kbd-$VERSION-fluffy-source.patch
-    ab4cc59862782ac4f2daeff0115306c3f9968fac54d9227c802f866c22d541c2 file://kbd-$VERSION-fluffy-test.patch
+    6ca5844b03d876b2d6f71af85f26c0dd9b39dee0 https://github.com/fluffy-linux/kbd.git#refs/heads/fluffy/v$VERSION
+    d956a6c0eee45c59523a7404e5ebc83705f4065c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.73
+    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
+    b4a8d0f974d97c7dabd338f1b37e849136af9502 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4
 )
 
 NEEDS=(
@@ -44,6 +53,7 @@ then
         pkgconf
         sed
         tar-pass1
+        which
     )
 else
     BUILD_NEEDS=(
@@ -70,19 +80,35 @@ else
         pkgconf
         sed
         tar
+        which
     )
 fi
 
-MAKE() {
-    patch -Z -Np1 -i ../kbd-$VERSION-backspace-1.patch
-    patch -Z -Np1 -i ../kbd-$VERSION-fluffy-source.patch
-    patch -Z -Np1 -i ../kbd-$VERSION-fluffy-test.patch
+source sw/autoconf.common
+source sw/automake.common
+source sw/libtool.common
 
+MAKE() {
     export CONFIG_SHELL=/sw/bash/bin/bash
+    autoconf_build
+    automake_build
+    libtool_build
+    autopoint_wrapper
+    # With the options of its #! line.
+    $CONFIG_SHELL -efu ./autogen.sh
     $CONFIG_SHELL ./configure \
         --prefix=/sw/kbd \
         --disable-vlock
     make
+}
+
+# autogen.sh runs autopoint, which gettext installs with a #!/bin/sh line
+# (gettext's bug): put one that runs it with bash first in PATH, beside
+# the autotools.
+autopoint_wrapper() {
+    printf '#!%s\nexec %s /sw/gettext/bin/autopoint "$@"\n' \
+        "$CONFIG_SHELL" "$CONFIG_SHELL" > .autotools/bin/autopoint
+    chmod +x .autotools/bin/autopoint
 }
 
 CHECK() {
