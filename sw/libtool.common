@@ -34,12 +34,20 @@ case "$ON" in
         ;;
 esac
 
+# With DIR and PREFIX, libtool_build builds the tree in DIR, in place, into
+# PREFIX: for a recipe that regenerates several trees, each with its own
+# versions (gcc's in-tree gmp, mpfr and mpc), and so lists each version
+# as an ARCHIVES entry with a DIRECTORY of its own.
 libtool_build() {
-    local prefix="$PWD/.autotools"
-    mkdir -p .autotools-build
-    tar -xf ../libtool.tar -C .autotools-build
+    local dir="${1:-}" prefix="${2:-$PWD/.autotools}"
+    if test -z "$dir"
+    then
+        mkdir -p .autotools-build
+        tar -xf ../libtool.tar -C .autotools-build
+        dir=.autotools-build/libtool
+    fi
     (
-        cd .autotools-build/libtool
+        cd "$dir"
         ${CONFIG_SHELL:-/bin/sh} ./bootstrap --skip-git --skip-po --gnulib-srcdir=gnulib
         ${CONFIG_SHELL:-/bin/sh} ./configure --prefix="$prefix"
         make man1_MANS= dist_man1_MANS= INFO_DEPS= notes_txt=

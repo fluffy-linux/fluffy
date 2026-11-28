@@ -32,12 +32,20 @@ case "$ON" in
         ;;
 esac
 
+# With DIR and PREFIX, automake_build builds the tree in DIR, in place, into
+# PREFIX: for a recipe that regenerates several trees, each with its own
+# versions (gcc's in-tree gmp, mpfr and mpc), and so lists each version
+# as an ARCHIVES entry with a DIRECTORY of its own.
 automake_build() {
-    local prefix="$PWD/.autotools"
-    mkdir -p .autotools-build
-    tar -xf ../automake.tar -C .autotools-build
+    local dir="${1:-}" prefix="${2:-$PWD/.autotools}"
+    if test -z "$dir"
+    then
+        mkdir -p .autotools-build
+        tar -xf ../automake.tar -C .autotools-build
+        dir=.autotools-build/automake
+    fi
     (
-        cd .autotools-build/automake
+        cd "$dir"
         # automake 1.15 and older call it bootstrap.sh.
         if test -e bootstrap
         then

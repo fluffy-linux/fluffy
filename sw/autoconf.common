@@ -37,12 +37,20 @@ case "$ON" in
         ;;
 esac
 
+# With DIR and PREFIX, autoconf_build builds the tree in DIR, in place, into
+# PREFIX: for a recipe that regenerates several trees, each with its own
+# versions (gcc's in-tree gmp, mpfr and mpc), and so lists each version
+# as an ARCHIVES entry with a DIRECTORY of its own.
 autoconf_build() {
-    local prefix="$PWD/.autotools"
-    mkdir -p .autotools-build
-    tar -xf ../autoconf.tar -C .autotools-build
+    local dir="${1:-}" prefix="${2:-$PWD/.autotools}"
+    if test -z "$dir"
+    then
+        mkdir -p .autotools-build
+        tar -xf ../autoconf.tar -C .autotools-build
+        dir=.autotools-build/autoconf
+    fi
     (
-        cd .autotools-build/autoconf
+        cd "$dir"
         # Without -f, so the config.guess, config.sub and install-sh it
         # installs are its own, the release's, as sw/autoconf's are.
         autoreconf -i
