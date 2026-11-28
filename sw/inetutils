@@ -7,8 +7,17 @@ fi
 
 VERSION=2.8
 
+# Built straight from Fluffy's branch (our commits on upstream's v2.8
+# tag, LFS's telnet edit among them): swctl fetches the pinned commit,
+# and the gnulib commit it pins, with git.  The tag has no configure,
+# Makefile.in or gnulib files, so MAKE bootstraps it with the autoconf
+# and automake the release was made with (2.72, 1.17), from their Fluffy
+# branches.  No documentation: make builds and installs neither the man
+# pages (help2man) nor the manual (makeinfo).
 ARCHIVES=(
-    57b3cf4f77555992881e5ba2a09a63b05aa2c56342a60ed4305b5f45938390b5 https://github.com/fluffy-linux/inetutils/releases/download/v$VERSION/inetutils-$VERSION.tar.gz
+    09e69b69b7501aa37c2267dccd3d048c3abfc85d https://github.com/fluffy-linux/inetutils.git#refs/heads/fluffy/v$VERSION
+    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
+    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17
 )
 
 NEEDS=(
@@ -22,6 +31,7 @@ then
     BUILD_NEEDS=(
         bash
         binutils
+        bison
         coreutils-pass1
         diffutils-pass1
         findutils-pass1
@@ -44,6 +54,7 @@ else
     BUILD_NEEDS=(
         bash
         binutils
+        bison
         coreutils
         diffutils
         findutils
@@ -64,10 +75,16 @@ else
     )
 fi
 
-MAKE() {
-    sed -i 's/def HAVE_TERMCAP_TGETENT/ 1/' telnet/telnet.c
+# Bootstrapped with the autotools inetutils' release tarball was made
+# with.  bootstrap also checks for bison, m4 and gzip.
+source sw/autoconf.common
+source sw/automake.common
 
+MAKE() {
     export CONFIG_SHELL=/sw/bash/bin/bash
+    autoconf_build
+    automake_build
+    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/inetutils \
         --localstatedir=/sw/inetutils/var \
@@ -78,15 +95,18 @@ MAKE() {
         --disable-rlogin \
         --disable-rsh \
         --disable-servers
-    make
+    make $NO_DOCS
 }
 
+# The man pages and the manual, left out of every make.
+NO_DOCS='dist_man_MANS= INFO_DEPS='
+
 CHECK() {
-    make 'LOG_COMPILER=bash -c '\''case "$$0" in *.sh) exec bash "$$0" "$$@";; *) exec "$$0" "$$@";; esac'\''' check
+    make $NO_DOCS 'LOG_COMPILER=bash -c '\''case "$$0" in *.sh) exec bash "$$0" "$$@";; *) exec "$$0" "$$@";; esac'\''' check
 }
 
 INSTALL() {
-    make SUIDMODE="-m 4755" install
+    make $NO_DOCS SUIDMODE="-m 4755" install
     install -d -m755 $DESTDIR/sw/inetutils/sbin
     ln -sfv ../bin/ifconfig $DESTDIR/sw/inetutils/sbin/ifconfig
 }
