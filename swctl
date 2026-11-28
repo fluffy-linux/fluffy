@@ -1710,11 +1710,18 @@ build_single_pkg() {
     )
 }
 
+# The image format: what swctl itself puts into or leaves out of every
+# image, beyond the recipe.  It is part of every recipe checksum, so
+# raising it rebuilds every package once.  1: until 2026-11-28; 2: no
+# documentation (SQUASHFS drops share/man, share/info, share/doc, ...).
+fluffy_image_format=2
+
 format_recipe_mime() {
     local pkg="$1"
     local boundary="===============fluffy-build-recipe-boundary==============="
 
     printf 'MIME-Version: 1.0\r\n'
+    printf 'X-Fluffy-Image-Format: %s\r\n' "$fluffy_image_format"
     printf 'Content-Type: multipart/mixed; boundary="%s"\r\n' "$boundary"
     printf '\r\n'
 
