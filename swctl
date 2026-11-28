@@ -2080,23 +2080,25 @@ cache_image_digest() {
     fi
 }
 
-# The build scope (CI only): set by `build --defer-check` and `check`, the
-# commands of the steps `swctl buildkite` generates when they publish.  An
-# image that still has to pass its checks, or whose dependencies do, is
-# published as <pkg>.<recipe-checksum>.b<BUILDKITE_BUILD_ID>, which only
-# steps of the same Buildkite build look up; its check step promotes it to
-# the vetted <pkg>.<recipe-checksum>, the only tag anyone else (other
-# builds, local builds) asks for.
+# CI's tags (the user's design, 2026-11-28: a commit is all or nothing).
+# A build step publishes its image as <pkg>.<recipe-checksum>.built, which
+# every later CI step, in any build, uses (the image is its recipe's
+# output; whether it is tested is another tag); a check step whose tests
+# pass tags the same image <pkg>.<recipe-checksum>.checked, so a later
+# build doesn't run them again; and only the build's final promote step
+# (promote_plan), after every check and the boot test passed, tags the
+# whole plan vetted, <pkg>.<recipe-checksum>: the only tag local builds,
+# and anyone else, ask for.  cache_build is the suffix CI's lookups fall
+# back to, set by the steps' commands.
 cache_build="" ci_mode=""
 cache_build_scope() {
     cache_publishing || fatal "$1 is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE"
-    [[ "${BUILDKITE_BUILD_ID:-}" =~ ^[a-zA-Z0-9-]+$ ]] || fatal "$1 is for CI steps: it needs BUILDKITE_BUILD_ID"
-    cache_build="b$BUILDKITE_BUILD_ID"
+    cache_build=built
 }
 
 # cache_lookup PKG RECIPE_CHECKSUM DIGEST_VAR TAG_VAR: as
-# cache_image_digest, for the vetted tag and then, in the build scope,
-# this build's tag; TAG_VAR names the tag found.
+# cache_image_digest, for the vetted tag and then, in CI's steps, the
+# .built one; TAG_VAR names the tag found.
 cache_lookup() {
     local __lk_tag_name __lk_rc=0
     local -n __lk_tag_out="$4"
@@ -2233,6 +2235,64 @@ cache_prefetch() {
     bk_took 0 "images fetched at once, $(( n - ${#want[@]} )) of $n" "$t_pf"
 }
 
+# swctl promote --rows DIR PKG...: the last step of a CI build, after every
+# check step and the boot test passed: every image of PKGs' plan is vetted,
+# all at once (a commit is all or nothing; see cache_build_scope).  The
+# rows (build-<pkg>'s, see ci_rows) name each image; each must be the
+# plan's, published as .built, and, when its recipe has a CHECK, .checked,
+# with that very image; any that isn't stops the promotion before anything
+# is vetted.  Images vetted already are left as they are.
+promote_plan() {
+    test "${1:-}" == --rows && test $# -ge 3 || fatal "Usage: $0 promote --rows DIR <package...>"
+    ci_rows="$2"
+    shift 2
+    test -d "$ci_rows" || fatal "promote: no directory $ci_rows"
+    ci_mode=promote
+    cache_build_scope promote
+    local -a order=() todo=()
+    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=()
+    local pkg tag digest rc n_vetted=0
+    bk_section PREPARE
+    plan_pkgs build "$@"
+    ci_rows_load
+    for pkg in "${order[@]}"
+    do
+        test -n "${ci_row_line[$pkg]:-}" || fatal "promote: no row for $pkg"
+        ci_row_take "$pkg"
+        tag="$(cache_tag "$pkg" "${pkg_recipe_chk[$pkg]}")"
+        digest="" rc=0
+        cache_image_digest "$tag" digest || rc=$?
+        case "$rc" in
+            0)
+                test "$digest" == "${pkg_img_chk[$pkg]}" || fatal "promote: $tag is vetted, but not as the image $pkg's row names"
+                n_vetted=$(( n_vetted + 1 ))
+                continue
+                ;;
+            1) ;;
+            *) fatal "cache: could not look up $tag in $FLUFFY_CACHE_REGISTRY" ;;
+        esac
+        local suffix
+        for suffix in built ${pkg_has_check[$pkg]:+checked}
+        do
+            tag="$(cache_tag "$pkg" "${pkg_recipe_chk[$pkg]}" "$suffix")"
+            digest="" rc=0
+            cache_image_digest "$tag" digest || rc=$?
+            case "$rc" in
+                0) test "$digest" == "${pkg_img_chk[$pkg]}" || fatal "promote: $tag is not the image $pkg's row names" ;;
+                1) fatal "promote: $pkg has no $tag" ;;
+                *) fatal "cache: could not look up $tag in $FLUFFY_CACHE_REGISTRY" ;;
+            esac
+        done
+        todo+=("$pkg")
+    done
+    bk_section PUBLISH
+    for pkg in "${todo[@]}"
+    do
+        cache_promote "$pkg" "${pkg_recipe_chk[$pkg]}" built || fatal "cache: could not promote $pkg"
+    done
+    log "promote: ${#todo[@]} images vetted, ${n_vetted} were already, of ${#order[@]}"
+}
+
 # swctl restore --rows DIR PKG...: register the images that DIR/in's rows
 # name for PKGs' plan, fetched all at once (CI's boot test, with
 # build-<pkg>'s rows: see ci_rows).  `build PKG...` then finds them up to
@@ -2295,12 +2355,13 @@ cache_publish() {
     cache_push "$src" "$tag" application/vnd.fluffy.image.v1
 }
 
-# cache_promote PKG RECIPE_CHECKSUM: tag this build's image of the recipe
-# as vetted: the same manifest under the vetted tag, nothing uploaded.
+# cache_promote PKG RECIPE_CHECKSUM [FROM [TO]]: tag the recipe's image
+# FROM (built) as TO (vetted, the tag without a suffix): the same manifest
+# under another tag, nothing uploaded.
 cache_promote() {
     local src dst existing="" rc=0
-    src="$(cache_tag "$1" "$2" "$cache_build")"
-    dst="$(cache_tag "$1" "$2")"
+    src="$(cache_tag "$1" "$2" "${3:-built}")"
+    dst="$(cache_tag "$1" "$2" "${4:-}")"
     cache_image_digest "$dst" existing || rc=$?
     case "$rc" in
         0) return 0 ;;
@@ -2479,31 +2540,6 @@ reach_run() {
     done
 }
 
-# plan_check_steps: pkg_check_step[PKG] is 1 when PKG's image needs a check
-# step before it is vetted: its recipe has a CHECK, or something its build
-# mounts needs a check step itself (an image is vetted only once every image
-# it was built against is).  Any other image is vetted as it is built.
-plan_check_steps() {
-    local pkg d
-    for pkg in "${order[@]}"
-    do
-        pkg_check_step["$pkg"]="${pkg_has_check[$pkg]:-}"
-        if test -n "${pkg_check_step[$pkg]}"
-        then
-            continue
-        fi
-        reach_of "$pkg"
-        for d in "${!reach[@]}"
-        do
-            if test -n "${pkg_check_step[$d]:-}"
-            then
-                pkg_check_step["$pkg"]=1
-                break
-            fi
-        done
-    done
-}
-
 # CI's rows: a step passes on what it resolved, so that no step after it
 # works it out again.  A row is a package's fstab line, exactly as
 # cache_fetch writes it (its image, recipe checksum and NEEDS).  Every
@@ -2614,7 +2650,7 @@ ci_resolve() {
             ci_row_take "$pkg"
             n_rows=$(( n_rows + 1 ))
             pkg_tag["$pkg"]=""
-            test "$ci_mode" == check || continue
+            test "$ci_mode" == promote || continue
             __rs_digest="" __rs_tag="" rc=0
             cache_lookup "$pkg" "${pkg_recipe_chk[$pkg]}" __rs_digest __rs_tag || rc=$?
             case "$rc" in
@@ -2660,17 +2696,16 @@ ci_resolve() {
 # published them.
 #
 # `build --defer-check PKG`: unless the cache has PKG's image already
-# (vetted, or from this build: a retried step), build it with CHECK
-# deferred: after MAKE, the tree is saved as a squashfs and published as
-# <pkg>.<recipe-checksum>.tree, before the image.  The image is published
-# under this build's tag if it needs a check step (plan_check_steps), else
-# as vetted.
+# (vetted or .built: any earlier CI build's, or a retried step's), build it
+# with CHECK deferred: after MAKE, the tree is saved as a squashfs and
+# published as <pkg>.<recipe-checksum>.tree, before the image, which is
+# published as .built.
 #
-# `check PKG`: once PKG's image is vetted, nothing.  Otherwise this build
-# must have built it, and every image its build mounted must be vetted;
-# CHECK, if the recipe has one, runs on the published tree, and the image
-# is promoted to vetted.  A retried check mounts the tree again; nothing is
-# ever rebuilt.
+# `check PKG`: once PKG's image is vetted or .checked, nothing.  Otherwise
+# CHECK runs on the published tree, against the images PKG was built
+# against, tested or not, and when it passes the image is tagged .checked.
+# A retried check mounts the tree again; nothing is ever rebuilt.  Nothing
+# here vets: promote_plan does, for the whole build.
 ci_step() {
     local pkg="${1##*/}"
     validate_pkg_name "$pkg"
@@ -2679,12 +2714,12 @@ ci_step() {
     then
         cache_build_scope "build --defer-check"
     else
-        cache_build_scope check
+        cache_build_scope "$ci_mode"
     fi
 
     local -a order=()
     local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=()
-    local -A pkg_recipe_chk=() pkg_tag=() pkg_check_step=() reach=()
+    local -A pkg_recipe_chk=() pkg_tag=() reach=()
     local t_prep
     t_prep="$(bk_now)"
     plan_pkgs build "$pkg"
@@ -2692,7 +2727,6 @@ ci_step() {
     t_prep="$(bk_now)"
     ci_resolve "$pkg"
     bk_took 0 "cache lookups" "$t_prep"
-    plan_check_steps
 
     local chk="${pkg_recipe_chk[$pkg]}" tag="${pkg_tag[$pkg]}" vetted tree tree_file=/sw/.build/tree.squashfs d
     vetted="$(cache_tag "$pkg" "$chk")"
@@ -2749,14 +2783,8 @@ ci_step() {
             esac
             rm -f "$tree_file"
         fi
-        tag="$vetted"
-        if test -n "${pkg_check_step[$pkg]}"
-        then
-            tag="$(cache_tag "$pkg" "$chk" "$cache_build")"
-            cache_publish "$pkg" "$chk" "$cache_build" || fatal "cache: could not publish $tag"
-        else
-            cache_publish "$pkg" "$chk" || fatal "cache: could not publish $tag"
-        fi
+        tag="$(cache_tag "$pkg" "$chk" built)"
+        cache_publish "$pkg" "$chk" built || fatal "cache: could not publish $tag"
         pkg_log "published $tag"
         local built_fs="$NULL" built_img=""
         find_fs_by_pkg "$pkg" built_fs 1
@@ -2774,16 +2802,24 @@ ci_step() {
     fi
     if test -z "$tag"
     then
-        fatal "check $pkg: this build has no image of $vetted (build-$pkg publishes it)"
+        fatal "$ci_mode $pkg: this build has no image of $vetted (build-$pkg publishes it)"
     fi
-    for d in "${order[@]}"
-    do
-        if test -n "${reach[$d]:-}" && test "${pkg_tag[$d]}" != "$(cache_tag "$d" "${pkg_recipe_chk[$d]}")"
-        then
-            fatal "check $pkg: $d, which $pkg was built against, is not vetted"
-        fi
-    done
 
+    local checked="" ck_digest="" rc=0
+    checked="$(cache_tag "$pkg" "$chk" checked)"
+    cache_image_digest "$checked" ck_digest || rc=$?
+    case "$rc" in
+        0)
+            pkg_log "CHECKED($checked, earlier)"
+            return 0
+            ;;
+        1) ;;
+        *) fatal "cache: could not look up $checked in $FLUFFY_CACHE_REGISTRY" ;;
+    esac
+
+    # check: the package's CHECK, as soon as it is built, against the images
+    # it was built against, vetted or not (this build's): whether they are
+    # is promote's business.
     if test -n "${pkg_has_check[$pkg]}"
     then
         local tree_chk="" rc=0
@@ -2817,8 +2853,8 @@ ci_step() {
         rm -f "$tree_file"
     fi
     bk_section PUBLISH
-    cache_promote "$pkg" "$chk" || fatal "cache: could not promote $tag to $vetted"
-    pkg_log "VETTED($vetted)"
+    cache_promote "$pkg" "$chk" built checked || fatal "cache: could not tag $checked"
+    pkg_log "CHECKED($checked)"
 }
 
 # Print the build of the given packages as a Buildkite pipeline, to be fed to
@@ -2836,15 +2872,17 @@ ci_step() {
 # parallel on as many agents as there are, and checks are deferred (see
 # ci_step): build-<pkg> runs `swctl build --defer-check <pkg>` and depends
 # on the build steps of what its build mounts, so builds never wait for
-# tests; check-<pkg>, for each package whose image needs a check step
-# (plan_check_steps), runs `swctl check <pkg>` and depends on build-<pkg>
-# and on the check steps of what its build mounts, so an image is vetted
-# only after the images it was built against.  world-check depends on
-# every check step: what must wait for a vetted world (the pipeline's
-# final steps) waits for it.  When the plan holds what a system boots
-# (boot_pkgs), boot-test, after world-check, fetches the vetted images from
-# the cache and boots them (boot-test.sh, under KVM: every agent is Intel
-# with nested virtualization), with the serial console's log as an artifact.
+# tests.  check-<pkg>, for each package with a CHECK, runs `swctl check
+# <pkg>`, its tests, as soon as build-<pkg> is done, in parallel with every
+# other package's, against the images it was built against, tested or not.
+# When the plan holds what a system boots (boot_pkgs), boot-test, as soon
+# as the targets are built, restores their images from the rows and boots
+# them (boot-test.sh, under KVM: every agent is Intel with nested
+# virtualization), with the serial console's log as an artifact.  The
+# last step, promote, depends on every check step and the boot test, and
+# vets the whole plan at once (promote_plan): a commit is all or nothing
+# (the user's design, 2026-11-28), and nothing is vetted unless every
+# test passed and the system booted.
 boot_pkgs=(linux grub init systemd util-linux)
 buildkite_pipeline() {
     if test $# -lt 1
@@ -2854,7 +2892,7 @@ buildkite_pipeline() {
 
     local -a order=()
     local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=()
-    local -A pkg_check_step=() reach=()
+    local -A reach=()
     plan_pkgs build "$@"
 
     # Buildkite interpolates $ in commands; YAML single quotes double '.
@@ -2889,7 +2927,6 @@ buildkite_pipeline() {
         ci=1
         boot="sudo --preserve-env=$keep$env_prefix ./bootstrap.sh && "
         cache_keep+=",BUILDKITE_BUILD_ID"
-        plan_check_steps
     fi
 
     # bk_step LABEL KEY COMMAND [DEPENDENCY_KEY...]
@@ -2985,7 +3022,7 @@ buildkite_pipeline() {
     fi
     echo "steps:"
     local pkg dep swctl
-    local -a builds=() checks=() all_checks=()
+    local -a builds=() promotes=() all_checks=()
     for pkg in "${order[@]}"
     do
         reach_of "$pkg"
@@ -3004,16 +3041,12 @@ buildkite_pipeline() {
             continue
         fi
 
-        builds=() checks=("build-$pkg")
+        builds=()
         for dep in "${order[@]}"
         do
             if test -n "${reach[$dep]:-}"
             then
                 builds+=("build-$dep")
-                if test -n "${pkg_check_step[$dep]}"
-                then
-                    checks+=("check-$dep")
-                fi
             fi
         done
         # The rows' directory, and the build step's own rows stored for the
@@ -3033,18 +3066,20 @@ buildkite_pipeline() {
             rows_cmd+='printf "%s\n"'"$rows_in"' | xargs -P 8 -I {} sh -c '"'"'buildkite-agent meta-data get "$1" > "$2/$1"'"'"' _ {} "$rows" && cat "$rows"/fstab:* > "$rows/in" && '
         fi
         bk_step "build-$pkg" "build-$pkg" "$rows_cmd$boot$swctl build --defer-check --rows \"\$rows\" $q && buildkite-agent meta-data set $(printf '%q' "fstab:$pkg") < \"\$rows/out\"" "${builds[@]}"
-        if test -n "${pkg_check_step[$pkg]}"
+        # check-<pkg> runs the package's tests as soon as it is built, in
+        # parallel with everything else; the build's last step, promote,
+        # vets the whole plan once every check and the boot test passed.
+        if test -n "${pkg_has_check[$pkg]}"
         then
             rows_cmd='rows="$(mktemp -d)" && trap '"'"'rm -rf "$rows"'"'"' EXIT && buildkite-agent meta-data get '"$(printf '%q' "fstab:$pkg")"' > "$rows/in" && '
-            bk_step "check-$pkg" "check-$pkg" "$rows_cmd$boot$swctl check --rows \"\$rows\" $q" "${checks[@]}"
+            bk_step "check-$pkg" "check-$pkg" "$rows_cmd$boot$swctl check --rows \"\$rows\" $q" "build-$pkg"
             all_checks+=("check-$pkg")
         fi
     done
     if test -n "$ci"
     then
-        bk_step world-check world-check true "${all_checks[@]}"
-
         local boots=1 targets
+        targets="$(printf ' %q' "$@")"
         for pkg in "${boot_pkgs[@]}"
         do
             if test -z "${pkg_ver[$pkg]:-}"
@@ -3085,12 +3120,26 @@ buildkite_pipeline() {
             echo "        - exit_status: -1"
             echo "          limit: 2"
             echo "    depends_on:"
-            echo "      - $(yaml_str world-check)"
             for t in "$@"
             do
                 echo "      - $(yaml_str "$(step_key "build-${t##*/}")")"
             done
         fi
+
+        # promote: the whole plan vetted at once, from the targets' rows,
+        # after every check, the boot test, and the targets' builds.
+        local promote_rows='rows="$(mktemp -d)" && trap '"'"'rm -rf "$rows"'"'"' EXIT && touch "$rows/in" && ' t
+        local -a promote_deps=("${all_checks[@]}")
+        for t in "$@"
+        do
+            promote_rows+="buildkite-agent meta-data get $(printf '%q' "fstab:${t##*/}") >> \"\$rows/in\" && "
+            promote_deps+=("build-${t##*/}")
+        done
+        if test -n "$boots"
+        then
+            promote_deps+=(boot-test)
+        fi
+        bk_step promote promote "$promote_rows$boot$swctl promote --rows \"\$rows\"$targets" "${promote_deps[@]}"
     fi
 }
 
@@ -3192,6 +3241,10 @@ check)
     shift
     ci_mode=check
     build_pkgs "$@"
+    ;;
+promote)
+    shift
+    promote_plan "$@"
     ;;
 restore)
     shift
