@@ -1,26 +1,43 @@
+# services and protocols are made from IANA's registries by upstream's
+# update.py, which needs python, and python's tests need them: cross
+# builds run it with the build host's python3 (host-build; the files are
+# the same for every machine), until Fluffy can bootstrap it itself.
+# Natively, python-pass1 runs it (it needs no iana-etc).
 if test -v CROSS
 then
-    ON=cross-build
+    ON=host-build
 else
     ON=fluffy-build
 fi
 
 VERSION=20260805
 
+# Fluffy's branch: upstream's 20260805 tag (the iana-numbers branch, with
+# the registries' XML the release was made from) plus master's update.py,
+# upstream's own commits cherry-picked: the branch's copy is the 2017
+# original, which today's python can't run (Element.getiterator), and
+# master's is what wrote the release's services and protocols.
 ARCHIVES=(
-    29270860664e324107537f32ea476a333ca52d71b59c74bc06ecc3b0fa9cf490 https://github.com/fluffy-linux/iana-etc/releases/download/$VERSION/iana-etc-$VERSION.tar.gz
+    f15b9b2fcdcbaa80889717ba543a3abfd84adf3b https://github.com/fluffy-linux/iana-etc.git#refs/heads/fluffy/$VERSION
 )
 
 if test -v CROSS
 then
-    BUILD_NEEDS=(
-        coreutils-pass1
-    )
+    BUILD_NEEDS=()
 else
     BUILD_NEEDS=(
         coreutils
+        python-pass1
     )
 fi
+
+# What update.py's main does after downloading the registries, minus the
+# download (the tag has them) and the release tarball.  Its files are
+# written through a NamedTemporaryFile, mode 0600; the release's are 0644.
+MAKE() {
+    python3 -B -c 'import update; update.write_services_file("service-names-port-numbers.xml", "services"); update.write_protocols_file("protocol-numbers.xml", "protocols")'
+    chmod 644 services protocols
+}
 
 INSTALL() {
     install -d $DESTDIR/sw/iana-etc/etc
