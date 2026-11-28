@@ -1,19 +1,28 @@
 ON=host-build
 
 VERSION=16.2.0
-MPFR_VERSION=4.2.2
-MPC_VERSION=1.4.1
-GMP_VERSION=6.3.0
 
 # Built straight from Fluffy's branch (our commits on upstream's
 # releases/gcc-16.2.0 tag): swctl fetches the pinned commit with git.  What
 # the release tarball ships prebuilt that this build uses (gengtype's
-# flex scanner, the info and man pages) the build makes.
+# flex scanner) the build makes.  gmp, mpfr and mpc go in gcc's tree, as
+# LFS has them: their upstream tags (LFS puts the unmodified releases
+# there), regenerated in MAKE as sw/gmp, sw/mpfr and sw/mpc are, each
+# with the autoconf, automake and libtool its release was made with.
 ARCHIVES=(
     baf2f27cedfa34b5f2a5c087512ccfc0683c64e7 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION
-    b67ba0383ef7e8a8563734e2e889ef5ec3c3b898a01d00fa0a6869ad81c6ce01 https://github.com/fluffy-linux/mpfr/releases/download/$MPFR_VERSION/mpfr-$MPFR_VERSION.tar.xz
-    91204cd32f164bd3b7c992d4a6a8ce6519511aadab30f78b6982d0bf8d73e931 https://github.com/fluffy-linux/mpc/releases/download/$MPC_VERSION/mpc-$MPC_VERSION.tar.xz
-    a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898 https://github.com/fluffy-linux/gmp/releases/download/gmp-$GMP_VERSION/gmp-$GMP_VERSION.tar.xz
+    383a411e775c7df0449d4983d742f13602ba1396 https://github.com/fluffy-linux/gmp.git#refs/tags/gmp-6.3.0 gmp
+    736ef3903ce50fc592268f69b6895c73da6adfb4 https://github.com/fluffy-linux/mpfr.git#refs/tags/4.2.2 mpfr
+    532a18ae8222f928c58f7ffd1b4f0122062172bd https://github.com/fluffy-linux/mpc.git#refs/tags/1.4.1 mpc
+    690d1f1ba675f38b41a441400cd8ff1a399739dc https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.69 gmp-autoconf
+    1e30f06a4c306459dedfb0a13c2ff34e71807f67 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.15 gmp-automake
+    e2b4a926073d590dab16ce53ae794e75f668e8dc https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.4.6 gmp-libtool
+    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72 mpfr-autoconf
+    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17 mpfr-automake
+    b4a8d0f974d97c7dabd338f1b37e849136af9502 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4 mpfr-libtool
+    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72 mpc-autoconf
+    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17 mpc-automake
+    5701545cd124abd3c70ddf77a4339c43d4e3e4e7 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.4.7 mpc-libtool
 )
 
 NEEDS=(
@@ -31,13 +40,41 @@ BUILD_NEEDS=(
     linux-headers
 )
 
+source sw/autoconf.common
+source sw/automake.common
+source sw/libtool.common
+
+# gmp, mpfr and mpc, regenerated as sw/gmp, sw/mpfr and sw/mpc are
+# (.bootstrap's autoreconf -i, autogen.sh, autoreconf -fi), each with
+# its own autotools, built and installed in a prefix of its own.  Beside
+# gcc's tree, where swctl placed them, as their releases were made: in
+# it, gmp's configure (no AC_CONFIG_AUX_DIR) would find gcc's top-level
+# install-sh, and libtoolize would write its ltmain.sh over gcc's.
+gcc_libs_regen() {
+    local lib
+    for lib in gmp mpfr mpc
+    do
+        (
+            export CONFIG_SHELL=/sw/bash/bin/bash
+            cd ..
+            autoconf_build $lib-autoconf "$PWD/$lib-autotools"
+            automake_build $lib-automake "$PWD/$lib-autotools"
+            libtool_build $lib-libtool "$PWD/$lib-autotools"
+            cd $lib
+            case $lib in
+                gmp) autoreconf -i ;;
+                mpfr) $CONFIG_SHELL ./autogen.sh ;;
+                mpc) autoreconf -fi ;;
+            esac
+        )
+    done
+}
+
 MAKE() {
-    tar -xf ../mpfr-$MPFR_VERSION.tar.xz
-    mv -v mpfr-$MPFR_VERSION mpfr
-    tar -xf ../mpc-$MPC_VERSION.tar.xz
-    mv -v mpc-$MPC_VERSION mpc
-    tar -xf ../gmp-$GMP_VERSION.tar.xz
-    mv -v gmp-$GMP_VERSION gmp
+    gcc_libs_regen
+    mv -v ../mpfr mpfr
+    mv -v ../mpc mpc
+    mv -v ../gmp gmp
 
     mkdir -v build
     cd build
@@ -69,19 +106,21 @@ MAKE() {
         CXX_FOR_TARGET="$FLUFFY_TGT-gcc -nostdinc++ -specs=$PWD/libgcc_s.specs" \
         LDFLAGS_FOR_TARGET=-L$PWD/$FLUFFY_TGT/libgcc \
         target_configargs=gcc_cv_target_thread_file=posix
-    CONFIG_SITE=/sw/glibc/share/config.site make
+    # No documentation (MAKEINFO=true): not gcc's manuals, nor the in-tree
+    # libraries', which gcc's build would otherwise make (gmp's needs a
+    # version.texi that only its release has).
+    # gcc includes mpc.h from mpc's source tree only (configure.ac's
+    # gmpinc: -I$$s/mpc/src), where the release tarball ships the mpc.h
+    # and mpc-impl.h its maker's configure wrote.  The tag has only their
+    # .in files, so they are copied there from mpc's configure, once
+    # gcc's build has run it.
+    CONFIG_SITE=/sw/glibc/share/config.site make MAKEINFO=true configure-mpc
+    cp -v mpc/src/mpc.h mpc/src/mpc-impl.h ../mpc/src/
+    CONFIG_SITE=/sw/glibc/share/config.site make MAKEINFO=true
 }
 
 INSTALL() {
     cd build
-    make install
-    # make install runs install-info for gcc's manuals at once (each is its
-    # own make target), and their writes to share/info/dir race: builds of
-    # the same recipe kept different sets of entries.  So the dir file is
-    # written again from scratch by gcc's info install alone, run serially.
-    # (Not the top-level install-info: it would also install the in-tree
-    # gmp's, mpfr's and mpc's manuals, which make install leaves out.)
-    rm -f $DESTDIR/sw/gcc/share/info/dir
-    make -C gcc -j1 install-info
+    make MAKEINFO=true install
     ln -sv gcc $DESTDIR/sw/gcc/bin/cc
 }
