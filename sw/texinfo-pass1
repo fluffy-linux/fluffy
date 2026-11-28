@@ -2,10 +2,20 @@ source cross-build
 
 VERSION=7.3
 
+# Built straight from Fluffy's branch (our commits on upstream's
+# texinfo-7.3 tag): swctl fetches the pinned commit with git.  The tag
+# has no configure or Makefile.in files, so MAKE runs autogen.sh with
+# the autoconf, automake and libtool the release tarball was made with
+# (2.72, 1.18.1, 2.5.4); make writes what else the tarball ships made:
+# texindex.awk (gawk), the stamped tta/C sources (perl and gawk), the
+# message catalogs and the man pages (help2man), but this pass leaves
+# those two out (see texinfo_make).  The two gperf tables tta's gnulib
+# needs are committed on the branch (they would need a cycle).
 ARCHIVES=(
-    51f74eb0f51cfa9873b85264dfdd5d46e8957ec95b88f0fb762f63d9e164c72e https://github.com/fluffy-linux/texinfo/releases/download/texinfo-$VERSION/texinfo-$VERSION.tar.xz
-    c7ec72c350fce9dc15527c8397fcf1cfb29292d47d7c7326773f9f7d777cf8cd file://texinfo-$VERSION-fluffy-shell.patch
-    b385f43b509ceb6a506264794ff8670400ce2bade13aa67100996f20a6d37e7f file://texinfo-$VERSION-fluffy-test.patch
+    0530744fcb04fe73c6b6c0d7f568c3a0765f4f54 https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION
+    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
+    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
+    90e74a073f4fef41d75cecbb11c5086c54ac68f6 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4
 )
 
 NEEDS=(
@@ -34,14 +44,33 @@ BUILD_NEEDS=(
     xz-pass1
 )
 
+source autoconf.common
+source automake.common
+source libtool.common
+
+# Two things the release tarball ships made are left out of this pass,
+# since what makes them is built with its makeinfo: the message catalogs
+# (gettext-pass1 builds its manuals with it), both the programs' (with
+# --disable-nls) and texi2any's translations of the strings it writes
+# into documents, and the man pages help2man writes (all but pod2texi.1
+# and the hand-written ones: help2man-pass1 builds its manual with it).
+# The final texinfo has both.
+texinfo_make() {
+    make generated_mans=pod2texi.1 document_strings_mo_files= "$@"
+}
+
 MAKE() {
-    patch -Z -Np1 -i ../texinfo-$VERSION-fluffy-shell.patch
-    patch -Z -Np1 -i ../texinfo-$VERSION-fluffy-test.patch
-    CONFIG_SITE=/sw/glibc/share/config.site CONFIG_SHELL=/sw/bash/bin/bash ./configure \
-        --prefix=/sw/texinfo
-    make
+    export CONFIG_SHELL=/sw/bash/bin/bash
+    autoconf_build
+    automake_build
+    libtool_build
+    $CONFIG_SHELL ./autogen.sh
+    CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
+        --prefix=/sw/texinfo \
+        --disable-nls
+    texinfo_make
 }
 
 INSTALL() {
-    make install
+    texinfo_make install
 }
