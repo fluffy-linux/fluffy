@@ -1359,8 +1359,9 @@ build_single_pkg() {
         declare -ga ARCHIVES=() archives=() NEEDS=() BUILD_NEEDS=()
 
         # No documentation (the user's decision, 2026-11-28: only --help):
-        # what a recipe still installs of it is dropped from the image, and
-        # said, so that the recipe can stop making it.  Translations
+        # what a recipe still installs of it is left out of the image
+        # (mksquashfs -e; the installed tree is read-only here), and said,
+        # so that the recipe can stop making it.  Translations
         # (share/locale) and licences (share/licenses) aren't documentation.
         SQUASHFS() {
             local d
@@ -1369,7 +1370,6 @@ build_single_pkg() {
             do
                 if test -e "$work_dir/installed/$d" || test -L "$work_dir/installed/$d"
                 then
-                    rm -rf "${work_dir:?}/installed/$d"
                     dropped+=("$d")
                 fi
             done
@@ -1378,7 +1378,9 @@ build_single_pkg() {
                 log "no documentation: dropped ${dropped[*]}"
             fi
             rm -f "$squashfs_file.new"
-            mksquashfs "$work_dir/installed" "$squashfs_file.new" -all-root -comp zstd -quiet -no-progress
+            # -e takes the rest of the command line: it comes last.
+            mksquashfs "$work_dir/installed" "$squashfs_file.new" -all-root -comp zstd -quiet -no-progress \
+                ${dropped[@]:+-e "${dropped[@]}"}
         }
 
         if test -v CROSS
