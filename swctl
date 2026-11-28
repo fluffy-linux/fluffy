@@ -176,6 +176,48 @@ then
 fi
 
 FSTAB=${FSTAB:-/sw/.build/fstab}
+# ARCHIVES: entries of CHECKSUM URL [DIRECTORY].  A checksum (a sha256, or
+# a git object id: 40 or 64 hex digits) starts each entry, so an entry ends
+# at the next one or at the array's end; a third word is the entry's
+# DIRECTORY, a plain name, under which it is placed beside the source
+# instead of under its own (see prepare_exec).  The first entry is the
+# source itself and takes none.
+is_checksum() {
+    [[ "$1" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+}
+arc_sum=() arc_url=() arc_dir=()
+parse_archives() {
+    local pkg="$1" i=0 n="${#ARCHIVES[@]}" e
+    arc_sum=() arc_url=() arc_dir=()
+    while (( i < n ))
+    do
+        e=$(( ${#arc_sum[@]} + 1 ))
+        is_checksum "${ARCHIVES[i]}" || fatal "ARCHIVES of $pkg: entry $e starts with '${ARCHIVES[i]}', not a checksum"
+        (( i + 1 < n )) && ! is_checksum "${ARCHIVES[i+1]}" || fatal "ARCHIVES of $pkg: entry $e has no URL"
+        arc_sum+=("${ARCHIVES[i]}")
+        arc_url+=("${ARCHIVES[i+1]}")
+        i=$(( i + 2 ))
+        if (( i < n )) && ! is_checksum "${ARCHIVES[i]}"
+        then
+            (( e > 1 )) || fatal "ARCHIVES of $pkg: the first entry is the source; it takes no DIRECTORY"
+            [[ "${ARCHIVES[i]}" =~ ^[A-Za-z0-9_+][A-Za-z0-9._+-]*$ ]] ||
+                fatal "ARCHIVES of $pkg: entry $e's DIRECTORY '${ARCHIVES[i]}' is not a plain name"
+            arc_dir+=("${ARCHIVES[i]}")
+            i=$(( i + 1 ))
+        else
+            arc_dir+=("")
+        fi
+    done
+}
+arc_has_dirs() {
+    local d
+    for d in "${arc_dir[@]}"
+    do
+        test -z "$d" || return 0
+    done
+    return 1
+}
+
 # A file swctl fetched or made (an image, a tree, an archive) carries its
 # sha256 in the xattr user.fluffy.sha256 once it has been hashed, so
 # checking it again needs no hashing (a gcc image is 700 MB, and every CI
@@ -1149,13 +1191,18 @@ lockdown_exec() {
 
         # /work is $work_dir/src, read-only, with only the source directory
         # writable (MAKE, INSTALL) or overlaid (CHECK).  Without an extracted
-        # source directory, /work itself is the phase's directory.
+        # source directory, /work itself is the phase's directory.  A recipe
+        # with DIRECTORY entries moves them into its source in MAKE, so
+        # there /work stays writable.
         mount_work() {
             local dir=/work
             if test -n "$sub"
             then
                 call mount "$src_root" /work $NULL $(( MS_BIND | MS_REC )) $NULL
-                call mount none /work $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+                if test "$1" != MAKE || ! arc_has_dirs
+                then
+                    call mount none /work $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+                fi
                 dir="/work$sub"
             fi
             if test "$1" == CHECK
@@ -1330,10 +1377,7 @@ build_single_pkg() {
             fatal "no VERSION defined in $pkg"
         fi
 
-        if (( ${#ARCHIVES[@]} % 2 != 0 ))
-        then
-            fatal "Invalid number of items in ARCHIVES for $pkg: ${#ARCHIVES[@]}"
-        fi
+        parse_archives "$pkg"
 
         case "$ON" in
             host-build)
@@ -1405,10 +1449,13 @@ build_single_pkg() {
 
         mkdir -p "$work_dir/archives"
 
-        # A git repository is placed as <repo>.tar, from its URL's last part.
-        for ((i=0; i<${#ARCHIVES[@]}; i+=2))
+        # A git repository is placed as <repo>.tar, from its URL's last part;
+        # an entry with a DIRECTORY, as that directory.  Two entries placed
+        # under one name would overwrite each other.
+        local -A placed=()
+        for i in "${!arc_url[@]}"
         do
-            url="${ARCHIVES[i+1]}"
+            url="${arc_url[i]}"
             if is_git_url "$url"
             then
                 url="${url%%#*}"
@@ -1417,12 +1464,19 @@ build_single_pkg() {
             else
                 archives+=("${url##*/}")
             fi
+            local place="${arc_dir[i]:-${archives[i]}}"
+            if (( i == 0 )) && { is_git_url "${arc_url[0]}" || [[ "${archives[0]}" == *.tar.* ]]; }
+            then
+                place="$pkg-$VERSION"
+            fi
+            test -z "${placed[$place]:-}" || fatal "ARCHIVES of $pkg: two entries are placed as $place; give one a DIRECTORY"
+            placed["$place"]=1
         done
 
         # ARCHIVES[0] becomes the source directory if it is a tarball or a
         # git repository.
         src_unpacked=0
-        if (( ${#ARCHIVES[@]} > 0 )) && { is_git_url "${ARCHIVES[1]}" || [[ "${archives[0]}" == *.tar.* ]]; }
+        if (( ${#arc_url[@]} > 0 )) && { is_git_url "${arc_url[0]}" || [[ "${archives[0]}" == *.tar.* ]]; }
         then
             src_unpacked=1
         fi
@@ -1485,13 +1539,13 @@ build_single_pkg() {
                 call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
                 call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
 
-                for ((i=0; i<${#ARCHIVES[@]}; i+=2))
+                for i in "${!arc_url[@]}"
                 do
-                    sha256="${ARCHIVES[i]}"
-                    url="${ARCHIVES[i+1]}"
+                    sha256="${arc_sum[i]}"
+                    url="${arc_url[i]}"
                     if is_git_url "$url"
                     then
-                        validate_pkg_name "${archives[i/2]}"
+                        validate_pkg_name "${archives[i]}"
                         local t_fetch
                         t_fetch="$(bk_now)"
                         fetch_git "$sha256" "$url"
@@ -1532,24 +1586,42 @@ build_single_pkg() {
                 # repository as ../<repo>.tar holding <repo>/.  A git
                 # repository comes with its submodules.  git archive
                 # gives every file the commit's time, so make sees no
-                # generated file as stale.
+                # generated file as stale.  An entry with a DIRECTORY is
+                # unpacked into ../DIRECTORY instead (a tarball's top-level
+                # directory stripped; a file copied into it), and the recipe
+                # moves or copies it where it belongs, as LFS's steps do.
                 cd "$work_dir/src"
                 for idx in "${!archives[@]}"
                 do
                     archive="${archives[idx]}"
-                    if is_git_url "${ARCHIVES[2*idx+1]}"
+                    if test -n "${arc_dir[idx]}"
+                    then
+                        local t_un
+                        t_un="$(bk_now)"
+                        mkdir "${arc_dir[idx]}"
+                        if is_git_url "${arc_url[idx]}"
+                        then
+                            extract_git "${arc_url[idx]%%#*}" "${arc_sum[idx]}" "${arc_dir[idx]}"
+                        elif [[ "$archive" == *.tar.* || "$archive" == *.tar || "$archive" == *.tgz ]]
+                        then
+                            tar --no-same-owner --no-same-permissions --strip-components=1 -C "${arc_dir[idx]}" -xf "$work_dir/archives/$archive"
+                        else
+                            cp -- "$work_dir/archives/$archive" "${arc_dir[idx]}/"
+                        fi
+                        bk_took 3 "unpack ${arc_dir[idx]}" "$t_un"
+                    elif is_git_url "${arc_url[idx]}"
                     then
                         if (( idx == 0 ))
                         then
                             mkdir "$pkg-$VERSION"
                             local t_un
                             t_un="$(bk_now)"
-                            extract_git "${ARCHIVES[2*idx+1]%%#*}" "${ARCHIVES[2*idx]}" "$pkg-$VERSION"
+                            extract_git "${arc_url[idx]%%#*}" "${arc_sum[idx]}" "$pkg-$VERSION"
                             bk_took 3 "unpack ${archive%.tar}" "$t_un"
                         else
                             local t_un
                             t_un="$(bk_now)"
-                            tar_git "${ARCHIVES[2*idx+1]%%#*}" "${ARCHIVES[2*idx]}" "$archive" "${archive%.tar}"
+                            tar_git "${arc_url[idx]%%#*}" "${arc_sum[idx]}" "$archive" "${archive%.tar}"
                             bk_took 3 "tar ${archive%.tar}" "$t_un"
                         fi
                     elif (( idx == 0 )) && [[ "$archive" == *.tar.* ]]
