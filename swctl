@@ -1318,7 +1318,27 @@ lockdown_exec() {
 
 
         "$1"
+        if test "$1" == INSTALL && test -n "$sub"
+        then
+            install_notices "/work$sub" "$DESTDIR/sw/$mount_pkg"
+        fi
     )
+}
+
+# install_notices SRC DEST: the source's top-level licence and notice files
+# (COPYING, LICENSE, LICENCE, COPYRIGHT, NOTICE, AUTHORS, README, with any
+# suffix), under their own names, into the package's root, e.g.
+# /sw/bash/COPYING.  Fluffy installs no documentation (the user,
+# 2026-11-28), but these stay, where they read clean.  What the recipe
+# installed there already is kept.
+install_notices() {
+    local f n
+    for f in "$1"/{COPYING,LICENSE,LICENCE,COPYRIGHT,NOTICE,AUTHORS,README}*
+    do
+        test -f "$f" || continue
+        n="${f##*/}"
+        test -e "$2/$n" || test -L "$2/$n" || cp -L -- "$f" "$2/$n"
+    done
 }
 
 lockdown() {
@@ -1715,8 +1735,9 @@ build_single_pkg() {
 # The image format: what swctl itself puts into or leaves out of every
 # image, beyond the recipe.  It is part of every recipe checksum, so
 # raising it rebuilds every package once.  1: until 2026-11-28; 2: no
-# documentation (SQUASHFS drops share/man, share/info, share/doc, ...).
-fluffy_image_format=2
+# documentation (SQUASHFS drops share/man, share/info, share/doc, ...);
+# 3: licence and notice files at the package's root (install_notices).
+fluffy_image_format=3
 
 format_recipe_mime() {
     local pkg="$1"
