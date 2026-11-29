@@ -7,8 +7,13 @@ fi
 
 VERSION=2026.11.05
 
+# curl's CA certificate bundle (https://curl.se/docs/caextract.html),
+# Mozilla's root certificates as curl extracts them; Fluffy doesn't build
+# or curate certificates itself.  The repository replays every bundle curl
+# published, each tagged cacert-<date>; Fluffy's branch adds the bundle's
+# licence, MPL 2.0, which install_notices puts at /sw/ca-certificates.
 ARCHIVES=(
-    427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285 file://cacert-${VERSION//./-}.pem
+    6d8c1f050a3d0a4af2559566bdeae71a643fc74c https://github.com/fluffy-linux/curl-ca-certificates.git#refs/heads/fluffy/cacert-${VERSION//./-}
 )
 
 if test -v CROSS
@@ -23,7 +28,6 @@ else
 fi
 
 INSTALL() {
-    mv -v cacert-${VERSION//./-}.pem cacert.pem
     install -vdm755 $DESTDIR/sw/ca-certificates/etc/ssl/certs
     install -vm644 cacert.pem $DESTDIR/sw/ca-certificates/etc/ssl/certs/ca-certificates.crt
     ln -sfv certs/ca-certificates.crt $DESTDIR/sw/ca-certificates/etc/ssl/cert.pem
