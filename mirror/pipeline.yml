@@ -9,7 +9,35 @@
 # installation's repositories), for one fork in a sync step (the step's
 # FLUFFY_MIRROR_REPO).
 steps:
+  # One mirror build at a time: a concurrency gate.  "lock" and "unlock"
+  # share the concurrency group fluffy/mirror with concurrency 1, and both
+  # are created together, when this file is uploaded.  A group runs its
+  # jobs in the order they were created, so a later build's lock waits for
+  # this build's unlock, which runs after every sync, failed or not.  The
+  # sync steps plan uploads are inserted right after plan, before the wait.
+  # The Buildkite pipeline also skips queued intermediate builds (infra),
+  # so scheduled builds don't pile up.
+  - label: "lock"
+    key: "lock"
+    command: "true"
+    concurrency: 1
+    concurrency_group: "fluffy/mirror"
+    agents:
+      queue: "mirror"
+
   - label: "plan"
+    depends_on: "lock"
     command: "./mirror/mirror dag | buildkite-agent pipeline upload"
+    agents:
+      queue: "mirror"
+
+  - wait:
+    continue_on_failure: true
+
+  - label: "unlock"
+    command: "true"
+    concurrency: 1
+    concurrency_group: "fluffy/mirror"
+    allow_dependency_failure: true
     agents:
       queue: "mirror"
