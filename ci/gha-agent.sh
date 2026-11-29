@@ -93,6 +93,8 @@ then
     sudo install -m 600 /dev/null /run/fluffy-ci/toushun.fstab.sec
     printf '%s\n' "$FLUFFY_WORLD_SIGNING_KEY" | sudo tee /run/fluffy-ci/toushun.fstab.sec > /dev/null
     unset FLUFFY_WORLD_SIGNING_KEY
+    # Provisioning ends with apt-get clean and empty lists, so update first.
+    sudo apt-get update -q > /dev/null
     sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends signify-openbsd > /dev/null
     agent_env=(FLUFFY_WORLD_KEY_FILE=/run/fluffy-ci/toushun.fstab.sec)
     agent_flags=(--disconnect-after-job --disconnect-after-idle-timeout 600)
