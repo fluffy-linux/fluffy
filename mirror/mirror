@@ -20,6 +20,10 @@
 #     them; every update and deletion is leased on the fork's old value;
 #   - fluffy/* is never touched (Fluffy's own work, which may have
 #     drifted on purpose); an upstream branch named fluffy/... is skipped;
+#   - nor is any other branch whose tip is a commit we made (committer
+#     toushun@hare.here: rebuild/*, local/*, ... which recipes may pin by
+#     hash, and which GitHub may collect once no ref reaches them): it is
+#     neither deleted nor moved, and is reported;
 #   - tags are only ever added: a tag upstream moved keeps our value (ours,
 #     such as v2.72.76-2f64, or one recreated because upstream's was
 #     malformed) and is reported, and a tag upstream deleted stays.
@@ -124,6 +128,8 @@ cmd_dag() {
 
 # The sync's state, shared by its helpers.
 repo= url= fork= tmp=
+# Commits we made have this committer: a fork branch at one is ours.
+ours=toushun@hare.here
 # The token reaches git through a credential helper reading its file, never
 # through the command line, the remote URL or the log.  Only fork commands
 # get it; upstream commands get no helper at all.
@@ -373,6 +379,55 @@ cmd_sync() {
         fork_fetch "the tips the branches move from" --depth=1 --filter=blob:none
     comm -23 "$tmp/tips" "$tmp/edges" | sed 's|.*|&:refs/fork/tip/&|' |
         fork_fetch "the other branch tips" -c fetch.negotiationAlgorithm=noop --depth=1 --filter=tree:0
+
+    # Branches at a commit of ours are left alone: neither deleted nor
+    # moved (their commits may be pinned by hash, and only they keep them).
+    local -A mine=()
+    while read -r sha email
+    do
+        test "${email,,}" != "$ours" || mine[$sha]=1
+    done < <(commits '%H %ce' < "$tmp/tips")
+    local kept=() keep=()
+    for ref in "${updates[@]}" "${deletes[@]}"
+    do
+        if test -n "${mine[${fk[$ref]}]:-}"
+        then
+            if test -n "${up[$ref]:-}"
+            then
+                kept+=("${ref#refs/heads/}: ours ${fk[$ref]}, upstream's ${up[$ref]}")
+            else
+                kept+=("${ref#refs/heads/}: ours ${fk[$ref]}, not upstream")
+            fi
+        fi
+    done
+    if (( ${#kept[@]} ))
+    then
+        printf "mirror: $repo: warning: branch at a commit of ours, kept: %s\n" "${kept[@]}" >&2
+        if test -n "${BUILDKITE:-}" && command -v buildkite-agent > /dev/null
+        then
+            {
+                printf '**%s**: these branches are at commits of ours, so they were kept, not deleted or moved.\n\n```\n' "$repo"
+                printf '%s\n' "${kept[@]}"
+                printf '```\n'
+            } | buildkite-agent annotate --style warning --context "kept-branches-$repo" || true
+        fi
+        for ref in "${updates[@]}"
+        do
+            test -n "${mine[${fk[$ref]}]:-}" || keep+=("$ref")
+        done
+        updates=("${keep[@]}")
+        keep=()
+        for ref in "${deletes[@]}"
+        do
+            test -n "${mine[${fk[$ref]}]:-}" || keep+=("$ref")
+        done
+        deletes=("${keep[@]}")
+        if (( ${#creates[@]} + ${#updates[@]} + ${#deletes[@]} + ${#tags[@]} == 0 ))
+        then
+            echo "mirror: $repo: up to date (but for branches of ours)"
+            return 0
+        fi
+    fi
 
     # 2. Upstream's changed refs: their objects only.  Storing them in
     # refs would have git look at the commits tags point to, and fetch
