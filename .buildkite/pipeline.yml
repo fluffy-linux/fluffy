@@ -5,6 +5,9 @@ env:
   # those swctl generates.  Unset, and without the agents: below, CI runs
   # on the GCP agents (the cluster's default queue).
   FLUFFY_CI_QUEUE: gha
+  # promote alone on agents of its own, which hold the world manifest's
+  # signing key and run nothing else (ci/gha-agent.sh).
+  FLUFFY_CI_PROMOTE_QUEUE: gha-promote
 
 agents:
   queue: gha
@@ -18,7 +21,7 @@ steps:
       # With the cache settings, so swctl knows the steps publish to the
       # cache and can run in parallel, with each package's checks in a
       # check step of its own (build-<pkg>, check-<pkg>, boot-test, promote).
-      sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_CI_QUEUE FLUFFY="$$FLUFFY" CROSS="$$CROSS" ./swctl buildkite world > "$$plan"
+      sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_CI_QUEUE,FLUFFY_CI_PROMOTE_QUEUE FLUFFY="$$FLUFFY" CROSS="$$CROSS" ./swctl buildkite world > "$$plan"
       buildkite-agent pipeline upload "$$plan"
       rm -f "$$plan"
 

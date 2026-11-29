@@ -3,12 +3,16 @@
 
 Run by .github/workflows/buildkite-agent.yml's scaler job, one per branch
 (its concurrency group), on a push and every 15 minutes.  Every 30 s it
-reads the gha queue from Buildkite's agent metrics and starts agent runs
-of the same workflow (workflow_dispatch) while jobs wait beyond the idle
-agents and the agent runs whose agent hasn't connected yet (a run takes
-about 2 minutes to set its runner up), keeping at most MAX agent runs in
-flight.  Being the only one deciding, the cap is exact.  It exits after
-QUIET seconds with no job waiting or running and no agent run in flight.
+reads each queue (gha, and gha-promote for promote steps) from Buildkite's
+agent metrics and starts agent runs of the same workflow
+(workflow_dispatch, its input queue naming the queue) while jobs wait
+beyond the idle agents and the agent runs whose agent hasn't connected yet
+(a run takes about 2 minutes to set its runner up), keeping at most MAX
+agent runs in flight for gha and one for gha-promote.  A run is the
+queue's by its name, "agent <queue>" (the workflow's run-name; older runs,
+named otherwise, are gha's).  Being the only one deciding, the cap is
+exact.  It exits after QUIET seconds with no job waiting or running and no
+agent run in flight.
 
 A run still queued after STALE seconds is not counted: a hosted runner
 takes a run within a minute or so, and GitHub can leave a run queued for
@@ -37,26 +41,38 @@ def call(url, auth, method="GET", body=None):
         return json.loads(text) if text else {}
 
 
+QUEUES = {"gha": MAX, "gha-promote": 1}
+
+
+def queue_of(run):
+    title = run.get("display_title") or ""
+    return title[len("agent "):] if title.startswith("agent ") and title[len("agent "):] in QUEUES else "gha"
+
+
 quiet_since = time.time()
 while True:
     try:
         m = call("https://agent.buildkite.com/v3/metrics", "Token " + BK)
-        jobs = m.get("jobs", {}).get("queues", {}).get("gha", {})
-        agents = m.get("agents", {}).get("queues", {}).get("gha", {})
-        waiting, running = int(jobs.get("scheduled", 0)), int(jobs.get("running", 0))
-        idle, connected = int(agents.get("idle", 0)), int(agents.get("total", 0))
-        runs = [r for s in ("queued", "in_progress")
-                for r in call(f"{API}/runs?status={s}&event=workflow_dispatch&per_page=50",
-                              "Bearer " + GH).get("workflow_runs", [])
-                if s == "in_progress" or time.time() - calendar.timegm(
-                    time.strptime(r["created_at"], "%Y-%m-%dT%H:%M:%SZ")) < STALE]
-        pending = max(0, len(runs) - connected)
-        want = max(0, min(waiting - idle - pending, MAX - len(runs)))
-        for _ in range(want):
-            call(f"{API}/dispatches", "Bearer " + GH, "POST", {"ref": REF})
-        print(time.strftime("%H:%M:%S"), f"waiting={waiting} running={running} idle={idle} "
-              f"agent runs={len(runs)} (no agent yet {pending}): started {want}", flush=True)
-        if waiting or running or runs:
+        all_runs = [r for s in ("queued", "in_progress")
+                    for r in call(f"{API}/runs?status={s}&event=workflow_dispatch&per_page=50",
+                                  "Bearer " + GH).get("workflow_runs", [])
+                    if s == "in_progress" or time.time() - calendar.timegm(
+                        time.strptime(r["created_at"], "%Y-%m-%dT%H:%M:%SZ")) < STALE]
+        busy = False
+        for queue, most in QUEUES.items():
+            jobs = m.get("jobs", {}).get("queues", {}).get(queue, {})
+            agents = m.get("agents", {}).get("queues", {}).get(queue, {})
+            waiting, running = int(jobs.get("scheduled", 0)), int(jobs.get("running", 0))
+            idle, connected = int(agents.get("idle", 0)), int(agents.get("total", 0))
+            runs = [r for r in all_runs if queue_of(r) == queue]
+            pending = max(0, len(runs) - connected)
+            want = max(0, min(waiting - idle - pending, most - len(runs)))
+            for _ in range(want):
+                call(f"{API}/dispatches", "Bearer " + GH, "POST", {"ref": REF, "inputs": {"queue": queue}})
+            print(time.strftime("%H:%M:%S"), f"{queue}: waiting={waiting} running={running} idle={idle} "
+                  f"agent runs={len(runs)} (no agent yet {pending}): started {want}", flush=True)
+            busy = busy or waiting or running or runs
+        if busy:
             quiet_since = time.time()
         elif time.time() - quiet_since >= QUIET:
             print("quiet: done", flush=True)

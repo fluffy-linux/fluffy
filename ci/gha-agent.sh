@@ -16,11 +16,33 @@
 #   GHCR_TOKEN              the job's GITHUB_TOKEN (packages: write), for the
 #                           binary cache
 #   INFRA_REF               the infra commit to provision from (default main)
+#   AGENT_QUEUE             the queue to take jobs from: gha (the default),
+#                           or gha-promote, CI's promote steps alone
+#   FLUFFY_WORLD_SIGNING_KEY  gha-promote only: the signify secret key the
+#                           world manifests are signed with (an Actions
+#                           secret given to the workflow's promote-agent
+#                           job alone)
+#
+# A gha-promote agent takes one job and exits: the signing key is never on
+# a runner that runs anything but a promote step, and no build runs there.
 set -euo pipefail
 
 : "${BUILDKITE_AGENT_TOKEN:?the agent token of the gha queue}"
 : "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
 INFRA_REF="${INFRA_REF:-main}"
+AGENT_QUEUE="${AGENT_QUEUE:-gha}"
+case "$AGENT_QUEUE" in
+    gha)
+        test -z "${FLUFFY_WORLD_SIGNING_KEY:-}" || { echo "the signing key is for gha-promote agents only" >&2; exit 1; }
+        ;;
+    gha-promote)
+        : "${FLUFFY_WORLD_SIGNING_KEY:?the signify secret key of the world manifests}"
+        ;;
+    *)
+        echo "AGENT_QUEUE: gha or gha-promote, not $AGENT_QUEUE" >&2
+        exit 1
+        ;;
+esac
 
 echo "--- disk"
 # The runner image's preinstalled SDKs stay: removing them took 2.5
@@ -62,6 +84,19 @@ mountpoint -q /mnt/ci || sudo mount /mnt/ci
 sudo install -d -m 700 /run/fluffy-ci
 printf '%s' "$GHCR_TOKEN" | sudo tee /run/fluffy-ci/ghcr-token > /dev/null
 sudo chmod 600 /run/fluffy-ci/ghcr-token
+# The world's signing key, as the token: root's only, in memory, named
+# .sec so that signify's signatures say "verify with toushun.fstab.pub".
+# Only promote steps sign, with signify (Ubuntu's signify-openbsd).
+agent_env=() agent_flags=(--disconnect-after-idle-timeout 120)
+if test "$AGENT_QUEUE" = gha-promote
+then
+    sudo install -m 600 /dev/null /run/fluffy-ci/toushun.fstab.sec
+    printf '%s\n' "$FLUFFY_WORLD_SIGNING_KEY" | sudo tee /run/fluffy-ci/toushun.fstab.sec > /dev/null
+    unset FLUFFY_WORLD_SIGNING_KEY
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends signify-openbsd > /dev/null
+    agent_env=(FLUFFY_WORLD_KEY_FILE=/run/fluffy-ci/toushun.fstab.sec)
+    agent_flags=(--disconnect-after-job --disconnect-after-idle-timeout 600)
+fi
 
 echo "--- agent"
 # The agent's own token, in a file only this user can read (the build
@@ -75,13 +110,15 @@ printf 'token="%s"\n' "$BUILDKITE_AGENT_TOKEN" > "$agent_cfg"
 # Jobs back to back while the gha queue has them, as the GCP agents do:
 # setting a runner up takes about 2 minutes, and most of a world's steps
 # take seconds.  After 2 minutes with no job, the agent exits and the run
-# ends (and at the latest at the job's 350-minute limit).
+# ends (and at the latest at the job's 350-minute limit).  A gha-promote
+# agent takes its one job (waiting up to 10 minutes for it) and exits.
 env -i PATH="$PATH" HOME="$HOME" USER="$USER" LANG=C.UTF-8 \
     FLUFFY_CACHE_REGISTRY=ghcr.io/fluffy-linux/sw \
     FLUFFY_CACHE_TOKEN_FILE=/run/fluffy-ci/ghcr-token \
+    "${agent_env[@]}" \
     buildkite-agent start \
         --config "$agent_cfg" \
-        --tags queue=gha \
-        --name "gha-%hostname-%spawn" \
+        --tags "queue=$AGENT_QUEUE" \
+        --name "$AGENT_QUEUE-%hostname-%spawn" \
         --build-path /mnt/buildkite/builds \
-        --disconnect-after-idle-timeout 120
+        "${agent_flags[@]}"

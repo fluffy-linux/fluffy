@@ -12,12 +12,23 @@
 # - agent, on workflow_dispatch (what the scaler starts): a runner set up
 #   as the GCP agents are, taking gha's jobs back to back until 2 idle
 #   minutes (ci/gha-agent.sh).
+# - promote-agent, on workflow_dispatch for the gha-promote queue: the
+#   same, for one promote step, the only job given the world manifests'
+#   signing key (the secret FLUFFY_WORLD_SIGNING_KEY); it runs no build.
 name: buildkite-agent
+# The scaler tells its agent runs apart by name.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('agent {0}', inputs.queue || 'gha') || github.workflow }}
 
 on:
   push:
     branches: ["🐶"]
   workflow_dispatch:
+    inputs:
+      queue:
+        description: "The Buildkite queue the agent serves"
+        type: choice
+        options: [gha, gha-promote]
+        default: gha
   schedule:
     - cron: "*/15 * * * *"
 
@@ -45,7 +56,7 @@ jobs:
           python3 -I /tmp/gha-scaler.py
 
   agent:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.queue != 'gha-promote'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
@@ -56,6 +67,25 @@ jobs:
         env:
           BUILDKITE_AGENT_TOKEN: ${{ secrets.BUILDKITE_AGENT_TOKEN }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -fsSL -o /tmp/gha-agent.sh \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/ci/gha-agent.sh"
+          bash /tmp/gha-agent.sh
+
+  promote-agent:
+    if: github.event_name == 'workflow_dispatch' && inputs.queue == 'gha-promote'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: One promote step
+        env:
+          BUILDKITE_AGENT_TOKEN: ${{ secrets.BUILDKITE_AGENT_TOKEN }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AGENT_QUEUE: gha-promote
+          FLUFFY_WORLD_SIGNING_KEY: ${{ secrets.FLUFFY_WORLD_SIGNING_KEY }}
         run: |
           curl -fsSL -o /tmp/gha-agent.sh \
             "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/ci/gha-agent.sh"
