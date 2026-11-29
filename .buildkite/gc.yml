@@ -1,0 +1,17 @@
+# The binary cache's weekly garbage collection (swctl gc; the schedule is
+# the infra repository's terraform/buildkite.tf, pipeline fluffy-gc).  On
+# the gha queue: its agents' FLUFFY_CACHE_TOKEN_FILE is the job's
+# GITHUB_TOKEN, which may delete the package's versions (the fluffy
+# repository is an admin of ghcr.io/fluffy-linux/sw).  swctl gc does
+# nothing while the fluffy pipeline has a build running or scheduled, and
+# stops if one starts; what a run leaves (GitHub's rate limit allows about
+# 1000 deletes an hour with that token) the next one finishes.
+agents:
+  queue: gha
+
+steps:
+  - label: "gc"
+    command: sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE ./swctl gc --apply --max-minutes 300
+    timeout_in_minutes: 330
+    concurrency: 1
+    concurrency_group: fluffy-cache-gc
