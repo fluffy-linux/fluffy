@@ -5,9 +5,7 @@
 #   mirror dag          print a Buildkite pipeline: one sync step per
 #                       fluffy-linux repository (fork), then a join
 #   mirror sync REPO [UPSTREAM-URL]
-#                       sync one repository: fetch its upstream into the
-#                       bare repository kept on the mirror agent's disk,
-#                       push to the fork (UPSTREAM-URL instead of the
+#                       sync one repository (UPSTREAM-URL instead of the
 #                       repository's properties: for testing)
 #
 # Each repository's upstream git URL is its organization custom property
@@ -16,21 +14,58 @@
 # tarballs, the Translation Project; its description names the source):
 # those need their own importers and are reported as skipped for now.
 #
-# A sync never touches fluffy/* branches (Fluffy's own work, which may
-# have drifted on purpose), never overwrites a tag (ours, such as
-# v2.72.76-2f64, or one recreated because upstream's was malformed: a tag
-# upstream changed is reported, not taken), and never deletes anything.
+# What a sync changes on the fork:
+#   - branches outside fluffy/* follow upstream exactly: created, moved
+#     (forced when upstream rewrote them), deleted when upstream deleted
+#     them; every update and deletion is leased on the fork's old value;
+#   - fluffy/* is never touched (Fluffy's own work, which may have
+#     drifted on purpose); an upstream branch named fluffy/... is skipped;
+#   - tags are only ever added: a tag upstream moved keeps our value (ours,
+#     such as v2.72.76-2f64, or one recreated because upstream's was
+#     malformed) and is reported, and a tag upstream deleted stays.
+# The fork's rulesets refuse tag updates and deletions and any deletion or
+# force-push of fluffy/**, so a bug here cannot do those either.
 #
-# Environment: FLUFFY_MIRROR_DIR (where the bare repositories live),
-# FLUFFY_MIRROR_TOKEN_FILE (a GitHub token that can push to the forks and
-# read their properties), FLUFFY_MIRROR_ORG (default fluffy-linux); for
-# testing, FLUFFY_MIRROR_FORKS (where the forks are, default
-# https://github.com/<org>) and FLUFFY_MIRROR_RETRY_DELAY (seconds before
-# the first retry, default 30).
+# No disk is kept between runs.  A sync first compares the two ref lists
+# (git ls-remote); when they agree, that is all it does.  Otherwise it
+# builds, in an empty repository under $TMPDIR, just enough history to
+# push the changed refs:
+#   1. from the fork, the commits the changed refs move from, with their
+#      trees but no blobs (--depth=1 --filter=blob:none), and every other
+#      fork branch tip as a bare commit (--filter=tree:0), to negotiate
+#      with;
+#   2. from upstream, the changed refs.  Upstream must not learn that the
+#      repository is shallow, or it would send the history behind every
+#      merge of an older branch (most of linux); so the shallow commits are
+#      grafted with replace refs instead, which stay on this side.
+#      Upstream's thin pack is completed with the objects it deltas
+#      against, which git fetches from the fork (a promisor remote) as it
+#      indexes;
+#   3. the commits upstream's new history grows from, when they are not
+#      among the tips already here, from the fork the same way as in 1;
+#   4. those commits are made reachable from a fork tip by a graft
+#      (info/grafts) instead of by fetching the history in between; with
+#      a git that no longer reads grafts, the fork's whole commit history
+#      is fetched instead (--filter=tree:0);
+#   5. any object the push still needs and does not have (upstream left out
+#      objects the fork has outside the trees it deltas against), from the
+#      fork, by name.
+# The push names every ref with its new commit, and sends a full (not
+# thin) pack with lazy fetching switched off, so that git never fetches
+# an object it is missing while packing.  Upstream fetches use no
+# credentials.
+#
+# Environment: FLUFFY_MIRROR_TOKEN_FILE (a GitHub App installation token
+# that can push to the forks and read their properties), FLUFFY_MIRROR_ORG
+# (default fluffy-linux); for testing, FLUFFY_MIRROR_FORKS (where the
+# forks are, default https://github.com/<org>) and FLUFFY_MIRROR_RETRY_DELAY
+# (seconds before the first retry, default 30).
 set -euo pipefail
 
 org=${FLUFFY_MIRROR_ORG:-fluffy-linux}
 api=https://api.github.com
+# Never ask for a password: a fetch that needs one fails.
+export GIT_TERMINAL_PROMPT=0
 
 log() {
     echo "$@" >&2
@@ -63,21 +98,12 @@ retry() {
     done
 }
 
-# only_refused_tags OUTPUT: did a failed fetch fail only because tags
-# would have been overwritten?  (Its rejected lines are all tag clobbers.)
-only_refused_tags() {
-    local rejected
-    rejected=$(printf '%s\n' "$1" | grep -E '^ ! ' || true)
-    test -n "$rejected" || return 1
-    ! printf '%s\n' "$rejected" | grep -qv 'would clobber existing tag'
-}
-
 cmd_dag() {
     local page=1 repos=() batch
     while :
     do
         batch=$(github "/orgs/$org/repos?type=all&per_page=100&page=$page" |
-            python3 -c 'import json, sys; print("\n".join(r["name"] for r in json.load(sys.stdin) if not r["archived"]))')
+            python3 -I -c 'import json, sys; print("\n".join(r["name"] for r in json.load(sys.stdin) if not r["archived"]))')
         test -n "$batch" || break
         mapfile -t -O "${#repos[@]}" repos <<< "$batch"
         (( page++ ))
@@ -96,86 +122,424 @@ cmd_dag() {
     done
 }
 
+# The sync's state, shared by its helpers.
+repo= url= fork= tmp=
+# The token reaches git through a credential helper reading its file, never
+# through the command line, the remote URL or the log.  Only fork commands
+# get it; upstream commands get no helper at all.
+auth=(-c credential.helper=
+      -c 'credential.helper=!f() { test "$1" = get || return 0; echo username=x-access-token; printf "password="; tr -d "[:space:]" < "$FLUFFY_MIRROR_TOKEN_FILE"; echo; }; f')
+noauth=(-c credential.helper=)
+# Never gc, repack or write commit-graphs on their own: a sync is short.
+# No sparse packing: it can add objects (renames) the push doesn't have.
+# Every fetch keeps its pack (the new objects are read from it).
+quiet=(-c gc.auto=0 -c maintenance.auto=false -c fetch.writeCommitGraph=false
+       -c pack.useSparse=false -c transfer.unpackLimit=1 -c advice.graftFileDeprecated=false)
+
+# commits FORMAT: log FORMAT for the commits named on stdin (none: nothing).
+commits() {
+    local input
+    input=$(cat)
+    test -z "$input" || tgit log --no-walk=unsorted --stdin --format="$1" <<< "$input"
+}
+
+# tgit ARGS...: git in the scratch repository, without credentials.
+tgit() {
+    git "${quiet[@]}" "${noauth[@]}" -C "$tmp" "$@"
+}
+
+# fgit ARGS...: git in the scratch repository, for the fork.
+fgit() {
+    git "${quiet[@]}" "${auth[@]}" -C "$tmp" "$@"
+}
+
+# refs URL GIT-OPTIONS...: the "sha ref" lines of URL's branches and tags.
+refs() {
+    local u=$1
+    shift
+    git "$@" ls-remote --refs --heads --tags "$u" | awk '$2 ~ /^refs\/(heads|tags)\//'
+}
+
+# nolazy: forget that the fork (or upstream) is a promisor remote, so that
+# no git command fetches a missing object behind our back.  A filtered
+# fetch registers its remote again; this is called after each.
+nolazy() {
+    local r
+    for r in fork upstream
+    do
+        tgit config --unset-all "remote.$r.promisor" || true
+        tgit config --unset-all "remote.$r.partialclonefilter" || true
+    done
+}
+
+# fork_fetch DESCRIPTION [-c CONFIG]... FETCH-OPTIONS...: fetch, from the
+# fork, the object names (or refspecs) on stdin.
+fork_fetch() {
+    local what=$1 input config=()
+    shift
+    while test "${1:-}" = -c
+    do
+        config+=("$1" "$2")
+        shift 2
+    done
+    input=$(cat)
+    test -n "$input" || return 0
+    log "mirror: $repo: fetching $what from the fork"
+    retry 3 fgit "${config[@]}" fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no \
+        "$@" --stdin fork <<< "$input"
+    nolazy
+}
+
+# reshallow: rewrite the shallow list after a fetch that ran with it set
+# aside (shallow.keep) and may have written one of its own (shallow): a
+# commit is shallow exactly when one of its parents is missing.
+reshallow() {
+    test -e "$tmp/shallow" || : > "$tmp/shallow"
+    mv "$tmp/shallow" "$tmp/shallow.new"
+    sort -u "$tmp/shallow.keep" "$tmp/shallow.new" | tgit cat-file --batch-check='%(objectname)' |
+        awk '$2 != "missing" { print $1 }' | commits '%H %P' > "$tmp/shallow.parents"
+    awk '{ for (i = 2; i <= NF; i++) print $i }' "$tmp/shallow.parents" | sort -u |
+        tgit cat-file --batch-check='%(objectname)' | awk '$2 == "missing" { print $1 }' > "$tmp/shallow.missing"
+    awk 'NR == FNR { m[$1] = 1; next } { for (i = 2; i <= NF; i++) if ($i in m) { print $1; break } }' \
+        "$tmp/shallow.missing" "$tmp/shallow.parents" > "$tmp/shallow"
+    rm -f "${tmp:?}/shallow.keep" "${tmp:?}/shallow.new" "${tmp:?}/shallow.parents" "${tmp:?}/shallow.missing"
+    test -s "$tmp/shallow" || rm -f "${tmp:?}/shallow"
+}
+
+# graft / ungraft: hide the shallow list from upstream (which would treat
+# every shallow commit as a wall and send the history behind it), and keep
+# the shallow commits parentless on this side with replace refs, so that
+# negotiation never walks into history that isn't here.
+graft() {
+    mv "$tmp/shallow" "$tmp/shallow.keep"
+    local c r
+    while read -r c
+    do
+        # The commit without its parents (and without the signature and
+        # merge tags that covered them).
+        r=$(tgit cat-file commit "$c" |
+            awk 'body { print; next }
+                 /^$/ { body = 1; print; next }
+                 /^ / { if (skip) next }
+                 { skip = 0 }
+                 /^parent / { next }
+                 /^(gpgsig|gpgsig-sha256|mergetag) / { skip = 1; next }
+                 { print }' |
+            tgit hash-object -t commit -w --stdin)
+        echo "update refs/replace/$c $r"
+    done < "$tmp/shallow.keep" | tgit update-ref --stdin
+}
+
+ungraft() {
+    tgit for-each-ref --format='delete %(refname)' refs/replace/ | tgit update-ref --stdin
+    mv "$tmp/shallow.keep" "$tmp/shallow"
+}
+
+# connected BOUNDARY-FILE: is every commit in the file reachable here from
+# a fork tip (so that the push knows the fork has it)?
+connected() {
+    local n
+    n=$({ cat "$1"; sed 's/^/^/' "$tmp/tips"; } | tgit rev-list --count --stdin 2> /dev/null) || return 1
+    test "$n" = 0
+}
+
+# unshallow: fetch the fork's whole history behind its tips, commits only,
+# as a fresh fetch (no negotiation, no shallow list sent).
+unshallow() {
+    log "mirror: $repo: fetching the fork's whole history (commits only)"
+    test -e "$tmp/shallow" || : > "$tmp/shallow"
+    mv "$tmp/shallow" "$tmp/shallow.keep"
+    retry 3 fgit -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
+        --recurse-submodules=no --refetch --filter=tree:0 --stdin fork < "$tmp/tips"
+    nolazy
+    reshallow
+}
+
 cmd_sync() {
-    local repo=$1 url=${2:-}
-    : "${FLUFFY_MIRROR_DIR:?}" "${FLUFFY_MIRROR_TOKEN_FILE:?}"
+    repo=$1 url=${2:-}
+    : "${FLUFFY_MIRROR_TOKEN_FILE:?}"
     if test -z "$url"
     then
         url=$(github "/repos/$org/$repo/properties/values" |
-            python3 -c 'import json, sys; print(next((p["value"] or "" for p in json.load(sys.stdin) if p["property_name"] == "upstream"), ""))')
+            python3 -I -c 'import json, sys; print(next((p["value"] or "" for p in json.load(sys.stdin) if p["property_name"] == "upstream"), ""))')
     fi
     if test -z "$url"
     then
         echo "mirror: $repo: no upstream git repository; manual: skipped (no importer yet)"
         return 0
     fi
+    fork="${FLUFFY_MIRROR_FORKS:-https://github.com/$org}/$repo.git"
 
-    local dir="$FLUFFY_MIRROR_DIR/$repo.git"
-    local fork="${FLUFFY_MIRROR_FORKS:-https://github.com/$org}/$repo.git"
-    # The token reaches git through a credential helper reading its file,
-    # never through the command line or the remote URL.
-    local auth=(-c credential.helper=
-                -c "credential.helper=!f() { echo username=x-access-token; printf 'password='; tr -d '[:space:]' < '$FLUFFY_MIRROR_TOKEN_FILE'; echo; }; f")
-    # Never gc or repack on its own: big repositories (linux) would stall
-    # a sync for a long time; it can be done deliberately.
-    local quiet=(-c gc.auto=0 -c maintenance.auto=false)
-
-    if test ! -d "$dir"
-    then
-        # First sync of this repository on this disk: start from the fork,
-        # without its fluffy/* branches.
-        log "mirror: $repo: first sync, cloning the fork"
-        git init -q --bare "$dir"
-        retry 3 git "${quiet[@]}" "${auth[@]}" -C "$dir" fetch -q "$fork" \
-            '+refs/heads/*:refs/heads/*' '^refs/heads/fluffy/*' 'refs/tags/*:refs/tags/*'
-    fi
-
-    # Upstream: branches forced (upstream may rewrite them), never fluffy/*;
-    # tags never overwritten.  A tag upstream changed is refused by git
-    # (non-zero exit); that is reported as a warning, not a failure.
-    # Retried only for real failures: a refused tag fails every attempt
-    # the same way, so it ends the loop at once.
-    local out rc attempt delay=${FLUFFY_MIRROR_RETRY_DELAY:-30}
-    for (( attempt = 1; ; attempt++ ))
+    # Compare.
+    local uprefs forkrefs
+    uprefs=$(retry 5 refs "$url" "${noauth[@]}") || fatal "$repo: listing $url failed"
+    forkrefs=$(retry 3 refs "$fork" "${auth[@]}") || fatal "$repo: listing the fork failed"
+    local -A up=() fk=()
+    local sha ref
+    while read -r sha ref
     do
-        rc=0
-        out=$(git "${quiet[@]}" -C "$dir" fetch "$url" \
-            '+refs/heads/*:refs/heads/*' '^refs/heads/fluffy/*' 'refs/tags/*:refs/tags/*' 2>&1) || rc=$?
-        if (( rc == 0 )) || only_refused_tags "$out"
-        then
-            break
-        fi
-        if (( attempt == 5 ))
-        then
-            printf '%s\n' "$out" >&2
-            fatal "$repo: fetching $url failed"
-        fi
-        log "mirror: $repo: fetch attempt $attempt of 5 failed; retrying in ${delay}s"
-        sleep "$delay"
-        (( delay *= 2 ))
-    done
+        test -z "$ref" || up[$ref]=$sha
+    done <<< "$uprefs"
+    while read -r sha ref
+    do
+        test -z "$ref" || fk[$ref]=$sha
+    done <<< "$forkrefs"
+
+    local creates=() updates=() deletes=() tags=() moved=()
+    while read -r ref
+    do
+        case $ref in
+            "")
+                ;;
+            refs/heads/fluffy/*)
+                log "mirror: $repo: warning: upstream has a branch named ${ref#refs/heads/}; skipped"
+                ;;
+            refs/heads/*)
+                if test -z "${fk[$ref]:-}"
+                then
+                    creates+=("$ref")
+                elif test "${fk[$ref]}" != "${up[$ref]}"
+                then
+                    updates+=("$ref")
+                fi
+                ;;
+            refs/tags/*)
+                if test -z "${fk[$ref]:-}"
+                then
+                    tags+=("$ref")
+                elif test "${fk[$ref]}" != "${up[$ref]}"
+                then
+                    moved+=("${ref#refs/tags/}: ours ${fk[$ref]}, upstream's ${up[$ref]}")
+                fi
+                ;;
+        esac
+    done < <(printf '%s\n' "${!up[@]}" | sort)
+    while read -r ref
+    do
+        case $ref in
+            refs/heads/fluffy/*)
+                ;;
+            refs/heads/*)
+                test -n "${up[$ref]:-}" || deletes+=("$ref")
+                ;;
+        esac
+    done < <(printf '%s\n' "${!fk[@]}" | sort)
+
     # Tags upstream moved: ours stay (tags never move), and the build says
     # so where it is seen, as an annotation on the build page, without
     # failing (one per repository; outside Buildkite, the log only).
-    local moved
-    moved=$(printf '%s\n' "$out" | grep 'would clobber existing tag' || true)
-    if test -n "$moved"
+    if (( ${#moved[@]} ))
     then
-        printf '%s\n' "$moved" | sed "s/^/mirror: $repo: warning: upstream changed tag, kept ours: /" >&2
+        printf "mirror: $repo: warning: upstream changed tag, kept ours: %s\n" "${moved[@]}" >&2
         if test -n "${BUILDKITE:-}" && command -v buildkite-agent > /dev/null
         then
             {
                 printf '**%s**: upstream moved these tags; ours were kept.\n\n```\n' "$repo"
-                printf '%s\n' "$moved"
+                printf '%s\n' "${moved[@]}"
                 printf '```\n'
             } | buildkite-agent annotate --style warning --context "moved-tags-$repo" || true
         fi
     fi
 
-    # The fork: branches forced (fluffy/* excluded: Fluffy's own work), new
-    # tags only.  Nothing is deleted.
-    retry 3 git "${quiet[@]}" "${auth[@]}" -C "$dir" push -q "$fork" \
-        '+refs/heads/*:refs/heads/*' '^refs/heads/fluffy/*' 'refs/tags/*:refs/tags/*'
+    if (( ${#creates[@]} + ${#updates[@]} + ${#deletes[@]} + ${#tags[@]} == 0 ))
+    then
+        echo "mirror: $repo: up to date"
+        return 0
+    fi
+    log "mirror: $repo: ${#creates[@]} new, ${#updates[@]} moved, ${#deletes[@]} deleted branches; ${#tags[@]} new tags"
+
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/mirror.XXXXXX")
+    trap 'rm -rf "${tmp:?}"' EXIT
+    git init -q --bare "$tmp"
+    # Remotes without fetch refspecs: only what is asked for is fetched.
+    tgit config remote.fork.url "$fork"
+    tgit config remote.upstream.url "$url"
+
+    # 1. The fork's tips: those the moved branches move from, with trees;
+    # every other branch (but fluffy/*) as a bare commit, to negotiate with.
+    # The push takes these (the fork's refs, here) as what the fork has.
+    for ref in "${!fk[@]}"
+    do
+        case $ref in
+            refs/heads/fluffy/*) ;;
+            refs/heads/*) printf '%s\n' "${fk[$ref]}" ;;
+        esac
+    done | sort -u > "$tmp/tips"
+    for ref in "${updates[@]}"
+    do
+        printf '%s\n' "${fk[$ref]}"
+    done | sort -u > "$tmp/edges"
+    sed 's|.*|&:refs/fork/edge/&|' "$tmp/edges" |
+        fork_fetch "the tips the branches move from" --depth=1 --filter=blob:none
+    comm -23 "$tmp/tips" "$tmp/edges" | sed 's|.*|&:refs/fork/tip/&|' |
+        fork_fetch "the other branch tips" -c fetch.negotiationAlgorithm=noop --depth=1 --filter=tree:0
+
+    # 2. Upstream's changed refs: their objects only.  Storing them in
+    # refs would have git look at the commits tags point to, and fetch
+    # those (with all their history) when the fork has them but not this
+    # repository; their values are those listed above.
+    local want=("${creates[@]}" "${updates[@]}" "${tags[@]}") negotiate=()
+    for ref in "${want[@]}"
+    do
+        printf '%s\n' "${up[$ref]}"
+    done | sort -u > "$tmp/values"
+    test ! -s "$tmp/tips" || negotiate=(--negotiation-tip='refs/fork/*')
+    ls "$tmp/objects/pack" > "$tmp/packs.before"
+    if (( ${#want[@]} ))
+    then
+        test ! -e "$tmp/shallow" || graft
+        log "mirror: $repo: fetching ${#want[@]} refs from $url"
+        # Upstream's pack, too, is a promisor's (a filter that leaves out
+        # nothing makes it one; servers without filters ignore it), or the
+        # fetch would fail for want of the commits it grows from.  That
+        # makes upstream a promisor remote as well, after the fork: missing
+        # objects are asked of the fork first.
+        tgit config remote.fork.promisor true
+        retry 5 tgit fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no \
+            --filter=blob:limit=1024g "${negotiate[@]}" upstream "${want[@]}" 2>&1 |
+            { grep -vx 'warning: filtering not recognized by server, ignoring' || true; } >&2 ||
+            fatal "$repo: fetching $url failed"
+        nolazy
+        test ! -e "$tmp/shallow.keep" || ungraft
+        if tgit cat-file --batch-check='%(objectname)' < "$tmp/values" | grep -q ' missing$'
+        then
+            fatal "$repo: upstream changed while it was fetched; the next sync catches up"
+        fi
+    fi
+
+    # The new objects, and the commits they grow from: parents and tag
+    # targets that are not new.
+    { ls "$tmp/objects/pack" | grep '\.idx$' | grep -vxFf "$tmp/packs.before" || true; } |
+        while read -r idx
+        do
+            tgit show-index < "$tmp/objects/pack/$idx"
+        done | awk '{ print $2 }' | sort -u > "$tmp/new"
+    tgit cat-file --batch-check='%(objecttype) %(objectname)' < "$tmp/new" > "$tmp/new.types"
+    awk '$1 == "commit" { print $2 }' "$tmp/new.types" | commits %P | tr ' ' '\n' | sed '/^$/d' |
+        sort -u | comm -23 - "$tmp/new" > "$tmp/parents"
+    awk '$1 == "tag" { print $2 }' "$tmp/new.types" | tgit cat-file --batch |
+        awk '/^[0-9a-f]+ tag [0-9]+$/ { getline; print $2 }' |
+        sort -u | comm -23 - "$tmp/new" > "$tmp/targets"
+    sort -u "$tmp/parents" "$tmp/targets" > "$tmp/boundary"
+
+    # 3. Those commits, from the fork, when they aren't here; and the trees
+    # of the parents among them (the push compares trees against them).
+    # Negotiating only with the tips here with trees, so that the fork
+    # deltas against nothing that isn't here.
+    local withtrees=(-c fetch.negotiationAlgorithm=noop)
+    test ! -s "$tmp/edges" || withtrees=(--negotiation-tip='refs/fork/edge/*')
+    tgit cat-file --batch-check='%(objectname)' < "$tmp/boundary" |
+        awk '$2 == "missing" { print $1 }' |
+        fork_fetch "the commits upstream's history grows from" "${withtrees[@]}" --depth=1 --filter=blob:none
+    sed 's/$/^{tree}/' "$tmp/parents" | tgit cat-file --batch-check='%(objectname)' |
+        awk '$2 == "missing" { sub(/\^\{tree\}$/, "", $1); print $1 }' |
+        fork_fetch "the trees of the commits upstream's history grows from" --depth=1 --filter=blob:none --refetch
+
+    # 4. Those commits must be reachable here from the fork's tips, or the
+    # push would take them for new and send them, trees and all.  The fork
+    # has every one of them: upstream left them out because they are
+    # behind a fork tip it was told of.  So rather than fetch the history
+    # in between, one fork tip is grafted (info/grafts) to have them as its
+    # parents; a push sends objects as they are, so a graft goes no
+    # further than this repository.  (Fetching the history since a date
+    # would not do: a merge whose older parent is cut off loses its newer
+    # one too.)  The shallow commits become grafts with no parents: from a
+    # shallow repository, a push has the fork work out, over its whole
+    # history, which refs depend on them (most of a minute for linux).
+    local anchor
+    anchor=$(head -1 "$tmp/tips")
+    comm -23 "$tmp/boundary" "$tmp/tips" > "$tmp/graft"
+    test ! -s "$tmp/graft" ||
+        log "mirror: $repo: grafting $(wc -l < "$tmp/graft") commits upstream's history grows from onto a fork tip"
+    test -e "$tmp/shallow" || : > "$tmp/shallow"
+    mkdir -p "$tmp/info"
+    if test -s "$tmp/graft"
+    then
+        { echo "$anchor"; cat "$tmp/graft"; } | paste -sd ' '
+        grep -vx "$anchor" "$tmp/shallow" || true
+    else
+        cat "$tmp/shallow"
+    fi > "$tmp/info/grafts"
+    mv "$tmp/shallow" "$tmp/shallow.keep"
+    # Does this git still read grafts?  The first one must show.
+    local first parents seen
+    read -r first parents < "$tmp/info/grafts" || true
+    seen=${parents:-}
+    test -z "$first" || seen=$(tgit log -1 --format=%P "$first" 2> /dev/null) || seen=unreadable
+    if test "$seen" != "${parents:-}" || ! connected "$tmp/boundary"
+    then
+        # A git without grafts: back to the shallow list, and the fork's
+        # whole history (commits only).
+        log "mirror: $repo: this git does not read grafts; staying shallow"
+        rm "${tmp:?}/info/grafts"
+        mv "$tmp/shallow.keep" "$tmp/shallow"
+        if ! connected "$tmp/boundary"
+        then
+            unshallow
+            connected "$tmp/boundary" || fatal "$repo: upstream's history does not connect to the fork's"
+        fi
+    fi
+
+    # 5. Objects the push needs and does not have: upstream leaves out
+    # anything it knows the fork has, which can be more than what is in the
+    # trees the push compares against (a file reverted to an old version).
+    : > "$tmp/missing.last"
+    while :
+    do
+        { cat "$tmp/values"; sed 's/^/^/' "$tmp/tips"; } |
+            tgit rev-list --objects --missing=print --stdin | sed -n 's/^?//p' | sort > "$tmp/missing" ||
+            fatal "$repo: listing the objects to push failed"
+        test -s "$tmp/missing" || break
+        ! cmp -s "$tmp/missing" "$tmp/missing.last" ||
+            fatal "$repo: the fork did not send $(wc -l < "$tmp/missing") objects the push needs"
+        mv "$tmp/missing" "$tmp/missing.last"
+        # Asked, under blob:none, for a tree and a blob in it, a server
+        # leaves the blob out (and the fetch fails); the next round asks
+        # for the blob alone.
+        log "mirror: $repo: fetching $(wc -l < "$tmp/missing.last") objects the push needs from the fork"
+        fgit -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
+            --recurse-submodules=no --filter=blob:none --stdin fork < "$tmp/missing.last" ||
+            log "mirror: $repo: the fork sent only some of them"
+        nolazy
+    done
+
+    # 6. Push the changed refs, each with its commit, leased on its old
+    # value.  No negotiation: the commits named are the fork's tips.
+    local specs=() lease=()
+    for ref in "${creates[@]}" "${updates[@]}" "${tags[@]}"
+    do
+        specs+=("${up[$ref]}:$ref")
+        case $ref in
+            refs/heads/*) lease+=("--force-with-lease=$ref:${fk[$ref]:-}") ;;
+        esac
+    done
+    for ref in "${deletes[@]}"
+    do
+        specs+=(":$ref")
+        lease+=("--force-with-lease=$ref:${fk[$ref]}")
+    done
+    local out rc attempt delay=${FLUFFY_MIRROR_RETRY_DELAY:-30}
+    for (( attempt = 1; ; attempt++ ))
+    do
+        rc=0
+        out=$(fgit -c push.negotiate=false -c push.followTags=false \
+            push --porcelain --no-thin --no-verify --recurse-submodules=no \
+            fork "${lease[@]}" "${specs[@]}" 2>&1) || rc=$?
+        # A refused ref (a lease that failed, a rule) is refused again.
+        if (( rc == 0 )) || printf '%s\n' "$out" | grep -q '^!'
+        then
+            break
+        fi
+        if (( attempt == 3 ))
+        then
+            break
+        fi
+        log "mirror: $repo: push attempt $attempt of 3 failed; retrying in ${delay}s"
+        sleep "$delay"
+        (( delay *= 2 ))
+    done
+    printf '%s\n' "$out" | grep -v '^Done$' >&2 || true
+    (( rc == 0 )) || fatal "$repo: pushing to the fork failed"
     echo "mirror: $repo: synced from $url"
 }
 
