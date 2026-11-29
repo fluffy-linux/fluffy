@@ -5,11 +5,11 @@
 # .github/workflows/buildkite-agent.yml, as the runner's user, which has
 # passwordless sudo.
 #
-# The host is set up as the GCP agents' image is: by the infra repository's
-# packer/provision.sh (the host tools, /sw/bash, ctypes.sh, ORAS, the
-# Buildkite agent), with the versions agent.pkr.hcl pins.  Then, as the
-# GCP agents' cloud-init does, the pipeline's root /mnt/ci (a bind mount of
-# itself, on the runner's larger /mnt disk) and the build directory.
+# The host is set up by the infra repository's provision/provision.sh (the
+# host tools, /sw/bash, ctypes.sh, ORAS, the Buildkite agent package), at
+# the versions in provision/versions.  Then the pipeline's root /mnt/ci (a
+# bind mount of itself, on the runner's larger /mnt disk) and the build
+# directory.
 #
 # Environment (from the workflow):
 #   BUILDKITE_AGENT_TOKEN   the gha queue's own agent token (an Actions secret)
@@ -55,15 +55,7 @@ rm -rf "$infra"
 git init -q "$infra"
 git -C "$infra" fetch -q --depth 1 https://github.com/fluffy-linux/infra.git "$INFRA_REF"
 git -C "$infra" checkout -q FETCH_HEAD
-pin() {
-    awk -v v="$1" '$1 == "variable" && $2 == "\"" v "\"" { f = 1 }
-        f && $1 == "default" { gsub(/"/, "", $3); print $3; exit }' "$infra/packer/agent.pkr.hcl"
-}
-sudo mkdir -p /tmp/fluffy-ci
-sudo cp -r "$infra/packer/files/." /tmp/fluffy-ci/
-sudo env DEBIAN_FRONTEND=noninteractive \
-    CTYPES_SH_COMMIT="$(pin ctypes_sh_commit)" ORAS_VERSION="$(pin oras_version)" \
-    ORAS_SHA256="$(pin oras_sha256)" bash "$infra/packer/provision.sh" > /tmp/provision.log 2>&1 \
+sudo bash "$infra/provision/provision.sh" > /tmp/provision.log 2>&1 \
     || { tail -40 /tmp/provision.log; exit 1; }
 tail -3 /tmp/provision.log
 
@@ -109,7 +101,7 @@ agent_cfg=/run/fluffy-ci-agent.cfg
 sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /dev/null "$agent_cfg"
 printf 'token="%s"\n' "$BUILDKITE_AGENT_TOKEN" > "$agent_cfg"
 
-# Jobs back to back while the gha queue has them, as the GCP agents do:
+# Jobs back to back while the gha queue has them:
 # setting a runner up takes about 2 minutes, and most of a world's steps
 # take seconds.  After 2 minutes with no job, the agent exits and the run
 # ends (and at the latest at the job's 350-minute limit).  A gha-promote
