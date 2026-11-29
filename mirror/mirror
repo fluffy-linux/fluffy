@@ -3,7 +3,8 @@
 # "Mirror sync").  It never creates a repository: mkmirror.sh does that.
 #
 #   mirror dag          print a Buildkite pipeline: one sync step per
-#                       fluffy-linux repository (fork), then a join
+#                       fork, on the mirror queue (the forks are the
+#                       repositories the token's App installation has)
 #   mirror sync REPO [UPSTREAM-URL]
 #                       sync one repository (UPSTREAM-URL instead of the
 #                       repository's properties: for testing)
@@ -60,7 +61,10 @@
 # credentials.
 #
 # Environment: FLUFFY_MIRROR_TOKEN_FILE (a GitHub App installation token
-# that can push to the forks and read their properties), FLUFFY_MIRROR_ORG
+# that can push to the fork and read its properties; for dag, one that can
+# list the installation's repositories.  On the mirror queue, the agent's
+# environment hook makes one per job, for the step's FLUFFY_MIRROR_REPO,
+# which dag sets: ci/mirror-hooks/), FLUFFY_MIRROR_ORG
 # (default fluffy-linux); for testing, FLUFFY_MIRROR_FORKS (where the
 # forks are, default https://github.com/<org>) and FLUFFY_MIRROR_RETRY_DELAY
 # (seconds before the first retry, default 30).
@@ -106,12 +110,16 @@ cmd_dag() {
     local page=1 repos=() batch
     while :
     do
-        batch=$(github "/orgs/$org/repos?type=all&per_page=100&page=$page" |
-            python3 -I -c 'import json, sys; print("\n".join(r["name"] for r in json.load(sys.stdin) if not r["archived"]))')
+        batch=$(github "/installation/repositories?per_page=100&page=$page" |
+            python3 -I -c 'import json, sys
+print("\n".join(r["name"] for r in json.load(sys.stdin)["repositories"]
+                if not r["archived"] and r["owner"]["login"].lower() == sys.argv[1].lower()))' "$org")
         test -n "$batch" || break
         mapfile -t -O "${#repos[@]}" repos <<< "$batch"
         (( page++ ))
     done
+    test "${#repos[@]}" -gt 0 || fatal "the token's installation has no repositories"
+    mapfile -t repos < <(printf '%s\n' "${repos[@]}" | sort)
     echo "steps:"
     local r
     for r in "${repos[@]}"
@@ -121,6 +129,8 @@ cmd_dag() {
         printf '  - label: "%s"\n' "$r"
         printf '    key: "sync-%s"\n' "$(printf '%s' "$r" | tr -c 'A-Za-z0-9_-' '_')"
         printf '    command: "./mirror/mirror sync %s"\n' "$r"
+        # The token the job gets is for this fork alone.
+        printf '    env:\n      FLUFFY_MIRROR_REPO: "%s"\n' "$r"
         printf '    agents:\n      queue: "mirror"\n'
         printf '    retry:\n      automatic:\n        limit: 2\n'
     done

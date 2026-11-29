@@ -3,18 +3,25 @@
 # testing, deployment, or publication of the software project" of the
 # repository: this builds, tests and publishes Fluffy, and nothing else.
 #
-# Two jobs:
+# Four jobs:
 # - scaler, on a push and every 15 minutes (for a retried job or a build
 #   started in Buildkite), one per branch (its concurrency group): it
-#   starts agent runs of this workflow while gha has jobs waiting, at most
-#   4 at once, and ends when the queue has been quiet for 5 minutes
-#   (ci/gha-scaler.py).  The only job that may start workflows.
+#   starts agent runs of this workflow while gha (or gha-promote, or
+#   mirror) has jobs waiting, at most 4 at once for gha, and ends when the
+#   queues have been quiet for 5 minutes (ci/gha-scaler.py).  The only job
+#   that may start workflows.
 # - agent, on workflow_dispatch (what the scaler starts): a runner set up
 #   from the infra repository's provision/, taking gha's jobs back to back until 2 idle
 #   minutes (ci/gha-agent.sh).
 # - promote-agent, on workflow_dispatch for the gha-promote queue: the
 #   same, for one promote step, the only job given the world manifests'
 #   signing key (the secret FLUFFY_WORLD_SIGNING_KEY); it runs no build.
+# - mirror-agent, on workflow_dispatch for the mirror queue: the mirror
+#   sync's agent (mirror/), the only job given the mirror GitHub App's
+#   key (MIRROR_APP_ID, MIRROR_APP_PRIVATE_KEY and, optionally,
+#   MIRROR_APP_INSTALLATION_ID).  Its jobs run as a user that can't read
+#   the key; each gets an installation token of its own, revoked when it
+#   ends.  No GITHUB_TOKEN permissions: it needs none.
 name: buildkite-agent
 # The scaler tells its agent runs apart by name.
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('agent {0}', inputs.queue || 'gha') || github.workflow }}
@@ -27,7 +34,7 @@ on:
       queue:
         description: "The Buildkite queue the agent serves"
         type: choice
-        options: [gha, gha-promote]
+        options: [gha, gha-promote, mirror]
         default: gha
   schedule:
     - cron: "*/15 * * * *"
@@ -56,7 +63,7 @@ jobs:
           python3 -I /tmp/gha-scaler.py
 
   agent:
-    if: github.event_name == 'workflow_dispatch' && inputs.queue != 'gha-promote'
+    if: github.event_name == 'workflow_dispatch' && inputs.queue != 'gha-promote' && inputs.queue != 'mirror'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
@@ -86,6 +93,24 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENT_QUEUE: gha-promote
           FLUFFY_WORLD_SIGNING_KEY: ${{ secrets.FLUFFY_WORLD_SIGNING_KEY }}
+        run: |
+          curl -fsSL -o /tmp/gha-agent.sh \
+            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/ci/gha-agent.sh"
+          bash /tmp/gha-agent.sh
+
+  mirror-agent:
+    if: github.event_name == 'workflow_dispatch' && inputs.queue == 'mirror'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions: {}
+    steps:
+      - name: Mirror sync jobs, until idle
+        env:
+          BUILDKITE_AGENT_TOKEN: ${{ secrets.BUILDKITE_AGENT_TOKEN }}
+          AGENT_QUEUE: mirror
+          MIRROR_APP_ID: ${{ secrets.MIRROR_APP_ID }}
+          MIRROR_APP_PRIVATE_KEY: ${{ secrets.MIRROR_APP_PRIVATE_KEY }}
+          MIRROR_APP_INSTALLATION_ID: ${{ secrets.MIRROR_APP_INSTALLATION_ID }}
         run: |
           curl -fsSL -o /tmp/gha-agent.sh \
             "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/ci/gha-agent.sh"

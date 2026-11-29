@@ -1,8 +1,13 @@
-# The mirror pipeline (NOTES.md, "Mirror sync"): its first step prints one
-# sync step per fluffy-linux repository and uploads them.  Runs on the
-# mirror agent, whose environment names the push token's file (an
-# ephemeral runner: the sync keeps nothing on disk between runs).
-# Scheduled in Buildkite.
+# The mirror pipeline (NOTES.md, "Mirror sync"), uploaded by the Buildkite
+# pipeline's own step (the infra repo's buildkite.tf, on the mirror queue)
+# on its daily schedule.  Its first step prints one sync step per fork, on
+# the mirror queue too, and uploads them.  The mirror queue's agents are
+# GitHub-hosted runners (the workflow's mirror-agent job, started by its
+# scaler): ephemeral, so the sync keeps nothing on disk between runs.
+# Their environment hook gives each job a GitHub App installation token of
+# its own, in FLUFFY_MIRROR_TOKEN_FILE: read-only here (it lists the
+# installation's repositories), for one fork in a sync step (the step's
+# FLUFFY_MIRROR_REPO).
 steps:
   - label: "plan"
     command: "./mirror/mirror dag | buildkite-agent pipeline upload"

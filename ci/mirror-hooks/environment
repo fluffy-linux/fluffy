@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# The mirror agents' environment hook (installed by ci/gha-agent.sh as
+# the agent's --hooks-path, root's): before each job, a GitHub App
+# installation token of the job's own, from the root helper
+# fluffy-mirror-token (ci/mirror-token), which alone can read the App's
+# key.  The job sees only FLUFFY_MIRROR_TOKEN_FILE, the token's file:
+# scoped to the step's FLUFFY_MIRROR_REPO (a sync step; mirror dag sets
+# it) when there is one, else read-only metadata (the plan step, which
+# lists the installation's repositories).  The pre-exit hook revokes it.
+set -euo pipefail
+FLUFFY_MIRROR_TOKEN_FILE=$(sudo -n /usr/local/libexec/fluffy-mirror-token \
+    issue "$BUILDKITE_JOB_ID" ${FLUFFY_MIRROR_REPO:+"$FLUFFY_MIRROR_REPO"})
+export FLUFFY_MIRROR_TOKEN_FILE

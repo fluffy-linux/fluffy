@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# ci/mirror-token: GitHub App installation tokens for the mirror queue's
+# jobs, one per job (NOTES.md, "Mirror sync").  Installed by
+# ci/gha-agent.sh as root's /usr/local/libexec/fluffy-mirror-token, which
+# the agent's user (fluffy-mirror) may run through sudo, and nothing else;
+# the agent's hooks (ci/mirror-hooks/) call it for each job.
+#
+#   fluffy-mirror-token issue JOB-ID [REPO]
+#       mint an installation token for the Buildkite job JOB-ID and print
+#       the file it is in, readable by the calling user alone.  With REPO,
+#       the token can push to that fork only (contents and workflows
+#       write, metadata read); without, it can only read metadata (enough
+#       to list the installation's repositories: mirror dag).
+#   fluffy-mirror-token revoke JOB-ID
+#       revoke the job's token, if it has one, and remove its file.
+#
+# The App's private key is root's file alone; this is the only program
+# that reads it, to sign the JWT (RS256, with openssl) it trades for the
+# token (POST /app/installations/ID/access_tokens).  The key, the JWT and
+# the token never reach a command line, a URL or the log: curl reads its
+# Authorization header from stdin.  A token lasts at most an hour; revoke
+# ends it with the job.
+#
+# Root's files, written by ci/gha-agent.sh, in /run/fluffy-mirror (0700):
+#   app.pem           the App's private key (PEM)
+#   app-id            the App's id (or its client id), the JWT's issuer
+#   installation-id   the installation on the forks; when absent, the
+#                     App's only installation, looked up and kept here
+# Tokens: /run/fluffy-mirror-tokens/JOB-ID (the directory root's, 0711;
+# each file the caller's, 0400).
+#
+# Run outside sudo (tests only), FLUFFY_MIRROR_APP_DIR,
+# FLUFFY_MIRROR_TOKEN_DIR and FLUFFY_MIRROR_API override those places and
+# https://api.github.com; through sudo they are ignored.
+set -euo pipefail
+umask 077
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+app_dir=/run/fluffy-mirror token_dir=/run/fluffy-mirror-tokens api=https://api.github.com
+if test -z "${SUDO_UID:-}"
+then
+    app_dir=${FLUFFY_MIRROR_APP_DIR:-$app_dir}
+    token_dir=${FLUFFY_MIRROR_TOKEN_DIR:-$token_dir}
+    api=${FLUFFY_MIRROR_API:-$api}
+fi
+# The tokens' owner: whoever asked (through sudo, the agent's user).
+owner_uid=${SUDO_UID:-$(id -u)} owner_gid=${SUDO_GID:-$(id -g)}
+
+fatal() {
+    echo "fluffy-mirror-token: $*" >&2
+    exit 1
+}
+
+usage() {
+    fatal "usage: fluffy-mirror-token issue JOB-ID [REPO] | revoke JOB-ID"
+}
+
+# A Buildkite job id is a UUID; it names a file, so nothing else will do.
+job_id() {
+    [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+        fatal "not a Buildkite job id: $1"
+}
+
+b64url() {
+    openssl base64 -A | tr '+/' '-_' | tr -d '='
+}
+
+# jwt: the App's JWT, valid for 9 minutes (GitHub allows 10), its iat a
+# minute early against clock drift.
+jwt() {
+    local id now header payload sig
+    id=$(tr -d '[:space:]' < "$app_dir/app-id")
+    [[ $id =~ ^([0-9]+|Iv[0-9A-Za-z._-]+)$ ]] || fatal "$app_dir/app-id: not an App id or client id"
+    now=$(date +%s)
+    header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+    payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $(( now - 60 )) $(( now + 540 )) "$id" | b64url)
+    sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -binary -sign "$app_dir/app.pem" | b64url)
+    test -n "$sig" || fatal "signing the JWT failed"
+    printf '%s.%s.%s' "$header" "$payload" "$sig"
+}
+
+# call BEARER METHOD PATH OUT [BODY]: an API call with BEARER (on stdin,
+# never on the command line); the response's body goes to OUT, its HTTP
+# status to stdout.
+call() {
+    local bearer=$1 method=$2 path=$3 out=$4 body=${5:-}
+    local data=()
+    test -z "$body" || data=(-H 'Content-Type: application/json' --data-binary "$body")
+    printf 'header = "Authorization: Bearer %s"\n' "$bearer" |
+        curl -sS --retry 5 --max-time 60 -K - -X "$method" -o "$out" -w '%{http_code}' \
+            -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "${data[@]}" "$api$path"
+}
+
+# message FILE: the "message" of a GitHub error response (never a token).
+message() {
+    python3 -I -c 'import json, sys
+try: print(json.load(open(sys.argv[1])).get("message", "?"))
+except Exception: print("?")' "$1"
+}
+
+installation_id() {
+    local id
+    if test -s "$app_dir/installation-id"
+    then
+        id=$(tr -d '[:space:]' < "$app_dir/installation-id")
+    else
+        local resp status
+        resp=$(mktemp)
+        status=$(call "$1" GET /app/installations "$resp") || { rm -f "$resp"; fatal "listing the App's installations failed"; }
+        test "$status" = 200 || { message "$resp" >&2; rm -f "$resp"; fatal "listing the App's installations: HTTP $status"; }
+        id=$(python3 -I -c 'import json, sys
+i = json.load(open(sys.argv[1]))
+print(i[0]["id"] if len(i) == 1 else "")' "$resp")
+        rm -f "$resp"
+        test -n "$id" || fatal "the App has no installation, or more than one: set MIRROR_APP_INSTALLATION_ID"
+        printf '%s\n' "$id" > "$app_dir/installation-id"
+    fi
+    [[ $id =~ ^[0-9]+$ ]] || fatal "not an installation id: $id"
+    printf '%s' "$id"
+}
+
+cmd_issue() {
+    local job=$1 repo=${2:-} body
+    job_id "$job"
+    if test -n "$repo"
+    then
+        [[ $repo =~ ^[A-Za-z0-9._-]{1,100}$ && $repo != . && $repo != .. ]] || fatal "not a repository name: $repo"
+        body=$(printf '{"repositories":["%s"],"permissions":{"contents":"write","workflows":"write","metadata":"read"}}' "$repo")
+    else
+        body='{"permissions":{"metadata":"read"}}'
+    fi
+    test -r "$app_dir/app.pem" || fatal "no App key in $app_dir"
+    install -d -m 711 "$token_dir"
+
+    local j inst resp status file
+    j=$(jwt)
+    inst=$(installation_id "$j")
+    resp=$(mktemp "$token_dir/.resp.XXXXXX")
+    status=$(call "$j" POST "/app/installations/$inst/access_tokens" "$resp" "$body") ||
+        { rm -f "$resp"; fatal "asking GitHub for a token failed"; }
+    if test "$status" != 201
+    then
+        message "$resp" >&2
+        rm -f "$resp"
+        fatal "asking GitHub for a token: HTTP $status"
+    fi
+    # The token, alone, into a file of the caller's, put in place whole.
+    file=$(mktemp "$token_dir/.token.XXXXXX")
+    if ! python3 -I -c 'import json, sys
+t = json.load(open(sys.argv[1])).get("token") or ""
+if not t.isascii() or not t.isprintable() or not t: sys.exit(1)
+open(sys.argv[2], "w").write(t + "\n")' "$resp" "$file"
+    then
+        rm -f "$resp" "$file"
+        fatal "GitHub's response has no token"
+    fi
+    rm -f "$resp"
+    chown "$owner_uid:$owner_gid" "$file"
+    chmod 400 "$file"
+    mv -f "$file" "$token_dir/$job"
+    printf '%s\n' "$token_dir/$job"
+}
+
+cmd_revoke() {
+    local job=$1 file resp status
+    job_id "$job"
+    file=$token_dir/$job
+    test -e "$file" || return 0
+    resp=$(mktemp "$token_dir/.resp.XXXXXX")
+    # 204: revoked; 401: already expired or revoked.
+    status=$(call "$(tr -d '[:space:]' < "$file")" DELETE /installation/token "$resp") || status=failed
+    rm -f "$resp" "$file"
+    case $status in
+        204|401) ;;
+        *) fatal "revoking the token: HTTP $status (it expires within the hour)" ;;
+    esac
+}
+
+case "${1:-}" in
+    issue)
+        test $# -eq 2 || test $# -eq 3 || usage
+        cmd_issue "$2" "${3:-}"
+        ;;
+    revoke)
+        test $# -eq 2 || usage
+        cmd_revoke "$2"
+        ;;
+    *)
+        usage
+        ;;
+esac

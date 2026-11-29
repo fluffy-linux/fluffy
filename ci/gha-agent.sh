@@ -13,33 +13,62 @@
 #
 # Environment (from the workflow):
 #   BUILDKITE_AGENT_TOKEN   the gha queue's own agent token (an Actions secret)
-#   GHCR_TOKEN              the job's GITHUB_TOKEN (packages: write), for the
-#                           binary cache
+#   GHCR_TOKEN              gha and gha-promote: the job's GITHUB_TOKEN
+#                           (packages: write), for the binary cache
 #   INFRA_REF               the infra commit to provision from (default main)
-#   AGENT_QUEUE             the queue to take jobs from: gha (the default),
-#                           or gha-promote, CI's promote steps alone
+#   AGENT_QUEUE             the queue to take jobs from: gha (the default);
+#                           gha-promote, CI's promote steps alone; or mirror,
+#                           the mirror sync's (mirror/)
 #   FLUFFY_WORLD_SIGNING_KEY  gha-promote only: the signify secret key the
 #                           world manifests are signed with (an Actions
 #                           secret given to the workflow's promote-agent
 #                           job alone)
+#   MIRROR_APP_ID, MIRROR_APP_PRIVATE_KEY, MIRROR_APP_INSTALLATION_ID
+#                           mirror only: the mirror's GitHub App (its id or
+#                           client id, its private key, and its installation
+#                           on the forks, looked up when empty); Actions
+#                           secrets given to the mirror-agent job alone
+#   GITHUB_REPOSITORY, GITHUB_SHA  (set by Actions) where the mirror's
+#                           token helper and hooks come from
 #
 # A gha-promote agent takes one job and exits: the signing key is never on
 # a runner that runs anything but a promote step, and no build runs there.
+#
+# A mirror agent runs as a user of its own, fluffy-mirror, without sudo
+# (the runner's user has it, and could read any file), and takes the
+# mirror queue's jobs back to back.  The App's key is root's file alone.
+# Each job gets an installation token of its own from the agent's hooks
+# (ci/mirror-hooks/), through the one command fluffy-mirror may run as
+# root, fluffy-mirror-token (ci/mirror-token), which signs a JWT with the
+# key; the token is revoked when the job ends.
 set -euo pipefail
 
 : "${BUILDKITE_AGENT_TOKEN:?the agent token of the gha queue}"
-: "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
 INFRA_REF="${INFRA_REF:-main}"
 AGENT_QUEUE="${AGENT_QUEUE:-gha}"
+refuse() {
+    test -z "${!1:-}" || { echo "$1 is not for $AGENT_QUEUE agents" >&2; exit 1; }
+}
 case "$AGENT_QUEUE" in
     gha)
-        test -z "${FLUFFY_WORLD_SIGNING_KEY:-}" || { echo "the signing key is for gha-promote agents only" >&2; exit 1; }
+        : "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
+        refuse FLUFFY_WORLD_SIGNING_KEY
+        refuse MIRROR_APP_PRIVATE_KEY
         ;;
     gha-promote)
+        : "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
         : "${FLUFFY_WORLD_SIGNING_KEY:?the signify secret key of the world manifests}"
+        refuse MIRROR_APP_PRIVATE_KEY
+        ;;
+    mirror)
+        : "${MIRROR_APP_ID:?the id of the mirror App}"
+        : "${MIRROR_APP_PRIVATE_KEY:?the private key of the mirror App}"
+        : "${GITHUB_REPOSITORY:?} ${GITHUB_SHA:?}"
+        refuse GHCR_TOKEN
+        refuse FLUFFY_WORLD_SIGNING_KEY
         ;;
     *)
-        echo "AGENT_QUEUE: gha or gha-promote, not $AGENT_QUEUE" >&2
+        echo "AGENT_QUEUE: gha, gha-promote or mirror, not $AGENT_QUEUE" >&2
         exit 1
         ;;
 esac
@@ -58,6 +87,78 @@ git -C "$infra" checkout -q FETCH_HEAD
 sudo bash "$infra/provision/provision.sh" > /tmp/provision.log 2>&1 \
     || { tail -40 /tmp/provision.log; exit 1; }
 tail -3 /tmp/provision.log
+
+if test "$AGENT_QUEUE" = mirror
+then
+    # None of the build host's setup below: no KVM, no /mnt/ci, no cache
+    # token.  The mirror's jobs run git against upstreams and the forks,
+    # and no upstream code.
+    echo "--- mirror App"
+    # The App's key and ids: root's alone, in memory.
+    sudo install -d -m 700 /run/fluffy-mirror
+    sudo install -m 600 /dev/null /run/fluffy-mirror/app.pem
+    printf '%s\n' "$MIRROR_APP_PRIVATE_KEY" | sudo tee /run/fluffy-mirror/app.pem > /dev/null
+    unset MIRROR_APP_PRIVATE_KEY
+    sudo openssl pkey -in /run/fluffy-mirror/app.pem -noout ||
+        { echo "MIRROR_APP_PRIVATE_KEY is not a private key" >&2; exit 1; }
+    sudo install -m 600 /dev/null /run/fluffy-mirror/app-id
+    printf '%s\n' "$MIRROR_APP_ID" | sudo tee /run/fluffy-mirror/app-id > /dev/null
+    if test -n "${MIRROR_APP_INSTALLATION_ID:-}"
+    then
+        sudo install -m 600 /dev/null /run/fluffy-mirror/installation-id
+        printf '%s\n' "$MIRROR_APP_INSTALLATION_ID" | sudo tee /run/fluffy-mirror/installation-id > /dev/null
+    fi
+
+    # The token helper and the hooks, from this commit, root's.
+    sudo install -d -m 755 /usr/local/libexec /etc/fluffy-mirror /etc/fluffy-mirror/hooks
+    for f in mirror-token:/usr/local/libexec/fluffy-mirror-token \
+        mirror-hooks/environment:/etc/fluffy-mirror/hooks/environment \
+        mirror-hooks/pre-exit:/etc/fluffy-mirror/hooks/pre-exit
+    do
+        curl -fsSL -o /tmp/mirror-file \
+            "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/ci/${f%%:*}"
+        sudo install -o root -g root -m 755 /tmp/mirror-file "${f#*:}"
+    done
+    rm -f /tmp/mirror-file
+
+    # The agent's user: no sudo but for the helper (the runner's user has
+    # all of it, so a job running as that user could read the key).
+    id fluffy-mirror > /dev/null 2>&1 ||
+        sudo useradd --system --create-home --home-dir /var/lib/fluffy-mirror \
+            --shell /usr/sbin/nologin fluffy-mirror
+    echo 'fluffy-mirror ALL=(root) NOPASSWD: /usr/local/libexec/fluffy-mirror-token' > /tmp/mirror-sudoers
+    sudo visudo -cqf /tmp/mirror-sudoers
+    sudo install -o root -g root -m 440 /tmp/mirror-sudoers /etc/sudoers.d/fluffy-mirror
+    rm -f /tmp/mirror-sudoers
+    # The first token, a check of the App, the key and the installation
+    # before any job: refused, the run fails here.
+    probe=00000000-0000-0000-0000-000000000000
+    sudo -u fluffy-mirror sudo -n /usr/local/libexec/fluffy-mirror-token issue "$probe" > /dev/null
+    sudo -u fluffy-mirror sudo -n /usr/local/libexec/fluffy-mirror-token revoke "$probe"
+
+    echo "--- agent"
+    # The agent's token, in a file of the agent's user (a job can read it,
+    # as on the gha queue).  A clean environment, so no job inherits a
+    # secret; no plugins and no hooks from the checkout, only root's.
+    agent_cfg=/run/fluffy-mirror-agent.cfg
+    sudo install -m 600 -o fluffy-mirror -g fluffy-mirror /dev/null "$agent_cfg"
+    printf 'token="%s"\n' "$BUILDKITE_AGENT_TOKEN" | sudo tee "$agent_cfg" > /dev/null
+    # Jobs back to back while the mirror queue has them (most take
+    # seconds), until 2 idle minutes.  From /: the agent's user can't
+    # enter the runner's directories, and hooks start where it does.
+    cd /
+    exec sudo -u fluffy-mirror env -i PATH=/usr/local/bin:/usr/bin:/bin \
+        HOME=/var/lib/fluffy-mirror USER=fluffy-mirror LANG=C.UTF-8 \
+        buildkite-agent start \
+            --config "$agent_cfg" \
+            --tags queue=mirror \
+            --name "mirror-%hostname-%spawn" \
+            --build-path /var/lib/fluffy-mirror/builds \
+            --hooks-path /etc/fluffy-mirror/hooks \
+            --no-plugins \
+            --no-local-hooks \
+            --disconnect-after-idle-timeout 120
+fi
 
 echo "--- kvm"
 # GitHub's Linux runners have /dev/kvm; let the agent's user open it, as
