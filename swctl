@@ -1705,62 +1705,30 @@ build_single_pkg() {
 # 3: licence and notice files at the package's root (install_notices).
 fluffy_image_format=3
 
+# format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's recipe
+# checksum: a MIME multipart of the recipe, each file it sources (sorted),
+# and the images of its BUILD_NEEDS (one PKG:SHA256 line each, sorted).
 format_recipe_mime() {
-    local pkg="$1"
-    local boundary="===============fluffy-build-recipe-boundary==============="
-
-    printf 'MIME-Version: 1.0\r\n'
-    printf 'X-Fluffy-Image-Format: %s\r\n' "$fluffy_image_format"
-    printf 'Content-Type: multipart/mixed; boundary="%s"\r\n' "$boundary"
-    printf '\r\n'
-
-    # Part 1: Main recipe
-    printf -- '--%s\r\n' "$boundary"
-    printf 'Content-Type: text/x-shellscript; charset="utf-8"\r\n'
-    printf 'Content-Disposition: inline; filename="sw/%s"\r\n' "$pkg"
-    printf '\r\n'
-    cat "sw/$pkg"
-    printf '\r\n'
-
-    # Part 2: Sourced includes (if any)
-    if test -n "${pkg_includes[$pkg]:-}"
-    then
-        local -a raw_incs=()
-        local inc
-        read -ra raw_incs <<< "${pkg_includes[$pkg]}"
-        while IFS= read -r inc
-        do
-            if test -n "$inc" && test -f "$inc"
-            then
-                printf -- '--%s\r\n' "$boundary"
-                printf 'Content-Type: text/x-shellscript; charset="utf-8"\r\n'
-                printf 'Content-Disposition: inline; filename="%s"\r\n' "$inc"
-                printf '\r\n'
-                cat "$inc"
-                printf '\r\n'
-            fi
-        done < <(printf '%s\n' "${raw_incs[@]}" | LC_ALL=C sort -u)
-    fi
-
-    # Part 3: Direct build image manifest
-    printf -- '--%s\r\n' "$boundary"
-    printf 'Content-Type: text/plain; charset="utf-8"\r\n'
-    printf 'Content-Disposition: inline; filename="manifest"\r\n'
-    printf '\r\n'
-    if test -n "${pkg_bneeds[$pkg]:-}"
-    then
-        local -a bdeps=()
-        local dep
-        read -ra bdeps <<< "${pkg_bneeds[$pkg]}"
-        for dep in "${bdeps[@]}"
-        do
-            if test -z "${pkg_img_chk[$dep]:-}"
-            then
-                fatal "missing image checksum for build dependency: $dep (required by $pkg)"
-            fi
-            printf '%s:%s\r\n' "$dep" "${pkg_img_chk[$dep]}"
-        done | LC_ALL=C sort -u
-    fi
+    local pkg="$1" boundary="===============fluffy-build-recipe-boundary===============" f dep
+    mime_part() {
+        printf -- '--%s\r\nContent-Type: %s; charset="utf-8"\r\nContent-Disposition: inline; filename="%s"\r\n\r\n' \
+            "$boundary" "$1" "$2"
+    }
+    printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
+        "$fluffy_image_format" "$boundary"
+    for f in "sw/$pkg" $(printf '%s\n' ${pkg_includes[$pkg]:-} | LC_ALL=C sort -u)
+    do
+        test -f "$f" || continue
+        mime_part text/x-shellscript "$f"
+        cat "$f"
+        printf '\r\n'
+    done
+    mime_part text/plain manifest
+    for dep in ${pkg_bneeds[$pkg]:-}
+    do
+        test -n "${pkg_img_chk[$dep]:-}" || fatal "missing image checksum for build dependency: $dep (required by $pkg)"
+        printf '%s:%s\r\n' "$dep" "${pkg_img_chk[$dep]}"
+    done | LC_ALL=C sort -u
     printf -- '--%s--\r\n' "$boundary"
 }
 
