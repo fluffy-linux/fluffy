@@ -2211,16 +2211,14 @@ reach_of() {
 #   plan  1  mode=cross|native  targets=PKG,...
 #   pkg   NAME  version=V  check=0|1  build-needs=...  needs=...  mounts=...
 #         [recipe=SHA256  [image=SHA256  row=LINE]]
-#   step  ID  kind=build|check  pkg=NAME  after=ID,...  in=ID.out,...
+#   step  ID  kind=build|check  pkg=NAME  after=ID,...
 # Packages, then steps, come in plan order, each package's build step
 # before its check step (a package with a CHECK).  build-needs are its
 # direct BUILD_NEEDS, ON first (what its recipe checksum is made from);
 # mounts, what its build mounts (those and all they NEED).  A step's after
 # are the steps it waits for: build:P waits for the build steps of what P's
-# build mounts, check:P for build:P.  Its in are the steps whose rows
-# (fstab lines, see ci_rows) it takes: build:P's out holds the rows of P's
-# whole plan, so a step takes the fewest that cover what it mounts,
-# biggest first.  --rows DIR: each package that DIR/in has a row for (see
+# build mounts, check:P for build:P.  --rows DIR: each package that DIR/in
+# has a row for (see
 # ci_rows) with its recipe and image checksums and the row, which must be
 # the one the plan gives for them; one without, with its recipe checksum
 # when the rows name every image it builds with.
@@ -2235,55 +2233,6 @@ cmd_plan() {
     plan_pkgs build "$@"
     ci_rows_load
 
-    # plan_of: a package's plan, run_of: that and its NEEDS' plans, the
-    # rows a build step's out holds.
-    local -A plan_of=() run_of=() plan_n=() closing=()
-    run_closure() {
-        local p="$1" b x
-        test -z "${run_of[$p]+x}" || return 0
-        test -z "${closing[$p]:-}" || return 0
-        closing["$p"]=1
-        local -A u=(["$p"]=1)
-        for b in ${pkg_bneeds[$p]:-}
-        do
-            run_closure "${b##*/}"
-            for x in ${run_of[${b##*/}]:-}
-            do
-                u["$x"]=1
-            done
-        done
-        plan_of["$p"]=" ${!u[*]} "
-        plan_n["$p"]="${#u[@]}"
-        for b in ${pkg_needs[$p]:-}
-        do
-            run_closure "${b##*/}"
-            for x in ${run_of[${b##*/}]:-}
-            do
-                u["$x"]=1
-            done
-        done
-        run_of["$p"]="${!u[*]}"
-    }
-    # cover: the build steps whose rows cover reach, biggest first.
-    local -a cover=()
-    rows_cover() {
-        local d x
-        local -A covered=()
-        cover=()
-        for d in "${!reach[@]}"
-        do
-            run_closure "$d"
-        done
-        while read -r _ d
-        do
-            test -z "${covered[$d]:-}" || continue
-            cover+=("build:$d.out")
-            for x in ${plan_of[$d]}
-            do
-                covered["$x"]=1
-            done
-        done < <(for d in "${!reach[@]}"; do printf '%s %s\n' "${plan_n[$d]}" "$d"; done | sort -k1,1nr -k2,2)
-    }
     csv() {
         local IFS=,
         printf '%s' "${*:--}"
@@ -2300,7 +2249,6 @@ cmd_plan() {
         do
             test -z "${reach[$d]:-}" || mounts+=("$d")
         done
-        rows_cover
         read -ra bs <<< "${pkg_bneeds[$pkg]:-}"
         bs=("${bs[@]##*/}")
         extra=""
@@ -2322,8 +2270,8 @@ cmd_plan() {
         read -ra d <<< "${pkg_needs[$pkg]:-}"
         printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s%s\n' "$pkg" "${pkg_ver[$pkg]}" \
             "$(( ${#pkg_has_check[$pkg]} > 0 ))" "$(csv "${bs[@]}")" "$(csv "${d[@]##*/}")" "$(csv "${mounts[@]}")" "$extra"
-        steps+=("$(printf 'step\tbuild:%s\tkind=build\tpkg=%s\tafter=%s\tin=%s' "$pkg" "$pkg" "$(csv "${mounts[@]/#/build:}")" "$(csv "${cover[@]}")")")
-        test -z "${pkg_has_check[$pkg]}" || steps+=("$(printf 'step\tcheck:%s\tkind=check\tpkg=%s\tafter=build:%s\tin=build:%s.out' "$pkg" "$pkg" "$pkg" "$pkg")")
+        steps+=("$(printf 'step\tbuild:%s\tkind=build\tpkg=%s\tafter=%s' "$pkg" "$pkg" "$(csv "${mounts[@]/#/build:}")")")
+        test -z "${pkg_has_check[$pkg]}" || steps+=("$(printf 'step\tcheck:%s\tkind=check\tpkg=%s\tafter=build:%s' "$pkg" "$pkg" "$pkg")")
     done
     printf '%s\n' "${steps[@]}"
 }
@@ -2334,7 +2282,7 @@ cmd_plan() {
 # build step writes the rows of its whole plan, plus any it was given, to
 # --rows' DIR/out, and the step's command stores that as the build's
 # meta-data fstab:<pkg>; a later step's command gets those of the few
-# steps whose plans cover its own (swctl plan's in) into DIR/in, and
+# steps whose plans cover its own (ci/pipeline.py) into DIR/in, and
 # swctl takes them, after sort -u, instead of computing them.  They cover
 # the step's whole plan; only the target's own recipe checksum is
 # computed: it is what the step is about.
@@ -2409,8 +2357,8 @@ ci_rows_write() {
 # ci_resolve TARGET: the recipe and image checksums of every package of
 # the plan from its row, which must be the one the plan gives for them,
 # and TARGET's recipe checksum, worked out from them.  Every package but
-# TARGET has a row: the rows a step gets cover its whole plan (swctl plan's
-# in).
+# TARGET has a row: the rows a step gets cover its whole plan
+# (ci/pipeline.py).
 ci_resolve() {
     local target="$1" pkg chk n_rows=0
     ci_rows_load

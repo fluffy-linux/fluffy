@@ -4,8 +4,8 @@ JSON (which YAML includes), for `buildkite-agent pipeline upload`, from
 `swctl plan PKG...`.
 
 Each plan step becomes a Buildkite step, which ci/step runs:
-  build-<pkg>   with the rows of the steps the plan's "in" names (their
-                meta-data fstab:<pkg>)
+  build-<pkg>   with the rows of the build steps that cover what it mounts
+                (their meta-data fstab:<pkg>; see cover)
   check-<pkg>   after build-<pkg>
 then CI's own policy, which the plan doesn't carry:
   boot-test     when the plan holds what a system boots (BOOT_PKGS), once
@@ -19,6 +19,7 @@ Environment: FLUFFY and CROSS, passed on to every step;
 FLUFFY_CI_QUEUE, the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the
 queue of promote alone, whose agents hold the world's signing key.
 """
+import functools
 import json
 import os
 import re
@@ -45,6 +46,31 @@ def literal(s):
 
 def step_key(s):
     return re.sub(r"[^a-zA-Z0-9_-]", "_", s)
+
+
+def cover(plan):
+    """For each package, the fewest build steps whose rows cover what its
+    build mounts: build-Q's rows (its out) are those of Q's whole plan, Q
+    and, for each of its BUILD_NEEDS, that one's plan and its NEEDS'; so,
+    biggest plan first (then by name), each not covered yet."""
+    pkgs = {p["name"]: p for p in plan["packages"]}
+
+    @functools.cache
+    def plan_of(p):
+        return frozenset({p}).union(*(run_of(b) for b in pkgs[p]["build-needs"]))
+
+    @functools.cache
+    def run_of(p):
+        return plan_of(p).union(*(run_of(n) for n in pkgs[p]["needs"]))
+
+    out = {}
+    for name, p in pkgs.items():
+        covered, out[name] = set(), []
+        for d in sorted(p["mounts"], key=lambda d: (-len(plan_of(d)), d)):
+            if d not in covered:
+                out[name].append(d)
+                covered |= plan_of(d)
+    return out
 
 
 def main(targets):
@@ -74,15 +100,11 @@ def main(targets):
         kind, pkg = ref.split(":", 1)
         return f"{kind}-{pkg}"
 
-    def rows_key(ref):
-        assert ref.startswith("build:") and ref.endswith(".out"), ref
-        return "fstab:" + ref[len("build:"):-len(".out")]
-
-    checks = []
+    checks, rows_from = [], cover(plan)
     for s in plan["steps"]:
         p = shq(s["pkg"])
         if s["kind"] == "build":
-            cmd = f"{step_cmd} build {p}" + "".join(" " + shq(rows_key(r)) for r in s["in"])
+            cmd = f"{step_cmd} build {p}" + "".join(" " + shq("fstab:" + r) for r in rows_from[s["pkg"]])
         elif s["kind"] == "check":
             cmd = f"{step_cmd} check {p}"
             checks.append(key(s["id"]))
