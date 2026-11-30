@@ -1346,13 +1346,8 @@ build_single_pkg() {
                 root_enter
 
                 unset FLUFFY
-                export PATH='/sw/*/bin' FLUFFY_BUILD_SINGLE=1
-                local -a cmd=(build)
-                case "$ci_mode" in
-                    defer) cmd=(build --defer-check) ;;
-                    check) cmd=(check) ;;
-                esac
-                /sw/bash/bin/bash "$root/swctl" "${cmd[@]}" "$pkg"
+                export PATH='/sw/*/bin' FLUFFY_BUILD_ONE="${ci_mode:-build}"
+                /sw/bash/bin/bash "$root/swctl" build "$pkg"
             )
             exit 0
         fi
@@ -1963,7 +1958,9 @@ cmd_verify_world() {
 }
 
 # A CI step's mode, set by build --defer-check (defer) and check (check):
-# what the step builds, and how (cmd_build, build_single_pkg).
+# what the step builds, and how (cmd_build, build_single_pkg).  A build in
+# FLUFFY's root runs swctl again there, to build that one package, with
+# FLUFFY_BUILD_ONE set to the mode, or build without one.
 ci_mode=""
 
 cmd_build() {
@@ -1979,15 +1976,9 @@ cmd_build() {
             ;;
     esac
     case "$ci_mode" in
-        defer)
-            test $# -eq 1 || fatal "Usage: $0 build --defer-check <package>"
-            ;;
-        check)
-            test $# -eq 1 || fatal "Usage: $0 check <package>"
-            ;;
-        *)
-            test $# -ge 1 || fatal "Usage: $0 build <package...>"
-            ;;
+        defer) test $# -eq 1 || fatal "Usage: $0 build --defer-check <package>" ;;
+        check) test $# -eq 1 || fatal "Usage: $0 check <package>" ;;
+        *) test $# -ge 1 || fatal "Usage: $0 build <package...>" ;;
     esac
 
     if test -z "${SUDO_UID:-}" || test -z "${SUDO_GID:-}"
@@ -2013,9 +2004,11 @@ cmd_build() {
     esac
     test -z "$ioprio_set" || dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
 
-    if test "${FLUFFY_BUILD_SINGLE:-0}" -eq 1
+    local one="${FLUFFY_BUILD_ONE:-}"
+    if test -n "$one"
     then
-        unset FLUFFY_BUILD_SINGLE
+        ci_mode="${one/#build/}"
+        unset FLUFFY_BUILD_ONE
         build_single_pkg "$1"
         return 0
     fi
