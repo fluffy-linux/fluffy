@@ -6,6 +6,7 @@ it's not ready yet
 |---|---|
 | Packages | [![Build status](https://badge.buildkite.com/ecf03d84bc955375d96d639148f973c571271791dbafb4d90c.svg)](https://buildkite.com/fluffy-linux/fluffy) |
 | Mirrors | [![Build status](https://badge.buildkite.com/8c9804a64988d3e7089aeafad48f5c2c5bee33e4861fb075cc.svg)](https://buildkite.com/fluffy-linux/mirror) |
+| GC | [![Build status](https://badge.buildkite.com/363aa12e70b51ce812418fc5f87ec9134c9e5e1cd30c9558b0.svg)](https://buildkite.com/fluffy-linux/gc) |
 
 ## Prior art
 
