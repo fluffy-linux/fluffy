@@ -26,6 +26,17 @@ MS_PRIVATE=0x00040000
 
 MNT_DETACH=2
 
+# bring_up_lo's: a socket(AF_INET, SOCK_DGRAM) to ioctl SIOCGIFFLAGS and
+# SIOCSIFFLAGS on, with a struct ifreq (IFREQ_SIZE bytes, its flags a
+# short at IFR_FLAGS), to set IFF_UP.
+AF_INET=2
+SOCK_DGRAM=2
+SIOCGIFFLAGS=0x8913
+SIOCSIFFLAGS=0x8914
+IFREQ_SIZE=40
+IFR_FLAGS=16
+IFF_UP=0x1
+
 log() {
     echo "$@" >&2
 }
@@ -482,22 +493,22 @@ tar_git() {
 }
 
 bring_up_lo() {
-    local ptr ptr16 sock fd
+    local ptr flags sock fd
     local -a arr=(short)
 
-    dlcall -r pointer -n ptr malloc 40
-    dlcall memset "$ptr" int:0 ulong:40
+    dlcall -r pointer -n ptr malloc $IFREQ_SIZE
+    dlcall memset "$ptr" int:0 ulong:$IFREQ_SIZE
     dlcall strcpy "$ptr" string:lo
-    dlcall -r int -n sock socket int:2 int:2 int:0
+    dlcall -r int -n sock socket int:$AF_INET int:$SOCK_DGRAM int:0
     fd="${sock#*:}"
     if (( fd != -1 ))
     then
-        call ioctl int:$fd ulong:35091 "$ptr"
-        printf -v ptr16 "pointer:0x%x" $(( ${ptr#*:} + 16 ))
-        unpack "$ptr16" arr
-        arr=(short:$(( ${arr[0]#*:} | 1 )))
-        pack "$ptr16" arr
-        call ioctl int:$fd ulong:35092 "$ptr"
+        call ioctl int:$fd ulong:$(( SIOCGIFFLAGS )) "$ptr"
+        printf -v flags "pointer:0x%x" $(( ${ptr#*:} + IFR_FLAGS ))
+        unpack "$flags" arr
+        arr=(short:$(( ${arr[0]#*:} | IFF_UP )))
+        pack "$flags" arr
+        call ioctl int:$fd ulong:$(( SIOCSIFFLAGS )) "$ptr"
         call close int:$fd
     fi
     dlcall free "$ptr"
@@ -1049,7 +1060,7 @@ make_dirs() {
     for part in "${parts[@]}"
     do
         path="$path/$part"
-        test -d "$path" || call mkdir "string:$path" "int:493"
+        test -d "$path" || call mkdir "string:$path" "int:$(( 8#755 ))"
     done
 }
 
