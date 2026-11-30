@@ -51,19 +51,6 @@ bk_section() {
     export FLUFFY_BK_SECTION="$1"
 }
 
-# bk_now; bk_took MIN LABEL START: on Buildkite, log "LABEL: N.Ns", the time
-# since START (an earlier bk_now), when it is at least MIN tenths of a
-# second, so a step's log shows where its PREPARE spends its time.  The
-# timed command runs between the two as usual, so errexit still stops on
-# its failures.  Bash's own clock (EPOCHREALTIME): PREPARE has only
-# cross-build's tools.
-bk_now() { local t="${EPOCHREALTIME/[.,]/}"; echo "${t#0}"; }
-bk_took() {
-    (( bk_log )) || return 0
-    local tenths=$(( ($(bk_now) - $3) / 100000 ))
-    (( tenths < $1 )) || log "$2: $(( tenths / 10 )).$(( tenths % 10 ))s"
-}
-
 fatal() {
     # On Buildkite, open the section the failure is in (see bk_log).
     test "${bk_log:-0}" != 1 || log "^^^ +++"
@@ -1541,10 +1528,7 @@ build_single_pkg() {
                     if is_git_url "$url"
                     then
                         validate_pkg_name "${archives[i]}"
-                        local t_fetch
-                        t_fetch="$(bk_now)"
                         fetch_git "$sha256" "$url"
-                        bk_took 3 "git fetch ${url%%.git#*}" "$t_fetch"
                         continue
                     fi
                     filename="${url##*/}"
@@ -1558,11 +1542,8 @@ build_single_pkg() {
                         [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$PWD/sw/${url#file://}"
                         # Retried as the cache's requests are: a release
                         # download's 504 failed a CI step (build #74, grub).
-                        local t_dl
-                        t_dl="$(bk_now)"
                         curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
                             --proto '=https,http,file' --output "$tmp_dl" -- "$url"
-                        bk_took 3 "download $filename" "$t_dl"
                         verify_sha256 "$tmp_dl" "$sha256" "$filename" new
                         mv -f "$tmp_dl" "$cached_file"
                     else
@@ -1583,8 +1564,6 @@ build_single_pkg() {
                 for idx in "${!archives[@]}"
                 do
                     archive="${archives[idx]}" dest="${into[idx]}" url="${arc_url[idx]}"
-                    local t_un
-                    t_un="$(bk_now)"
                     if test -n "$dest"
                     then
                         mkdir "$dest"
@@ -1597,11 +1576,9 @@ build_single_pkg() {
                         else
                             cp -- "$work_dir/archives/$archive" "$dest/"
                         fi
-                        bk_took 3 "unpack $dest" "$t_un"
                     elif is_git_url "$url"
                     then
                         tar_git "${url%%#*}" "${arc_sum[idx]}" "$archive" "${archive%.tar}"
-                        bk_took 3 "tar ${archive%.tar}" "$t_un"
                     else
                         cp -- "$work_dir/archives/$archive" .
                     fi
@@ -1968,8 +1945,7 @@ cache_prefetch() {
     done
     (( ${#want[@]} > 0 )) || return 0
     cache_auth || fatal "cache: no registry token"
-    local file t_pf
-    t_pf="$(bk_now)"
+    local file
     for file in "${!want[@]}"
     do
         rm -f "$file"
@@ -1983,7 +1959,7 @@ cache_prefetch() {
         done
     } | curl -sS -L --fail --retry 3 --retry-all-errors \
         --parallel --parallel-max "${FLUFFY_CACHE_PARALLEL:-8}" -K - || true
-    local n="${#want[@]}" sum ret
+    local sum ret
     while read -r sum file
     do
         if test "$sum" == "${want[$file]:-}"
@@ -1998,7 +1974,6 @@ cache_prefetch() {
     do
         rm -f "$file"
     done
-    bk_took 0 "images fetched at once, $(( n - ${#want[@]} )) of $n" "$t_pf"
 }
 
 # swctl restore --rows DIR PKG...: register the images that DIR/in's rows
@@ -2379,15 +2354,12 @@ ci_resolve() {
 # `check --rows DIR PKG`: CHECK on the tree /sw/.build/tree.squashfs,
 # against the images PKG was built against, tested or not.
 ci_step() {
-    local pkg="${1##*/}" d tree_file=/sw/.build/tree.squashfs n_deps=0 fetch_start
+    local pkg="${1##*/}" d tree_file=/sw/.build/tree.squashfs n_deps=0
     validate_pkg_name "$pkg"
     test -n "$ci_rows" || fatal "$ci_mode $pkg: CI's steps need --rows"
     bk_section PREPARE
     local -a reach_pkgs=()
-    local t_prep
-    t_prep="$(bk_now)"
     plan_pkgs build "$pkg"
-    bk_took 0 "plan" "$t_prep"
     ci_resolve "$pkg"
     if test -n "$ci_image"
     then
@@ -2397,7 +2369,6 @@ ci_step() {
     fi
     test "$ci_mode" == defer || test -f "$tree_file" || fatal "check $pkg: no tree ($tree_file)"
     reach_of "$pkg"
-    fetch_start="$(bk_now)"
     for d in "${order[@]}"
     do
         test -z "${reach[$d]:-}" || reach_pkgs+=("$d")
@@ -2405,12 +2376,10 @@ ci_step() {
     cache_prefetch "${reach_pkgs[@]}"
     for d in "${reach_pkgs[@]}"
     do
-        t_prep="$(bk_now)"
         cache_fetch "$d" "${pkg_recipe_chk[$d]}" "${pkg_img_chk[$d]}"
-        bk_took 5 "image $d" "$t_prep"
         n_deps=$(( n_deps + 1 ))
     done
-    (( ! bk_log )) || log "images to mount, $n_deps: $(( ($(bk_now) - fetch_start) / 1000000 ))s"
+    (( ! bk_log )) || log "images to mount: $n_deps"
     if test "$ci_mode" == check
     then
         build_single_pkg "$pkg"
