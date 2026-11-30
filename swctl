@@ -68,14 +68,15 @@ validate_pkg_name() {
     fi
 }
 
-resolve_in_chroot() {
-    local root_dir="${1%/}" rel_path="$2" candidate
-    candidate="$(realpath -m "$root_dir/${rel_path#/}")"
-    if [[ "$candidate" != "$root_dir"/* ]]
-    then
-        fatal "chroot path escapes $root_dir: $rel_path -> $candidate"
-    fi
-    printf '%s' "$candidate"
+# link_in_root LINK: where the symlink LINK, a path in FLUFFY's root,
+# points, as a path on the host; fatal if that is outside the root.
+link_in_root() {
+    local top="${FLUFFY%/}" path
+    path="$(readlink "$top$1")"
+    [[ "$path" == /* ]] || path="${1%/*}/$path"
+    path="$(realpath -m "$top/${path#/}")"
+    [[ "$path" == "$top"/* ]] || fatal "chroot path escapes $top: $1 -> $path"
+    printf '%s' "$path"
 }
 
 # source FILE (a recipe's include, in sw/): its sha256 into recipe_sourced.
@@ -524,21 +525,19 @@ mount_chroot_resolv_conf() {
 
     if test -n "${SUDO_UID:-}" && test -n "${SUDO_GID:-}"
     then
+        # add_entry FILE NAME ENTRY: ENTRY added to FILE unless it has NAME.
+        add_entry() {
+            grep -q "^$2:" "$chroot_etc/$1" || printf '%s\n' "$3" >> "$chroot_etc/$1"
+        }
         touch "$chroot_etc/passwd" "$chroot_etc/group"
-        grep -q '^root:' "$chroot_etc/passwd" || printf 'root:x:0:0:root:/root:/sw/bash/bin/bash\n' >> "$chroot_etc/passwd"
-        grep -q '^nobody:' "$chroot_etc/passwd" || printf 'nobody:*:65534:65534:Unprivileged User:/dev/null:/sw/coreutils/bin/false\n' >> "$chroot_etc/passwd"
-        if ! has_id "$chroot_etc/passwd" "$SUDO_UID"
-        then
+        add_entry passwd root 'root:x:0:0:root:/root:/sw/bash/bin/bash'
+        add_entry passwd nobody 'nobody:*:65534:65534:Unprivileged User:/dev/null:/sw/coreutils/bin/false'
+        has_id "$chroot_etc/passwd" "$SUDO_UID" ||
             printf 'builder:*:%s:%s:Builder:/tmp:/sw/bash/bin/bash\n' "$SUDO_UID" "$SUDO_GID" >> "$chroot_etc/passwd"
-        fi
-
-        grep -q '^root:' "$chroot_etc/group" || printf 'root:x:0:\n' >> "$chroot_etc/group"
-        grep -q '^tty:' "$chroot_etc/group" || printf 'tty:x:5:\n' >> "$chroot_etc/group"
-        grep -q '^nogroup:' "$chroot_etc/group" || printf 'nogroup:x:65534:\n' >> "$chroot_etc/group"
-        if ! has_id "$chroot_etc/group" "$SUDO_GID"
-        then
-            printf 'builder:x:%s:\n' "$SUDO_GID" >> "$chroot_etc/group"
-        fi
+        add_entry group root 'root:x:0:'
+        add_entry group tty 'tty:x:5:'
+        add_entry group nogroup 'nogroup:x:65534:'
+        has_id "$chroot_etc/group" "$SUDO_GID" || printf 'builder:x:%s:\n' "$SUDO_GID" >> "$chroot_etc/group"
     fi
 
     if test -f /etc/resolv.conf
@@ -559,15 +558,8 @@ mount_chroot_resolv_conf() {
     then
         if test -L "$FLUFFY/etc/resolv.conf"
         then
-            local resolv_tgt rel_path resolv_dst
-            resolv_tgt="$(readlink "$FLUFFY/etc/resolv.conf")"
-            if [[ "$resolv_tgt" == /* ]]
-            then
-                rel_path="$resolv_tgt"
-            else
-                rel_path="/etc/$resolv_tgt"
-            fi
-            resolv_dst="$(resolve_in_chroot "$FLUFFY" "$rel_path")"
+            local resolv_dst
+            resolv_dst="$(link_in_root /etc/resolv.conf)"
             if test "$resolv_dst" != "$FLUFFY/run/systemd/resolve/stub-resolv.conf"
             then
                 if test -L "$resolv_dst"
@@ -610,18 +602,7 @@ root_enter() {
 
 mount_chroot_shm() {
     local chroot_shm="$FLUFFY/dev/shm"
-    if test -L "$chroot_shm"
-    then
-        local shm_tgt rel_shm
-        shm_tgt="$(readlink "$chroot_shm")"
-        if [[ "$shm_tgt" == /* ]]
-        then
-            rel_shm="$shm_tgt"
-        else
-            rel_shm="/dev/$shm_tgt"
-        fi
-        chroot_shm="$(resolve_in_chroot "$FLUFFY" "$rel_shm")"
-    fi
+    test ! -L "$chroot_shm" || chroot_shm="$(link_in_root /dev/shm)"
     mkdir -p "$chroot_shm"
     if test -d /dev/shm
     then
