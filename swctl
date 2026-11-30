@@ -1047,26 +1047,23 @@ format_elapsed() {
 }
 
 run_phase() {
-    local phase_name="$1" start_sec=$SECONDS elapsed
+    local phase_name="$1" start_sec=$SECONDS
     shift
     if (( bk_log ))
     then
         bk_section "$phase_name"
-        trap report_phase_err ERR
-        (
-            "$@"
-        ) >&2 2>&1
-        trap - ERR
-        return 0
+    else
+        log -n " $phase_name"
     fi
-    log -n " $phase_name"
     trap report_phase_err ERR
-    (
-        "$@"
-    ) > "$phase_log" 2>&1
+    if (( bk_log ))
+    then
+        ( "$@" ) >&2
+    else
+        ( "$@" ) > "$phase_log" 2>&1
+    fi
     trap - ERR
-    elapsed="$(format_elapsed $(( SECONDS - start_sec )))"
-    log -n "($elapsed)"
+    (( bk_log )) || log -n "($(format_elapsed $(( SECONDS - start_sec ))))"
 }
 
 # A build phase (MAKE, CHECK, INSTALL) sees only its BUILD_NEEDS under /sw,
