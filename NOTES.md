@@ -431,9 +431,9 @@
       - Both types can use the `-fluffy` naming convention, e.g.:
         - `<pkg>-<version>-fluffy-shell.patch`: bulk script shebang and interpreter path adjustments.
         - `<pkg>-<version>-fluffy-<issue>.patch` (e.g. `m4-1.4.21-fluffy-posix-spawn.patch`): surgical upstream logic fixes, glibc compatibility, or testsuite adaptations.
-        - Decoupling shebang updates ensures automated path updates can be regenerated cleanly with `mkbashpatch` without clobbering or conflating hand-crafted code fixes.
+        - Decoupling shebang updates ensures automated path updates can be regenerated cleanly without clobbering or conflating hand-crafted code fixes. (The generator, `mkbashpatch`, was removed on 2026-11-30: sources come from git forks now, where such changes are commits.)
     - **Timestamp Preservation Across Fluffy Patches**:
-      - `mkbashpatch` records `os.stat` timestamps and restores exact nanosecond mtimes/atimes using `os.utime()` after rewriting paths to `/sw/bash/bin/bash`.
+      - `mkbashpatch` (removed 2026-11-30) recorded `os.stat` timestamps and restores exact nanosecond mtimes/atimes using `os.utime()` after rewriting paths to `/sw/bash/bin/bash`.
       - Diffs are generated in UTC (`TZ=UTC0 LC_ALL=C diff -Naur`) and applied with `patch -Z` (`--set-utc`), perfectly preserving original upstream release file ordering and preventing autotools (`aclocal`, `autoheader`, `automake`) or `help2man` from falsely triggering during compilation.
 
 ## Decision History & Working Rules
@@ -878,7 +878,7 @@ This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back
 - **`libc_malloc_debug.so` with `MALLOC_CHECK_=3` is not fork-safe in threaded programs.** Its checker has its own copy of `main_arena`, whose lock `fork` does not reset, so a child forked while another thread allocates can block forever in `malloc_check`. Use it in single-threaded test workers only. Found 2026-11-17 while chasing what looked like an FSWC deadlock.
 - **A bare `gcc` could not find `cc1`** ("cannot execute 'cc1': posix_spawnp: No such file or directory"), fixed 2026-11-18. The driver locates its own directory from `argv[0]`, and for a bare name libiberty's `make_relative_prefix` split `PATH` on `:` with no wildcard support, so `/sw/*/bin/gcc` never matched and the driver fell back to relative `../libexec` paths. swctl hid it by exporting `GCC_EXEC_PREFIX=/sw/gcc/lib/gcc/`. Now `gcc.cc` resolves a bare `argv[0]` with `glob ("{" PATH "}/" NAME, GLOB_PATHS)`, as `execvp` found it, before calling the stock `make_relative_prefix`, and the export is gone. The fix lives in `gcc.cc`, not libiberty, because libiberty is also compiled for the build machine inside gcc-pass2's build, against the host's C library. `gcc.dg/fluffy/fluffy.exp` runs `xgcc` by a bare name through a `<objdir>/*` `PATH` element with `GCC_EXEC_PREFIX` unset.
 
-- `/bin/sh: bad interpreter`. Fixed per package with `-shell.patch` files from `mkbashpatch`, then hand-reviewed.
+- `/bin/sh: bad interpreter`. Fixed per package, first with `-shell.patch` files from `mkbashpatch` (removed 2026-11-30), now as commits in the package's fork.
 - Wildcard configure values expanded by the build shell. Always single-quote them (`--with-lib-path='=/sw/*/lib'`).
 - `libgcc_s.so.1`. `mksquashfs` needs it for `pthread_exit`, hence the separate `libgcc` package. Cross-built `libstdc++.so` from the `--disable-shared` `gcc-pass1` driver lacked `DT_NEEDED libgcc_s.so.1` until a `-shared`-only specs file was added to `sw/libstdcpp-pass1` and `sw/gcc-pass2`.
 - `glibc-pass1` builds with `-Werror` and `glibc` does not, so warnings break only pass1.
