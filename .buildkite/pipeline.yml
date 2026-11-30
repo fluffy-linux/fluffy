@@ -33,10 +33,9 @@ steps:
       set -euo pipefail
       sudo --preserve-env=BUILDKITE FLUFFY="$$FLUFFY" ./bootstrap.sh
       plan="$$(mktemp)"
-      # With the cache settings, so swctl knows the steps publish to the
-      # cache and can run in parallel, with each package's checks in a
-      # check step of its own (build-<pkg>, check-<pkg>, boot-test, promote).
-      sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_CI_QUEUE,FLUFFY_CI_PROMOTE_QUEUE FLUFFY="$$FLUFFY" CROSS="$$CROSS" ./swctl buildkite world > "$$plan"
+      # From swctl's plan: build-<pkg> and check-<pkg> per package, in
+      # parallel on as many agents as there are, then boot-test and promote.
+      sudo --preserve-env=FLUFFY_CI_QUEUE,FLUFFY_CI_PROMOTE_QUEUE FLUFFY="$$FLUFFY" CROSS="$$CROSS" python3 -I ci/pipeline.py world > "$$plan"
       buildkite-agent pipeline upload "$$plan"
       rm -f "$$plan"
 
