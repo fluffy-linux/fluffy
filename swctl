@@ -3669,20 +3669,11 @@ ci_step() {
     pkg_log "CHECKED($checked)"
 }
 
-# Print the build of the given packages as a Buildkite pipeline, to be fed to
-# `buildkite-agent pipeline upload`: one step per package, in plan order,
-# running `swctl build <pkg>` with this run's FLUFFY and CROSS.  A step
-# depends on the steps of everything its build mounts (reach_of).  Every
-# step's dependencies are then already built, so its `swctl build` finds
-# them up to date and builds only its own package.  Without the binary
-# cache, the steps share one machine's /sw and fstab, so they run one at a
-# time (a concurrency group per FLUFFY root).  A step whose agent is lost is
-# retried.
-#
-# When steps publish to the cache (CI), each step's agent restores what it
-# needs from it, published by the steps it depends on, so steps run in
-# parallel on as many agents as there are, and checks are deferred (see
-# ci_step): build-<pkg> runs `swctl build --defer-check <pkg>` and depends
+# Print CI's build of the given packages as a Buildkite pipeline, to be fed
+# to `buildkite-agent pipeline upload`, with this run's FLUFFY and CROSS.
+# Each step's agent restores what it needs from the binary cache, published
+# by the steps it depends on, so steps run in parallel on as many agents as
+# there are, and checks are deferred (see ci_step): build-<pkg> runs `swctl build --defer-check <pkg>` and depends
 # on the build steps of what its build mounts, so builds never wait for
 # tests.  check-<pkg>, for each package with a CHECK, runs `swctl check
 # <pkg>`, its tests, as soon as build-<pkg> is done, in parallel with every
@@ -3716,7 +3707,7 @@ buildkite_pipeline() {
         printf '%s' "${1//[^a-zA-Z0-9_-]/_}"
     }
 
-    local env_prefix="" group="fluffy:${FLUFFY:-/}"
+    local env_prefix=""
     if test -n "${FLUFFY:-}"
     then
         env_prefix+=" FLUFFY=$(printf '%q' "$FLUFFY")"
@@ -3728,18 +3719,12 @@ buildkite_pipeline() {
     # The agent's own variables that sudo would drop, kept with
     # --preserve-env (passed only when set): BUILDKITE, so swctl and
     # bootstrap.sh log in Buildkite's sections, and the binary cache's
-    # settings, when the agent's environment names a cache (CI's do).
-    local keep="BUILDKITE" cache_keep=",FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE"
+    # settings.
+    local keep="BUILDKITE" cache_keep=",FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,BUILDKITE_BUILD_ID"
 
     # In parallel, a step can land on a fresh agent: bootstrap its root
     # first (bootstrap.sh does only what is not done yet).
-    local ci="" boot=""
-    if cache_publishing
-    then
-        ci=1
-        boot="sudo --preserve-env=$keep$env_prefix ./bootstrap.sh && "
-        cache_keep+=",BUILDKITE_BUILD_ID"
-    fi
+    local boot="sudo --preserve-env=$keep$env_prefix ./bootstrap.sh && "
 
     # bk_step LABEL KEY COMMAND [DEPENDENCY_KEY...]
     bk_step() {
@@ -3749,11 +3734,6 @@ buildkite_pipeline() {
         echo "    key: $(yaml_str "$(step_key "$key")")"
         echo "    command: $(yaml_str "$command")"
         echo "    timeout_in_minutes: 720"
-        if test -z "$ci"
-        then
-            echo "    concurrency: 1"
-            echo "    concurrency_group: $(yaml_str "$group")"
-        fi
         echo "    retry:"
         echo "      automatic:"
         echo "        - exit_status: -1"
@@ -3839,20 +3819,6 @@ buildkite_pipeline() {
     do
         reach_of "$pkg"
         swctl="sudo --preserve-env=$keep$cache_keep$env_prefix ./swctl"
-        if test -z "$ci"
-        then
-            builds=()
-            for dep in "${order[@]}"
-            do
-                if test -n "${reach[$dep]:-}"
-                then
-                    builds+=("$dep")
-                fi
-            done
-            bk_step "$pkg" "$pkg" "$swctl build $(printf '%q' "$pkg")" "${builds[@]}"
-            continue
-        fi
-
         builds=()
         for dep in "${order[@]}"
         do
@@ -3888,80 +3854,77 @@ buildkite_pipeline() {
             all_checks+=("check-$pkg")
         fi
     done
-    if test -n "$ci"
-    then
-        local boots=1 targets
-        targets="$(printf ' %q' "$@")"
-        for pkg in "${boot_pkgs[@]}"
-        do
-            if test -z "${pkg_ver[$pkg]:-}"
-            then
-                boots=""
-            fi
-        done
-        if test -n "$boots"
+    local boots=1 targets
+    targets="$(printf ' %q' "$@")"
+    for pkg in "${boot_pkgs[@]}"
+    do
+        if test -z "${pkg_ver[$pkg]:-}"
         then
-            # Not bk_step's: a short limit, so that a wedged boot cannot
-            # hold an agent (boot-test.sh's own limit for the boot is 3
-            # minutes), and the artifacts.  The images
-            # come from the cache only: without FLUFFY_CACHE_TOKEN_FILE,
-            # swctl publishes nothing.
-            targets="$(printf ' %q' "$@")"
-            # The images, all at once, from the targets' rows (see ci_rows,
-            # restore_rows): swctl build then finds them up to date.
-            local boot_rows='rows="$(mktemp -d)"; trap '"'"'rm -rf "$rows"'"'"' EXIT; ' t
-            for t in "$@"
-            do
-                boot_rows+="buildkite-agent meta-data get $(printf '%q' "fstab:${t##*/}") >> \"\$rows/in\" && "
-            done
-            echo "  - label: $(yaml_str boot-test)"
-            echo "    key: $(yaml_str boot-test)"
-            # boot-test.sh writes an annotation (the result, systemd-analyze's
-            # times and plot); the agent posts it, pass or fail.  Buildkite
-            # runs the command under bash -e, so the status is caught with
-            # || rather than read from $? after a failing command.
-            echo "    command: $(yaml_str "rc=0; $boot_rows${boot}sudo --preserve-env=$keep,FLUFFY_CACHE_REGISTRY$env_prefix ./swctl restore --rows \"\$rows\"$targets && sudo --preserve-env=$keep,FLUFFY_CACHE_REGISTRY$env_prefix ./swctl build$targets && sudo --preserve-env=$keep$env_prefix ./boot-test.sh --out boot-test || rc=\$?; if test -s boot-test/annotation.md; then buildkite-agent annotate --context boot-test --style \"\$(cat boot-test/annotation-style)\" < boot-test/annotation.md || true; fi; exit \$rc")"
-            echo "    timeout_in_minutes: 15"
-            echo "    artifact_paths:"
-            echo "      - $(yaml_str 'boot-test/*.log')"
-            echo "      - $(yaml_str 'boot-test/grub.cfg*')"
-            echo "      - $(yaml_str 'boot-test/boot-analyze.txt')"
-            echo "      - $(yaml_str 'boot-test/boot-plot.svg')"
-            echo "    retry:"
-            echo "      automatic:"
-            echo "        - exit_status: -1"
-            echo "          limit: 2"
-            echo "    depends_on:"
-            for t in "$@"
-            do
-                echo "      - $(yaml_str "$(step_key "build-${t##*/}")")"
-            done
+            boots=""
         fi
-
-        # promote: the whole plan vetted at once, from the targets' rows,
-        # after every check, the boot test, and the targets' builds.
-        local promote_rows='rows="$(mktemp -d)" && trap '"'"'rm -rf "$rows"'"'"' EXIT && touch "$rows/in" && ' t
-        local -a promote_deps=("${all_checks[@]}")
+    done
+    if test -n "$boots"
+    then
+        # Not bk_step's: a short limit, so that a wedged boot cannot
+        # hold an agent (boot-test.sh's own limit for the boot is 3
+        # minutes), and the artifacts.  The images
+        # come from the cache only: without FLUFFY_CACHE_TOKEN_FILE,
+        # swctl publishes nothing.
+        targets="$(printf ' %q' "$@")"
+        # The images, all at once, from the targets' rows (see ci_rows,
+        # restore_rows): swctl build then finds them up to date.
+        local boot_rows='rows="$(mktemp -d)"; trap '"'"'rm -rf "$rows"'"'"' EXIT; ' t
         for t in "$@"
         do
-            promote_rows+="buildkite-agent meta-data get $(printf '%q' "fstab:${t##*/}") >> \"\$rows/in\" && "
-            promote_deps+=("build-${t##*/}")
+            boot_rows+="buildkite-agent meta-data get $(printf '%q' "fstab:${t##*/}") >> \"\$rows/in\" && "
         done
-        if test -n "$boots"
-        then
-            promote_deps+=(boot-test)
-        fi
-        # The build's branch and commit, for the world's manifest
-        # (world_publish), and the key it is signed with.
-        bk_step promote promote "$promote_rows${boot}sudo --preserve-env=$keep$cache_keep,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE$env_prefix ./swctl promote --rows \"\$rows\"$targets" "${promote_deps[@]}"
-        # FLUFFY_CI_PROMOTE_QUEUE: the queue of promote alone (unset: the
-        # others'), whose agents hold the world's signing key and run no
-        # build (ci/gha-agent.sh).
-        if test -n "${FLUFFY_CI_PROMOTE_QUEUE:-}"
-        then
-            echo "    agents:"
-            echo "      queue: $(yaml_str "$FLUFFY_CI_PROMOTE_QUEUE")"
-        fi
+        echo "  - label: $(yaml_str boot-test)"
+        echo "    key: $(yaml_str boot-test)"
+        # boot-test.sh writes an annotation (the result, systemd-analyze's
+        # times and plot); the agent posts it, pass or fail.  Buildkite
+        # runs the command under bash -e, so the status is caught with
+        # || rather than read from $? after a failing command.
+        echo "    command: $(yaml_str "rc=0; $boot_rows${boot}sudo --preserve-env=$keep,FLUFFY_CACHE_REGISTRY$env_prefix ./swctl restore --rows \"\$rows\"$targets && sudo --preserve-env=$keep,FLUFFY_CACHE_REGISTRY$env_prefix ./swctl build$targets && sudo --preserve-env=$keep$env_prefix ./boot-test.sh --out boot-test || rc=\$?; if test -s boot-test/annotation.md; then buildkite-agent annotate --context boot-test --style \"\$(cat boot-test/annotation-style)\" < boot-test/annotation.md || true; fi; exit \$rc")"
+        echo "    timeout_in_minutes: 15"
+        echo "    artifact_paths:"
+        echo "      - $(yaml_str 'boot-test/*.log')"
+        echo "      - $(yaml_str 'boot-test/grub.cfg*')"
+        echo "      - $(yaml_str 'boot-test/boot-analyze.txt')"
+        echo "      - $(yaml_str 'boot-test/boot-plot.svg')"
+        echo "    retry:"
+        echo "      automatic:"
+        echo "        - exit_status: -1"
+        echo "          limit: 2"
+        echo "    depends_on:"
+        for t in "$@"
+        do
+            echo "      - $(yaml_str "$(step_key "build-${t##*/}")")"
+        done
+    fi
+
+    # promote: the whole plan vetted at once, from the targets' rows,
+    # after every check, the boot test, and the targets' builds.
+    local promote_rows='rows="$(mktemp -d)" && trap '"'"'rm -rf "$rows"'"'"' EXIT && touch "$rows/in" && ' t
+    local -a promote_deps=("${all_checks[@]}")
+    for t in "$@"
+    do
+        promote_rows+="buildkite-agent meta-data get $(printf '%q' "fstab:${t##*/}") >> \"\$rows/in\" && "
+        promote_deps+=("build-${t##*/}")
+    done
+    if test -n "$boots"
+    then
+        promote_deps+=(boot-test)
+    fi
+    # The build's branch and commit, for the world's manifest
+    # (world_publish), and the key it is signed with.
+    bk_step promote promote "$promote_rows${boot}sudo --preserve-env=$keep$cache_keep,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE$env_prefix ./swctl promote --rows \"\$rows\"$targets" "${promote_deps[@]}"
+    # FLUFFY_CI_PROMOTE_QUEUE: the queue of promote alone (unset: the
+    # others'), whose agents hold the world's signing key and run no
+    # build (ci/gha-agent.sh).
+    if test -n "${FLUFFY_CI_PROMOTE_QUEUE:-}"
+    then
+        echo "    agents:"
+        echo "      queue: $(yaml_str "$FLUFFY_CI_PROMOTE_QUEUE")"
     fi
 }
 
