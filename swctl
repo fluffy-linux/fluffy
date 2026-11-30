@@ -2005,6 +2005,13 @@ cache_auth() {
     cache_bearer="${BASH_REMATCH[1]}"
 }
 
+# cache_curl ARG...: curl with the registry's bearer token, which it reads
+# from a config on stdin, so the token never appears in a command line
+# (where other users could read it in /proc).
+cache_curl() {
+    printf 'header = "Authorization: Bearer %s"\n' "$cache_bearer" | curl -K - "$@"
+}
+
 # cache_image_digest TAG DIGEST_VAR: 0 with the checksum of the tag's
 # single layer when the registry has the tag, 1 when it doesn't, 2 on
 # failure.
@@ -2057,8 +2064,7 @@ cache_image_digest() {
     fi
     cache_auth || { log "cache: no registry token"; return 2; }
     body="$(mktemp)"
-    code="$(curl -sS --retry 3 --retry-all-errors -o "$body" -w '%{http_code}' \
-        -H "Authorization: Bearer $cache_bearer" \
+    code="$(cache_curl -sS --retry 3 --retry-all-errors -o "$body" -w '%{http_code}' \
         -H "Accept: application/vnd.oci.image.manifest.v1+json" \
         "https://$host/v2/$repo/manifests/$tag")" || code=000
     local manifest
@@ -2124,8 +2130,7 @@ cache_blob() {
     check_sha256 "$file" "$digest" && return 0
     cache_auth || fatal "cache: no registry token"
     rm -f "$file.new"
-    code="$(curl -sS -L --retry 3 --retry-all-errors -o "$file.new" -w '%{http_code}' \
-        -H "Authorization: Bearer $cache_bearer" \
+    code="$(cache_curl -sS -L --retry 3 --retry-all-errors -o "$file.new" -w '%{http_code}' \
         "https://$host/v2/$repo/blobs/sha256:$digest")" || code=000
     local got=""
     test "$code" != 200 || sha256_hash "$file.new" got
@@ -2533,8 +2538,7 @@ cache_manifest() {
     local -n __mf_out="$2"
     cache_auth || { log "cache: no registry token"; return 2; }
     body="$(mktemp)"
-    code="$(curl -sS --retry 3 --retry-all-errors -o "$body" -w '%{http_code}' \
-        -H "Authorization: Bearer $cache_bearer" \
+    code="$(cache_curl -sS --retry 3 --retry-all-errors -o "$body" -w '%{http_code}' \
         -H "Accept: application/vnd.oci.image.manifest.v1+json" \
         "https://$host/v2/$repo/manifests/$1")" || code=000
     __mf_out="$(< "$body")"
