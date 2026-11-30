@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""ci/pipeline.py PKG...: CI's build of PKGs as a Buildkite pipeline, for
-`buildkite-agent pipeline upload`, from `swctl plan PKG...`.
+"""ci/pipeline.py PKG...: CI's build of PKGs as a Buildkite pipeline, in
+JSON (which YAML includes), for `buildkite-agent pipeline upload`, from
+`swctl plan PKG...`.
 
 Each plan step becomes a Buildkite step, which ci/step runs:
   build-<pkg>   with the rows of the steps the plan's "in" names (their
@@ -18,6 +19,7 @@ Environment: FLUFFY and CROSS, passed on to every step;
 FLUFFY_CI_QUEUE, the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the
 queue of promote alone, whose agents hold the world's signing key.
 """
+import json
 import os
 import re
 import sys
@@ -36,9 +38,9 @@ def shq(s):
     return "'" + s.replace("'", "'\\''") + "'"
 
 
-def yaml_str(s):
-    """s as a YAML single-quoted string; Buildkite interpolates $."""
-    return "'" + s.replace("$", "$$").replace("'", "''") + "'"
+def literal(s):
+    """s with Buildkite's interpolation of $ escaped."""
+    return s.replace("$", "$$")
 
 
 def step_key(s):
@@ -57,17 +59,16 @@ def main(targets):
     if "CROSS" in os.environ:
         env += "CROSS=" + shq(os.environ["CROSS"]) + " "
     step_cmd = env + "ci/step"
-    out = []
+    retry = {"automatic": [{"exit_status": -1, "limit": 2}]}
+    steps = []
 
-    def step(label, key, command, deps):
-        out.append(f"  - label: {yaml_str(label)}")
-        out.append(f"    key: {yaml_str(step_key(key))}")
-        out.append(f"    command: {yaml_str(command)}")
-        out.append("    timeout_in_minutes: 720")
-        out.append("    retry:\n      automatic:\n        - exit_status: -1\n          limit: 2")
+    def step(key, command, deps, **more):
+        s = {"label": key, "key": step_key(key), "command": literal(command), "timeout_in_minutes": 720,
+             **more, "retry": retry}
         if deps:
-            out.append("    depends_on:")
-            out.extend(f"      - {yaml_str(step_key(d))}" for d in deps)
+            s["depends_on"] = [step_key(d) for d in deps]
+        steps.append(s)
+        return s
 
     def key(ref):
         kind, pkg = ref.split(":", 1)
@@ -77,10 +78,6 @@ def main(targets):
         assert ref.startswith("build:") and ref.endswith(".out"), ref
         return "fstab:" + ref[len("build:"):-len(".out")]
 
-    if os.environ.get("FLUFFY_CI_QUEUE"):
-        out.append("agents:")
-        out.append(f"  queue: {yaml_str(os.environ['FLUFFY_CI_QUEUE'])}")
-    out.append("steps:")
     checks = []
     for s in plan["steps"]:
         p = shq(s["pkg"])
@@ -91,7 +88,7 @@ def main(targets):
             checks.append(key(s["id"]))
         else:
             sys.exit(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")
-        step(key(s["id"]), key(s["id"]), cmd, [key(a) for a in s["after"]])
+        step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
     tq = "".join(" " + shq(t) for t in targets)
     have = {p["name"] for p in plan["packages"]}
@@ -99,24 +96,19 @@ def main(targets):
     if boots:
         # A short limit, so that a wedged boot cannot hold an agent
         # (boot-test.sh's own limit for the boot is 3 minutes).
-        out.append(f"  - label: {yaml_str('boot-test')}")
-        out.append(f"    key: {yaml_str('boot-test')}")
-        out.append(f"    command: {yaml_str(step_cmd + ' boot-test' + tq)}")
-        out.append("    timeout_in_minutes: 15")
-        out.append("    artifact_paths:")
-        out.extend(f"      - {yaml_str(a)}" for a in
-                   ["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt", "boot-test/boot-plot.svg"])
-        out.append("    retry:\n      automatic:\n        - exit_status: -1\n          limit: 2")
-        out.append("    depends_on:")
-        out.extend(f"      - {yaml_str(step_key('build-' + t))}" for t in targets)
+        step("boot-test", step_cmd + " boot-test" + tq, ["build-" + t for t in targets], timeout_in_minutes=15,
+             artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
+                             "boot-test/boot-plot.svg"])
     # promote: the whole plan vetted at once, after every check, the boot
     # test and the targets' builds.
-    deps = checks + ["build-" + t for t in targets] + (["boot-test"] if boots else [])
-    step("promote", "promote", step_cmd + " promote" + tq, deps)
+    promote = step("promote", step_cmd + " promote" + tq,
+                   checks + ["build-" + t for t in targets] + (["boot-test"] if boots else []))
     if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
-        out.append("    agents:")
-        out.append(f"      queue: {yaml_str(os.environ['FLUFFY_CI_PROMOTE_QUEUE'])}")
-    print("\n".join(out))
+        promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
+    # JSON, a step a line.
+    head = {"agents": {"queue": os.environ["FLUFFY_CI_QUEUE"]}} if os.environ.get("FLUFFY_CI_QUEUE") else {}
+    print(json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +
+          ",\n".join(json.dumps(s) for s in steps) + "\n]}")
 
 
 if __name__ == "__main__":
