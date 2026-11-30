@@ -585,6 +585,21 @@ The goal (user): the user decides when new versions take effect, with no torn vi
   5. `systemctl daemon-reexec` moved PID 1 onto the new generation's systemd and glibc, keeping its services.
   Also seen: systemd's unit search path (`/sw/*/lib/systemd/system`) follows the switch after daemon-reload; `Type=idle` units (gettys) sit in PID 1's namespace until they start, which `swctl status` must allow for; a process on a detached generation shows paths relative to it in `/proc/<pid>/exe` and `maps`, a cheap test for "on an old generation". The read-only package mounts needn't be unmounted at shutdown (user); a `sw-.mount.d/` drop-in with `DefaultDependencies=no` should stop systemd trying (untested). The experiment's scripts, a static helper (`genctl.c`) and the runs are under scratch `gen-test/`, for a CI test later.
 
+### Release versions: Debian-style, from the release manifests (designed 2026-11-30, not started)
+
+Packages on the development branch (🐶) have no versions: the cache is content-addressed by recipe checksum and image digest. Versions exist only for releases, which will come from a release branch whose promotions publish signed world manifests (see "World manifests and the cache's garbage collector").
+
+- **Not in the recipe** (user): a version bump there would change the recipe, and so its checksum, and whether a rebuild changed the image is only known after building it.
+- **The ledger is the chain of signed release manifests.** Each release's world manifest records every package's version in its row (an option such as `X-fluffy.version=7.1.8-fluffy3+b1`). Cutting a release compares each package with the previous release's row:
+  - same image digest: same version (early cutoff);
+  - new upstream version: `<upstream>-fluffy0`;
+  - same upstream version, the package's own recipe or sources changed (its recipe manifest differs in anything but its build dependencies' image digests): `-fluffyN` goes up by one and the rebuild counter is dropped;
+  - only build dependencies' images changed: Debian's binNMU, a rebuild counter `+bM` appended and incremented (`-fluffy3` becomes `-fluffy3+b1`, then `+b2`).
+
+  The manifests are signed and append-only, so the history can't be rewritten, and no separate state is kept anywhere.
+- **Changelog for free:** the same comparison says why a version moved. A `+bM` names the build dependencies whose images changed (from the recipe manifest's dependency digests: "rebuilt for glibc 2.44-fluffy1 → 2.44-fluffy2"). A `-fluffyN` or upstream change links the fork's compare view between the two pinned commits (`https://github.com/fluffy-linux/<pkg>/compare/<old>...<new>`: upstream changes and Fluffy's patches in one range) and fluffy's history of `sw/<pkg>`.
+- **Preview** (idea, user still considering): `swctl preview <pkg>`, or a whole-world preview, compares the installed `/var/sw/fstab` with a newer signed manifest and shows these per-package reasons and links before `swctl upgrade`, without downloading images. An AI-written summary of the changes was discussed and set aside for now; links may be enough.
+
 ### Idea: boot test and package smoke tests (2026-11-26, open)
 
 - **Boot test (in place: `boot-test.sh`, the `boot-test` step):** after `world-check`, on the `kvm` queue, fetch world from the cache, build a disk image from its images and boot it, passing when the serial console shows `login:`.
