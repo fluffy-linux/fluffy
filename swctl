@@ -1665,100 +1665,105 @@ declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 
-# plan_pkgs MODE PKG...: the plan of building (MODE build) or running (run)
-# PKGs.  Each recipe is sourced once, in a subshell, so that what recipes
-# define stays there; the plan's arrays come out of it as declarations.
-plan_pkgs() {
-    local plan_mode="$1" plan
+# plan_load MODE PKG...: the plan of building (MODE build) or running (run)
+# PKGs, sourcing each recipe once, printed as the declarations of its
+# arrays.  plan_pkgs runs it in a subshell, so that what recipes define
+# stays there.
+plan_load() {
+    local plan_mode="$1"
     shift
-    plan="$(
-        declare -a order=() root_nodes=()
-        declare -A pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
+    local -a order=() root_nodes=()
+    local -A pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
 
-        load_pkg_meta() {
-            local pkg_name="$1"
-            validate_pkg_name "$pkg_name"
-            local recipe_file="sw/$pkg_name"
+    load_pkg_meta() {
+        local pkg_name="$1"
+        validate_pkg_name "$pkg_name"
+        local recipe_file="sw/$pkg_name"
 
-            test -z "${pkg_ver[$pkg_name]+x}" || return 0
+        test -z "${pkg_ver[$pkg_name]+x}" || return 0
 
-            if test ! -f "$recipe_file"
-            then
-                fatal "recipe file not found: $recipe_file"
-            fi
+        if test ! -f "$recipe_file"
+        then
+            fatal "recipe file not found: $recipe_file"
+        fi
 
-            default_on
-            VERSION=""
-            ARCHIVES=()
-            NEEDS=()
-            BUILD_NEEDS=()
-            local -a recipe_sourced=()
-            recipe_eval "$pkg_name"
-            local has_check=""
-            if test "$(type -t CHECK)" == function
-            then
-                has_check=1
-            fi
-            unset -f MAKE CHECK INSTALL
+        default_on
+        VERSION=""
+        ARCHIVES=()
+        NEEDS=()
+        BUILD_NEEDS=()
+        local -a recipe_sourced=()
+        recipe_eval "$pkg_name"
+        local has_check=""
+        if test "$(type -t CHECK)" == function
+        then
+            has_check=1
+        fi
+        unset -f MAKE CHECK INSTALL
 
-            local need kind
-            for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
-            do
-                kind="${need%%:*}" need="${need#*:}" need="${need##*/}"
-                validate_pkg_name "$need"
-                test -f "sw/$need" || fatal "recipe file not found: sw/$need (in $kind of $pkg_name)"
-            done
-
-            pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
-            pkg_ver["$pkg_name"]="$VERSION"
-            pkg_needs["$pkg_name"]="${NEEDS[*]}"
-            pkg_has_check["$pkg_name"]="$has_check"
-
-            local -a direct_bneeds=()
-            if test "$ON" != host-build && test "$ON" != "$pkg_name"
-            then
-                validate_pkg_name "$ON"
-                direct_bneeds+=("$ON")
-            fi
-            direct_bneeds+=("${BUILD_NEEDS[@]}")
-            pkg_bneeds["$pkg_name"]="${direct_bneeds[*]}"
-
-            unset ON VERSION ARCHIVES NEEDS BUILD_NEEDS
-        }
-
-        # A package's build needs its BUILD_NEEDS to run; to run, it needs
-        # its build and its NEEDS to run.
-        build_step() {
-            local mode="${1%%:*}" pkg_name="${1#*:}" dep
-            load_pkg_meta "$pkg_name"
-            case "$mode" in
-                build) for dep in ${pkg_bneeds[$pkg_name]:-}; do step_deps+=("run:${dep##*/}"); done ;;
-                run)
-                    step_deps+=("build:$pkg_name")
-                    for dep in ${pkg_needs[$pkg_name]:-}; do step_deps+=("run:${dep##*/}"); done
-                    ;;
-                *) fatal "unknown plan mode: $mode" ;;
-            esac
-        }
-
-        local arg
-        for arg in "$@"
+        local need kind
+        for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
         do
-            root_nodes+=("$plan_mode:${arg##*/}")
+            kind="${need%%:*}" need="${need#*:}" need="${need##*/}"
+            validate_pkg_name "$need"
+            test -f "sw/$need" || fatal "recipe file not found: sw/$need (in $kind of $pkg_name)"
         done
 
-        dfs build_step "${root_nodes[@]}"
+        pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
+        pkg_ver["$pkg_name"]="$VERSION"
+        pkg_needs["$pkg_name"]="${NEEDS[*]}"
+        pkg_has_check["$pkg_name"]="$has_check"
 
-        # The packages, in the order their builds come.
-        local node
-        local -a pkgs=()
-        for node in "${order[@]}"
-        do
-            [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
-        done
-        order=("${pkgs[@]}")
-        declare -p order pkg_ver pkg_bneeds pkg_sourced pkg_needs pkg_has_check
-    )" || exit 1
+        local -a direct_bneeds=()
+        if test "$ON" != host-build && test "$ON" != "$pkg_name"
+        then
+            validate_pkg_name "$ON"
+            direct_bneeds+=("$ON")
+        fi
+        direct_bneeds+=("${BUILD_NEEDS[@]}")
+        pkg_bneeds["$pkg_name"]="${direct_bneeds[*]}"
+
+        unset ON VERSION ARCHIVES NEEDS BUILD_NEEDS
+    }
+
+    # A package's build needs its BUILD_NEEDS to run; to run, it needs
+    # its build and its NEEDS to run.
+    build_step() {
+        local mode="${1%%:*}" pkg_name="${1#*:}" dep
+        load_pkg_meta "$pkg_name"
+        case "$mode" in
+            build) for dep in ${pkg_bneeds[$pkg_name]:-}; do step_deps+=("run:${dep##*/}"); done ;;
+            run)
+                step_deps+=("build:$pkg_name")
+                for dep in ${pkg_needs[$pkg_name]:-}; do step_deps+=("run:${dep##*/}"); done
+                ;;
+            *) fatal "unknown plan mode: $mode" ;;
+        esac
+    }
+
+    local arg
+    for arg in "$@"
+    do
+        root_nodes+=("$plan_mode:${arg##*/}")
+    done
+
+    dfs build_step "${root_nodes[@]}"
+
+    # The packages, in the order their builds come.
+    local node
+    local -a pkgs=()
+    for node in "${order[@]}"
+    do
+        [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
+    done
+    order=("${pkgs[@]}")
+    declare -p order pkg_ver pkg_bneeds pkg_sourced pkg_needs pkg_has_check
+}
+
+# plan_pkgs MODE PKG...: the plan (plan_load) as the global arrays above.
+plan_pkgs() {
+    local plan
+    plan="$(plan_load "$@")" || exit 1
     # Each "declare -" starts a line: as globals.
     plan="${plan//$'\n'declare -/$'\n'declare -g}"
     eval "${plan/#declare -/declare -g}"
