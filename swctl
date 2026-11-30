@@ -726,13 +726,23 @@ find_fs_by_pkg() {
     fi
 }
 
+# A package's image is /sw/PKG-VERSION.squashfs (image_path VAR PKG
+# VERSION), mounted at /sw/NAME, NAME being PKG less any -passN (mount_name
+# VAR PKG): a pass's image stands in for the package it comes before.
+image_path() {
+    printf -v "$1" '/sw/%s-%s.squashfs' "$2" "$3"
+}
+mount_name() {
+    printf -v "$1" '%s' "${2%-pass*}"
+}
+
 # fstab_get PKG: PKG's line, by its image's path, else by its name, into
 # fs (NULL without one), and its source, image and recipe checksums into
 # fs_src, fs_img and fs_chk (empty without one).
 fs="$NULL" fs_src="" fs_img="" fs_chk=""
 fstab_get() {
     fs="$NULL" fs_src="" fs_img="" fs_chk=""
-    dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:/sw/$1-${pkg_ver[$1]:-}.squashfs" "int:$MNT_ITER_FORWARD"
+    dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:${pkg_img[$1]:-}" "int:$MNT_ITER_FORWARD"
     test "$fs" != "$NULL" || find_fs_by_pkg "$1" fs 1
     test "$fs" != "$NULL" || return 1
     fs_str "$fs" source fs_src
@@ -750,6 +760,8 @@ fstab_options() {
 # fstab_put PKG SRC OPTIONS: PKG's line (fstab_get's fs, or a new one) set
 # to its image SRC, mounted at /sw/PKG less any -passN, with OPTIONS.
 fstab_put() {
+    local name
+    mount_name name "$1"
     if test "$fs" == "$NULL"
     then
         call_ptr fs mnt_new_fs
@@ -757,7 +769,7 @@ fstab_put() {
         dlcall mnt_unref_fs "$fs"
     fi
     call mnt_fs_set_source "$fs" "string:$2"
-    call mnt_fs_set_target "$fs" "string:/sw/${1%-pass*}"
+    call mnt_fs_set_target "$fs" "string:/sw/$name"
     call mnt_fs_set_fstype "$fs" "string:squashfs"
     call mnt_fs_set_options "$fs" "string:$3"
 }
@@ -1311,7 +1323,7 @@ build_single_pkg() {
         call setresgid "$SUDO_GID" "$SUDO_GID" 0
         call setresuid "$SUDO_UID" "$SUDO_UID" 0
 
-        mount_pkg="${pkg%-pass*}"
+        mount_name mount_pkg "$pkg"
 
         unset -f MAKE CHECK INSTALL
         unset VERSION
@@ -1553,7 +1565,7 @@ build_single_pkg() {
         run_phase PREPARE prepare_exec
         cd "$src_dir"
 
-        squashfs_file="/sw/$pkg-$VERSION.squashfs"
+        image_path squashfs_file "$pkg" "$VERSION"
 
         lockdown MAKE
         # `build --defer-check` (CI): CHECK runs in its own step, `swctl
@@ -1648,7 +1660,7 @@ default_on() {
 
 # The plan (plan_pkgs), computed once and read by everything that walks
 # the build's graph: its packages in order, and per package its version,
-# BUILD_NEEDS (ON first), NEEDS, its sourced files' sha256s and whether it
+# its image's path (pkg_img), BUILD_NEEDS (ON first), NEEDS, its sourced files' sha256s and whether it
 # has a CHECK; what its build mounts (pkg_mounts: its BUILD_NEEDS and all
 # they NEED, in plan order), worked out by plan_mounts for the packages
 # that need it; and, once plan_resolve has worked them out, its recipe
@@ -1656,7 +1668,7 @@ default_on() {
 # each array, by its name.  One command per swctl process: these are
 # global.
 declare -a order=()
-declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
+declare -A pkg_ver=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 
@@ -1668,7 +1680,7 @@ plan_load() {
     local plan_mode="$1"
     shift
     local -a order=() root_nodes=()
-    local -A pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
+    local -A pkg_ver=() pkg_img=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
 
     load_pkg_meta() {
         local pkg_name="$1"
@@ -1706,6 +1718,7 @@ plan_load() {
 
         pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
         pkg_ver["$pkg_name"]="$VERSION"
+        image_path "pkg_img[$pkg_name]" "$pkg_name" "$VERSION"
         pkg_needs["$pkg_name"]="${NEEDS[*]}"
         pkg_has_check["$pkg_name"]="$has_check"
 
@@ -1752,7 +1765,7 @@ plan_load() {
         [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
     done
     order=("${pkgs[@]}")
-    declare -p order pkg_ver pkg_bneeds pkg_sourced pkg_needs pkg_has_check
+    declare -p order pkg_ver pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_has_check
 }
 
 # plan_pkgs MODE PKG...: the plan (plan_load) as the global arrays above.
@@ -1895,7 +1908,7 @@ cache_blob() {
 # cache_fetch PKG RECIPE_CHECKSUM IMAGE_CHECKSUM: register the image
 # IMAGE_CHECKSUM as PKG's, downloading it unless it is already here.
 cache_fetch() {
-    local pkg="$1" src="/sw/$1-${pkg_ver[$1]}.squashfs" options old
+    local pkg="$1" src="${pkg_img[$1]}" options old
     cache_blob "$3" "$src" "image for $pkg"
     fstab_options options "$3" "${pkg_needs[$pkg]// /,}" "$2"
     reload_fstab
@@ -1917,7 +1930,7 @@ cache_prefetch() {
     local -A want=()
     for pkg
     do
-        src="/sw/$pkg-${pkg_ver[$pkg]}.squashfs"
+        src="${pkg_img[$pkg]}"
         digest="${pkg_img_chk[$pkg]:-}"
         [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fatal "cache: no image checksum for $pkg"
         check_sha256 "$src" "$digest" && continue
@@ -2102,7 +2115,7 @@ cmd_build() {
                 line|cache) test -z "$ci_mode" || test -n "${mounts[$pkg]:-}" || continue ;;
                 *) continue ;;
             esac
-            if test "${plan_state[$pkg]}" == line && check_sha256 "/sw/$pkg-${pkg_ver[$pkg]}.squashfs" "${pkg_img_chk[$pkg]}"
+            if test "${plan_state[$pkg]}" == line && check_sha256 "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}"
             then
                 plan_state["$pkg"]=here
                 log "$pkg ${at[$pkg]}: UP-TO-DATE"
@@ -2265,9 +2278,10 @@ cmd_plan() {
 # the plan, as cache_fetch writes it.
 fstab_row() {
     local -n __cr_out="$2"
-    local __cr_opts
+    local __cr_opts __cr_name
     fstab_options __cr_opts "${pkg_img_chk[$1]}" "${pkg_needs[$1]// /,}" "${pkg_recipe_chk[$1]}"
-    printf -v __cr_out '%s %s squashfs %s 0 0' "/sw/$1-${pkg_ver[$1]}.squashfs" "/sw/${1%-pass*}" "$__cr_opts"
+    mount_name __cr_name "$1"
+    printf -v __cr_out '%s %s squashfs %s 0 0' "${pkg_img[$1]}" "/sw/$__cr_name" "$__cr_opts"
 }
 
 cmd_check() {
