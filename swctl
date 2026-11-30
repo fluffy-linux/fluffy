@@ -2044,8 +2044,15 @@ cmd_build() {
     # I/O class (ioprio_set, IOPRIO_WHO_PROCESS, self, IDLE << 13).  Every
     # build process inherits both.  Not nice 19: glibc's posix/tst-nice needs
     # nice(10) to raise the value by 10, so 9 is the most it can start at.
+    # ioprio_set has no libc wrapper, and its number is the architecture's
+    # (bash's own, HOSTTYPE); on one not listed, the I/O class stays.
     dlcall setpriority int:0 int:0 int:9
-    dlcall syscall long:251 int:1 int:0 int:24576
+    local ioprio_set=""
+    case "$HOSTTYPE" in
+        x86_64) ioprio_set=251 ;;
+        aarch64) ioprio_set=30 ;;
+    esac
+    test -z "$ioprio_set" || dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
 
     if test "${FLUFFY_BUILD_SINGLE:-0}" -eq 1
     then
