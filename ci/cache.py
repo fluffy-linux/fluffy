@@ -113,25 +113,27 @@ def swctl(*args):
 
 
 def target(rows, pkg):
-    """PKG's entry of its plan, with its recipe checksum, image and state
-    (swctl status), once the step's rows (DIR/in) are the root's fstab."""
+    """Once the step's rows (DIR/in) are the root's fstab, PKG's plan as
+    swctl status gives it, and PKG's entry of it (its version, CHECK,
+    NEEDS, recipe checksum, image, state and line)."""
     plan.write_fstab(FSTAB, plan.rows(os.path.join(rows, "in")))
-    p = next(p for p in plan.load([pkg])["packages"] if p["name"] == pkg)
-    p.update(next({k: s[k] for k in ("recipe", "image", "state", "line")} for s in plan.status([pkg])
-                  if s["name"] == pkg))
+    status = plan.status([pkg])
+    p = next(s for s in status if s["name"] == pkg)
     if not p["recipe"]:
         fatal(f"{pkg}: the rows don't name every image it builds with")
-    return p
+    return status, p
 
 
-def write_out(rows, pkg):
-    """DIR/out: the rows the step was given and the lines of PKG's whole
-    plan, its own too, which swctl status checks are its recipes'."""
-    lines = set(plan.rows(os.path.join(rows, "in")))
-    for s in plan.status([pkg]):
-        if not s["line"]:
-            fatal(f"rows: {s['name']}, of {pkg}'s plan, has no line of its recipe")
-        lines.add(s["line"])
+def write_out(rows, status, *more):
+    """DIR/out: the rows the step was given and the lines of its whole
+    plan (status: swctl status, which checks each is its recipe's), and
+    MORE."""
+    lines = set(plan.rows(os.path.join(rows, "in"))) | set(more)
+    for s in status:
+        if s["line"]:
+            lines.add(s["line"])
+        elif s["line"] is None and not any(m.startswith(f"/sw/{s['name']}-{s['version']}.squashfs ") for m in more):
+            fatal(f"rows: {s['name']} has no line of its recipe")
     with open(os.path.join(rows, "out"), "w", encoding="utf-8") as f:
         f.write("".join(line + "\n" for line in sorted(lines, key=lambda l: l.encode())))
 
@@ -140,13 +142,14 @@ def tag(p, suffix=None):
     return f"{p['name'].replace('+', '_')}.{p['recipe']}" + (f".{suffix}" if suffix else "")
 
 
-def build(cache, rows, p):
+def build(cache, rows, status, p):
     vetted, built = tag(p), tag(p, "built")
     for t in (vetted, built):
         d = cache.digest(t)
         if d:
-            plan.write_fstab(FSTAB, plan.rows(FSTAB) + [plan.line(p, d, p["recipe"])])
-            write_out(rows, p["name"])
+            line = plan.line(p, d, p["recipe"])
+            plan.write_fstab(FSTAB, plan.rows(FSTAB) + [line])
+            write_out(rows, status, line)
             log(f"CACHED({t})")
             return
     swctl("build", "--defer-check", p["name"])
@@ -164,10 +167,10 @@ def build(cache, rows, p):
     if not cache.digest(built) and not cache.push(image, built, "application/vnd.fluffy.image.v1"):
         fatal(f"cache: could not publish {built}")
     log(f"published {built}")
-    write_out(rows, p["name"])
+    write_out(rows, plan.status([p["name"]]))
 
 
-def check(cache, rows, p):
+def check(cache, rows, status, p):
     if not p["line"]:
         fatal(f"check {p['name']}: the rows have no line of its recipe (build-{p['name']}'s rows do)")
     vetted, built, checked, tree = tag(p), tag(p, "built"), tag(p, "checked"), tag(p, "tree")
@@ -200,7 +203,7 @@ def main(args):
         fatal(f"{kind} is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     section("PREPARE")
     cache = Cache(name, token_file)
-    (build if kind == "build" else check)(cache, rows, target(rows, pkg))
+    (build if kind == "build" else check)(cache, rows, *target(rows, pkg))
 
 
 if __name__ == "__main__":

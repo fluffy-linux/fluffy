@@ -165,13 +165,11 @@ def plan_rows(rows, targets):
     with tempfile.TemporaryDirectory() as d:
         fstab = os.path.join(d, "fstab")
         plan.write_fstab(fstab, plan.rows(os.path.join(rows, "in")))
-        status = {s["name"]: s for s in plan.status(targets, fstab)}
-    packages = plan.load(targets)["packages"]
+        packages = plan.status(targets, fstab)
     for p in packages:
-        s = status[p["name"]]
-        if s["state"] not in ("here", "fetch"):
+        if p["state"] != "line":
             fatal(f"promote: no row for {p['name']}, of its recipe")
-        p.update(recipe=s["recipe"], image=s["image"], row=s["line"])
+        p["row"] = p["line"]
     return packages
 
 

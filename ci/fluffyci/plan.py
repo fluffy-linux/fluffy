@@ -41,10 +41,15 @@ def load(targets):
 
 
 def status(targets, fstab=None):
-    """[{"name", "recipe", "image", "state", "line"}] of `swctl status
-    TARGET...` (run as root), with FSTAB=fstab when given; - as None."""
-    return [{"name": name, **{k: None if v == "-" else v for k, v in fields(fs).items()}}
-            for name, fs in records("status", *targets, env={"FSTAB": fstab} if fstab else None)]
+    """[{"name", "version", "check", "needs", "recipe", "image", "state",
+    "line"}] of `swctl status TARGET...` (run as root), in plan order, with
+    FSTAB=fstab when given: check a bool, needs a list, - as None."""
+    out = []
+    for name, fs in records("status", *targets, env={"FSTAB": fstab} if fstab else None):
+        rec = {k: None if v == "-" else v for k, v in fields(fs).items()}
+        rec.update(name=name, check=rec["check"] == "1", needs=rec["needs"].split(",") if rec["needs"] else [])
+        out.append(rec)
+    return out
 
 
 def rows(path):

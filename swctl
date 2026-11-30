@@ -1688,8 +1688,9 @@ default_on() {
 # The plan (plan_pkgs), computed once and read by everything that walks
 # the build's graph: its packages in order, and per package its version,
 # BUILD_NEEDS (ON first), NEEDS, sourced files, CHECK, what its build
-# mounts (its BUILD_NEEDS and all they NEED, in plan order), and its image
-# and recipe checksum once known.  One command per swctl process: these
+# mounts (its BUILD_NEEDS and all they NEED, in plan order: plan_mounts,
+# for the packages that need it), and its image and recipe checksum once
+# known.  One command per swctl process: these
 # are global.
 declare -a order=()
 declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=()
@@ -1805,6 +1806,7 @@ plan_pkgs() {
     pkg_includes=()
     pkg_needs=()
     pkg_has_check=()
+    pkg_mounts=() plan_run=() plan_at=()
     local p v b inc n c
     while IFS=$'\x1f' read -r p v b inc n c
     do
@@ -1816,45 +1818,47 @@ plan_pkgs() {
         pkg_has_check["$p"]="$c"
     done < "$tmp_plan"
     rm -f "$tmp_plan"
+}
 
-    # What each package's build mounts: run[P] is P and all it NEEDS.
-    local -A run=()
+# plan_mounts PKG: pkg_mounts[PKG], what PKG's build mounts (its
+# BUILD_NEEDS and all they NEED, in plan order), worked out when first
+# asked for: plan_run[P] is P and all it NEEDS.
+declare -A plan_run=() plan_at=()
+plan_mounts() {
+    local p n b
+    test -z "${pkg_mounts[$1]+x}" || return 0
+    if (( ${#plan_at[@]} == 0 ))
+    then
+        for p in "${order[@]}"
+        do
+            plan_at["$p"]="${#plan_at[@]}"
+        done
+    fi
     run_set() {
         local p="$1" n x
-        test -z "${run[$p]+x}" || return 0
-        run["$p"]="$p"
+        test -z "${plan_run[$p]+x}" || return 0
+        plan_run["$p"]="$p"
         local -A u=(["$p"]=1)
         for n in ${pkg_needs[$p]:-}
         do
             run_set "${n##*/}"
-            for x in ${run[${n##*/}]}
+            for x in ${plan_run[${n##*/}]}
             do
                 u["$x"]=1
             done
         done
-        run["$p"]="${!u[*]}"
+        plan_run["$p"]="${!u[*]}"
     }
-    # In plan order: a sparse array indexed by place in the plan.
-    local -A at=()
-    for p in "${order[@]}"
+    local -a m=()
+    for b in ${pkg_bneeds[$1]:-}
     do
-        at["$p"]="${#at[@]}"
-    done
-    pkg_mounts=()
-    for p in "${order[@]}"
-    do
-        local -a m=()
-        for b in ${pkg_bneeds[$p]:-}
+        run_set "${b##*/}"
+        for n in ${plan_run[${b##*/}]}
         do
-            run_set "${b##*/}"
-            for n in ${run[${b##*/}]}
-            do
-                m[${at[$n]}]="$n"
-            done
+            m[${plan_at[$n]}]="$n"
         done
-        pkg_mounts["$p"]="${m[*]}"
-        unset m
     done
+    pkg_mounts["$1"]="${m[*]}"
 }
 
 # The binary cache: an OCI registry package (ghcr.io/fluffy-linux/sw)
@@ -2124,11 +2128,15 @@ cmd_build() {
     local lookup=lookup
     local -A at=() mounts=()
     local -a fetch=()
-    test -z "$ci_mode" || lookup=""
-    for pkg in ${pkg_mounts[$target]:-}
-    do
-        mounts["$pkg"]=1
-    done
+    if test -n "$ci_mode"
+    then
+        lookup=""
+        plan_mounts "$target"
+        for pkg in ${pkg_mounts[$target]}
+        do
+            mounts["$pkg"]=1
+        done
+    fi
     for pkg in "${order[@]}"
     do
         at["$pkg"]="[$(( ${#at[@]} + 1 ))/$total]"
@@ -2137,13 +2145,22 @@ cmd_build() {
     while :
     do
         plan_resolve "$lookup"
+        # The images needed (a CI step's: what the target's build mounts):
+        # here, a line's, its sha256 checked (by the xattr); else fetched.
         fetch=()
         for pkg in "${order[@]}"
         do
             case "${plan_state[$pkg]:-}" in
-                here) test -n "${at[$pkg]:-}" || continue; log "$pkg ${at[$pkg]}: UP-TO-DATE"; at["$pkg"]="" ;;
-                fetch) test -z "$ci_mode" || test -n "${mounts[$pkg]:-}" && fetch+=("$pkg") ;;
+                line|cache) test -z "$ci_mode" || test -n "${mounts[$pkg]:-}" || continue ;;
+                *) continue ;;
             esac
+            if test "${plan_state[$pkg]}" == line && check_sha256 "/sw/$pkg-${pkg_ver[$pkg]}.squashfs" "${pkg_img_chk[$pkg]}"
+            then
+                plan_state["$pkg"]=here
+                log "$pkg ${at[$pkg]}: UP-TO-DATE"
+            else
+                fetch+=("$pkg")
+            fi
         done
         if (( ${#fetch[@]} > 0 ))
         then
@@ -2179,7 +2196,7 @@ cmd_build() {
     do
         case "${plan_state[$pkg]:-}" in
             here) ;;
-            fetch) test -n "$ci_mode" || fatal "$pkg: its image was never fetched" ;;
+            line|cache) test -n "$ci_mode" || fatal "$pkg: its image was never fetched" ;;
             *) fatal "$pkg: what it builds with was never resolved" ;;
         esac
     done
@@ -2197,12 +2214,14 @@ cmd_build() {
 # order, once the images it builds with are known (their pkg_img_chk), by
 # its recipe checksum (worked out here, never taken from a line), into
 # plan_state:
-#   here   the fstab's line for it is its recipe's, and its image is here
-#          (its sha256 checked, by the xattr);
-#   fetch  the line is its recipe's, but its image isn't here; or, with
-#          lookup, the cache's vetted tag names its image (only looked up):
-#          pkg_img_chk has the image to download;
+#   line   the fstab's line for it is its recipe's: pkg_img_chk has the
+#          line's image (whether it is here is cmd_build's business, for the
+#          images it needs);
+#   cache  with lookup, no such line, but the cache's vetted tag names its
+#          image (only looked up);
 #   build  neither: it is to be built.
+# cmd_build then makes a package whose image is here (or fetched, or
+# built) here.
 # A line whose recipe checksum isn't the one worked out (stale, or not
 # made for this recipe) counts for nothing.  A package that builds with
 # one still to be built stays unresolved: its recipe checksum needs that
@@ -2225,11 +2244,7 @@ plan_resolve() {
         fstab_get "$pkg" || true
         if test -n "$fs_img" && test "$fs_chk" == "$chk"
         then
-            pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=fetch
-            if test "$fs_src" == "/sw/$pkg-${pkg_ver[$pkg]}.squashfs" && check_sha256 "$fs_src" "$fs_img"
-            then
-                plan_state["$pkg"]=here
-            fi
+            pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=line
             continue
         fi
         plan_state["$pkg"]=build
@@ -2237,19 +2252,21 @@ plan_resolve() {
         rc=0 img=""
         cache_image_digest "$(cache_tag "$pkg" "$chk")" img || rc=$?
         case "$rc" in
-            0) pkg_img_chk["$pkg"]="$img" plan_state["$pkg"]=fetch ;;
+            0) pkg_img_chk["$pkg"]="$img" plan_state["$pkg"]=cache ;;
             1) ;;
             *) fatal "cache: could not look up $(cache_tag "$pkg" "$chk") in $FLUFFY_CACHE_REGISTRY" ;;
         esac
     done
 }
 
-# swctl status PKG...: what swctl build would do with each package of
-# PKGs' plan, from the fstab alone (the cache isn't asked), one line each:
-#   NAME  recipe=SHA256|-  image=SHA256|-  state=here|fetch|build|waiting  line=LINE|-
+# swctl status PKG...: what swctl build would make of each package of PKGs'
+# plan, from the fstab alone (no cache asked, no image looked at), one
+# line each, in plan order:
+#   NAME  version=V  check=0|1  needs=...  recipe=SHA256|-  image=SHA256|-
+#         state=line|build|waiting  line=LINE|-
 # recipe is its recipe checksum once the images it builds with are known;
 # state is plan_resolve's (waiting: on a package to be built); line, for a
-# package here or to fetch, is its fstab line as swctl writes it.
+# package whose line is its recipe's, that line as swctl writes it.
 cmd_status() {
     test $# -ge 1 || fatal "Usage: $0 status <package...>"
     local pkg line
@@ -2258,11 +2275,10 @@ cmd_status() {
     for pkg in "${order[@]}"
     do
         line="-"
-        case "${plan_state[$pkg]:-}" in
-            here|fetch) fstab_row "$pkg" line ;;
-        esac
-        printf '%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_recipe_chk[$pkg]:--}" \
-            "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
+        test "${plan_state[$pkg]:-}" != line || fstab_row "$pkg" line
+        printf '%s\tversion=%s\tcheck=%s\tneeds=%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_ver[$pkg]}" \
+            "$(( ${#pkg_has_check[$pkg]} > 0 ))" "$(read -ra n <<< "${pkg_needs[$pkg]:-}"; IFS=,; printf '%s' "${n[*]##*/}")" \
+            "${pkg_recipe_chk[$pkg]:--}" "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
     done
 }
 
@@ -2293,6 +2309,7 @@ cmd_plan() {
     printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "$(csv "${@##*/}")"
     for pkg in "${order[@]}"
     do
+        plan_mounts "$pkg"
         read -ra mounts <<< "${pkg_mounts[$pkg]}"
         read -ra bs <<< "${pkg_bneeds[$pkg]:-}"
         bs=("${bs[@]##*/}")
