@@ -7,6 +7,7 @@ import datetime
 import hashlib
 import json
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -141,3 +142,26 @@ def github(token, path, method="GET"):
         "Authorization": "Bearer " + token,
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28"}, method)
+
+
+def image_digest(reg, tag):
+    """The image a tag names, the digest of its manifest's first layer
+    (the squashfs; a world's fstab), or None when the registry has no such
+    tag; fatal on any other answer."""
+    status, _, body = reg.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+    if status == 404:
+        return None
+    if status != 200:
+        sys.exit(f"cache: GET manifest {tag}: HTTP {status}")
+    layers = json.loads(body).get("layers") or []
+    digest = layers[0].get("digest", "") if layers else ""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        sys.exit(f"cache: {tag} has no layer")
+    return digest.removeprefix("sha256:")
+
+
+def oras(args, token_file, cwd=None):
+    """oras ARGS as fluffy, the token on its stdin; True when it worked."""
+    with open(token_file) as tok:
+        return subprocess.run(["oras", *args[:1], "--password-stdin", "-u", "fluffy", *args[1:]],
+                              stdin=tok, stdout=subprocess.DEVNULL, cwd=cwd).returncode == 0

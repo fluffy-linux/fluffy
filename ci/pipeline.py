@@ -147,7 +147,7 @@ def main(targets):
     step("promote", "promote",
          mkrows + 'touch "$rows/in" && ' + get_targets + boot +
          f'sudo --preserve-env={keep}{cache_keep},BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE{env} '
-         f'./swctl promote --rows "$rows"{tq}', deps)
+         f'python3 -I ci/promote.py --rows "$rows"{tq}', deps)
     if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
         out.append("    agents:")
         out.append(f"      queue: {yaml_str(os.environ['FLUFFY_CI_PROMOTE_QUEUE'])}")

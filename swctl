@@ -2061,7 +2061,7 @@ cache_image_digest() {
 # output; whether it is tested is another tag); a check step whose tests
 # pass tags the same image <pkg>.<recipe-checksum>.checked, so a later
 # build doesn't run them again; and only the build's final promote step
-# (promote_plan), after every check and the boot test passed, tags the
+# (ci/promote.py), after every check and the boot test passed, tags the
 # whole plan vetted, <pkg>.<recipe-checksum>: the only tag local builds,
 # and anyone else, ask for.  cache_build is the suffix CI's lookups fall
 # back to, set by the steps' commands.
@@ -2209,66 +2209,6 @@ cache_prefetch() {
     bk_took 0 "images fetched at once, $(( n - ${#want[@]} )) of $n" "$t_pf"
 }
 
-# swctl promote --rows DIR PKG...: the last step of a CI build, after every
-# check step and the boot test passed: every image of PKGs' plan is vetted,
-# all at once (a commit is all or nothing; see cache_build_scope).  The
-# rows (build-<pkg>'s, see ci_rows) name each image; each must be the
-# plan's, published as .built, and, when its recipe has a CHECK, .checked,
-# with that very image; any that isn't stops the promotion before anything
-# is vetted.  Images vetted already are left as they are.  Then the
-# world's manifest is published (world_publish).
-promote_plan() {
-    test "${1:-}" == --rows && test $# -ge 3 || fatal "Usage: $0 promote --rows DIR <package...>"
-    ci_rows="$2"
-    shift 2
-    test -d "$ci_rows" || fatal "promote: no directory $ci_rows"
-    ci_mode=promote
-    cache_build_scope promote
-    local -a order=() todo=()
-    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=()
-    local pkg tag digest rc n_vetted=0
-    bk_section PREPARE
-    plan_pkgs build "$@"
-    ci_rows_load
-    for pkg in "${order[@]}"
-    do
-        test -n "${ci_row_line[$pkg]:-}" || fatal "promote: no row for $pkg"
-        ci_row_take "$pkg"
-        tag="$(cache_tag "$pkg" "${pkg_recipe_chk[$pkg]}")"
-        digest="" rc=0
-        cache_image_digest "$tag" digest || rc=$?
-        case "$rc" in
-            0)
-                test "$digest" == "${pkg_img_chk[$pkg]}" || fatal "promote: $tag is vetted, but not as the image $pkg's row names"
-                n_vetted=$(( n_vetted + 1 ))
-                continue
-                ;;
-            1) ;;
-            *) fatal "cache: could not look up $tag in $FLUFFY_CACHE_REGISTRY" ;;
-        esac
-        local suffix
-        for suffix in built ${pkg_has_check[$pkg]:+checked}
-        do
-            tag="$(cache_tag "$pkg" "${pkg_recipe_chk[$pkg]}" "$suffix")"
-            digest="" rc=0
-            cache_image_digest "$tag" digest || rc=$?
-            case "$rc" in
-                0) test "$digest" == "${pkg_img_chk[$pkg]}" || fatal "promote: $tag is not the image $pkg's row names" ;;
-                1) fatal "promote: $pkg has no $tag" ;;
-                *) fatal "cache: could not look up $tag in $FLUFFY_CACHE_REGISTRY" ;;
-            esac
-        done
-        todo+=("$pkg")
-    done
-    bk_section PUBLISH
-    for pkg in "${todo[@]}"
-    do
-        cache_promote "$pkg" "${pkg_recipe_chk[$pkg]}" built || fatal "cache: could not promote $pkg"
-    done
-    log "promote: ${#todo[@]} images vetted, ${n_vetted} were already, of ${#order[@]}"
-    world_publish "$@"
-}
-
 # swctl restore --rows DIR PKG...: register the images that DIR/in's rows
 # name for PKGs' plan, fetched all at once (CI's boot test, with
 # build-<pkg>'s rows: see ci_rows).  `build PKG...` then finds them up to
@@ -2346,76 +2286,6 @@ cache_promote() {
     esac
     oras tag --password-stdin -u fluffy "$FLUFFY_CACHE_REGISTRY:$src" "$dst" \
         < "$FLUFFY_CACHE_TOKEN_FILE" > /dev/null
-}
-
-# World manifests (the user's design, 2026-11-29): once a CI build's
-# promote step has vetted its plan, the world it built is published as a
-# small cache entry of its own, which the installer resolves and downloads
-# packages from, and which ci/gc.py keeps the cache by.
-#
-# A world manifest is the fstab of the plan: one row (see ci_row) per
-# package, in plan order, after a header of "# KEY VALUE" lines:
-#
-#   # fluffy-world 1
-#   # commit <the commit built, in full>
-#   # created <its committer date, ISO 8601 UTC: 2026-11-29T12:34:56Z>
-#   # branch <the branch it was built on>
-#   # mode cross            (or native)
-#   # targets world
-#   /sw/acl-2.3.2.squashfs /sw/acl squashfs X-fluffy.image-checksum=...,X-fluffy.needs="attr",X-fluffy.recipe-checksum=... 0 0
-#   ...
-#
-# A row's X-fluffy.image-checksum is its image's sha256, and so the blob
-# <registry>/blobs/sha256:<image-checksum>.  "created" is the commit's
-# committer date, not the time of the promotion: a commit's world always
-# says the same, and a world of an old commit, published late (a rebuild),
-# is still old, which is what swctl upgrade's refusal of a world older
-# than the installed one needs.  The manifest is signed with signify
-# (world.fstab.sig, signify's own detached format, by the key
-# FLUFFY_WORLD_KEY_FILE names; trusted as world_keys says), and the two
-# are the two layers (application/vnd.fluffy.fstab, file world.fstab;
-# application/vnd.fluffy.signify, file world.fstab.sig) of an OCI
-# artifact of type application/vnd.fluffy.world.v1, whose manifest also
-# carries the header's facts as annotations
-# (org.opencontainers.image.revision and .created, vnd.fluffy.world.mode,
-# .branch and .targets), under two tags:
-#
-#   world.<commit>[.cross]           this commit's world; never moved
-#   world.branch-<hex>[.cross]       the branch's newest world; moved
-#
-# so a world and its signature are always fetched together: `oras pull
-# <registry>:<tag>` writes both files, and `signify -V -p KEY -m
-# world.fstab` checks them (swctl verify-world does it with the trusted
-# keys).  The layers keep the names world.fstab and world.fstab.sig: the
-# installer stores them as a source's /var/sw/<source>.fstab and
-# <source>.fstab.sig, the source's name being the user's (NOTES, "The
-# installer").  A cross world (CROSS=1) has ".cross" and mode cross; a native
-# world has neither.  OCI tags are [A-Za-z0-9_][A-Za-z0-9._-]{0,127}, so
-# the branch's name is written as the hex of its UTF-8 bytes
-# (world_branch_tag): 🐶 is f09f90b6, so world.branch-f09f90b6 is 🐶's
-# native world and world.branch-f09f90b6.cross its cross world.  The
-# commit is always 40 hex digits, and the package world's own tags have a
-# 64-digit recipe checksum (world.<recipe-checksum>), so the two never
-# meet.  Only builds of a branch publish one (not pull requests'), and the
-# branch's tag only moves forward (world_publish).
-#
-# world_branch_tag BRANCH MODE: the branch's moving tag.
-world_branch_tag() {
-    local hex
-    hex="$(printf '%s' "$1" | od -An -v -tx1)"
-    hex="${hex//[$' \n']/}"
-    printf 'world.branch-%s' "$hex"
-    test "$2" != cross || printf '.cross'
-}
-
-# world_mode: cross or native, as CROSS is set or not, and the tags' suffix.
-world_mode() {
-    if test -v CROSS
-    then
-        world_mode=cross world_suffix=.cross
-    else
-        world_mode=native world_suffix=""
-    fi
 }
 
 # world_signify: the signify command, OpenBSD's: Fluffy's own is signify;
@@ -2499,136 +2369,6 @@ verify_world() {
     test $# -ge 1 && test $# -le 2 || fatal "Usage: $0 verify-world <world.fstab> [<world.fstab.sig>]"
     local world_commit world_created world_mode
     world_verify "$@"
-}
-
-# cache_manifest TAG VAR: as cache_image_digest, the tag's manifest itself.
-cache_manifest() {
-    local host="${FLUFFY_CACHE_REGISTRY%%/*}" repo="${FLUFFY_CACHE_REGISTRY#*/}" body code
-    local -n __mf_out="$2"
-    cache_auth || { log "cache: no registry token"; return 2; }
-    body="$(mktemp)"
-    code="$(cache_curl -sS --retry 3 --retry-all-errors -o "$body" -w '%{http_code}' \
-        -H "Accept: application/vnd.oci.image.manifest.v1+json" \
-        "https://$host/v2/$repo/manifests/$1")" || code=000
-    __mf_out="$(< "$body")"
-    rm -f "$body"
-    case "$code" in
-        200) return 0 ;;
-        404) return 1 ;;
-        *) log "cache: GET manifest $1: HTTP $code"; return 2 ;;
-    esac
-}
-
-# world_publish TARGET...: in promote_plan, once the plan (order, its rows
-# taken) is vetted: publish its world manifest as world.<commit>[.cross],
-# signed with FLUFFY_WORLD_KEY_FILE (without it, nothing is published: an
-# unsigned world is of no use to anyone), and checked against the trusted
-# keys, unless that tag exists already (a rebuild of the commit), and move the
-# branch's tag to it, unless that would move it back: the tag's world must
-# be of an ancestor of this commit, or of a commit this checkout doesn't
-# have (the branch's history was rewritten).  BUILDKITE_BRANCH and
-# BUILDKITE_PULL_REQUEST say what the build is; the commit is the
-# checkout's HEAD (BUILDKITE_COMMIT, when it names one, must agree).
-world_publish() {
-    local branch="${BUILDKITE_BRANCH:-}" pr="${BUILDKITE_PULL_REQUEST:-false}" commit git_c=(git -c "safe.directory=$PWD")
-    local world_mode world_suffix key="${FLUFFY_WORLD_KEY_FILE:-}"
-    world_mode
-    if test -z "$branch" || test "$pr" != false
-    then
-        log "world: no manifest published: not a build of a branch"
-        return 0
-    fi
-    if test -z "$key"
-    then
-        log "world: no manifest published: no signing key (FLUFFY_WORLD_KEY_FILE)"
-        return 0
-    fi
-    test -r "$key" || fatal "world: can't read the signing key $key"
-    commit="$("${git_c[@]}" rev-parse --verify HEAD)" || fatal "world: no commit checked out"
-    # 40 digits: a 64-digit commit's world.<commit> would look like the
-    # package world's own tag, world.<recipe-checksum>.
-    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fatal "world: $commit is not a SHA-1 commit id"
-    if [[ "${BUILDKITE_COMMIT:-}" =~ ^[0-9a-f]{40,64}$ ]] && test "$BUILDKITE_COMMIT" != "$commit"
-    then
-        fatal "world: the checkout is at $commit, the build at $BUILDKITE_COMMIT"
-    fi
-    local tag="world.$commit$world_suffix" btag pkg row existing="" rc=0 dir created
-    btag="$(world_branch_tag "$branch" "$world_mode")"
-    (( ${#btag} <= 128 )) || fatal "world: branch $branch's tag would be longer than 128 characters"
-    bk_section WORLD
-    cache_image_digest "$tag" existing || rc=$?
-    case "$rc" in
-        0)
-            log "world: $tag is published already"
-            ;;
-        1)
-            created="$(TZ=UTC "${git_c[@]}" show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$commit")" ||
-                fatal "world: no committer date for $commit"
-            dir="$(mktemp -d)"
-            {
-                printf '# fluffy-world 1\n'
-                printf '# commit %s\n' "$commit"
-                printf '# created %s\n' "$created"
-                printf '# branch %s\n' "$branch"
-                printf '# mode %s\n' "$world_mode"
-                printf '# targets %s\n' "$*"
-                for pkg in "${order[@]}"
-                do
-                    ci_row "$pkg" row
-                    printf '%s\n' "$row"
-                done
-            } > "$dir/world.fstab"
-            local world_signify world_commit world_created
-            world_signify
-            "$world_signify" -S -s "$key" -m "$dir/world.fstab" -x "$dir/world.fstab.sig" ||
-                fatal "world: could not sign $tag"
-            world_verify "$dir/world.fstab"
-            (
-                cd "$dir"
-                oras push --no-tty --password-stdin -u fluffy \
-                    --artifact-type application/vnd.fluffy.world.v1 \
-                    --annotation "org.opencontainers.image.revision=$commit" \
-                    --annotation "org.opencontainers.image.created=$created" \
-                    --annotation "vnd.fluffy.world.mode=$world_mode" \
-                    --annotation "vnd.fluffy.world.branch=$branch" \
-                    --annotation "vnd.fluffy.world.targets=$*" \
-                    "$FLUFFY_CACHE_REGISTRY:$tag" \
-                    world.fstab:application/vnd.fluffy.fstab \
-                    world.fstab.sig:application/vnd.fluffy.signify \
-                    < "$FLUFFY_CACHE_TOKEN_FILE" > /dev/null
-            ) || fatal "cache: could not publish $tag"
-            rm -rf "$dir"
-            log "world: published $tag, ${#order[@]} images"
-            ;;
-        *)
-            fatal "cache: could not look up $tag in $FLUFFY_CACHE_REGISTRY"
-            ;;
-    esac
-
-    local manifest="" cur=""
-    rc=0
-    cache_manifest "$btag" manifest || rc=$?
-    case "$rc" in
-        0)
-            [[ "$manifest" =~ \"org\.opencontainers\.image\.revision\":\"([0-9a-f]{40,64})\" ]] && cur="${BASH_REMATCH[1]}"
-            ;;
-        1) ;;
-        *) fatal "cache: could not look up $btag in $FLUFFY_CACHE_REGISTRY" ;;
-    esac
-    if test "$cur" == "$commit"
-    then
-        log "world: $btag is $tag already"
-        return 0
-    fi
-    if test -n "$cur" && "${git_c[@]}" cat-file -e "$cur^{commit}" 2>/dev/null &&
-        ! "${git_c[@]}" merge-base --is-ancestor "$cur" "$commit"
-    then
-        log "world: $btag stays at ${cur:0:12}, which $commit doesn't descend from"
-        return 0
-    fi
-    oras tag --password-stdin -u fluffy "$FLUFFY_CACHE_REGISTRY:$tag" "$btag" \
-        < "$FLUFFY_CACHE_TOKEN_FILE" > /dev/null || fatal "cache: could not tag $btag"
-    log "world: $btag is now $tag${cur:+ (was ${cur:0:12})}"
 }
 
 build_pkgs() {
@@ -2791,12 +2531,13 @@ reach_run() {
     done
 }
 
-# swctl plan [--json] PKG...: the build of PKGs as a graph any CI can run,
-# from the recipes alone (no root, no fstab).  One record per line, tab-
-# separated fields, the first the record's kind; lists are comma-separated,
-# - when empty:
+# swctl plan [--json] [--rows DIR] PKG...: the build of PKGs as a graph any
+# CI can run, from the recipes alone (no root, no fstab).  One record per
+# line, tab-separated fields, the first the record's kind; lists are
+# comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
 #   pkg   NAME  version=V  check=0|1  build-needs=...  needs=...  mounts=...
+#         [recipe=SHA256  image=SHA256  row=LINE]
 #   step  ID  kind=build|check  pkg=NAME  after=ID,...  in=ID.out,...
 # Packages and steps come in plan order, each package's build step before
 # its check step (a package with a CHECK).  build-needs are its direct
@@ -2806,9 +2547,13 @@ reach_run() {
 # mounts, check:P for build:P.  Its in are the steps whose rows (fstab
 # lines, see ci_rows) it takes: build:P's out holds the rows of P's whole
 # plan, so a step takes the fewest that cover what it mounts, biggest
-# first.  --json: the same as one JSON object, {"plan": 1, "mode", "targets",
-# "packages": [{"name", "version", "check", "build_needs", "needs",
-# "mounts"}], "steps": [{"id", "kind", "pkg", "after", "in"}]}.
+# first.  --rows DIR: each package that DIR/in has a row for (see ci_rows)
+# with its recipe and image checksums and the row, which must be the one
+# the plan gives for them.  --json: the same as one JSON object, {"plan": 1,
+# "mode", "targets", "packages": [{"name", "version", "check",
+# "build_needs", "needs", "mounts", "recipe", "image", "row"}], "steps":
+# [{"id", "kind", "pkg", "after", "in"}]}, the last three null without a
+# row.
 plan_print() {
     local json=""
     if test "${1:-}" == --json
@@ -2816,10 +2561,17 @@ plan_print() {
         json=1
         shift
     fi
-    test $# -ge 1 || fatal "Usage: $0 plan [--json] <package...>"
+    if test "${1:-}" == --rows
+    then
+        ci_rows="${2:?--rows needs a directory}"
+        test -d "$ci_rows" || fatal "--rows: no directory $ci_rows"
+        shift 2
+    fi
+    test $# -ge 1 || fatal "Usage: $0 plan [--json] [--rows DIR] <package...>"
     local -a order=()
-    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() reach=()
+    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=() reach=()
     plan_pkgs build "$@"
+    ci_rows_load
 
     # plan_of: a package's plan, run_of: that and its NEEDS' plans, the
     # rows a build step's out holds.
@@ -2894,7 +2646,7 @@ plan_print() {
             printf '%s' "${out:--}"
         fi
     }
-    local mode=native pkg d check
+    local mode=native pkg d check row
     test -v CROSS && mode=cross
     local -a ns=() bs=() mounts=() after=() packages=() steps=()
     for pkg in "${order[@]}"
@@ -2911,13 +2663,21 @@ plan_print() {
         bs=("${bs[@]##*/}") ns=("${ns[@]##*/}")
         check=0
         test -z "${pkg_has_check[$pkg]}" || check=1
+        row=""
+        if test -n "${ci_row_line[$pkg]:-}"
+        then
+            ci_row_take "$pkg"
+            row="${ci_row_line[$pkg]}"
+        fi
         if test -n "$json"
         then
-            packages+=("{\"name\":\"$pkg\",\"version\":\"$(json_escape "${pkg_ver[$pkg]}")\",\"check\":$( ((check)) && echo true || echo false),\"build_needs\":$(list "" "" "${bs[@]}"),\"needs\":$(list "" "" "${ns[@]}"),\"mounts\":$(list "" "" "${mounts[@]}")}")
+            local rj='"recipe":null,"image":null,"row":null'
+            test -z "$row" || rj="\"recipe\":\"${pkg_recipe_chk[$pkg]}\",\"image\":\"${pkg_img_chk[$pkg]}\",\"row\":\"$(json_escape "$row")\""
+            packages+=("{\"name\":\"$pkg\",\"version\":\"$(json_escape "${pkg_ver[$pkg]}")\",\"check\":$( ((check)) && echo true || echo false),\"build_needs\":$(list "" "" "${bs[@]}"),\"needs\":$(list "" "" "${ns[@]}"),\"mounts\":$(list "" "" "${mounts[@]}"),$rj}")
             steps+=("{\"id\":\"build:$pkg\",\"kind\":\"build\",\"pkg\":\"$pkg\",\"after\":$(list build: "" "${mounts[@]}"),\"in\":$(list build: .out "${rows_from[@]}")}")
             ((check)) && steps+=("{\"id\":\"check:$pkg\",\"kind\":\"check\",\"pkg\":\"$pkg\",\"after\":[\"build:$pkg\"],\"in\":[\"build:$pkg.out\"]}")
         else
-            packages+=("$(printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s' "$pkg" "${pkg_ver[$pkg]}" "$check" "$(list "" "" "${bs[@]}")" "$(list "" "" "${ns[@]}")" "$(list "" "" "${mounts[@]}")")")
+            packages+=("$(printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s' "$pkg" "${pkg_ver[$pkg]}" "$check" "$(list "" "" "${bs[@]}")" "$(list "" "" "${ns[@]}")" "$(list "" "" "${mounts[@]}")")${row:+$(printf '\trecipe=%s\timage=%s\trow=%s' "${pkg_recipe_chk[$pkg]}" "${pkg_img_chk[$pkg]}" "$row")}")
             steps+=("$(printf 'step\tbuild:%s\tkind=build\tpkg=%s\tafter=%s\tin=%s' "$pkg" "$pkg" "$(list build: "" "${mounts[@]}")" "$(list build: .out "${rows_from[@]}")")")
             ((check)) && steps+=("$(printf 'step\tcheck:%s\tkind=check\tpkg=%s\tafter=build:%s\tin=build:%s.out' "$pkg" "$pkg" "$pkg" "$pkg")")
         fi
@@ -3091,7 +2851,7 @@ ci_resolve() {
 # CHECK runs on the published tree, against the images PKG was built
 # against, tested or not, and when it passes the image is tagged .checked.
 # A retried check mounts the tree again; nothing is ever rebuilt.  Nothing
-# here vets: promote_plan does, for the whole build.
+# here vets: ci/promote.py does, for the whole build.
 ci_step() {
     local pkg="${1##*/}"
     validate_pkg_name "$pkg"
@@ -3257,10 +3017,6 @@ check)
     shift
     ci_mode=check
     build_pkgs "$@"
-    ;;
-promote)
-    shift
-    promote_plan "$@"
     ;;
 verify-world)
     shift
