@@ -5,7 +5,9 @@ is vetted, all at once (a commit is all or nothing), then the world's
 manifest is published.
 
 The rows (DIR/in: the targets' build steps' rows, see ci/pipeline.py)
-name each image; swctl plan --rows checks each is the plan's.  Each image
+name each image: written as an fstab of its own, swctl status checks
+each line is its package's recipe's (its recipe checksum the one worked
+out).  Each image
 must be published as <pkg>.<recipe-checksum>.built and, when its recipe
 has a CHECK, .checked, with that very image; any that isn't stops the
 promotion before anything is vetted.  Vetting tags the .built version
@@ -156,6 +158,23 @@ def publish_world(reg, token_file, packages, targets):
     log(f"world: {btag} is now {name}" + (f" (was {cur[:12]})" if cur else ""))
 
 
+def plan_rows(rows, targets):
+    """The targets' plan, each package with its recipe and image checksums
+    and its line (row), from the rows, written as an fstab (FSTAB) for
+    swctl status, which only counts a line that is its recipe's."""
+    with tempfile.TemporaryDirectory() as d:
+        fstab = os.path.join(d, "fstab")
+        plan.write_fstab(fstab, plan.rows(os.path.join(rows, "in")))
+        status = {s["name"]: s for s in plan.status(targets, fstab)}
+    packages = plan.load(targets)["packages"]
+    for p in packages:
+        s = status[p["name"]]
+        if s["state"] not in ("done", "fetch"):
+            fatal(f"promote: no row for {p['name']}, of its recipe")
+        p.update(recipe=s["recipe"], image=s["image"], row=s["line"])
+    return packages
+
+
 def main(args):
     check_only = args[:1] == ["--check"]
     args = args[1:] if check_only else args
@@ -170,11 +189,9 @@ def main(args):
         fatal("promote is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     reg = registry.Registry(name, registry.read_token(token_file) if token_file else None, what="cache")
     section("PREPARE")
-    packages = plan.load(targets, rows)["packages"]
+    packages = plan_rows(rows, targets)
     todo, n_vetted = [], 0
     for p in packages:
-        if not p["row"]:
-            fatal(f"promote: no row for {p['name']}")
         vetted = registry.image_digest(reg, tag(p))
         if vetted:
             if vetted != p["image"]:

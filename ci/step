@@ -3,8 +3,10 @@
 # the agent.  It gets the rows the step takes from the build's meta-data
 # into a directory of its own, bootstraps the agent's root, runs the step
 # as root, and stores what the step leaves for the steps after it.  Rows
-# are fstab lines (see swctl plan): build-<pkg>'s, the rows of its whole
-# plan, are the build's meta-data fstab:<pkg>.  Only this script talks to
+# are fstab lines: build-<pkg>'s, the lines of its whole plan, are the
+# build's meta-data fstab:<pkg>; a step writes those it gets as its root's
+# fstab (/sw/.build/fstab), and swctl builds or checks with them.  swctl
+# knows no rows: only its fstab.  Only this script talks to
 # buildkite-agent, as the agent's user: the job's token never reaches a
 # command run as root, which only reads and writes the rows' files.
 #
@@ -12,7 +14,8 @@
 #                       KEYs (fstab:<pkg> of the steps that cover what it
 #                       mounts); its own rows stored as fstab:PKG
 #   check PKG           ci/cache.py check PKG, with build-PKG's rows
-#   boot-test TARGET... the targets' images restored from their rows, then
+#   boot-test TARGET... the targets' rows as the root's fstab, swctl build
+#                       of the targets (fetching their images), then
 #                       boot-test.sh, its annotation posted pass or fail
 #   promote TARGET...   ci/promote.py, with the targets' rows
 #
@@ -73,14 +76,17 @@ check)
     ;;
 boot-test)
     (( $# > 0 )) || { echo "Usage: ci/step boot-test TARGET..." >&2; exit 2; }
-    # The images come from the cache only, all at once: swctl build then
-    # finds them up to date.  The annotation (the result, systemd-analyze's
+    # The targets' rows, the lines of their whole plan, are the root's
+    # fstab (replaced whole, as ci/cache.py does): swctl build finds every
+    # package by its line and fetches the images, all at once, as swctl
+    # add will install a signed manifest's lines.  (Those of this build's
+    # steps aren't vetted yet: promote comes after this.)  The annotation (the result, systemd-analyze's
     # times and plot) is posted whether the boot passed or not.
     # (One && chain: errexit doesn't hold in front of ||.)
     rc=0
     targets "$@" &&
         bootstrap &&
-        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swctl restore --rows "$rows" "$@" &&
+        { LC_ALL=C sort -u "$rows/in" | sudo tee "${FLUFFY:-}/sw/.build/fstab" > /dev/null; } &&
         sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swctl build "$@" &&
         sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test ||
         rc=$?

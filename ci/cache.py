@@ -13,10 +13,19 @@ later build doesn't run them again; and only the build's promote step
 whole plan vetted, <pkg>.<recipe-checksum>: the only tag local builds, and
 anyone else, ask for.  A tag, once there, never moves.
 
+The step's rows (DIR/in, the lines of every package of PKG's plan but
+PKG; see ci/step) become the root's fstab, whole: swctl then finds each
+package by its line (one that is its recipe's), and fetches what PKG's
+build mounts.  The fstab is replaced, not merged: what the step was
+given is all it builds with, and a line an earlier step on the same
+agent left would count only if it were its recipe's anyway; the images
+stay, and one already here (its xattr checked) isn't downloaded again.
+
 build: unless the cache has PKG's image already (vetted or .built: any
-earlier CI build's, or a retried step's), swctl builds it with CHECK
-deferred; its tree and image are published.  DIR/out then has the rows of
-PKG's whole plan, PKG's own too (swctl build --defer-check).
+earlier CI build's, or a retried step's: its line is added to the
+fstab), swctl builds it with CHECK deferred; its tree and image are
+published.  DIR/out then has the rows given and the lines of PKG's whole
+plan, PKG's own too.
 
 check: once PKG's image is vetted or .checked, nothing.  Otherwise its
 CHECK runs on the published tree (swctl check), against the images PKG was
@@ -47,6 +56,7 @@ from fluffyci import plan, registry  # noqa: E402
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ROOT = os.environ.get("FLUFFY", "")
 TREE = f"{ROOT}/sw/.build/tree.squashfs"
+FSTAB = f"{ROOT}/sw/.build/fstab"
 SEEN = f"{ROOT}/sw/.build/cache-seen.bash"
 LINE = re.compile(r"cache_seen_digest\[([A-Za-z0-9._-]+)\]=([0-9a-f]{64})")
 
@@ -103,11 +113,27 @@ def swctl(*args):
 
 
 def target(rows, pkg):
-    """PKG's entry of its plan, with its recipe checksum (from the rows)."""
-    p = next(p for p in plan.load([pkg], rows)["packages"] if p["name"] == pkg)
+    """PKG's entry of its plan, with its recipe checksum, image and state
+    (swctl status), once the step's rows (DIR/in) are the root's fstab."""
+    plan.write_fstab(FSTAB, plan.rows(os.path.join(rows, "in")))
+    p = next(p for p in plan.load([pkg])["packages"] if p["name"] == pkg)
+    p.update(next({k: s[k] for k in ("recipe", "image", "state", "line")} for s in plan.status([pkg])
+                  if s["name"] == pkg))
     if not p["recipe"]:
         fatal(f"{pkg}: the rows don't name every image it builds with")
     return p
+
+
+def write_out(rows, pkg):
+    """DIR/out: the rows the step was given and the lines of PKG's whole
+    plan, its own too, which swctl status checks are its recipes'."""
+    lines = set(plan.rows(os.path.join(rows, "in")))
+    for s in plan.status([pkg]):
+        if not s["line"]:
+            fatal(f"rows: {s['name']}, of {pkg}'s plan, has no line of its recipe")
+        lines.add(s["line"])
+    with open(os.path.join(rows, "out"), "w", encoding="utf-8") as f:
+        f.write("".join(line + "\n" for line in sorted(lines, key=lambda l: l.encode())))
 
 
 def tag(p, suffix=None):
@@ -119,10 +145,11 @@ def build(cache, rows, p):
     for t in (vetted, built):
         d = cache.digest(t)
         if d:
-            swctl("build", "--defer-check", "--image", d, "--rows", rows, p["name"])
+            plan.write_fstab(FSTAB, plan.rows(FSTAB) + [plan.line(p, d, p["recipe"])])
+            write_out(rows, p["name"])
             log(f"CACHED({t})")
             return
-    swctl("build", "--defer-check", "--rows", rows, p["name"])
+    swctl("build", "--defer-check", p["name"])
     section("PUBLISH")
     if os.path.exists(TREE):
         tree = tag(p, "tree")
@@ -133,14 +160,16 @@ def build(cache, rows, p):
         else:
             fatal(f"cache: could not publish {tree}")
         os.remove(TREE)
-    with open(os.path.join(rows, "out")) as f:
-        src = next(line.split()[0] for line in f if line.startswith(f"/sw/{p['name']}-{p['version']}.squashfs "))
-    if not cache.digest(built) and not cache.push(ROOT + src, built, "application/vnd.fluffy.image.v1"):
+    image = f"{ROOT}/sw/{p['name']}-{p['version']}.squashfs"
+    if not cache.digest(built) and not cache.push(image, built, "application/vnd.fluffy.image.v1"):
         fatal(f"cache: could not publish {built}")
     log(f"published {built}")
+    write_out(rows, p["name"])
 
 
 def check(cache, rows, p):
+    if not p["line"]:
+        fatal(f"check {p['name']}: the rows have no line of its recipe (build-{p['name']}'s rows do)")
     vetted, built, checked, tree = tag(p), tag(p, "built"), tag(p, "checked"), tag(p, "tree")
     if cache.digest(vetted):
         log(f"VETTED({vetted})")
@@ -155,7 +184,7 @@ def check(cache, rows, p):
         if not d:
             fatal(f"check {p['name']}: the cache has no {tree}")
         cache.reg.blob("sha256:" + d, TREE)
-        swctl("check", "--rows", rows, p["name"])
+        swctl("check", p["name"])
     section("PUBLISH")
     if not cache.tag(built, checked):
         fatal(f"cache: could not tag {checked}")
