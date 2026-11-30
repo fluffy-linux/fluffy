@@ -51,17 +51,6 @@ bk_section() {
     export FLUFFY_BK_SECTION="$1"
 }
 
-# pkg_log MESSAGE: a CI step's line about its package ($pkg), "pkg: MESSAGE";
-# on Buildkite just MESSAGE, since the step already names the package.
-pkg_log() {
-    if (( bk_log ))
-    then
-        log "$1"
-    else
-        log "$pkg: $1"
-    fi
-}
-
 # bk_now; bk_took MIN LABEL START: on Buildkite, log "LABEL: N.Ns", the time
 # since START (an earlier bk_now), when it is at least MIN tenths of a
 # second, so a step's log shows where its PREPARE spends its time.  The
@@ -1775,6 +1764,13 @@ format_recipe_mime() {
     printf -- '--%s--\r\n' "$boundary"
 }
 
+# The plan (plan_pkgs): its packages in order, and per package its
+# version, BUILD_NEEDS (ON first), NEEDS, sourced files, CHECK, and image,
+# recipe checksum and what its build mounts once known.  One command per
+# swctl process: these are global.
+declare -a order=()
+declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=() reach=()
+
 plan_pkgs() {
     local plan_mode="$1" tmp_plan
     shift
@@ -2132,14 +2128,13 @@ cache_prefetch() {
 # name for PKGs' plan, fetched all at once (CI's boot test, with
 # build-<pkg>'s rows: see ci_rows).  `build PKG...` then finds them up to
 # date, as if they had been built here.  A row must be the plan's.
-restore_rows() {
+cmd_restore() {
     test "${1:-}" == --rows && test $# -ge 3 || fatal "Usage: $0 restore --rows DIR <package...>"
     ci_rows="$2"
     shift 2
     test -d "$ci_rows" || fatal "restore: no directory $ci_rows"
     cache_enabled || fatal "restore: FLUFFY_CACHE_REGISTRY names no cache"
-    local -a order=() have=()
-    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=()
+    local -a have=()
     local pkg
     bk_section PREPARE
     plan_pkgs build "$@"
@@ -2235,13 +2230,13 @@ world_verify() {
 }
 
 # swctl verify-world FILE [SIG]: world_verify, for the installer to come.
-verify_world() {
+cmd_verify_world() {
     test $# -ge 1 && test $# -le 2 || fatal "Usage: $0 verify-world <world.fstab> [<world.fstab.sig>]"
     local world_commit world_created world_mode
     world_verify "$@"
 }
 
-build_pkgs() {
+cmd_build() {
     local plan_mode=build
     case "${1:-}" in
         --run)
@@ -2309,8 +2304,6 @@ build_pkgs() {
         return 0
     fi
 
-    local -a order=()
-    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=()
     bk_section PREPARE
     plan_pkgs "$plan_mode" "$@"
 
@@ -2432,7 +2425,7 @@ reach_run() {
 # "build_needs", "needs", "mounts", "recipe", "image", "row"}], "steps":
 # [{"id", "kind", "pkg", "after", "in"}]}, the last three null without a
 # row.
-plan_print() {
+cmd_plan() {
     local json=""
     if test "${1:-}" == --json
     then
@@ -2446,8 +2439,6 @@ plan_print() {
         shift 2
     fi
     test $# -ge 1 || fatal "Usage: $0 plan [--json] [--rows DIR] <package...>"
-    local -a order=()
-    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=() reach=()
     plan_pkgs build "$@"
     ci_rows_load
 
@@ -2722,9 +2713,7 @@ ci_step() {
     validate_pkg_name "$pkg"
     test -n "$ci_rows" || fatal "$ci_mode $pkg: CI's steps need --rows"
     bk_section PREPARE
-    local -a order=() reach_pkgs=()
-    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=()
-    local -A pkg_recipe_chk=() reach=()
+    local -a reach_pkgs=()
     local t_prep
     t_prep="$(bk_now)"
     plan_pkgs build "$pkg"
@@ -2770,40 +2759,23 @@ ci_step() {
     ci_rows_write
 }
 
-test "$1" == plan || swctl_root
-case "$1" in
-plan)
-    shift
-    plan_print "$@"
-    ;;
-build)
-    shift
-    build_pkgs "$@"
-    ;;
-check)
-    shift
+cmd_check() {
     ci_mode=check
-    build_pkgs "$@"
-    ;;
-verify-world)
-    shift
-    verify_world "$@"
-    ;;
-restore)
-    shift
-    restore_rows "$@"
-    ;;
-run)
-    shift
+    cmd_build "$@"
+}
+
+# swctl run PKG COMMAND [ARG...]: COMMAND with PKG and bash mounted, in
+# FLUFFY's root when there is one, PKG brought up to date first.
+cmd_run() {
     if test $# -lt 2
     then
         fatal "Usage: $0 run <package> <command> [args...]"
     fi
-    target="${1##*/}"
+    local target="${1##*/}" root d root_made rc
     validate_pkg_name "$target"
     shift
     (
-        build_pkgs --run bash "$target"
+        cmd_build --run bash "$target"
     ) < /dev/null
     reload_fstab
     if test -n "${FLUFFY:-}"
@@ -2865,8 +2837,8 @@ run)
         export PATH='/sw/*/bin'
         exec /sw/bash/bin/bash -c 'exec "$@"' bash "$@"
     fi
-    ;;
-*)
-    fatal "unknown command: $1"
-    ;;
-esac
+}
+
+declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
+test "$1" == plan || swctl_root
+"cmd_${1//-/_}" "${@:2}"
