@@ -1451,10 +1451,17 @@ build_single_pkg() {
 
         mkdir -p "$work_dir/archives"
 
-        # A git repository is placed as <repo>.tar, from its URL's last part;
-        # an entry with a DIRECTORY, as that directory.  Two entries placed
-        # under one name would overwrite each other.
+        # Where each archive goes, beside the source directory under
+        # $work_dir/src: ARCHIVES[0], if a tarball or a git repository, is
+        # unpacked as the source directory, <recipe>-<version> (into[0]);
+        # an entry with a DIRECTORY, into that directory; anything else is
+        # placed as is, a git repository as <repo>.tar, from its URL's last
+        # part.  Two entries placed under one name would overwrite each
+        # other.
         local -A placed=()
+        local -a into=()
+        local dest
+        src_dir="$work_dir/src"
         for i in "${!arc_url[@]}"
         do
             url="${arc_url[i]}"
@@ -1466,22 +1473,17 @@ build_single_pkg() {
             else
                 archives+=("${url##*/}")
             fi
-            local place="${arc_dir[i]:-${archives[i]}}"
+            dest="${arc_dir[i]}"
             if (( i == 0 )) && { is_git_url "${arc_url[0]}" || [[ "${archives[0]}" == *.tar.* ]]; }
             then
-                place="$pkg-$VERSION"
+                dest="$pkg-$VERSION"
+                src_dir+="/$dest"
             fi
-            test -z "${placed[$place]:-}" || fatal "ARCHIVES of $pkg: two entries are placed as $place; give one a DIRECTORY"
-            placed["$place"]=1
+            into+=("$dest")
+            dest="${dest:-${archives[i]}}"
+            test -z "${placed[$dest]:-}" || fatal "ARCHIVES of $pkg: two entries are placed as $dest; give one a DIRECTORY"
+            placed["$dest"]=1
         done
-
-        # ARCHIVES[0] becomes the source directory if it is a tarball or a
-        # git repository.
-        src_unpacked=0
-        if (( ${#arc_url[@]} > 0 )) && { is_git_url "${arc_url[0]}" || [[ "${archives[0]}" == *.tar.* ]]; }
-        then
-            src_unpacked=1
-        fi
 
         # The package's line, which its phases continue; on Buildkite each
         # phase gets its own section instead (run_phase).
@@ -1508,12 +1510,7 @@ build_single_pkg() {
                 dlcall mnt_free_context "$cxt"
             }
             run_phase TREE tree_mount_exec
-            if (( src_unpacked ))
-            then
-                cd "$work_dir/src/$pkg-$VERSION"
-            else
-                cd "$work_dir/src"
-            fi
+            cd "$src_dir"
             lockdown CHECK
             cd "$root"
             (
@@ -1577,62 +1574,38 @@ build_single_pkg() {
                     fi
                 done
 
-                # ARCHIVES[0], if a tarball or a git repository, becomes the
-                # source directory the recipe runs in, named
-                # <recipe>-<version> whatever the file is called (a GitHub
-                # branch archive is named after the branch's last part, such
-                # as v1.5.7.tar.gz).  A tarball's single top-level directory
-                # is stripped, whatever it is called (a branch archive's is
-                # <repo>-<branch>).  Everything else is placed beside it,
-                # never unpacked: the recipe uses it as ../<file>, and a git
-                # repository as ../<repo>.tar holding <repo>/.  A git
-                # repository comes with its submodules.  git archive
-                # gives every file the commit's time, so make sees no
-                # generated file as stale.  An entry with a DIRECTORY is
-                # unpacked into ../DIRECTORY instead (a tarball's top-level
-                # directory stripped; a file copied into it), and the recipe
-                # moves or copies it where it belongs, as LFS's steps do.
+                # Each where it goes (into, above).  A tarball's single
+                # top-level directory is stripped, whatever it is called (a
+                # GitHub branch archive's is <repo>-<branch>); a git
+                # repository comes with its submodules, and git archive gives
+                # every file the commit's time, so make sees no generated
+                # file as stale.  The recipe uses what is placed beside its
+                # source as ../<file> (a git repository as ../<repo>.tar
+                # holding <repo>/), and moves what is in a DIRECTORY where it
+                # belongs, as LFS's steps do.
                 cd "$work_dir/src"
                 for idx in "${!archives[@]}"
                 do
-                    archive="${archives[idx]}"
-                    if test -n "${arc_dir[idx]}"
+                    archive="${archives[idx]}" dest="${into[idx]}" url="${arc_url[idx]}"
+                    local t_un
+                    t_un="$(bk_now)"
+                    if test -n "$dest"
                     then
-                        local t_un
-                        t_un="$(bk_now)"
-                        mkdir "${arc_dir[idx]}"
-                        if is_git_url "${arc_url[idx]}"
+                        mkdir "$dest"
+                        if is_git_url "$url"
                         then
-                            extract_git "${arc_url[idx]%%#*}" "${arc_sum[idx]}" "${arc_dir[idx]}"
+                            extract_git "${url%%#*}" "${arc_sum[idx]}" "$dest"
                         elif [[ "$archive" == *.tar.* || "$archive" == *.tar || "$archive" == *.tgz ]]
                         then
-                            tar --no-same-owner --no-same-permissions --strip-components=1 -C "${arc_dir[idx]}" -xf "$work_dir/archives/$archive"
+                            tar --no-same-owner --no-same-permissions --strip-components=1 -C "$dest" -xf "$work_dir/archives/$archive"
                         else
-                            cp -- "$work_dir/archives/$archive" "${arc_dir[idx]}/"
+                            cp -- "$work_dir/archives/$archive" "$dest/"
                         fi
-                        bk_took 3 "unpack ${arc_dir[idx]}" "$t_un"
-                    elif is_git_url "${arc_url[idx]}"
+                        bk_took 3 "unpack $dest" "$t_un"
+                    elif is_git_url "$url"
                     then
-                        if (( idx == 0 ))
-                        then
-                            mkdir "$pkg-$VERSION"
-                            local t_un
-                            t_un="$(bk_now)"
-                            extract_git "${arc_url[idx]%%#*}" "${arc_sum[idx]}" "$pkg-$VERSION"
-                            bk_took 3 "unpack ${archive%.tar}" "$t_un"
-                        else
-                            local t_un
-                            t_un="$(bk_now)"
-                            tar_git "${arc_url[idx]%%#*}" "${arc_sum[idx]}" "$archive" "${archive%.tar}"
-                            bk_took 3 "tar ${archive%.tar}" "$t_un"
-                        fi
-                    elif (( idx == 0 )) && [[ "$archive" == *.tar.* ]]
-                    then
-                        mkdir "$pkg-$VERSION"
-                        local t_un
-                        t_un="$(bk_now)"
-                        tar --no-same-owner --no-same-permissions --strip-components=1 -C "$pkg-$VERSION" -xf "$work_dir/archives/$archive"
-                        bk_took 3 "unpack $archive" "$t_un"
+                        tar_git "${url%%#*}" "${arc_sum[idx]}" "$archive" "${archive%.tar}"
+                        bk_took 3 "tar ${archive%.tar}" "$t_un"
                     else
                         cp -- "$work_dir/archives/$archive" .
                     fi
@@ -1640,13 +1613,7 @@ build_single_pkg() {
             )
         }
         run_phase PREPARE prepare_exec
-
-        if (( src_unpacked ))
-        then
-            cd "$work_dir/src/$pkg-$VERSION"
-        else
-            cd "$work_dir/src"
-        fi
+        cd "$src_dir"
 
         squashfs_file="/sw/$pkg-$VERSION.squashfs"
 
