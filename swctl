@@ -3965,95 +3965,6 @@ buildkite_pipeline() {
     fi
 }
 
-refresh_recipe_checksums() {
-    if test -z "${SUDO_UID:-}" || test -z "${SUDO_GID:-}"
-    then
-        fatal "must be run via sudo"
-    fi
-
-    local -a target_pkgs=("$@")
-    if (( ${#target_pkgs[@]} == 0 ))
-    then
-        call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
-        call_ptr p_fs malloc "ulong:8"
-        local val=(pointer:0)
-        pack "$p_fs" val
-
-        while true
-        do
-            dlcall -r int -n ret mnt_table_next_fs "$mnt_table" "$itr" "$p_fs"
-            if test "$ret" != "int:0"
-            then
-                break
-            fi
-            unpack "$p_fs" val
-            local curr_fs="${val[0]}" src
-            fs_str "$curr_fs" source src
-            local filename="${src##*/}"
-            filename="${filename%.squashfs}"
-            filename="${filename%-fluffy+([0-9])}"
-            local pkg_name="${filename%-[0-9]*}"
-            if test -f "sw/$pkg_name" && src_matches_pkg "$src" "$pkg_name"
-            then
-                target_pkgs+=("$pkg_name")
-            fi
-        done
-
-        dlcall free "$p_fs"
-        dlcall mnt_free_iter "$itr"
-    fi
-
-    if (( ${#target_pkgs[@]} == 0 ))
-    then
-        log "no packages found in $FSTAB to refresh"
-        return 0
-    fi
-
-    local -a order=()
-    local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=()
-    plan_pkgs build "${target_pkgs[@]}"
-
-    local total="${#order[@]}" idx=0 pkg
-    for pkg in "${order[@]}"
-    do
-        idx=$(( idx + 1 ))
-        local sq="/sw/$pkg-${pkg_ver[$pkg]}.squashfs" fs="$NULL"
-        dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:$sq" "int:$MNT_ITER_FORWARD"
-        if test "$fs" == "$NULL"
-        then
-            find_fs_by_pkg "$pkg" fs 1
-        fi
-
-        local img_chk="" recorded_recipe_chk="" needs_str=""
-        if test "$fs" != "$NULL"
-        then
-            get_fs_opt "$fs" "X-fluffy.image-checksum" img_chk || true
-            get_fs_opt "$fs" "X-fluffy.recipe-checksum" recorded_recipe_chk || true
-            get_fs_opt "$fs" "X-fluffy.needs" needs_str || true
-            pkg_img_chk["$pkg"]="$img_chk"
-        fi
-
-        local current_recipe_chk
-        current_recipe_chk="$( format_recipe_mime "$pkg" | sha256sum )"
-        current_recipe_chk="${current_recipe_chk%% *}"
-
-        if test "$fs" != "$NULL"
-        then
-            local options="X-fluffy.image-checksum=$img_chk"
-            if test -n "$needs_str"
-            then
-                options="$options,X-fluffy.needs=\"$needs_str\""
-            fi
-            options="$options,X-fluffy.recipe-checksum=$current_recipe_chk"
-            call mnt_fs_set_options "$fs" "string:$options"
-            log "$pkg [$idx/$total]: refreshed recipe checksum ($current_recipe_chk)"
-        fi
-    done
-
-    save_fstab
-    log "successfully saved $FSTAB"
-}
-
 case "$1" in
 build)
     shift
@@ -4079,10 +3990,6 @@ verify-world)
 restore)
     shift
     restore_rows "$@"
-    ;;
-refresh-checksums)
-    shift
-    refresh_recipe_checksums "$@"
     ;;
 buildkite)
     shift
