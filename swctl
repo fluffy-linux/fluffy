@@ -1645,26 +1645,32 @@ fluffy_image_format=3
 # checksum: a MIME multipart of the recipe, each file it sources (sorted),
 # and the images of its BUILD_NEEDS (one PKG:SHA256 line each, sorted).
 format_recipe_mime() {
-    local pkg="$1" boundary="===============fluffy-build-recipe-boundary===============" f dep
+    local pkg="$1" boundary="===============fluffy-build-recipe-boundary===============" f dep body deps=""
+    local -a files=("sw/$pkg")
     mime_part() {
         printf -- '--%s\r\nContent-Type: %s; charset="utf-8"\r\nContent-Disposition: inline; filename="%s"\r\n\r\n' \
             "$boundary" "$1" "$2"
     }
     printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
         "$fluffy_image_format" "$boundary"
-    for f in "sw/$pkg" $(printf '%s\n' ${pkg_includes[$pkg]:-} | LC_ALL=C sort -u)
+    # (Each file read by bash, and sort run only when there is something to
+    # sort: a plan works out every package's checksum.)
+    test -z "${pkg_includes[$pkg]:-}" ||
+        mapfile -t -O 1 files < <(printf '%s\n' ${pkg_includes[$pkg]} | LC_ALL=C sort -u)
+    for f in "${files[@]}"
     do
         test -f "$f" || continue
         mime_part text/x-shellscript "$f"
-        cat "$f"
-        printf '\r\n'
+        IFS= read -r -d '' body < "$f" || true
+        printf '%s\r\n' "$body"
     done
     mime_part text/plain manifest
     for dep in ${pkg_bneeds[$pkg]:-}
     do
         test -n "${pkg_img_chk[$dep]:-}" || fatal "missing image checksum for build dependency: $dep (required by $pkg)"
-        printf '%s:%s\r\n' "$dep" "${pkg_img_chk[$dep]}"
-    done | LC_ALL=C sort -u
+        deps+="${deps:+$'\n'}$dep:${pkg_img_chk[$dep]}"$'\r'
+    done
+    test -z "$deps" || LC_ALL=C sort -u <<< "$deps"
     printf -- '--%s--\r\n' "$boundary"
 }
 
