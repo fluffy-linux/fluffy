@@ -76,22 +76,24 @@ resolve_in_chroot() {
     printf '%s' "$candidate"
 }
 
+# source FILE: builtin source of FILE (sw/FILE when there is one), and,
+# while plan_pkgs reads a recipe, FILE's sha256 into the recipe's
+# recipe_sourced, for its manifest (format_recipe_mime).  One file, no
+# arguments: no recipe passes any.
 source() {
-    local src="$1"
-    shift
+    test $# -eq 1 || fatal "source: one file, no arguments: source $*"
+    local src="$1" sum
     if [[ "$src" != /* && "$src" != ./* ]] && test -f "sw/$src"
     then
         src="sw/$src"
     fi
     if test -n "${current_eval_pkg:-}" && test "$src" != "sw/$current_eval_pkg"
     then
-        if [[ ! " ${pkg_includes["$current_eval_pkg"]:-} " =~ [[:space:]]"$src"[[:space:]] ]]
-        then
-            pkg_includes["$current_eval_pkg"]+="$src "
-        fi
+        sum="$(sha256sum < "$src")"
+        recipe_sourced+=("${sum%% *}")
     fi
     # shellcheck disable=SC1090
-    builtin source "$src" "$@"
+    builtin source "$src"
 }
 
 .() {
@@ -1642,28 +1644,24 @@ build_single_pkg() {
 fluffy_image_format=3
 
 # format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's recipe
-# checksum: a MIME multipart of the recipe, each file it sources (sorted),
-# and the images of its BUILD_NEEDS (one PKG:SHA256 line each, sorted).
+# checksum: a MIME multipart of the recipe; sourced, the sha256 of each
+# file it sources (sorted, each once); and manifest, the images of its
+# BUILD_NEEDS (one PKG:SHA256 line each, sorted).
 format_recipe_mime() {
-    local pkg="$1" boundary="===============fluffy-build-recipe-boundary===============" f dep body deps=""
-    local -a files=("sw/$pkg")
+    local pkg="$1" boundary="===============fluffy-build-recipe-boundary===============" dep body deps=""
     mime_part() {
         printf -- '--%s\r\nContent-Type: %s; charset="utf-8"\r\nContent-Disposition: inline; filename="%s"\r\n\r\n' \
             "$boundary" "$1" "$2"
     }
     printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
         "$fluffy_image_format" "$boundary"
-    # (Each file read by bash, and sort run only when there is something to
-    # sort: a plan works out every package's checksum.)
-    test -z "${pkg_includes[$pkg]:-}" ||
-        mapfile -t -O 1 files < <(printf '%s\n' ${pkg_includes[$pkg]} | LC_ALL=C sort -u)
-    for f in "${files[@]}"
-    do
-        test -f "$f" || continue
-        mime_part text/x-shellscript "$f"
-        IFS= read -r -d '' body < "$f" || true
-        printf '%s\r\n' "$body"
-    done
+    # (The recipe read by bash, and sort run only when there is something
+    # to sort: a plan works out every package's checksum.)
+    mime_part text/x-shellscript "sw/$pkg"
+    IFS= read -r -d '' body < "sw/$pkg" || true
+    printf '%s\r\n' "$body"
+    mime_part text/plain sourced
+    test -z "${pkg_sourced[$pkg]:-}" || printf '%s\r\n' ${pkg_sourced[$pkg]} | LC_ALL=C sort -u
     mime_part text/plain manifest
     for dep in ${pkg_bneeds[$pkg]:-}
     do
@@ -1693,7 +1691,7 @@ default_on() {
 # known.  One command per swctl process: these
 # are global.
 declare -a order=()
-declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=()
+declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_sourced=() pkg_has_check=() pkg_recipe_chk=()
 declare -A pkg_mounts=()
 
 plan_pkgs() {
@@ -1702,7 +1700,7 @@ plan_pkgs() {
     tmp_plan="$(mktemp)"
     if ! (
         declare -a order=() root_nodes=()
-        declare -A pkg_loaded=() pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_includes=() pkg_has_check=()
+        declare -A pkg_loaded=() pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
 
         load_pkg_meta() {
             local pkg_name="$1"
@@ -1724,6 +1722,7 @@ plan_pkgs() {
             ARCHIVES=()
             NEEDS=()
             BUILD_NEEDS=()
+            local -a recipe_sourced=()
             current_eval_pkg="$pkg_name"
             # shellcheck disable=SC1090
             source "$recipe_file"
@@ -1744,6 +1743,7 @@ plan_pkgs() {
             done
 
             pkg_loaded["$pkg_name"]=1
+            pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
             pkg_ver["$pkg_name"]="$VERSION"
             pkg_needs["$pkg_name"]="${NEEDS[*]}"
             pkg_has_check["$pkg_name"]="$has_check"
@@ -1791,7 +1791,7 @@ plan_pkgs() {
                 continue
             fi
             pkg="${node#build:}"
-            printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$pkg" "${pkg_ver[$pkg]}" "${pkg_bneeds[$pkg]:-}" "${pkg_includes[$pkg]:-}" "${pkg_needs[$pkg]:-}" "${pkg_has_check[$pkg]:-}"
+            printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$pkg" "${pkg_ver[$pkg]}" "${pkg_bneeds[$pkg]:-}" "${pkg_sourced[$pkg]:-}" "${pkg_needs[$pkg]:-}" "${pkg_has_check[$pkg]:-}"
         done
     ) > "$tmp_plan"
     then
@@ -1803,7 +1803,7 @@ plan_pkgs() {
     pkg_ver=()
     pkg_bneeds=()
     pkg_img_chk=()
-    pkg_includes=()
+    pkg_sourced=()
     pkg_needs=()
     pkg_has_check=()
     pkg_mounts=() plan_run=() plan_at=()
@@ -1813,7 +1813,7 @@ plan_pkgs() {
         order+=("$p")
         pkg_ver["$p"]="$v"
         pkg_bneeds["$p"]="$b"
-        pkg_includes["$p"]="$inc"
+        pkg_sourced["$p"]="$inc"
         pkg_needs["$p"]="$n"
         pkg_has_check["$p"]="$c"
     done < "$tmp_plan"
