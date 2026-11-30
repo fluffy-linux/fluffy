@@ -8,6 +8,8 @@ shopt -s extglob
 
 # shellcheck disable=SC1091,SC2218
 builtin source ctypes.sh
+# A recipe's source X.common reads sw/X.common, never a file of PATH's.
+shopt -u sourcepath
 
 MNT_ITER_FORWARD=0
 
@@ -76,24 +78,20 @@ resolve_in_chroot() {
     printf '%s' "$candidate"
 }
 
-# source FILE: builtin source of FILE (sw/FILE when there is one), and,
-# while plan_pkgs reads a recipe, FILE's sha256 into the recipe's
-# recipe_sourced, for its manifest (format_recipe_mime).  One file, no
-# arguments: no recipe passes any.
+# source FILE (a recipe's include, in sw/): its sha256 into recipe_sourced.
 source() {
-    test $# -eq 1 || fatal "source: one file, no arguments: source $*"
-    local src="$1" sum
-    if [[ "$src" != /* && "$src" != ./* ]] && test -f "sw/$src"
-    then
-        src="sw/$src"
-    fi
-    if test -n "${current_eval_pkg:-}" && test "$src" != "sw/$current_eval_pkg"
-    then
-        sum="$(sha256sum < "$src")"
-        recipe_sourced+=("${sum%% *}")
-    fi
+    local sum; read -r sum _ < <(sha256sum "$1")
+    recipe_sourced+=("$sum")
+    builtin source "$1"
+}
+
+# recipe_eval PKG: the recipe sw/PKG sourced in sw/, where its includes are.
+recipe_eval() {
+    local back="$PWD"
+    cd sw
     # shellcheck disable=SC1090
-    builtin source "$src"
+    builtin source "./$1"
+    cd "$back"
 }
 
 .() {
@@ -1378,8 +1376,7 @@ build_single_pkg() {
         }
 
         default_on
-        # shellcheck disable=SC1090
-        source "$pkg_file"
+        recipe_eval "$pkg"
 
         if test -z "${VERSION:-}"
         then
@@ -1723,10 +1720,7 @@ plan_pkgs() {
             NEEDS=()
             BUILD_NEEDS=()
             local -a recipe_sourced=()
-            current_eval_pkg="$pkg_name"
-            # shellcheck disable=SC1090
-            source "$recipe_file"
-            unset current_eval_pkg
+            recipe_eval "$pkg_name"
             local has_check=""
             if test "$(type -t CHECK)" == function
             then
