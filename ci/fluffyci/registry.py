@@ -1,0 +1,143 @@
+"""The binary cache's registry (an OCI registry, ghcr.io/fluffy-linux/sw),
+read through its HTTP API, and GitHub's packages API, which lists and
+deletes its versions.  A token is read from its file and only ever sent in
+a header."""
+import base64
+import datetime
+import hashlib
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import log
+
+GITHUB = "https://api.github.com"
+MANIFEST_TYPES = ", ".join([
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json"])
+
+
+def epoch(s):
+    if not s:
+        return None
+    try:
+        return int(datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return None
+
+
+def request(url, headers, method="GET", tries=6, what="gc"):
+    """(status, headers, body).  Network errors and 5xx are retried with a
+    growing delay; rate limits (403 or 429 with Retry-After, or with no
+    requests left) are waited out, however often; a request with few left
+    waits for the window's reset before the next."""
+    delay, failures = 5, 0
+    while True:
+        req = urllib.request.Request(url, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                status, h, body = r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            status, h, body = e.code, e.headers, e.read()
+        except (urllib.error.URLError, OSError) as e:
+            status, h, body = None, {}, str(e).encode()
+        remaining, reset = h.get("x-ratelimit-remaining"), h.get("x-ratelimit-reset")
+        secondary = b"secondary rate limit" in body
+        if status in (403, 429) and (h.get("retry-after") or remaining == "0" or secondary):
+            # GitHub: without Retry-After, a secondary limit is waited out
+            # for at least a minute.
+            wait = int(h.get("retry-after") or 0) or (
+                max(1, int(reset or 0) - int(time.time()) + 5) if remaining == "0" else 60)
+            log(f"{what}: rate limited ({method} {urllib.parse.urlsplit(url).path}): waiting {wait} s")
+            time.sleep(min(wait, 3700))
+            continue
+        if status is None or status >= 500:
+            failures += 1
+            if failures >= tries:
+                return status or 0, h, body
+            log(f"{what}: {method} {urllib.parse.urlsplit(url).path}: {status or body.decode(errors='replace')}; again in {delay} s")
+            time.sleep(delay)
+            delay = min(delay * 2, 300)
+            continue
+        if remaining is not None and reset and int(remaining) < 10:
+            wait = max(0, int(reset) - int(time.time()) + 5)
+            log(f"{what}: {remaining} requests left: waiting {wait} s for the rate limit's reset")
+            time.sleep(min(wait, 3700))
+        return status, h, body
+
+
+def read_token(path):
+    """The token in the file path names, or None for "-"."""
+    return None if path in (None, "-") else open(path).read().strip()
+
+
+class Registry:
+    """A repository of the registry, e.g. ghcr.io/fluffy-linux/sw: pulled
+    with a token (fluffy:TOKEN), or anonymously without one."""
+
+    def __init__(self, registry, token=None, what="gc"):
+        self.host, self.repo = registry.split("/", 1)
+        self.token, self.bearer, self.what = token, None, what
+
+    def auth(self):
+        h = {}
+        if self.token:
+            h["Authorization"] = "Basic " + base64.b64encode(b"fluffy:" + self.token.encode()).decode()
+        status, _, body = request(f"https://{self.host}/token?scope=repository:{self.repo}:pull&service={self.host}",
+                                  h, what=self.what)
+        if status != 200:
+            sys.exit(f"{self.what}: no registry token (HTTP {status})")
+        self.bearer = json.loads(body)["token"]
+
+    def get(self, path, accept=None):
+        for again in (True, False):
+            if self.bearer is None:
+                self.auth()
+            h = {"Authorization": "Bearer " + self.bearer}
+            if accept:
+                h["Accept"] = accept
+            status, hd, body = request(f"https://{self.host}/v2/{self.repo}/{path}", h, what=self.what)
+            if status == 401 and again:
+                self.bearer = None
+                continue
+            return status, hd, body
+
+    def tags(self):
+        out, path = [], "tags/list?n=1000"
+        while path:
+            status, h, body = self.get(path)
+            if status != 200:
+                sys.exit(f"{self.what}: GET tags/list: HTTP {status}")
+            out += json.loads(body).get("tags") or []
+            m = re.search(r'<[^>]*/tags/(list\?[^>]*)>;\s*rel="next"', h.get("link") or "")
+            path = m and "tags/" + m.group(1)
+        return out
+
+    def manifest(self, ref):
+        """(digest, manifest) of a tag or digest; fatal unless found."""
+        status, h, body = self.get(f"manifests/{ref}", MANIFEST_TYPES)
+        if status != 200:
+            sys.exit(f"{self.what}: GET manifest {ref}: HTTP {status}")
+        return "sha256:" + hashlib.sha256(body).hexdigest(), json.loads(body)
+
+    def blob(self, digest, path):
+        """The blob digest (sha256:...) into the file path; fatal unless it
+        is that blob."""
+        status, _, body = self.get(f"blobs/{digest}")
+        if status != 200 or "sha256:" + hashlib.sha256(body).hexdigest() != digest:
+            sys.exit(f"{self.what}: could not fetch a good blob {digest} (HTTP {status})")
+        with open(path, "wb") as f:
+            f.write(body)
+
+
+def github(token, path, method="GET"):
+    return request(GITHUB + path, {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28"}, method)

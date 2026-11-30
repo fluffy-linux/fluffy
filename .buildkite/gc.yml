@@ -1,17 +1,23 @@
-# The binary cache's weekly garbage collection (swctl gc; the schedule is
+# The binary cache's weekly garbage collection (ci/gc.py; the schedule is
 # the infra repository's terraform/buildkite.tf, pipeline gc).  On
 # the gha queue: its agents' FLUFFY_CACHE_TOKEN_FILE is the job's
 # GITHUB_TOKEN, which may delete the package's versions (the fluffy
-# repository is an admin of ghcr.io/fluffy-linux/sw).  swctl gc does
-# nothing while the fluffy pipeline has a build running or scheduled, and
-# stops if one starts; what a run leaves (GitHub's rate limit allows about
-# 1000 deletes an hour with that token) the next one finishes.
+# repository is an admin of ghcr.io/fluffy-linux/sw).  It does nothing
+# while the fluffy pipeline has a build running or scheduled, and stops if
+# one starts; what a run leaves (GitHub's rate limit allows about 1000
+# deletes an hour with that token) the next one finishes.  It checks each
+# world manifest's signature with signify, which gha agents don't have
+# (only gha-promote's install it), so the step installs it first.
 agents:
   queue: gha
 
 steps:
   - label: "gc"
-    command: sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE ./swctl gc --apply --max-minutes 300
+    command: |
+      set -euo pipefail
+      sudo apt-get update -q > /dev/null
+      sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends signify-openbsd > /dev/null
+      sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE python3 -I ci/gc.py --apply --max-minutes 300
     timeout_in_minutes: 330
     concurrency: 1
     concurrency_group: fluffy-cache-gc
