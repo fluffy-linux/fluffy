@@ -1941,21 +1941,10 @@ cache_blob() {
     mv -f "$file.new" "$file"
 }
 
-# cache_restore PKG RECIPE_CHECKSUM: register the image CI vetted for
-# exactly this recipe, downloading it unless it is already here.
-cache_restore() {
-    local pkg="$1" recipe_chk="$2" img_chk="" rc=0
-    cache_image_digest "$(cache_tag "$pkg" "$recipe_chk")" img_chk || rc=$?
-    case "$rc" in
-        0) ;;
-        1) return 1 ;;
-        *) fatal "cache: could not look up $(cache_tag "$pkg" "$recipe_chk") in $FLUFFY_CACHE_REGISTRY" ;;
-    esac
-    cache_fetch "$pkg" "$recipe_chk" "$img_chk"
-}
-
 # cache_fetch PKG RECIPE_CHECKSUM IMAGE_CHECKSUM: register the image
 # IMAGE_CHECKSUM as PKG's, downloading it unless it is already here.
+# cache_prefetch, cache_fetch and the sha256 checks (with the xattr) are
+# what swctl add will install a signed manifest's lines with, too.
 cache_fetch() {
     local pkg="$1" src="/sw/$1-${pkg_ver[$1]}.squashfs" options old
     cache_blob "$3" "$src" "image for $pkg"
@@ -2170,31 +2159,126 @@ cmd_build() {
     bk_section PREPARE
     plan_pkgs "$plan_mode" "$@"
 
-    local total="${#order[@]}" idx=0 pkg chk start
+    local total="${#order[@]}" pkg
+    local -A at=()
+    local -a fetch=()
     for pkg in "${order[@]}"
     do
-        idx=$(( idx + 1 ))
-        fstab_get "$pkg" || true
-        pkg_img_chk["$pkg"]="$fs_img"
-        chk="$(format_recipe_mime "$pkg" | sha256sum)"
-        chk="${chk%% *}"
-        if test "$fs_src" == "/sw/$pkg-${pkg_ver[$pkg]}.squashfs" && test -s "$fs_src" && test "$fs_chk" == "$chk"
+        at["$pkg"]="[$(( ${#at[@]} + 1 ))/$total]"
+    done
+    plan_state=()
+    while :
+    do
+        plan_resolve lookup
+        fetch=()
+        for pkg in "${order[@]}"
+        do
+            case "${plan_state[$pkg]:-}" in
+                done) test -n "${at[$pkg]:-}" || continue; log "$pkg ${at[$pkg]}: UP-TO-DATE"; at["$pkg"]="" ;;
+                fetch) fetch+=("$pkg") ;;
+            esac
+        done
+        if (( ${#fetch[@]} > 0 ))
         then
-            log "$pkg [$idx/$total]: UP-TO-DATE"
-            continue
+            cache_prefetch "${fetch[@]}"
+            for pkg in "${fetch[@]}"
+            do
+                cache_fetch "$pkg" "${pkg_recipe_chk[$pkg]}" "${pkg_img_chk[$pkg]}"
+                plan_state["$pkg"]=done
+                log "$pkg ${at[$pkg]}: CACHED"
+                at["$pkg"]=""
+            done
         fi
-        start=$SECONDS
-        if cache_enabled && cache_restore "$pkg" "$chk"
-        then
-            log "$pkg [$idx/$total]: CACHED($(format_elapsed $(( SECONDS - start ))))"
-        else
-            export FLUFFY_PROGRESS="[$idx/$total]" FLUFFY_RECIPE_CHECKSUM="$chk"
-            build_single_pkg "$pkg"
-        fi
+        for pkg in "${order[@]}"
+        do
+            test "${plan_state[$pkg]:-}" == build && break
+            pkg=""
+        done
+        test -n "$pkg" || break
+        export FLUFFY_PROGRESS="${at[$pkg]}" FLUFFY_RECIPE_CHECKSUM="${pkg_recipe_chk[$pkg]}"
+        build_single_pkg "$pkg"
+        at["$pkg"]=""
         reload_fstab
         fstab_get "$pkg" || fatal "failed to locate registered fstab entry for $pkg after build"
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $pkg after build"
-        pkg_img_chk["$pkg"]="$fs_img"
+        pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=done
+    done
+    for pkg in "${order[@]}"
+    do
+        test "${plan_state[$pkg]:-}" == done || fatal "$pkg: what it builds with was never resolved"
+    done
+}
+
+# plan_resolve [lookup]: each package of the plan not resolved yet, in
+# order, once the images it builds with are known (their pkg_img_chk), by
+# its recipe checksum (worked out here, never taken from a line), into
+# plan_state:
+#   done   the fstab's line for it is its recipe's, and its image is here
+#          (its sha256 checked, by the xattr);
+#   fetch  the line is its recipe's, but its image isn't here; or, with
+#          lookup, the cache's vetted tag names its image (only looked up):
+#          pkg_img_chk has the image to download;
+#   build  neither: it is to be built.
+# A line whose recipe checksum isn't the one worked out (stale, or not
+# made for this recipe) counts for nothing.  A package that builds with
+# one still to be built stays unresolved: its recipe checksum needs that
+# image.
+declare -A plan_state=()
+plan_resolve() {
+    local pkg chk b ready rc img
+    for pkg in "${order[@]}"
+    do
+        test -z "${plan_state[$pkg]:-}" || continue
+        ready=1
+        for b in ${pkg_bneeds[$pkg]:-}
+        do
+            test -n "${pkg_img_chk[${b##*/}]:-}" || ready=""
+        done
+        test -n "$ready" || continue
+        chk="$(format_recipe_mime "$pkg" | sha256sum)"
+        chk="${chk%% *}"
+        pkg_recipe_chk["$pkg"]="$chk"
+        fstab_get "$pkg" || true
+        if test -n "$fs_img" && test "$fs_chk" == "$chk"
+        then
+            pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=fetch
+            if test "$fs_src" == "/sw/$pkg-${pkg_ver[$pkg]}.squashfs" && check_sha256 "$fs_src" "$fs_img"
+            then
+                plan_state["$pkg"]=done
+            fi
+            continue
+        fi
+        plan_state["$pkg"]=build
+        test -n "${1:-}" && cache_enabled || continue
+        rc=0 img=""
+        cache_image_digest "$(cache_tag "$pkg" "$chk")" img || rc=$?
+        case "$rc" in
+            0) pkg_img_chk["$pkg"]="$img" plan_state["$pkg"]=fetch ;;
+            1) ;;
+            *) fatal "cache: could not look up $(cache_tag "$pkg" "$chk") in $FLUFFY_CACHE_REGISTRY" ;;
+        esac
+    done
+}
+
+# swctl status PKG...: what swctl build would do with each package of
+# PKGs' plan, from the fstab alone (the cache isn't asked), one line each:
+#   NAME  recipe=SHA256|-  image=SHA256|-  state=done|fetch|build|waiting  line=LINE|-
+# recipe is its recipe checksum once the images it builds with are known;
+# state is plan_resolve's (waiting: on a package to be built); line, for a
+# package done or to fetch, is its fstab line as swctl writes it.
+cmd_status() {
+    test $# -ge 1 || fatal "Usage: $0 status <package...>"
+    local pkg line
+    plan_pkgs build "$@"
+    plan_resolve
+    for pkg in "${order[@]}"
+    do
+        line="-"
+        case "${plan_state[$pkg]:-}" in
+            done|fetch) fstab_row "$pkg" line ;;
+        esac
+        printf '%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_recipe_chk[$pkg]:--}" \
+            "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
     done
 }
 
@@ -2273,9 +2357,9 @@ cmd_plan() {
 ci_rows=""
 declare -A ci_row_line=()
 
-# ci_row PKG VAR: PKG's row, from pkg_img_chk, pkg_recipe_chk and the
-# plan, as cache_fetch writes the line.
-ci_row() {
+# fstab_row PKG VAR: PKG's fstab line, from pkg_img_chk, pkg_recipe_chk and
+# the plan, as cache_fetch writes it.
+fstab_row() {
     local -n __cr_out="$2"
     local __cr_opts
     fstab_options __cr_opts "${pkg_img_chk[$1]}" "${pkg_needs[$1]// /,}" "${pkg_recipe_chk[$1]}"
@@ -2314,7 +2398,7 @@ ci_row_take() {
     pkg_img_chk["$1"]="${BASH_REMATCH[1]}"
     [[ "$line" =~ X-fluffy\.recipe-checksum=([0-9a-f]{64}) ]] || fatal "rows: $1's row has no recipe checksum"
     pkg_recipe_chk["$1"]="${BASH_REMATCH[1]}"
-    ci_row "$1" row
+    fstab_row "$1" row
     test "$row" == "$line" || fatal "rows: $1's row is not this plan's: $line"
 }
 
@@ -2331,7 +2415,7 @@ ci_rows_write() {
         for d in "${order[@]}"
         do
             test -n "${pkg_img_chk[$d]:-}" || fatal "rows: $d has no image checksum"
-            ci_row "$d" row
+            fstab_row "$d" row
             printf '%s\n' "$row"
         done
     } | LC_ALL=C sort -u > "$ci_rows/out.new"
