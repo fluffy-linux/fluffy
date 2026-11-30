@@ -94,11 +94,6 @@ recipe_eval() {
     cd "$back"
 }
 
-.() {
-    # shellcheck disable=SC1090
-    source "$@"
-}
-
 call() {
     local ret
     dlcall -n ret -r int "$@"
@@ -753,7 +748,6 @@ find_fs_by_pkg() {
     fi
 }
 
-
 # fstab_get PKG: PKG's line, by its image's path, else by its name, into
 # fs (NULL without one), and its source, image and recipe checksums into
 # fs_src, fs_img and fs_chk (empty without one).
@@ -810,9 +804,6 @@ register_entry() {
 
 save_fstab() {
     mkdir -p "${FSTAB%/*}"
-    # An fstab from before signing was removed starts with a
-    # "# fluffy.signature=" line, which libmount keeps as the intro comment.
-    call mnt_table_set_intro_comment "$mnt_table" $NULL
     call mnt_table_replace_file "$mnt_table" "string:$FSTAB"
     chmod 0644 "$FSTAB"
 }
@@ -1287,7 +1278,6 @@ lockdown_exec() {
         then
             export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir" PATH="/sw/.build/destdir/sw/$mount_pkg/bin:$PATH"
         fi
-
 
         "$1"
         if test "$1" == INSTALL && test -n "$sub"
@@ -1948,8 +1938,6 @@ cache_blob() {
 
 # cache_fetch PKG RECIPE_CHECKSUM IMAGE_CHECKSUM: register the image
 # IMAGE_CHECKSUM as PKG's, downloading it unless it is already here.
-# cache_prefetch, cache_fetch and the sha256 checks (with the xattr) are
-# what swctl add will install a signed manifest's lines with, too.
 cache_fetch() {
     local pkg="$1" src="/sw/$1-${pkg_ver[$1]}.squashfs" options old
     cache_blob "$3" "$src" "image for $pkg"
@@ -2185,14 +2173,6 @@ cmd_build() {
         fstab_get "$pkg" || fatal "failed to locate registered fstab entry for $pkg after build"
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $pkg after build"
         pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=here
-    done
-    for pkg in "${order[@]}"
-    do
-        case "${plan_state[$pkg]:-}" in
-            here) ;;
-            line|cache) test -n "$ci_mode" || fatal "$pkg: its image was never fetched" ;;
-            *) fatal "$pkg: what it builds with was never resolved" ;;
-        esac
     done
     # check (CI): CHECK on the tree a deferred build left (fetched by
     # ci/cache.py), against the images the package was built against.
