@@ -1679,12 +1679,15 @@ default_on() {
     fi
 }
 
-# The plan (plan_pkgs): its packages in order, and per package its
-# version, BUILD_NEEDS (ON first), NEEDS, sourced files, CHECK, and image,
-# recipe checksum and what its build mounts once known.  One command per
-# swctl process: these are global.
+# The plan (plan_pkgs), computed once and read by everything that walks
+# the build's graph: its packages in order, and per package its version,
+# BUILD_NEEDS (ON first), NEEDS, sourced files, CHECK, what its build
+# mounts (its BUILD_NEEDS and all they NEED, in plan order), and its image
+# and recipe checksum once known.  One command per swctl process: these
+# are global.
 declare -a order=()
-declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=() reach=()
+declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=() pkg_recipe_chk=()
+declare -A pkg_mounts=()
 
 plan_pkgs() {
     local plan_mode="$1" tmp_plan
@@ -1807,6 +1810,45 @@ plan_pkgs() {
         pkg_has_check["$p"]="$c"
     done < "$tmp_plan"
     rm -f "$tmp_plan"
+
+    # What each package's build mounts: run[P] is P and all it NEEDS.
+    local -A run=()
+    run_set() {
+        local p="$1" n x
+        test -z "${run[$p]+x}" || return 0
+        run["$p"]="$p"
+        local -A u=(["$p"]=1)
+        for n in ${pkg_needs[$p]:-}
+        do
+            run_set "${n##*/}"
+            for x in ${run[${n##*/}]}
+            do
+                u["$x"]=1
+            done
+        done
+        run["$p"]="${!u[*]}"
+    }
+    # In plan order: a sparse array indexed by place in the plan.
+    local -A at=()
+    for p in "${order[@]}"
+    do
+        at["$p"]="${#at[@]}"
+    done
+    pkg_mounts=()
+    for p in "${order[@]}"
+    do
+        local -a m=()
+        for b in ${pkg_bneeds[$p]:-}
+        do
+            run_set "${b##*/}"
+            for n in ${run[${b##*/}]}
+            do
+                m[${at[$n]}]="$n"
+            done
+        done
+        pkg_mounts["$p"]="${m[*]}"
+        unset m
+    done
 }
 
 # The binary cache: an OCI registry package (ghcr.io/fluffy-linux/sw)
@@ -2156,23 +2198,6 @@ cmd_build() {
     done
 }
 
-# reach_of PKG: set reach[] to what PKG's build mounts: each BUILD_NEEDS
-# package (its ON target included) and, as install_targets mounts them, all
-# that those NEED in turn.
-reach_of() {
-    local -a order=()
-    local p
-    reach_step() {
-        read -ra step_deps <<< "${pkg_needs[$1]:-}"
-    }
-    dfs reach_step ${pkg_bneeds[$1]:-}
-    reach=()
-    for p in "${order[@]}"
-    do
-        reach["$p"]=1
-    done
-}
-
 # swctl plan [--rows DIR] PKG...: the build of PKGs as a graph any CI can
 # run, from the recipes alone (no root, no fstab).  One record per line,
 # tab-separated fields, the first the record's kind; lists are
@@ -2211,12 +2236,7 @@ cmd_plan() {
     printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "$(csv "${@##*/}")"
     for pkg in "${order[@]}"
     do
-        reach_of "$pkg"
-        mounts=()
-        for d in "${order[@]}"
-        do
-            test -z "${reach[$d]:-}" || mounts+=("$d")
-        done
+        read -ra mounts <<< "${pkg_mounts[$pkg]}"
         read -ra bs <<< "${pkg_bneeds[$pkg]:-}"
         bs=("${bs[@]##*/}")
         extra=""
@@ -2358,7 +2378,7 @@ ci_step() {
     validate_pkg_name "$pkg"
     test -n "$ci_rows" || fatal "$ci_mode $pkg: CI's steps need --rows"
     bk_section PREPARE
-    local -a reach_pkgs=()
+    local -a mounts=()
     plan_pkgs build "$pkg"
     ci_resolve "$pkg"
     if test -n "$ci_image"
@@ -2368,13 +2388,9 @@ ci_step() {
         return 0
     fi
     test "$ci_mode" == defer || test -f "$tree_file" || fatal "check $pkg: no tree ($tree_file)"
-    reach_of "$pkg"
-    for d in "${order[@]}"
-    do
-        test -z "${reach[$d]:-}" || reach_pkgs+=("$d")
-    done
-    cache_prefetch "${reach_pkgs[@]}"
-    for d in "${reach_pkgs[@]}"
+    read -ra mounts <<< "${pkg_mounts[$pkg]}"
+    cache_prefetch "${mounts[@]}"
+    for d in "${mounts[@]}"
     do
         cache_fetch "$d" "${pkg_recipe_chk[$d]}" "${pkg_img_chk[$d]}"
         n_deps=$(( n_deps + 1 ))
