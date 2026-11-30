@@ -876,6 +876,28 @@ dfs() {
     done
 }
 
+# mount_image SRC TGT OPTIONS: the squashfs SRC mounted on TGT, read-only,
+# through libmount, with no mount command (a phase's /sw may have none);
+# on failure, 1 with libmount's code and the syscall's errno in mount_rc
+# and mount_errno.
+mount_image() {
+    local cxt ret
+    call_ptr cxt mnt_new_context
+    call mnt_context_set_source "$cxt" "string:$1"
+    call mnt_context_set_target "$cxt" "string:$2"
+    call mnt_context_set_fstype "$cxt" "string:squashfs"
+    call mnt_context_set_options "$cxt" "string:$3"
+    dlcall -r int -n ret mnt_context_mount "$cxt"
+    mount_rc="${ret#*:}"
+    if test "$ret" != "int:0"
+    then
+        dlcall -r int -n ret mnt_context_get_syscall_errno "$cxt"
+        mount_errno="${ret#*:}"
+        return 1
+    fi
+    dlcall mnt_free_context "$cxt"
+}
+
 install_targets() {
     if test $# -eq 0
     then
@@ -956,16 +978,8 @@ install_targets() {
 
         # X-mount.mkdir makes $tgt: no external mkdir, which a phase whose
         # /sw holds only its BUILD_NEEDS may not have.
-        call_ptr cxt mnt_new_context
-        call mnt_context_set_source "$cxt" "string:$src"
-        call mnt_context_set_target "$cxt" "string:$tgt"
-        call mnt_context_set_fstype "$cxt" "string:squashfs"
-        call mnt_context_set_options "$cxt" "string:ro,X-mount.mkdir"
-
-        dlcall -r int -n ret mnt_context_mount "$cxt"
-        if test "$ret" != "int:0"
+        if ! mount_image "$src" "$tgt" ro,X-mount.mkdir
         then
-            dlcall -r int -n sys_err mnt_context_get_syscall_errno "$cxt"
             # Show what is already at $tgt: libmount refuses (-EBUSY) to mount
             # an image again where it is already mounted, even under another.
             local mi_line mi_dev mi_bf
@@ -986,9 +1000,8 @@ install_targets() {
                     log "  $mi_dev (no readable $mi_bf)"
                 fi
             done < /proc/self/mountinfo
-            fatal "failed to mount $src on $tgt: rc=${ret#*:} errno=${sys_err#*:}"
+            fatal "failed to mount $src on $tgt: rc=$mount_rc errno=$mount_errno"
         fi
-        dlcall mnt_free_context "$cxt"
         log "mounted $src on $tgt"
     done
     dlcall mnt_free_table "$mtab"
@@ -1143,21 +1156,13 @@ lockdown_exec() {
 
         # SQUASHFS is swctl's own work, with its own tools; a build phase gets
         # exactly its BUILD_NEEDS.
-        local -a mount_targets=()
+        local -a mount_targets=("${BUILD_NEEDS[@]}")
         if test "$1" == SQUASHFS
         then
-            if test "$ON" != host-build
-            then
-                mount_targets+=("$ON")
-            fi
-        else
-            mount_targets+=("${BUILD_NEEDS[@]}")
+            mount_targets=()
+            test "$ON" == host-build || mount_targets=("$ON")
         fi
-
-        if (( ${#mount_targets[@]} > 0 ))
-        then
-            install_targets "${mount_targets[@]}"
-        fi
+        (( ${#mount_targets[@]} == 0 )) || install_targets "${mount_targets[@]}"
 
         call mount /sw /sw $NULL $(( MS_BIND | MS_REC )) $NULL
 
@@ -1500,14 +1505,8 @@ build_single_pkg() {
                 call setresgid 0 0 0
                 rm -rf "$work_dir"/{src,installed,test-results,test-work}
                 mkdir -p "$work_dir/src"
-                call_ptr cxt mnt_new_context
-                call mnt_context_set_source "$cxt" "string:$tree_file"
-                call mnt_context_set_target "$cxt" "string:$work_dir/src"
-                call mnt_context_set_fstype "$cxt" "string:squashfs"
-                call mnt_context_set_options "$cxt" "string:ro,nodev,nosuid"
-                dlcall -r int -n ret mnt_context_mount "$cxt"
-                test "$ret" == "int:0" || fatal "failed to mount $tree_file on $work_dir/src: rc=${ret#*:}"
-                dlcall mnt_free_context "$cxt"
+                mount_image "$tree_file" "$work_dir/src" ro,nodev,nosuid ||
+                    fatal "failed to mount $tree_file on $work_dir/src: rc=$mount_rc"
             }
             run_phase TREE tree_mount_exec
             cd "$src_dir"
