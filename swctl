@@ -2248,30 +2248,18 @@ cmd_build() {
 
 # reach_of PKG: set reach[] to what PKG's build mounts: each BUILD_NEEDS
 # package (its ON target included) and, as install_targets mounts them, all
-# that those NEEDS in turn.
+# that those NEED in turn.
 reach_of() {
-    local b
-    local -a bs=()
+    local -a order=()
+    local p
+    reach_step() {
+        read -ra step_deps <<< "${pkg_needs[$1]:-}"
+    }
+    dfs reach_step ${pkg_bneeds[$1]:-}
     reach=()
-    read -ra bs <<< "${pkg_bneeds[$1]:-}"
-    for b in "${bs[@]}"
+    for p in "${order[@]}"
     do
-        reach_run "$b"
-    done
-}
-
-reach_run() {
-    local p="${1##*/}" n
-    local -a ns=()
-    if test -n "${reach[$p]:-}"
-    then
-        return 0
-    fi
-    reach["$p"]=1
-    read -ra ns <<< "${pkg_needs[$p]:-}"
-    for n in "${ns[@]}"
-    do
-        reach_run "$n"
+        reach["$p"]=1
     done
 }
 
