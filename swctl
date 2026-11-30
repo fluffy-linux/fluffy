@@ -311,9 +311,19 @@ is_git_url() {
 # absent).  An attributes file there could change what git archive writes
 # (export-ignore, export-subst), so a build would depend on whose home it
 # ran in; in CI, where PREPARE can't read /root, each lookup also warned.
-store_git() {
+iso_git() {
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null \
-        git -c gc.auto=0 -c maintenance.auto=false -C "$work_dir/git" "$@"
+        git -c gc.auto=0 -c maintenance.auto=false "$@"
+}
+store_git() {
+    iso_git -C "$work_dir/git" "$@"
+}
+
+# store_ref VAR URL REF: the store's ref for URL's REF, into VAR.
+store_ref() {
+    local -n __sr="$1"
+    __sr="refs/fluffy/${2#https://}/$3"
+    git check-ref-format "$__sr" || fatal "invalid ref name: $__sr"
 }
 
 fetch_git() {
@@ -328,14 +338,8 @@ fetch_git() {
     fi
     repo="${url%%#*}"
     ref="${url#*#}"
-    local_ref="refs/fluffy/${repo#https://}/$ref"
-    git check-ref-format "$local_ref" || fatal "invalid ref name: $local_ref"
-
-    if test ! -d "$work_dir/git"
-    then
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null \
-            git init --quiet --bare "$work_dir/git"
-    fi
+    store_ref local_ref "$repo" "$ref"
+    test -d "$work_dir/git" || iso_git init --quiet --bare "$work_dir/git"
 
     got="$(store_git rev-parse --quiet --verify "$local_ref" || true)"
     if test "$got" != "$want"
@@ -416,15 +420,12 @@ sparse_paths() {
     shift
     [[ "$objects" == /* ]] || objects="$PWD/$objects"
     tmp="$(mktemp -d)"
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null \
-        git init --quiet --bare "$tmp/git"
+    iso_git init --quiet --bare "$tmp/git"
     printf '%s\n' "$objects" > "$tmp/git/objects/info/alternates"
     mkdir -p "$tmp/git/info" "$tmp/wt"
     printf '%s\n' "$@" > "$tmp/git/info/sparse-checkout"
     sparse_git() {
-        GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null \
-            GIT_INDEX_FILE="$tmp/index" git -c gc.auto=0 -c maintenance.auto=false \
-            -c core.sparseCheckout=true -c core.sparseCheckoutCone=false \
+        GIT_INDEX_FILE="$tmp/index" iso_git -c core.sparseCheckout=true -c core.sparseCheckoutCone=false \
             --git-dir="$tmp/git" --work-tree="$tmp/wt" "$@"
     }
     sparse_git read-tree -m -u "$commit" > /dev/null
@@ -447,8 +448,7 @@ fetch_git_submodules() {
     while read -r sub url path _
     do
         test -n "$sub" || continue
-        local_ref="refs/fluffy/${url#https://}/commits/$sub"
-        git check-ref-format "$local_ref" || fatal "invalid ref name: $local_ref"
+        store_ref local_ref "$url" "commits/$sub"
         if ! store_git rev-parse --quiet --verify "$local_ref" > /dev/null
         then
             store_git fetch --quiet --no-tags --depth=1 -- "$url" "+$sub:$local_ref"
