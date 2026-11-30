@@ -171,15 +171,25 @@ tree_file=/sw/.build/tree.squashfs
 # a git object id: 40 or 64 hex digits) starts each entry, so an entry ends
 # at the next one or at the array's end; a third word is the entry's
 # DIRECTORY, a plain name, under which it is placed beside the source
-# instead of under its own (see prepare_exec).  The first entry is the
+# instead of under its own (see fetch_sources).  The first entry is the
 # source itself and takes none.
 is_checksum() {
     [[ "$1" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
 }
-arc_sum=() arc_url=() arc_dir=()
+#
+# parse_archives PKG VERSION: the recipe's ARCHIVES, one entry each in
+# arc_sum, arc_url and arc_dir, and where each goes, beside the source
+# directory under $work_dir/src: ARCHIVES[0], if a tarball or a git
+# repository, is unpacked as the source directory, PKG-VERSION (arc_src);
+# an entry with a DIRECTORY, into that directory (arc_into); anything
+# else is placed as is, as arc_name, a git repository as <repo>.tar, from
+# its URL's last part.  Two entries placed under one name would overwrite
+# each other.
+arc_sum=() arc_url=() arc_dir=() arc_name=() arc_into=() arc_src=""
 parse_archives() {
-    local pkg="$1" i=0 n="${#ARCHIVES[@]}" e
-    arc_sum=() arc_url=() arc_dir=()
+    local pkg="$1" i=0 n="${#ARCHIVES[@]}" e url dest
+    local -A placed=()
+    arc_sum=() arc_url=() arc_dir=() arc_name=() arc_into=() arc_src=""
     while (( i < n ))
     do
         e=$(( ${#arc_sum[@]} + 1 ))
@@ -198,6 +208,28 @@ parse_archives() {
         else
             arc_dir+=("")
         fi
+    done
+    for i in "${!arc_url[@]}"
+    do
+        url="${arc_url[i]}"
+        if is_git_url "$url"
+        then
+            url="${url%%#*}"
+            url="${url##*/}"
+            arc_name+=("${url%.git}.tar")
+        else
+            arc_name+=("${url##*/}")
+        fi
+        dest="${arc_dir[i]}"
+        if (( i == 0 )) && { is_git_url "${arc_url[0]}" || [[ "${arc_name[0]}" == *.tar.* ]]; }
+        then
+            dest="$pkg-$2"
+            arc_src="$dest"
+        fi
+        arc_into+=("$dest")
+        dest="${dest:-${arc_name[i]}}"
+        test -z "${placed[$dest]:-}" || fatal "ARCHIVES of $pkg: two entries are placed as $dest; give one a DIRECTORY"
+        placed["$dest"]=1
     done
 }
 arc_has_dirs() {
@@ -1243,16 +1275,203 @@ lockdown() {
     run_phase "$1" lockdown_exec "$1"
 }
 
+# A package's build runs in build_single_pkg's subshell, where its recipe
+# is sourced; the functions below work there, on its state: pkg,
+# mount_pkg, work_dir, phase_log, src_dir, squashfs_file, the archives
+# (parse_archives) and ci_mode.
+
+# SQUASHFS: the image of what INSTALL installed.  No documentation (the
+# user's decision, 2026-11-28: only --help): what a recipe still installs
+# of it is left out of the image (mksquashfs -e; the installed tree is
+# read-only here), and said, so that the recipe can stop making it.
+# Translations (share/locale) and licences (share/licenses) aren't
+# documentation.
+SQUASHFS() {
+    local d
+    local -a dropped=()
+    for d in share/man share/info share/doc share/gtk-doc share/help share/html man info doc
+    do
+        if test -e "$work_dir/installed/$d" || test -L "$work_dir/installed/$d"
+        then
+            dropped+=("$d")
+        fi
+    done
+    if (( ${#dropped[@]} > 0 ))
+    then
+        log "no documentation: dropped ${dropped[*]}"
+    fi
+    rm -f "$squashfs_file.new"
+    # -e takes the rest of the command line: it comes last.
+    mksquashfs "$work_dir/installed" "$squashfs_file.new" -all-root -comp zstd -quiet -no-progress \
+        ${dropped[@]:+-e "${dropped[@]}"}
+}
+
+# build_in_root: the package built in FLUFFY's root, by swctl run again
+# there (FLUFFY_BUILD_ONE), in a mount namespace of its own.
+build_in_root() (
+    call setresuid 0 0 0
+    call setresgid 0 0 0
+
+    call unshare $CLONE_NEWNS
+    call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
+    # The chroot's / must be a mount root: each phase makes / private
+    # again (run_phase), and the kernel changes the propagation only of a
+    # mount's root (EINVAL otherwise).  FLUFFY may be a plain directory, so
+    # bind it onto itself first; everything below is mounted on that bind,
+    # and nothing leaves this private namespace.
+    call mount "$FLUFFY" "$FLUFFY" $NULL $(( MS_BIND | MS_REC )) $NULL
+    root_mounts
+    if ! install_targets "$ON" > "$phase_log" 2>&1
+    then
+        cat "$phase_log" >&2 || true
+        rm -f "$phase_log"
+        fatal "chroot mount setup ($pkg) failed"
+    fi
+    rm -f "$phase_log"
+    root_enter
+
+    unset FLUFFY
+    export PATH='/sw/*/bin' FLUFFY_BUILD_ONE="${ci_mode:-build}"
+    /sw/bash/bin/bash "$root/swctl" build "$pkg"
+)
+
+# check_tree (swctl check, CI): no sources and no build; the tree a
+# deferred build left after MAKE, fetched by the outer swctl, is mounted
+# where PREPARE would have unpacked the sources, so CHECK's overlay has it
+# as its lower layer, read-only, and its upper layer starts empty.
+check_tree() {
+    mount_tree() {
+        call setresuid 0 0 0
+        call setresgid 0 0 0
+        rm -rf "$work_dir"/{src,installed,test-results,test-work}
+        mkdir -p "$work_dir/src"
+        mount_image "$tree_file" "$work_dir/src" ro,nodev,nosuid ||
+            fatal "failed to mount $tree_file on $work_dir/src"
+    }
+    run_phase TREE mount_tree
+    cd "$src_dir"
+    lockdown CHECK
+    cd "$root"
+    (
+        call setresuid 0 0 0
+        call setresgid 0 0 0
+        call umount2 "string:$work_dir/src" "int:$MNT_DETACH"
+        rm -rf "$work_dir"/{src,installed,test-results,test-work}
+    )
+    rm -f "$phase_log"
+    log ""
+}
+
+# fetch_sources (PREPARE): the archives fetched, or found in
+# $work_dir/archives and work/git, and each placed under $work_dir/src.
+fetch_sources() {
+    (
+        call setresuid 0 0 0
+        call setresgid 0 0 0
+        rm -rf "$work_dir"/{src,installed,test-results,test-work}
+    )
+    mkdir -p "$work_dir/src" "$work_dir/installed"
+
+    # Saved-uid and saved-gid 0 dropped for good before any download
+    # or extraction (supplementary groups went at the start).
+    (
+        call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
+        call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
+
+        for i in "${!arc_url[@]}"
+        do
+            sha256="${arc_sum[i]}"
+            url="${arc_url[i]}"
+            if is_git_url "$url"
+            then
+                plain_name archive "${arc_name[i]}"
+                fetch_git "$sha256" "$url"
+                continue
+            fi
+            filename="${url##*/}"
+            plain_name archive "$filename"
+            cached_file="$work_dir/archives/$filename"
+
+            if ! check_sha256 "$cached_file" "$sha256"
+            then
+                local tmp_dl="$cached_file.part.$$" got
+                rm -f "$tmp_dl"
+                [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$PWD/sw/${url#file://}"
+                # Retried as the cache's requests are: a release
+                # download's 504 failed a CI step (build #74, grub).
+                curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+                    --proto '=https,http,file' --output "$tmp_dl" -- "$url"
+                sha256_hash "$tmp_dl" got
+                test "$got" == "$sha256" || fatal "checksum mismatch for $filename: $got != $sha256"
+                mv -f "$tmp_dl" "$cached_file"
+            fi
+        done
+
+        # Each where it goes (parse_archives).  A tarball's single
+        # top-level directory is stripped, whatever it is called (a
+        # GitHub branch archive's is <repo>-<branch>); a git
+        # repository comes with its submodules, and git archive gives
+        # every file the commit's time, so make sees no generated
+        # file as stale.  The recipe uses what is placed beside its
+        # source as ../<file> (a git repository as ../<repo>.tar
+        # holding <repo>/), and moves what is in a DIRECTORY where it
+        # belongs, as LFS's steps do.
+        cd "$work_dir/src"
+        for idx in "${!arc_name[@]}"
+        do
+            archive="${arc_name[idx]}" dest="${arc_into[idx]}" url="${arc_url[idx]}"
+            if test -n "$dest"
+            then
+                mkdir "$dest"
+                if is_git_url "$url"
+                then
+                    extract_git "${url%%#*}" "${arc_sum[idx]}" "$dest"
+                elif [[ "$archive" == *.tar.* || "$archive" == *.tar || "$archive" == *.tgz ]]
+                then
+                    tar --no-same-owner --no-same-permissions --strip-components=1 -C "$dest" -xf "$work_dir/archives/$archive"
+                else
+                    cp -- "$work_dir/archives/$archive" "$dest/"
+                fi
+            elif is_git_url "$url"
+            then
+                tar_git "${url%%#*}" "${arc_sum[idx]}" "$archive" "${archive%.tar}"
+            else
+                cp -- "$work_dir/archives/$archive" .
+            fi
+        done
+    )
+}
+
+# make_tree (TREE, build --defer-check): $work_dir/src as MAKE left it,
+# as tree_file, for CHECK in its own step.
+make_tree() {
+    SQUASHFS() {
+        unset SOURCE_DATE_EPOCH
+        rm -f "$tree_file"
+        mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
+    }
+    lockdown_exec SQUASHFS
+}
+
+# package_image (PACKAGE): the image made (SQUASHFS) and registered.
+package_image() {
+    cd "$root"
+    lockdown_exec SQUASHFS
+    (
+        call setresuid 0 0 0
+        call setresgid 0 0 0
+        reload_fstab
+        register_entry "$pkg" "$squashfs_file" "$(IFS=,; printf '%s' "${NEEDS[*]}")" "$FLUFFY_RECIPE_CHECKSUM"
+        save_fstab
+        rm -rf "$work_dir"/{src,installed,test-results,test-work}
+    )
+    rm -f "$phase_log"
+}
+
 build_single_pkg() {
     local pkg="${1##*/}"
     plain_name package "$pkg"
-    local pkg_file="sw/$pkg"
-
-    if test ! -f "$pkg_file"
-    then
-        fatal "Package not found: $pkg"
-    fi
-
+    test -f "sw/$pkg" || fatal "Package not found: $pkg"
     (
         work_dir="$root/work"
         phase_log="$work_dir/phase.log"
@@ -1268,241 +1487,38 @@ build_single_pkg() {
 
         unset -f MAKE CHECK INSTALL
         unset VERSION
-        declare -ga ARCHIVES=() archives=() NEEDS=() BUILD_NEEDS=()
-
-        # No documentation (the user's decision, 2026-11-28: only --help):
-        # what a recipe still installs of it is left out of the image
-        # (mksquashfs -e; the installed tree is read-only here), and said,
-        # so that the recipe can stop making it.  Translations
-        # (share/locale) and licences (share/licenses) aren't documentation.
-        SQUASHFS() {
-            local d
-            local -a dropped=()
-            for d in share/man share/info share/doc share/gtk-doc share/help share/html man info doc
-            do
-                if test -e "$work_dir/installed/$d" || test -L "$work_dir/installed/$d"
-                then
-                    dropped+=("$d")
-                fi
-            done
-            if (( ${#dropped[@]} > 0 ))
-            then
-                log "no documentation: dropped ${dropped[*]}"
-            fi
-            rm -f "$squashfs_file.new"
-            # -e takes the rest of the command line: it comes last.
-            mksquashfs "$work_dir/installed" "$squashfs_file.new" -all-root -comp zstd -quiet -no-progress \
-                ${dropped[@]:+-e "${dropped[@]}"}
-        }
+        declare -ga ARCHIVES=() NEEDS=() BUILD_NEEDS=()
 
         default_on
         recipe_eval "$pkg"
 
-        if test -z "${VERSION:-}"
-        then
-            fatal "no VERSION defined in $pkg"
-        fi
-
-        parse_archives "$pkg"
+        test -n "${VERSION:-}" || fatal "no VERSION defined in $pkg"
+        parse_archives "$pkg" "$VERSION"
+        src_dir="$work_dir/src${arc_src:+/$arc_src}"
+        image_path squashfs_file "$pkg" "$VERSION"
 
         case "$ON" in
-            host-build)
-                if test -z "${FLUFFY:-}"
-                then
-                    fatal "cannot build ON=host-build natively (FLUFFY is not set)"
-                fi
-                ;;
-            cross-build|fluffy-build)
-                ;;
-            *)
-                fatal "Invalid ON target: $ON"
-                ;;
+            host-build) test -n "${FLUFFY:-}" || fatal "cannot build ON=host-build natively (FLUFFY is not set)" ;;
+            cross-build|fluffy-build) ;;
+            *) fatal "Invalid ON target: $ON" ;;
         esac
-
+        mkdir -p "$work_dir/archives"
         if test "$ON" != host-build && test -n "${FLUFFY:-}"
         then
-            mkdir -p "$work_dir/archives"
-            (
-                call setresuid 0 0 0
-                call setresgid 0 0 0
-
-                call unshare $CLONE_NEWNS
-                call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
-                # The chroot's / must be a mount root: each phase makes /
-                # private again (run_phase), and the kernel changes the
-                # propagation only of a mount's root (EINVAL otherwise).
-                # FLUFFY may be a plain directory, so bind it onto itself
-                # first; everything below is mounted on that bind, and
-                # nothing leaves this private namespace.
-                call mount "$FLUFFY" "$FLUFFY" $NULL $(( MS_BIND | MS_REC )) $NULL
-                root_mounts
-                if ! install_targets "$ON" > "$phase_log" 2>&1
-                then
-                    cat "$phase_log" >&2 || true
-                    rm -f "$phase_log"
-                    fatal "chroot mount setup ($pkg) failed"
-                fi
-                rm -f "$phase_log"
-                root_enter
-
-                unset FLUFFY
-                export PATH='/sw/*/bin' FLUFFY_BUILD_ONE="${ci_mode:-build}"
-                /sw/bash/bin/bash "$root/swctl" build "$pkg"
-            )
+            build_in_root
             exit 0
         fi
-
-        mkdir -p "$work_dir/archives"
-
-        # Where each archive goes, beside the source directory under
-        # $work_dir/src: ARCHIVES[0], if a tarball or a git repository, is
-        # unpacked as the source directory, <recipe>-<version> (into[0]);
-        # an entry with a DIRECTORY, into that directory; anything else is
-        # placed as is, a git repository as <repo>.tar, from its URL's last
-        # part.  Two entries placed under one name would overwrite each
-        # other.
-        local -A placed=()
-        local -a into=()
-        local dest
-        src_dir="$work_dir/src"
-        for i in "${!arc_url[@]}"
-        do
-            url="${arc_url[i]}"
-            if is_git_url "$url"
-            then
-                url="${url%%#*}"
-                url="${url##*/}"
-                archives+=("${url%.git}.tar")
-            else
-                archives+=("${url##*/}")
-            fi
-            dest="${arc_dir[i]}"
-            if (( i == 0 )) && { is_git_url "${arc_url[0]}" || [[ "${archives[0]}" == *.tar.* ]]; }
-            then
-                dest="$pkg-$VERSION"
-                src_dir+="/$dest"
-            fi
-            into+=("$dest")
-            dest="${dest:-${archives[i]}}"
-            test -z "${placed[$dest]:-}" || fatal "ARCHIVES of $pkg: two entries are placed as $dest; give one a DIRECTORY"
-            placed["$dest"]=1
-        done
 
         # The package's line, which its phases continue; on Buildkite each
         # phase gets its own section instead (run_phase).
         (( bk_log )) || log -n "$pkg${FLUFFY_PROGRESS:+ $FLUFFY_PROGRESS}:"
-
-        # `swctl check` (CI): no sources and no build; the tree a deferred
-        # build left after MAKE, fetched by the outer swctl, is mounted where
-        # PREPARE would have unpacked the sources, so CHECK's overlay has it
-        # as its lower layer, read-only, and its upper layer starts empty.
         if test "$ci_mode" == check
         then
-            tree_mount_exec() {
-                call setresuid 0 0 0
-                call setresgid 0 0 0
-                rm -rf "$work_dir"/{src,installed,test-results,test-work}
-                mkdir -p "$work_dir/src"
-                mount_image "$tree_file" "$work_dir/src" ro,nodev,nosuid ||
-                    fatal "failed to mount $tree_file on $work_dir/src"
-            }
-            run_phase TREE tree_mount_exec
-            cd "$src_dir"
-            lockdown CHECK
-            cd "$root"
-            (
-                call setresuid 0 0 0
-                call setresgid 0 0 0
-                call umount2 "string:$work_dir/src" "int:$MNT_DETACH"
-                rm -rf "$work_dir"/{src,installed,test-results,test-work}
-            )
-            rm -f "$phase_log"
-            log ""
+            check_tree
             exit 0
         fi
-
-        prepare_exec() {
-            (
-                call setresuid 0 0 0
-                call setresgid 0 0 0
-                rm -rf "$work_dir"/{src,installed,test-results,test-work}
-            )
-            mkdir -p "$work_dir/src" "$work_dir/installed"
-
-            # Saved-uid and saved-gid 0 dropped for good before any download
-            # or extraction (supplementary groups went at the start).
-            (
-                call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
-                call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
-
-                for i in "${!arc_url[@]}"
-                do
-                    sha256="${arc_sum[i]}"
-                    url="${arc_url[i]}"
-                    if is_git_url "$url"
-                    then
-                        plain_name archive "${archives[i]}"
-                        fetch_git "$sha256" "$url"
-                        continue
-                    fi
-                    filename="${url##*/}"
-                    plain_name archive "$filename"
-                    cached_file="$work_dir/archives/$filename"
-
-                    if ! check_sha256 "$cached_file" "$sha256"
-                    then
-                        local tmp_dl="$cached_file.part.$$" got
-                        rm -f "$tmp_dl"
-                        [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$PWD/sw/${url#file://}"
-                        # Retried as the cache's requests are: a release
-                        # download's 504 failed a CI step (build #74, grub).
-                        curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
-                            --proto '=https,http,file' --output "$tmp_dl" -- "$url"
-                        sha256_hash "$tmp_dl" got
-                        test "$got" == "$sha256" || fatal "checksum mismatch for $filename: $got != $sha256"
-                        mv -f "$tmp_dl" "$cached_file"
-                    fi
-                done
-
-                # Each where it goes (into, above).  A tarball's single
-                # top-level directory is stripped, whatever it is called (a
-                # GitHub branch archive's is <repo>-<branch>); a git
-                # repository comes with its submodules, and git archive gives
-                # every file the commit's time, so make sees no generated
-                # file as stale.  The recipe uses what is placed beside its
-                # source as ../<file> (a git repository as ../<repo>.tar
-                # holding <repo>/), and moves what is in a DIRECTORY where it
-                # belongs, as LFS's steps do.
-                cd "$work_dir/src"
-                for idx in "${!archives[@]}"
-                do
-                    archive="${archives[idx]}" dest="${into[idx]}" url="${arc_url[idx]}"
-                    if test -n "$dest"
-                    then
-                        mkdir "$dest"
-                        if is_git_url "$url"
-                        then
-                            extract_git "${url%%#*}" "${arc_sum[idx]}" "$dest"
-                        elif [[ "$archive" == *.tar.* || "$archive" == *.tar || "$archive" == *.tgz ]]
-                        then
-                            tar --no-same-owner --no-same-permissions --strip-components=1 -C "$dest" -xf "$work_dir/archives/$archive"
-                        else
-                            cp -- "$work_dir/archives/$archive" "$dest/"
-                        fi
-                    elif is_git_url "$url"
-                    then
-                        tar_git "${url%%#*}" "${arc_sum[idx]}" "$archive" "${archive%.tar}"
-                    else
-                        cp -- "$work_dir/archives/$archive" .
-                    fi
-                done
-            )
-        }
-        run_phase PREPARE prepare_exec
+        run_phase PREPARE fetch_sources
         cd "$src_dir"
-
-        image_path squashfs_file "$pkg" "$VERSION"
-
         lockdown MAKE
         # `build --defer-check` (CI): CHECK runs in its own step, `swctl
         # check`, on a snapshot of the tree as MAKE left it, taken before
@@ -1516,33 +1532,10 @@ build_single_pkg() {
             lockdown CHECK
         elif test "$(type -t CHECK)" == function
         then
-            tree_exec() {
-                SQUASHFS() {
-                    unset SOURCE_DATE_EPOCH
-                    rm -f "$tree_file"
-                    mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
-                }
-                lockdown_exec SQUASHFS
-            }
-            run_phase TREE tree_exec
+            run_phase TREE make_tree
         fi
         lockdown INSTALL
-
-        package_exec() {
-            cd "$root"
-            lockdown_exec SQUASHFS
-            (
-                call setresuid 0 0 0
-                call setresgid 0 0 0
-                reload_fstab
-                register_entry "$pkg" "$squashfs_file" "$(IFS=,; printf '%s' "${NEEDS[*]}")" "$FLUFFY_RECIPE_CHECKSUM"
-                save_fstab
-                rm -rf "$work_dir"/{src,installed,test-results,test-work}
-            )
-            rm -f "$phase_log"
-        }
-
-        run_phase PACKAGE package_exec
+        run_phase PACKAGE package_image
         log ""
     )
 }
