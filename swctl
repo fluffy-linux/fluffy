@@ -1711,8 +1711,8 @@ plan_load() {
         local need kind
         for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
         do
-            kind="${need%%:*}" need="${need#*:}" need="${need##*/}"
-            plain_name package "$need"
+            kind="${need%%:*}" need="${need#*:}"
+            is_plain_name "$need" || fatal "invalid package name: $need (in $kind of $pkg_name)"
             test -f "sw/$need" || fatal "recipe file not found: sw/$need (in $kind of $pkg_name)"
         done
 
@@ -1740,10 +1740,10 @@ plan_load() {
         local mode="${1%%:*}" pkg_name="${1#*:}" dep
         load_pkg_meta "$pkg_name"
         case "$mode" in
-            build) for dep in ${pkg_bneeds[$pkg_name]:-}; do step_deps+=("run:${dep##*/}"); done ;;
+            build) for dep in ${pkg_bneeds[$pkg_name]:-}; do step_deps+=("run:$dep"); done ;;
             run)
                 step_deps+=("build:$pkg_name")
-                for dep in ${pkg_needs[$pkg_name]:-}; do step_deps+=("run:${dep##*/}"); done
+                for dep in ${pkg_needs[$pkg_name]:-}; do step_deps+=("run:$dep"); done
                 ;;
             *) fatal "unknown plan mode: $mode" ;;
         esac
@@ -1797,8 +1797,8 @@ plan_mounts() {
         local -A u=(["$p"]=1)
         for n in ${pkg_needs[$p]:-}
         do
-            run_set "${n##*/}"
-            for x in ${plan_run[${n##*/}]}
+            run_set "$n"
+            for x in ${plan_run[$n]}
             do
                 u["$x"]=1
             done
@@ -1808,8 +1808,8 @@ plan_mounts() {
     local -a m=()
     for b in ${pkg_bneeds[$1]:-}
     do
-        run_set "${b##*/}"
-        for n in ${plan_run[${b##*/}]}
+        run_set "$b"
+        for n in ${plan_run[$b]}
         do
             m[${plan_at[$n]}]="$n"
         done
@@ -2187,7 +2187,7 @@ plan_resolve() {
         ready=1
         for b in ${pkg_bneeds[$pkg]:-}
         do
-            test -n "${pkg_img_chk[${b##*/}]:-}" || ready=""
+            test -n "${pkg_img_chk[$b]:-}" || ready=""
         done
         test -n "$ready" || continue
         chk="$(format_recipe_mime "$pkg" | sha256sum)"
@@ -2229,7 +2229,7 @@ cmd_status() {
         line="-"
         test "${plan_state[$pkg]:-}" != line || fstab_row "$pkg" line
         printf '%s\tversion=%s\tcheck=%s\tneeds=%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_ver[$pkg]}" \
-            "$(( ${#pkg_has_check[$pkg]} > 0 ))" "$(read -ra n <<< "${pkg_needs[$pkg]:-}"; IFS=,; printf '%s' "${n[*]##*/}")" \
+            "$(( ${#pkg_has_check[$pkg]} > 0 ))" "${pkg_needs[$pkg]// /,}" \
             "${pkg_recipe_chk[$pkg]:--}" "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
     done
 }
@@ -2251,25 +2251,20 @@ cmd_plan() {
     test $# -ge 1 || fatal "Usage: $0 plan <package...>"
     plan_pkgs build "$@"
 
-    csv() {
-        local IFS=,
-        printf '%s' "${*:--}"
-    }
-    local mode=native pkg d
-    local -a mounts=() bs=() steps=()
+    # The plan's lists are space-separated: commas for spaces, - for none.
+    local mode=native pkg b n m a targets="${*##*/}"
+    local -a steps=()
     test ! -v CROSS || mode=cross
-    printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "$(csv "${@##*/}")"
+    printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "${targets// /,}"
     for pkg in "${order[@]}"
     do
         plan_mounts "$pkg"
-        read -ra mounts <<< "${pkg_mounts[$pkg]}"
-        read -ra bs <<< "${pkg_bneeds[$pkg]:-}"
-        bs=("${bs[@]##*/}")
-        read -ra d <<< "${pkg_needs[$pkg]:-}"
+        b="${pkg_bneeds[$pkg]// /,}" n="${pkg_needs[$pkg]// /,}" m="${pkg_mounts[$pkg]// /,}"
+        a="${m:+build:${m//,/,build:}}"
         printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s\n' "$pkg" "${pkg_ver[$pkg]}" \
-            "$(( ${#pkg_has_check[$pkg]} > 0 ))" "$(csv "${bs[@]}")" "$(csv "${d[@]##*/}")" "$(csv "${mounts[@]}")"
-        steps+=("$(printf 'step\tbuild:%s\tkind=build\tpkg=%s\tafter=%s' "$pkg" "$pkg" "$(csv "${mounts[@]/#/build:}")")")
-        test -z "${pkg_has_check[$pkg]}" || steps+=("$(printf 'step\tcheck:%s\tkind=check\tpkg=%s\tafter=build:%s' "$pkg" "$pkg" "$pkg")")
+            "$(( ${#pkg_has_check[$pkg]} > 0 ))" "${b:--}" "${n:--}" "${m:--}"
+        steps+=("step	build:$pkg	kind=build	pkg=$pkg	after=${a:--}")
+        test -z "${pkg_has_check[$pkg]}" || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
     done
     printf '%s\n' "${steps[@]}"
 }
