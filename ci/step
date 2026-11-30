@@ -8,10 +8,10 @@
 # buildkite-agent, as the agent's user: the job's token never reaches a
 # command run as root, which only reads and writes the rows' files.
 #
-#   build PKG [KEY...]  swctl build --defer-check PKG, with the rows of the
-#                       meta-data KEYs (fstab:<pkg> of the steps that cover
-#                       what it mounts); its own rows stored as fstab:PKG
-#   check PKG           swctl check PKG, with build-PKG's rows
+#   build PKG [KEY...]  ci/cache.py build PKG, with the rows of the meta-data
+#                       KEYs (fstab:<pkg> of the steps that cover what it
+#                       mounts); its own rows stored as fstab:PKG
+#   check PKG           ci/cache.py check PKG, with build-PKG's rows
 #   boot-test TARGET... the targets' images restored from their rows, then
 #                       boot-test.sh, its annotation posted pass or fail
 #   promote TARGET...   ci/promote.py, with the targets' rows
@@ -62,14 +62,14 @@ build)
     shift
     get "$@"
     bootstrap
-    sudo --preserve-env="$cache" "${env[@]}" ./swctl build --defer-check --rows "$rows" "$pkg"
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build --rows "$rows" "$pkg"
     buildkite-agent meta-data set "fstab:$pkg" < "$rows/out"
     ;;
 check)
     pkg="${1:?Usage: ci/step check PKG}"
     buildkite-agent meta-data get "fstab:$pkg" > "$rows/in"
     bootstrap
-    sudo --preserve-env="$cache" "${env[@]}" ./swctl check --rows "$rows" "$pkg"
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check --rows "$rows" "$pkg"
     ;;
 boot-test)
     (( $# > 0 )) || { echo "Usage: ci/step boot-test TARGET..." >&2; exit 2; }

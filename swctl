@@ -1943,24 +1943,20 @@ plan_pkgs() {
 # recipe.
 #
 # FLUFFY_CACHE_REGISTRY (e.g. ghcr.io/fluffy-linux/sw) turns it on: swctl
-# fetches the image of any recipe the registry has instead of building it,
-# with plain curl, anonymously (a public package) unless
-# FLUFFY_CACHE_TOKEN_FILE names a file holding a token.  With that token
-# file swctl also publishes what it builds, with oras (CI only).  Local
-# builds without these variables never touch it.  A miss (the registry has
-# no such tag) just means building; any other cache failure (network,
-# HTTP error, token, a manifest without a layer, an image that doesn't
-# match its digest, a failed publish) is fatal.
+# fetches the image of any recipe the registry has vetted instead of
+# building it, with plain curl, anonymously (a public package) unless
+# FLUFFY_CACHE_TOKEN_FILE names a readable file holding a token.  swctl
+# only reads the cache: CI's steps publish (ci/cache.py).  Local builds
+# without these variables never touch it.  A miss (the registry has no
+# such tag) just means building; any other cache failure (network, HTTP
+# error, token, a manifest without a layer, an image that doesn't match its
+# digest) is fatal.
 cache_enabled() {
     test -n "${FLUFFY_CACHE_REGISTRY:-}"
 }
 
-cache_publishing() {
-    cache_enabled && test -n "${FLUFFY_CACHE_TOKEN_FILE:-}" && test -r "$FLUFFY_CACHE_TOKEN_FILE"
-}
-
-# A tag is <pkg>.<recipe-checksum>, with a suffix for CI's other tags:
-# .b<build-id> (an image not yet vetted) and .tree (deferred checks).
+# A tag is <pkg>.<recipe-checksum> (vetted), with a suffix for CI's
+# others (see ci/cache.py).
 cache_tag() {
     printf '%s.%s%s' "${1//+/_}" "$2" "${3:+.$3}"
 }
@@ -1972,7 +1968,7 @@ cache_auth() {
     # With a token, curl reads the credentials as a config on stdin, so the
     # token never appears in a command line.
     local auth=""
-    if cache_publishing
+    if test -n "${FLUFFY_CACHE_TOKEN_FILE:-}" && test -r "$FLUFFY_CACHE_TOKEN_FILE"
     then
         auth="user = \"fluffy:$(< "$FLUFFY_CACHE_TOKEN_FILE")\""
     fi
@@ -1992,45 +1988,9 @@ cache_curl() {
 # cache_image_digest TAG DIGEST_VAR: 0 with the checksum of the tag's
 # single layer when the registry has the tag, 1 when it doesn't, 2 on
 # failure.
-#
-# In CI steps, tags found are remembered for the agent's life (a CI agent
-# runs one step after another, each resolving much the same plan; each
-# lookup is a request): a vetted tag, or this build's, always names the
-# same image here, and every image fetched is checked against its digest
-# anyway.  A tag not found is never remembered: it may appear later.
-#
-# The file has a line cache_seen_digest[TAG]=DIGEST per tag found, read
-# once per swctl, never run: a line that doesn't match the pattern (cut
-# short by an agent killed mid-write, say) is skipped, and its tag looked
-# up again.  Only a file of root's, writable by no one else, is read: a
-# planted .checked tag would skip a package's tests.
-cache_seen=/sw/.build/cache-seen.bash
-declare -A cache_seen_digest=()
-cache_seen_loaded=""
 cache_image_digest() {
-    local tag="$1" host="${FLUFFY_CACHE_REGISTRY%%/*}" repo="${FLUFFY_CACHE_REGISTRY#*/}" body code seen line
+    local tag="$1" host="${FLUFFY_CACHE_REGISTRY%%/*}" repo="${FLUFFY_CACHE_REGISTRY#*/}" body code
     local -n __digest_out="$2"
-    if test -n "${ci_mode:-}"
-    then
-        if test -z "$cache_seen_loaded"
-        then
-            cache_seen_loaded=1
-            if test -f "$cache_seen" && test "$(stat -c '%u %A' "$cache_seen")" == "0 -rw-r--r--"
-            then
-                while IFS= read -r line
-                do
-                    [[ "$line" =~ ^cache_seen_digest\[([A-Za-z0-9._-]+)\]=([0-9a-f]{64})$ ]] || continue
-                    cache_seen_digest["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
-                done < "$cache_seen"
-            fi
-        fi
-        seen="${cache_seen_digest[$tag]:-}"
-        if [[ "$seen" =~ ^[0-9a-f]{64}$ ]]
-        then
-            __digest_out="$seen"
-            return 0
-        fi
-    fi
     cache_auth || { log "cache: no registry token"; return 2; }
     body="$(mktemp)"
     code="$(cache_curl -sS --retry 3 --retry-all-errors -o "$body" -w '%{http_code}' \
@@ -2047,50 +2007,9 @@ cache_image_digest() {
     manifest="${manifest#*\"layers\"}"
     [[ "$manifest" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]] || { log "cache: $tag has no layer"; return 2; }
     __digest_out="${BASH_REMATCH[1]}"
-    if test -n "${ci_mode:-}" && [[ "$tag" =~ ^[A-Za-z0-9._-]+$ ]]
-    then
-        cache_seen_digest["$tag"]="$__digest_out"
-        test -f "$cache_seen" || install -m 0644 /dev/null "$cache_seen" || true
-        printf 'cache_seen_digest[%s]=%s\n' "$tag" "$__digest_out" >> "$cache_seen" || true
-    fi
 }
 
-# CI's tags (the user's design, 2026-11-28: a commit is all or nothing).
-# A build step publishes its image as <pkg>.<recipe-checksum>.built, which
-# every later CI step, in any build, uses (the image is its recipe's
-# output; whether it is tested is another tag); a check step whose tests
-# pass tags the same image <pkg>.<recipe-checksum>.checked, so a later
-# build doesn't run them again; and only the build's final promote step
-# (ci/promote.py), after every check and the boot test passed, tags the
-# whole plan vetted, <pkg>.<recipe-checksum>: the only tag local builds,
-# and anyone else, ask for.  cache_build is the suffix CI's lookups fall
-# back to, set by the steps' commands.
-cache_build="" ci_mode=""
-cache_build_scope() {
-    cache_publishing || fatal "$1 is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE"
-    cache_build=built
-}
-
-# cache_lookup PKG RECIPE_CHECKSUM DIGEST_VAR TAG_VAR: as
-# cache_image_digest, for the vetted tag and then, in CI's steps, the
-# .built one; TAG_VAR names the tag found.
-cache_lookup() {
-    local __lk_tag_name __lk_rc=0
-    local -n __lk_tag_out="$4"
-    __lk_tag_name="$(cache_tag "$1" "$2")"
-    cache_image_digest "$__lk_tag_name" "$3" || __lk_rc=$?
-    if (( __lk_rc == 1 )) && test -n "$cache_build"
-    then
-        __lk_rc=0
-        __lk_tag_name="$(cache_tag "$1" "$2" "$cache_build")"
-        cache_image_digest "$__lk_tag_name" "$3" || __lk_rc=$?
-    fi
-    if (( __lk_rc == 0 ))
-    then
-        __lk_tag_out="$__lk_tag_name"
-    fi
-    return "$__lk_rc"
-}
+ci_mode=""
 
 # cache_blob DIGEST FILE NAME: download the blob DIGEST, NAME in messages,
 # as FILE, unless FILE already holds it.
@@ -2111,11 +2030,11 @@ cache_blob() {
     mv -f "$file.new" "$file"
 }
 
-# cache_restore PKG RECIPE_CHECKSUM: register the image a CI build of
-# exactly this recipe produced, downloading it unless it is already here.
+# cache_restore PKG RECIPE_CHECKSUM: register the image CI vetted for
+# exactly this recipe, downloading it unless it is already here.
 cache_restore() {
-    local pkg="$1" recipe_chk="$2" img_chk="" tag="" rc=0
-    cache_lookup "$pkg" "$recipe_chk" img_chk tag || rc=$?
+    local pkg="$1" recipe_chk="$2" img_chk="" rc=0
+    cache_image_digest "$(cache_tag "$pkg" "$recipe_chk")" img_chk || rc=$?
     case "$rc" in
         0) ;;
         1) return 1 ;;
@@ -2239,55 +2158,6 @@ restore_rows() {
     log "restore: ${#have[@]} of ${#order[@]} images, from the rows"
 }
 
-# cache_push FILE TAG ARTIFACT_TYPE: push FILE as the tag's single layer.
-cache_push() {
-    (
-        cd "${1%/*}"
-        oras push --no-tty --password-stdin -u fluffy \
-            --artifact-type "$3" \
-            "$FLUFFY_CACHE_REGISTRY:$2" \
-            "${1##*/}:application/vnd.fluffy.squashfs" \
-            < "$FLUFFY_CACHE_TOKEN_FILE" > /dev/null
-    )
-}
-
-# cache_publish PKG RECIPE_CHECKSUM [SUFFIX]: after a build, push its image
-# as the tag's single layer, unless the tag exists already (tags can be
-# moved; Fluffy never moves one).
-cache_publish() {
-    local pkg="$1" recipe_chk="$2" fs="$NULL" src existing="" tag
-    cache_publishing || return 0
-    find_fs_by_pkg "$pkg" fs 1
-    test "$fs" != "$NULL" || return 1
-    fs_str "$fs" source src
-    tag="$(cache_tag "$pkg" "$recipe_chk" "${3:-}")"
-    local rc=0
-    cache_image_digest "$tag" existing || rc=$?
-    case "$rc" in
-        0) return 0 ;;
-        1) ;;
-        *) return 1 ;;
-    esac
-    cache_push "$src" "$tag" application/vnd.fluffy.image.v1
-}
-
-# cache_promote PKG RECIPE_CHECKSUM [FROM [TO]]: tag the recipe's image
-# FROM (built) as TO (vetted, the tag without a suffix): the same manifest
-# under another tag, nothing uploaded.
-cache_promote() {
-    local src dst existing="" rc=0
-    src="$(cache_tag "$1" "$2" "${3:-built}")"
-    dst="$(cache_tag "$1" "$2" "${4:-}")"
-    cache_image_digest "$dst" existing || rc=$?
-    case "$rc" in
-        0) return 0 ;;
-        1) ;;
-        *) return 1 ;;
-    esac
-    oras tag --password-stdin -u fluffy "$FLUFFY_CACHE_REGISTRY:$src" "$dst" \
-        < "$FLUFFY_CACHE_TOKEN_FILE" > /dev/null
-}
-
 # world_signify: the signify command, OpenBSD's: Fluffy's own is signify;
 # Debian and Ubuntu call it signify-openbsd.
 world_signify() {
@@ -2383,6 +2253,13 @@ build_pkgs() {
             shift
             ;;
     esac
+    local ci_image=""
+    if test "$ci_mode" == defer && test "${1:-}" == --image
+    then
+        [[ "${2:-}" =~ ^[0-9a-f]{64}$ ]] || fatal "--image needs an image checksum"
+        ci_image="$2"
+        shift 2
+    fi
     if test "${1:-}" == --rows
     then
         test -n "$ci_mode" || fatal "--rows is for CI steps (build --defer-check, check)"
@@ -2393,10 +2270,10 @@ build_pkgs() {
 
     case "$ci_mode" in
         defer)
-            test $# -eq 1 || fatal "Usage: $0 build --defer-check <package>"
+            test $# -eq 1 || fatal "Usage: $0 build --defer-check [--image SHA256] --rows DIR <package>"
             ;;
         check)
-            test $# -eq 1 || fatal "Usage: $0 check <package>"
+            test $# -eq 1 || fatal "Usage: $0 check --rows DIR <package>"
             ;;
         *)
             test $# -ge 1 || fatal "Usage: $0 build <package...>"
@@ -2549,7 +2426,8 @@ reach_run() {
 # plan, so a step takes the fewest that cover what it mounts, biggest
 # first.  --rows DIR: each package that DIR/in has a row for (see ci_rows)
 # with its recipe and image checksums and the row, which must be the one
-# the plan gives for them.  --json: the same as one JSON object, {"plan": 1,
+# the plan gives for them; one without, with its recipe checksum when the
+# rows name every image it builds with.  --json: the same as one JSON object, {"plan": 1,
 # "mode", "targets", "packages": [{"name", "version", "check",
 # "build_needs", "needs", "mounts", "recipe", "image", "row"}], "steps":
 # [{"id", "kind", "pkg", "after", "in"}]}, the last three null without a
@@ -2646,7 +2524,7 @@ plan_print() {
             printf '%s' "${out:--}"
         fi
     }
-    local mode=native pkg d check row
+    local mode=native pkg d check row chk
     test -v CROSS && mode=cross
     local -a ns=() bs=() mounts=() after=() packages=() steps=()
     for pkg in "${order[@]}"
@@ -2663,21 +2541,36 @@ plan_print() {
         bs=("${bs[@]##*/}") ns=("${ns[@]##*/}")
         check=0
         test -z "${pkg_has_check[$pkg]}" || check=1
-        row=""
+        row="" chk=""
         if test -n "${ci_row_line[$pkg]:-}"
         then
             ci_row_take "$pkg"
-            row="${ci_row_line[$pkg]}"
+            row="${ci_row_line[$pkg]}" chk="${pkg_recipe_chk[$pkg]}"
+        elif test -n "$ci_rows"
+        then
+            # Without a row of its own, its recipe checksum when the rows
+            # name every image it builds with.
+            chk=1
+            for d in "${bs[@]}"
+            do
+                test -n "${pkg_img_chk[$d]:-}" || chk=""
+            done
+            if test -n "$chk"
+            then
+                chk="$(format_recipe_mime "$pkg" | sha256sum)"
+                chk="${chk%% *}"
+            fi
         fi
         if test -n "$json"
         then
             local rj='"recipe":null,"image":null,"row":null'
-            test -z "$row" || rj="\"recipe\":\"${pkg_recipe_chk[$pkg]}\",\"image\":\"${pkg_img_chk[$pkg]}\",\"row\":\"$(json_escape "$row")\""
+            test -z "$chk" || rj="\"recipe\":\"$chk\",\"image\":null,\"row\":null"
+            test -z "$row" || rj="\"recipe\":\"$chk\",\"image\":\"${pkg_img_chk[$pkg]}\",\"row\":\"$(json_escape "$row")\""
             packages+=("{\"name\":\"$pkg\",\"version\":\"$(json_escape "${pkg_ver[$pkg]}")\",\"check\":$( ((check)) && echo true || echo false),\"build_needs\":$(list "" "" "${bs[@]}"),\"needs\":$(list "" "" "${ns[@]}"),\"mounts\":$(list "" "" "${mounts[@]}"),$rj}")
             steps+=("{\"id\":\"build:$pkg\",\"kind\":\"build\",\"pkg\":\"$pkg\",\"after\":$(list build: "" "${mounts[@]}"),\"in\":$(list build: .out "${rows_from[@]}")}")
             ((check)) && steps+=("{\"id\":\"check:$pkg\",\"kind\":\"check\",\"pkg\":\"$pkg\",\"after\":[\"build:$pkg\"],\"in\":[\"build:$pkg.out\"]}")
         else
-            packages+=("$(printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s' "$pkg" "${pkg_ver[$pkg]}" "$check" "$(list "" "" "${bs[@]}")" "$(list "" "" "${ns[@]}")" "$(list "" "" "${mounts[@]}")")${row:+$(printf '\trecipe=%s\timage=%s\trow=%s' "${pkg_recipe_chk[$pkg]}" "${pkg_img_chk[$pkg]}" "$row")}")
+            packages+=("$(printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s' "$pkg" "${pkg_ver[$pkg]}" "$check" "$(list "" "" "${bs[@]}")" "$(list "" "" "${ns[@]}")" "$(list "" "" "${mounts[@]}")")${chk:+$(printf '\trecipe=%s' "$chk")}${row:+$(printf '\timage=%s\trow=%s' "${pkg_img_chk[$pkg]}" "$row")}")
             steps+=("$(printf 'step\tbuild:%s\tkind=build\tpkg=%s\tafter=%s\tin=%s' "$pkg" "$pkg" "$(list build: "" "${mounts[@]}")" "$(list build: .out "${rows_from[@]}")")")
             ((check)) && steps+=("$(printf 'step\tcheck:%s\tkind=check\tpkg=%s\tafter=build:%s\tin=build:%s.out' "$pkg" "$pkg" "$pkg" "$pkg")")
         fi
@@ -2705,9 +2598,9 @@ json_escape() {
 # --rows' DIR/out, and the step's command stores that as the build's
 # meta-data fstab:<pkg>; a later step's command gets those of the few
 # steps whose plans cover its own (swctl plan's in) into DIR/in, and
-# swctl takes them, after sort -u, instead of computing them.  A package
-# no row covers is computed as before.  Only the target's own recipe
-# checksum is always computed: it is what the step is about.
+# swctl takes them, after sort -u, instead of computing them.  They cover
+# the step's whole plan; only the target's own recipe checksum is
+# computed: it is what the step is about.
 ci_rows=""
 declare -A ci_row_line=()
 
@@ -2789,218 +2682,92 @@ ci_rows_write() {
     mv -f "$ci_rows/out.new" "$ci_rows/out"
 }
 
-# ci_resolve TARGET: the recipe checksum of every package of the plan, in
-# order, and the tag its image is under (vetted, else this build's; see
-# cache_lookup), from the registry alone: nothing is downloaded.  Only
-# TARGET may be missing: every other package's own step built it.  A
-# package with a row takes its recipe and image checksums from it; its row
-# must be the one the plan gives for those (its version, NEEDS and paths).
+# ci_resolve TARGET: the recipe and image checksums of every package of
+# the plan from its row, which must be the one the plan gives for them,
+# and TARGET's recipe checksum, worked out from them.  Every package but
+# TARGET has a row: the rows a step gets cover its whole plan (swctl plan's
+# in).
 ci_resolve() {
-    local target="$1" pkg chk __rs_digest __rs_tag rc line row n_rows=0 n_computed=0
+    local target="$1" pkg chk n_rows=0
     ci_rows_load
     for pkg in "${order[@]}"
     do
-        line="${ci_row_line[$pkg]:-}"
-        if test "$pkg" != "$target" && test -n "$line"
+        if test "$pkg" != "$target"
         then
+            test -n "${ci_row_line[$pkg]:-}" || fatal "rows: $pkg, of $target's plan, has no row"
             ci_row_take "$pkg"
             n_rows=$(( n_rows + 1 ))
-            pkg_tag["$pkg"]=""
             continue
         fi
-        n_computed=$(( n_computed + 1 ))
         chk="$(format_recipe_mime "$pkg" | sha256sum)"
-        chk="${chk%% *}"
-        pkg_recipe_chk["$pkg"]="$chk"
-        __rs_digest="" __rs_tag="" rc=0
-        cache_lookup "$pkg" "$chk" __rs_digest __rs_tag || rc=$?
-        case "$rc" in
-            0)
-                pkg_img_chk["$pkg"]="$__rs_digest"
-                pkg_tag["$pkg"]="$__rs_tag"
-                ;;
-            1)
-                if test "$pkg" != "$target"
-                then
-                    fatal "cache: $pkg ($(cache_tag "$pkg" "$chk")) is neither vetted nor built by this build: its own step builds it"
-                fi
-                pkg_tag["$pkg"]=""
-                ;;
-            *)
-                fatal "cache: could not look up $(cache_tag "$pkg" "$chk") in $FLUFFY_CACHE_REGISTRY"
-                ;;
-        esac
+        pkg_recipe_chk["$pkg"]="${chk%% *}"
     done
-    if test -n "$ci_rows"
-    then
-        log "rows: $n_rows from earlier steps, $n_computed computed"
-    fi
+    log "rows: $n_rows from earlier steps, 1 computed"
 }
 
-# A step of a CI build with deferred checks (see ci/pipeline.py), for
-# one package, its dependencies coming from the cache: its own steps
-# published them.
+# A step of a CI build with deferred checks (see ci/cache.py, which runs
+# it), for one package, its dependencies' images named by the rows (--rows
+# DIR: DIR/in) and fetched from the cache.
 #
-# `build --defer-check PKG`: unless the cache has PKG's image already
-# (vetted or .built: any earlier CI build's, or a retried step's), build it
-# with CHECK deferred: after MAKE, the tree is saved as a squashfs and
-# published as <pkg>.<recipe-checksum>.tree, before the image, which is
-# published as .built.
+# `build --defer-check --rows DIR PKG`: build PKG with CHECK deferred:
+# after MAKE, the tree is saved as a squashfs, /sw/.build/tree.squashfs,
+# for CI to publish beside the image.  Then DIR/out has the rows of the
+# whole plan, PKG's own too.  With --image SHA256 (the cache has PKG's
+# image already), only the rows.
 #
-# `check PKG`: once PKG's image is vetted or .checked, nothing.  Otherwise
-# CHECK runs on the published tree, against the images PKG was built
-# against, tested or not, and when it passes the image is tagged .checked.
-# A retried check mounts the tree again; nothing is ever rebuilt.  Nothing
-# here vets: ci/promote.py does, for the whole build.
+# `check --rows DIR PKG`: CHECK on the tree /sw/.build/tree.squashfs,
+# against the images PKG was built against, tested or not.
 ci_step() {
-    local pkg="${1##*/}"
+    local pkg="${1##*/}" d tree_file=/sw/.build/tree.squashfs n_deps=0 fetch_start
     validate_pkg_name "$pkg"
+    test -n "$ci_rows" || fatal "$ci_mode $pkg: CI's steps need --rows"
     bk_section PREPARE
-    if test "$ci_mode" == defer
-    then
-        cache_build_scope "build --defer-check"
-    else
-        cache_build_scope "$ci_mode"
-    fi
-
-    local -a order=()
+    local -a order=() reach_pkgs=()
     local -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_includes=() pkg_has_check=()
-    local -A pkg_recipe_chk=() pkg_tag=() reach=()
+    local -A pkg_recipe_chk=() reach=()
     local t_prep
     t_prep="$(bk_now)"
     plan_pkgs build "$pkg"
     bk_took 0 "plan" "$t_prep"
-    t_prep="$(bk_now)"
     ci_resolve "$pkg"
-    bk_took 0 "cache lookups" "$t_prep"
-
-    local chk="${pkg_recipe_chk[$pkg]}" tag="${pkg_tag[$pkg]}" vetted tree tree_file=/sw/.build/tree.squashfs d
-    vetted="$(cache_tag "$pkg" "$chk")"
-    tree="$(cache_tag "$pkg" "$chk" tree)"
-    reach_of "$pkg"
-
-    if test "$ci_mode" == defer
+    if test -n "$ci_image"
     then
-        if test -n "$tag"
-        then
-            ci_rows_write
-            pkg_log "CACHED($tag)"
-            return 0
-        fi
-        local fetch_start n_deps=0
-        fetch_start="$(bk_now)"
-        local -a reach_pkgs=()
-        for d in "${order[@]}"
-        do
-            test -z "${reach[$d]:-}" || reach_pkgs+=("$d")
-        done
-        cache_prefetch "${reach_pkgs[@]}"
-        for d in "${order[@]}"
-        do
-            if test -n "${reach[$d]:-}"
-            then
-                t_prep="$(bk_now)"
-                cache_fetch "$d" "${pkg_recipe_chk[$d]}" "${pkg_img_chk[$d]}"
-                bk_took 5 "image $d" "$t_prep"
-                n_deps=$(( n_deps + 1 ))
-            fi
-        done
-        (( ! bk_log )) || log "images to mount, $n_deps: $(( ($(bk_now) - fetch_start) / 1000000 ))s"
-        rm -f "$tree_file"
-        export FLUFFY_RECIPE_CHECKSUM="$chk"
-        build_single_pkg "$pkg"
-        reload_fstab
-        bk_section PUBLISH
-        if test -f "$tree_file"
-        then
-            local existing="" rc=0
-            cache_image_digest "$tree" existing || rc=$?
-            case "$rc" in
-                0)
-                    pkg_log "$tree is published already"
-                    ;;
-                1)
-                    cache_push "$tree_file" "$tree" application/vnd.fluffy.tree.v1 || fatal "cache: could not publish $tree"
-                    pkg_log "published $tree"
-                    ;;
-                *)
-                    fatal "cache: could not look up $tree in $FLUFFY_CACHE_REGISTRY"
-                    ;;
-            esac
-            rm -f "$tree_file"
-        fi
-        tag="$(cache_tag "$pkg" "$chk" built)"
-        cache_publish "$pkg" "$chk" built || fatal "cache: could not publish $tag"
-        pkg_log "published $tag"
-        local built_fs="$NULL" built_img=""
-        find_fs_by_pkg "$pkg" built_fs 1
-        test "$built_fs" != "$NULL" && get_fs_opt "$built_fs" "X-fluffy.image-checksum" built_img ||
-            fatal "rows: $pkg's built image has no checksum in fstab"
-        pkg_img_chk["$pkg"]="$built_img"
+        pkg_img_chk["$pkg"]="$ci_image"
         ci_rows_write
         return 0
     fi
-
-    if test "$tag" == "$vetted"
+    test "$ci_mode" == defer || test -f "$tree_file" || fatal "check $pkg: no tree ($tree_file)"
+    reach_of "$pkg"
+    fetch_start="$(bk_now)"
+    for d in "${order[@]}"
+    do
+        test -z "${reach[$d]:-}" || reach_pkgs+=("$d")
+    done
+    cache_prefetch "${reach_pkgs[@]}"
+    for d in "${reach_pkgs[@]}"
+    do
+        t_prep="$(bk_now)"
+        cache_fetch "$d" "${pkg_recipe_chk[$d]}" "${pkg_img_chk[$d]}"
+        bk_took 5 "image $d" "$t_prep"
+        n_deps=$(( n_deps + 1 ))
+    done
+    (( ! bk_log )) || log "images to mount, $n_deps: $(( ($(bk_now) - fetch_start) / 1000000 ))s"
+    if test "$ci_mode" == check
     then
-        pkg_log "VETTED($vetted)"
-        return 0
-    fi
-    if test -z "$tag"
-    then
-        fatal "$ci_mode $pkg: this build has no image of $vetted (build-$pkg publishes it)"
-    fi
-
-    local checked="" ck_digest="" rc=0
-    checked="$(cache_tag "$pkg" "$chk" checked)"
-    cache_image_digest "$checked" ck_digest || rc=$?
-    case "$rc" in
-        0)
-            pkg_log "CHECKED($checked, earlier)"
-            return 0
-            ;;
-        1) ;;
-        *) fatal "cache: could not look up $checked in $FLUFFY_CACHE_REGISTRY" ;;
-    esac
-
-    # check: the package's CHECK, as soon as it is built, against the images
-    # it was built against, vetted or not (this build's): whether they are
-    # is promote's business.
-    if test -n "${pkg_has_check[$pkg]}"
-    then
-        local tree_chk="" rc=0
-        cache_image_digest "$tree" tree_chk || rc=$?
-        case "$rc" in
-            0) ;;
-            1) fatal "check $pkg: the cache has no $tree" ;;
-            *) fatal "cache: could not look up $tree in $FLUFFY_CACHE_REGISTRY" ;;
-        esac
-        cache_blob "$tree_chk" "$tree_file" "$tree"
-        local fetch_start n_deps=0
-        fetch_start="$(bk_now)"
-        local -a reach_pkgs=()
-        for d in "${order[@]}"
-        do
-            test -z "${reach[$d]:-}" || reach_pkgs+=("$d")
-        done
-        cache_prefetch "${reach_pkgs[@]}"
-        for d in "${order[@]}"
-        do
-            if test -n "${reach[$d]:-}"
-            then
-                t_prep="$(bk_now)"
-                cache_fetch "$d" "${pkg_recipe_chk[$d]}" "${pkg_img_chk[$d]}"
-                bk_took 5 "image $d" "$t_prep"
-                n_deps=$(( n_deps + 1 ))
-            fi
-        done
-        (( ! bk_log )) || log "images to mount, $n_deps: $(( ($(bk_now) - fetch_start) / 1000000 ))s"
         build_single_pkg "$pkg"
         rm -f "$tree_file"
+        return 0
     fi
-    bk_section PUBLISH
-    cache_promote "$pkg" "$chk" built checked || fatal "cache: could not tag $checked"
-    pkg_log "CHECKED($checked)"
+    rm -f "$tree_file"
+    export FLUFFY_RECIPE_CHECKSUM="${pkg_recipe_chk[$pkg]}"
+    build_single_pkg "$pkg"
+    reload_fstab
+    local built_fs="$NULL" built_img=""
+    find_fs_by_pkg "$pkg" built_fs 1
+    test "$built_fs" != "$NULL" && get_fs_opt "$built_fs" "X-fluffy.image-checksum" built_img ||
+        fatal "rows: $pkg's built image has no checksum in fstab"
+    pkg_img_chk["$pkg"]="$built_img"
+    ci_rows_write
 }
 
 test "$1" == plan || swctl_root

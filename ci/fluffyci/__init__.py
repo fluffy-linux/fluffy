@@ -10,9 +10,11 @@ def log(*a):
 
 
 def section(name):
-    """On Buildkite, a collapsed section of the log."""
-    if BUILDKITE:
+    """On Buildkite, a collapsed section of the log; swctl, run after it,
+    stays in it until it starts one of its own (FLUFFY_BK_SECTION)."""
+    if BUILDKITE and os.environ.get("FLUFFY_BK_SECTION") != name:
         log(f"--- {name}")
+        os.environ["FLUFFY_BK_SECTION"] = name
 
 
 def fatal(msg):
