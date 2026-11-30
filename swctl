@@ -119,6 +119,8 @@ then
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
+# The checkout, swctl's directory, where every command runs.
+root="$PWD"
 
 # swctl_root: what every command but plan needs, which reads only the
 # recipes: root, FLUFFY's /sw at /sw in a mount namespace of swctl's own,
@@ -158,6 +160,9 @@ then
 fi
 
 FSTAB=${FSTAB:-/sw/.build/fstab}
+# What a deferred build (build --defer-check) left after MAKE, which check
+# mounts for CHECK.
+tree_file=/sw/.build/tree.squashfs
 # ARCHIVES: entries of CHECKSUM URL [DIRECTORY].  A checksum (a sha256, or
 # a git object id: 40 or 64 hex digits) starts each entry, so an entry ends
 # at the next one or at the array's end; a third word is the entry's
@@ -314,10 +319,7 @@ fetch_git() {
     then
         fatal "invalid git URL (want https://<host>/<path>.git#refs/{heads,tags}/<name>): $url"
     fi
-    if [[ ! "$want" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
-    then
-        fatal "invalid object id for $url: $want"
-    fi
+    is_checksum "$want" || fatal "invalid object id for $url: $want"
     repo="${url%%#*}"
     ref="${url#*#}"
     store_ref local_ref "$repo" "$ref"
@@ -1082,7 +1084,7 @@ make_dirs() {
 
 lockdown_exec() {
     (
-        wd="$(pwd)"
+        wd="$PWD"
         # A phase sees $work_dir/src at /work: the source directory, and
         # beside it ARCHIVES[1..N], which recipes use as ../<file>.
         local src_root="$work_dir/src" sub=""
@@ -1322,11 +1324,9 @@ build_single_pkg() {
     fi
 
     (
-        root="$PWD"
         work_dir="$root/work"
         phase_log="$work_dir/phase.log"
         rm -f "$phase_log"
-        tree_file=/sw/.build/tree.squashfs
 
         # The build user's ids, keeping saved-uid 0 for swctl's own steps as
         # root; PREPARE drops it for good, in a subshell of its own.
@@ -1672,14 +1672,17 @@ default_on() {
 
 # The plan (plan_pkgs), computed once and read by everything that walks
 # the build's graph: its packages in order, and per package its version,
-# BUILD_NEEDS (ON first), NEEDS, sourced files, CHECK, what its build
-# mounts (its BUILD_NEEDS and all they NEED, in plan order: plan_mounts,
-# for the packages that need it), and its image and recipe checksum once
-# known.  One command per swctl process: these
-# are global.
+# BUILD_NEEDS (ON first), NEEDS, its sourced files' sha256s and whether it
+# has a CHECK; what its build mounts (pkg_mounts: its BUILD_NEEDS and all
+# they NEED, in plan order), worked out by plan_mounts for the packages
+# that need it; and, once plan_resolve has worked them out, its recipe
+# checksum, its image's and its state.  A package's record is its entry in
+# each array, by its name.  One command per swctl process: these are
+# global.
 declare -a order=()
-declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_img_chk=() pkg_sourced=() pkg_has_check=() pkg_recipe_chk=()
-declare -A pkg_mounts=()
+declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
+declare -A pkg_mounts=() plan_run=() plan_at=()
+declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 
 plan_pkgs() {
     local plan_mode="$1" tmp_plan
@@ -1687,17 +1690,14 @@ plan_pkgs() {
     tmp_plan="$(mktemp)"
     if ! (
         declare -a order=() root_nodes=()
-        declare -A pkg_loaded=() pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
+        declare -A pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
 
         load_pkg_meta() {
             local pkg_name="$1"
             validate_pkg_name "$pkg_name"
             local recipe_file="sw/$pkg_name"
 
-            if test -n "${pkg_loaded[$pkg_name]:-}"
-            then
-                return 0
-            fi
+            test -z "${pkg_ver[$pkg_name]+x}" || return 0
 
             if test ! -f "$recipe_file"
             then
@@ -1726,7 +1726,6 @@ plan_pkgs() {
                 test -f "sw/$need" || fatal "recipe file not found: sw/$need (in $kind of $pkg_name)"
             done
 
-            pkg_loaded["$pkg_name"]=1
             pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
             pkg_ver["$pkg_name"]="$VERSION"
             pkg_needs["$pkg_name"]="${NEEDS[*]}"
@@ -1807,7 +1806,6 @@ plan_pkgs() {
 # plan_mounts PKG: pkg_mounts[PKG], what PKG's build mounts (its
 # BUILD_NEEDS and all they NEED, in plan order), worked out when first
 # asked for: plan_run[P] is P and all it NEEDS.
-declare -A plan_run=() plan_at=()
 plan_mounts() {
     local p n b
     test -z "${pkg_mounts[$1]+x}" || return 0
@@ -1914,9 +1912,6 @@ cache_image_digest() {
     [[ "$out" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]] || { log "cache: $tag has no layer"; return 2; }
     __digest_out="${BASH_REMATCH[1]}"
 }
-
-# A CI step's mode: defer (build --defer-check) or check (see cmd_build).
-ci_mode=""
 
 # cache_blob DIGEST FILE NAME: download the blob DIGEST, NAME in messages,
 # as FILE, unless FILE already holds it.
@@ -2052,6 +2047,10 @@ cmd_verify_world() {
     log "verify-world: $file: world.$commit of $created, $mode, signed by ${good##*/}"
 }
 
+# A CI step's mode, set by build --defer-check (defer) and check (check):
+# what the step builds, and how (cmd_build, build_single_pkg).
+ci_mode=""
+
 cmd_build() {
     local plan_mode=build
     case "${1:-}" in
@@ -2106,7 +2105,7 @@ cmd_build() {
     # nothing but the target, and fetches only what the target's build
     # mounts: every other package of its plan comes from the fstab's lines
     # the step was given, its image not needed.
-    local total="${#order[@]}" pkg target="${1##*/}" tree_file=/sw/.build/tree.squashfs
+    local total="${#order[@]}" pkg target="${1##*/}"
     local lookup=lookup
     local -A at=() mounts=()
     local -a fetch=()
@@ -2123,7 +2122,6 @@ cmd_build() {
     do
         at["$pkg"]="[$(( ${#at[@]} + 1 ))/$total]"
     done
-    plan_state=()
     while :
     do
         plan_resolve "$lookup"
@@ -2200,7 +2198,6 @@ cmd_build() {
 # made for this recipe) counts for nothing.  A package that builds with
 # one still to be built stays unresolved: its recipe checksum needs that
 # image.
-declare -A plan_state=()
 plan_resolve() {
     local pkg chk b ready rc img
     for pkg in "${order[@]}"
@@ -2317,7 +2314,7 @@ cmd_run() {
     then
         fatal "Usage: $0 run <package> <command> [args...]"
     fi
-    local target="${1##*/}" root d root_made rc
+    local target="${1##*/}" d root_made rc
     validate_pkg_name "$target"
     shift
     (
@@ -2326,7 +2323,6 @@ cmd_run() {
     reload_fstab
     if test -n "${FLUFFY:-}"
     then
-        root="$PWD"
         # The checkout is bind-mounted at its own path in the root, for the
         # command to run in.  The directories made in the root for that
         # (root_made: the topmost; none when the root has the path) are
