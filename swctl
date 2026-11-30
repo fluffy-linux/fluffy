@@ -611,6 +611,30 @@ mount_chroot_resolv_conf() {
     fi
 }
 
+# root_mounts: FLUFFY's root made ready to chroot into, in this mount
+# namespace: its API file systems, /dev/shm, its own /etc with the host's
+# resolv.conf (mount_chroot_resolv_conf), and the checkout ($root) at its
+# own path.  root_enter, once its packages are mounted at /sw: /sw in it,
+# chroot, and back to the checkout.
+root_mounts() {
+    mkdir -p "$FLUFFY"/{dev/pts,proc,sys,run,dev/shm,etc,tmp,var/tmp,"$root"}
+    call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
+    call mount /dev/pts "$FLUFFY/dev/pts" $NULL $MS_BIND $NULL
+    call mount proc "$FLUFFY/proc" proc 0 $NULL
+    call mount sysfs "$FLUFFY/sys" sysfs 0 $NULL
+    call mount tmpfs "$FLUFFY/run" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
+    call mount tmpfs "$FLUFFY/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+    call mount tmpfs "$FLUFFY/var/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+    mount_chroot_shm
+    mount_chroot_resolv_conf
+    call mount "$root" "$FLUFFY$root" $NULL $MS_BIND $NULL
+}
+root_enter() {
+    call mount /sw "$FLUFFY/sw" $NULL $(( MS_BIND | MS_REC )) $NULL
+    call chroot "$FLUFFY"
+    call chdir "$root"
+}
+
 mount_chroot_shm() {
     local chroot_shm="$FLUFFY/dev/shm"
     if test -L "$chroot_shm"
@@ -1403,20 +1427,7 @@ build_single_pkg() {
                 # first; everything below is mounted on that bind, and
                 # nothing leaves this private namespace.
                 call mount "$FLUFFY" "$FLUFFY" $NULL $(( MS_BIND | MS_REC )) $NULL
-
-                mkdir -p "$FLUFFY"/{dev/pts,proc,sys,run,dev/shm,etc,tmp,var/tmp,"$root"}
-                call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
-                call mount /dev/pts "$FLUFFY/dev/pts" $NULL $MS_BIND $NULL
-                call mount proc "$FLUFFY/proc" proc 0 $NULL
-                call mount sysfs "$FLUFFY/sys" sysfs 0 $NULL
-                call mount tmpfs "$FLUFFY/run" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
-                call mount tmpfs "$FLUFFY/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-                call mount tmpfs "$FLUFFY/var/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-                mount_chroot_shm
-                mount_chroot_resolv_conf
-
-                call mount "$root" "$FLUFFY$root" $NULL $MS_BIND $NULL
-
+                root_mounts
                 if ! install_targets "$ON" > "$phase_log" 2>&1
                 then
                     cat "$phase_log" >&2 || true
@@ -1424,10 +1435,7 @@ build_single_pkg() {
                     fatal "chroot mount setup ($pkg) failed"
                 fi
                 rm -f "$phase_log"
-
-                call mount /sw "$FLUFFY/sw" $NULL $(( MS_BIND | MS_REC )) $NULL
-                call chroot "$FLUFFY"
-                call chdir "$root"
+                root_enter
 
                 unset FLUFFY
                 export PATH='/sw/*/bin' FLUFFY_BUILD_SINGLE=1
@@ -2550,21 +2558,9 @@ cmd_run() {
             d="${d%/*}"
             d="${d:-/}"
         done
-        mkdir -p "$FLUFFY"/{dev/pts,proc,sys,run,dev/shm,etc,tmp,var/tmp,"$root"}
-        call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
-        call mount /dev/pts "$FLUFFY/dev/pts" $NULL $MS_BIND $NULL
-        call mount proc "$FLUFFY/proc" proc 0 $NULL
-        call mount sysfs "$FLUFFY/sys" sysfs 0 $NULL
-        call mount tmpfs "$FLUFFY/run" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
-        call mount tmpfs "$FLUFFY/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-        call mount tmpfs "$FLUFFY/var/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-        mount_chroot_shm
-        mount_chroot_resolv_conf
-        call mount "$root" "$FLUFFY$root" $NULL $MS_BIND $NULL
+        root_mounts
         install_targets bash "$target"
-        call mount /sw "$FLUFFY/sw" $NULL $(( MS_BIND | MS_REC )) $NULL
-        call chroot "$FLUFFY"
-        call chdir "$root"
+        root_enter
         unset FLUFFY
         export PATH='/sw/*/bin'
         if test -z "$root_made"
