@@ -87,7 +87,7 @@ def publish_world(reg, token_file, packages, targets):
     """Publish the vetted plan's world manifest, and move the branch's tag
     to it (see the module's doc)."""
     branch, pr = os.environ.get("BUILDKITE_BRANCH", ""), os.environ.get("BUILDKITE_PULL_REQUEST", "false")
-    mode = "cross" if os.environ.get("CROSS", "0") != "0" else "native"
+    mode = "cross" if "CROSS" in os.environ else "native"
     suffix = ".cross" if mode == "cross" else ""
     key = os.environ.get("FLUFFY_WORLD_KEY_FILE", "")
     if not branch or pr != "false":
