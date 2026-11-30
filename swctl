@@ -1997,37 +1997,29 @@ cache_curl() {
 # same image here, and every image fetched is checked against its digest
 # anyway.  A tag not found is never remembered: it may appear later.
 #
-# The file is bash, sourced once per swctl: one assignment per line, and
-# only of a tag and a digest that match their patterns (checked before
-# each is written, and again when read).  A damaged file (a line cut
-# short, an agent killed mid-write) is dropped, not trusted: its tags are
-# looked up again.  (The old /sw/.build/cache-seen, "TAG DIGEST" lines,
-# is not read.)
+# The file has a line cache_seen_digest[TAG]=DIGEST per tag found, read
+# once per swctl, never run: a line that doesn't match the pattern (cut
+# short by an agent killed mid-write, say) is skipped, and its tag looked
+# up again.  Only a file of root's, writable by no one else, is read: a
+# planted .checked tag would skip a package's tests.
 cache_seen=/sw/.build/cache-seen.bash
 declare -A cache_seen_digest=()
 cache_seen_loaded=""
 cache_image_digest() {
-    local tag="$1" host="${FLUFFY_CACHE_REGISTRY%%/*}" repo="${FLUFFY_CACHE_REGISTRY#*/}" body code seen
+    local tag="$1" host="${FLUFFY_CACHE_REGISTRY%%/*}" repo="${FLUFFY_CACHE_REGISTRY#*/}" body code seen line
     local -n __digest_out="$2"
     if test -n "${ci_mode:-}"
     then
         if test -z "$cache_seen_loaded"
         then
             cache_seen_loaded=1
-            # Only root's, writable by no one else: sourced, it runs as
-            # root, and builds run upstream code.
-            # A line cut short can make a bad assignment, which would end
-            # this shell: tried first in a subshell, a file that fails is
-            # dropped (its tags are looked up again).
             if test -f "$cache_seen" && test "$(stat -c '%u %A' "$cache_seen")" == "0 -rw-r--r--"
             then
-                if (source "$cache_seen") 2>/dev/null
-                then
-                    source "$cache_seen" 2>/dev/null || true
-                else
-                    log "cache: $cache_seen is damaged; looking its tags up again"
-                    rm -f "$cache_seen"
-                fi
+                while IFS= read -r line
+                do
+                    [[ "$line" =~ ^cache_seen_digest\[([A-Za-z0-9._-]+)\]=([0-9a-f]{64})$ ]] || continue
+                    cache_seen_digest["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+                done < "$cache_seen"
             fi
         fi
         seen="${cache_seen_digest[$tag]:-}"
