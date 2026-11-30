@@ -71,12 +71,14 @@ fatal() {
     exit 1
 }
 
-validate_pkg_name() {
-    local name="$1"
-    if [[ ! "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]
-    then
-        fatal "invalid package name: $name"
-    fi
+# is_plain_name NAME: whether NAME is a plain name, one path component
+# not starting with . or -: a package's, an archive's, a DIRECTORY.
+# plain_name KIND NAME: fatal unless it is.
+is_plain_name() {
+    [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]
+}
+plain_name() {
+    is_plain_name "$2" || fatal "invalid $1 name: $2"
 }
 
 # link_in_root LINK: where the symlink LINK, a path in FLUFFY's root,
@@ -189,7 +191,7 @@ parse_archives() {
         if (( i < n )) && ! is_checksum "${ARCHIVES[i]}"
         then
             (( e > 1 )) || fatal "ARCHIVES of $pkg: the first entry is the source; it takes no DIRECTORY"
-            [[ "${ARCHIVES[i]}" =~ ^[A-Za-z0-9_+][A-Za-z0-9._+-]*$ ]] ||
+            is_plain_name "${ARCHIVES[i]}" ||
                 fatal "ARCHIVES of $pkg: entry $e's DIRECTORY '${ARCHIVES[i]}' is not a plain name"
             arc_dir+=("${ARCHIVES[i]}")
             i=$(( i + 1 ))
@@ -273,6 +275,9 @@ check_sha256() {
 # clobber tags covers only refs/tags/*, not this namespace.)  A branch that
 # has moved past its pin fails the build on purpose: drift is to be seen and
 # the pin updated, never worked around by fetching the old commit by id.
+#
+# git_repo_re: a repository's URL, as fetch_git and git_submodules take it.
+git_repo_re='https://[a-zA-Z0-9.-]+/[^#:]+\.git'
 is_git_url() {
     [[ "${1%%#*}" == *.git ]]
 }
@@ -306,7 +311,7 @@ store_ref() {
 
 fetch_git() {
     local want="$1" url="$2" repo ref local_ref got
-    if [[ ! "$url" =~ ^https://[a-zA-Z0-9.-]+/[^#:]+\.git#refs/(heads|tags)/[^#]+$ ]]
+    if [[ ! "$url" =~ ^$git_repo_re#refs/(heads|tags)/[^#]+$ ]]
     then
         fatal "invalid git URL (want https://<host>/<path>.git#refs/{heads,tags}/<name>): $url"
     fi
@@ -379,7 +384,7 @@ git_submodules() {
             esac
         done
         url="$base/$rel"
-        [[ "$url" =~ ^https://[a-zA-Z0-9.-]+/[^#:]+\.git$ ]] ||
+        [[ "$url" =~ ^$git_repo_re$ ]] ||
             fatal "$repo: submodule $path resolves to $url, not https://<host>/<path>.git"
         echo "$sub $url $path $name"
     done < <(store_git config --blob "$commit:.gitmodules" --get-regexp '^submodule\..*\.path$' || true)
@@ -860,7 +865,7 @@ install_targets() {
 
     install_step() {
         local pkg_name="$1" fs="$NULL" src needs_str=""
-        validate_pkg_name "$pkg_name"
+        plain_name package "$pkg_name"
 
         find_fs_by_pkg "$pkg_name" fs
         if test "$fs" == "$NULL"
@@ -1287,7 +1292,7 @@ lockdown() {
 
 build_single_pkg() {
     local pkg="${1##*/}"
-    validate_pkg_name "$pkg"
+    plain_name package "$pkg"
     local pkg_file="sw/$pkg"
 
     if test ! -f "$pkg_file"
@@ -1488,12 +1493,12 @@ build_single_pkg() {
                     url="${arc_url[i]}"
                     if is_git_url "$url"
                     then
-                        validate_pkg_name "${archives[i]}"
+                        plain_name archive "${archives[i]}"
                         fetch_git "$sha256" "$url"
                         continue
                     fi
                     filename="${url##*/}"
-                    validate_pkg_name "$filename"
+                    plain_name archive "$filename"
                     cached_file="$work_dir/archives/$filename"
 
                     if ! check_sha256 "$cached_file" "$sha256"
@@ -1667,7 +1672,7 @@ plan_load() {
 
     load_pkg_meta() {
         local pkg_name="$1"
-        validate_pkg_name "$pkg_name"
+        plain_name package "$pkg_name"
         local recipe_file="sw/$pkg_name"
 
         test -z "${pkg_ver[$pkg_name]+x}" || return 0
@@ -1695,7 +1700,7 @@ plan_load() {
         for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
         do
             kind="${need%%:*}" need="${need#*:}" need="${need##*/}"
-            validate_pkg_name "$need"
+            plain_name package "$need"
             test -f "sw/$need" || fatal "recipe file not found: sw/$need (in $kind of $pkg_name)"
         done
 
@@ -1707,7 +1712,7 @@ plan_load() {
         local -a direct_bneeds=()
         if test "$ON" != host-build && test "$ON" != "$pkg_name"
         then
-            validate_pkg_name "$ON"
+            plain_name package "$ON"
             direct_bneeds+=("$ON")
         fi
         direct_bneeds+=("${BUILD_NEEDS[@]}")
@@ -2278,7 +2283,7 @@ cmd_run() {
         fatal "Usage: $0 run <package> <command> [args...]"
     fi
     local target="${1##*/}" d root_made rc
-    validate_pkg_name "$target"
+    plain_name package "$target"
     shift
     (
         cmd_build --run bash "$target"
