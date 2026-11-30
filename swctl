@@ -1163,7 +1163,7 @@ lockdown_exec() {
 
         call mount /sw /sw $NULL $(( MS_BIND | MS_REC )) $NULL
 
-        # Hide /sw/.build (keys, fstab) behind an ephemeral tmpfs in all unprivileged phases.
+        # /sw/.build (keys, fstab) hidden behind a tmpfs in every build phase.
         if test "$1" != SQUASHFS && test -d /sw/.build
         then
             if test "$1" == INSTALL
@@ -1351,8 +1351,8 @@ build_single_pkg() {
         rm -f "$phase_log"
         tree_file=/sw/.build/tree.squashfs
 
-        # Temporarily drop euid to SUDO_UID while keeping saved-uid=0 only for
-        # outer orchestration; PREPARE drops saved-uid=0 permanently in its own subshell.
+        # The build user's ids, keeping saved-uid 0 for swctl's own steps as
+        # root; PREPARE drops it for good, in a subshell of its own.
         call setgroups 0 $NULL
         call setresgid "$SUDO_GID" "$SUDO_GID" 0
         call setresuid "$SUDO_UID" "$SUDO_UID" 0
@@ -1528,8 +1528,8 @@ build_single_pkg() {
             )
             mkdir -p "$work_dir/src" "$work_dir/installed"
 
-            # Permanently drop saved-uid/saved-gid 0 before network fetches and tar extraction
-            # (supplementary groups were already cleared at the start of build_single_pkg).
+            # Saved-uid and saved-gid 0 dropped for good before any download
+            # or extraction (supplementary groups went at the start).
             (
                 call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
                 call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
@@ -1832,12 +1832,10 @@ plan_pkgs() {
     rm -f "$tmp_plan"
 }
 
-# The binary cache: an OCI registry package (GitHub's container registry,
-# ghcr.io/fluffy-linux/sw) holding each recipe's image under the tag
-# <pkg>.<recipe-checksum>.  The tag's manifest has one layer, the squashfs,
-# whose digest is the image checksum, so nothing else is published: the
-# fstab line's source, target, NEEDS and recipe checksum all come from the
-# recipe.
+# The binary cache: an OCI registry package (ghcr.io/fluffy-linux/sw)
+# holding each recipe's image under the tag <pkg>.<recipe-checksum>, its
+# manifest's one layer the squashfs, whose digest is the image checksum;
+# the rest of a package's fstab line comes from its recipe.
 #
 # FLUFFY_CACHE_REGISTRY (e.g. ghcr.io/fluffy-linux/sw) turns it on: swctl
 # fetches the image of any recipe the registry has vetted instead of
@@ -1865,8 +1863,7 @@ cache_bearer=""
 cache_auth() {
     test -z "$cache_bearer" || return 0
     local json
-    # With a token, curl reads the credentials as a config on stdin, so the
-    # token never appears in a command line.
+    # The token, as the bearer below, goes to curl on stdin (cache_curl).
     local auth=""
     if test -n "${FLUFFY_CACHE_TOKEN_FILE:-}" && test -r "$FLUFFY_CACHE_TOKEN_FILE"
     then
@@ -1977,7 +1974,7 @@ cache_prefetch() {
     do
         rm -f "$file"
     done
-    # The token goes in curl's config, on stdin, never on a command line.
+    # The bearer on stdin, as cache_curl gives it.
     {
         printf 'header = "Authorization: Bearer %s"\n' "$cache_bearer"
         for file in "${!want[@]}"
@@ -2215,10 +2212,9 @@ reach_of() {
 # mounts, what its build mounts (those and all they NEED).  A step's after
 # are the steps it waits for: build:P waits for the build steps of what P's
 # build mounts, check:P for build:P.  --rows DIR: each package that DIR/in
-# has a row for (see
-# ci_rows) with its recipe and image checksums and the row, which must be
-# the one the plan gives for them; one without, with its recipe checksum
-# when the rows name every image it builds with.
+# has a row for (see ci_rows) with its recipe and image checksums and the
+# row, which must be the plan's; one without, with its recipe checksum when
+# the rows name every image it builds with.
 cmd_plan() {
     if test "${1:-}" == --rows
     then
@@ -2255,8 +2251,6 @@ cmd_plan() {
             printf -v extra '\trecipe=%s\timage=%s\trow=%s' "${pkg_recipe_chk[$pkg]}" "${pkg_img_chk[$pkg]}" "${ci_row_line[$pkg]}"
         elif test -n "$ci_rows"
         then
-            # Without a row of its own, its recipe checksum when the rows
-            # name every image it builds with.
             chk=1
             for d in "${bs[@]}"
             do
@@ -2275,13 +2269,11 @@ cmd_plan() {
 
 # CI's rows: a step passes on what it resolved, so that no step after it
 # works it out again.  A row is a package's fstab line, exactly as
-# cache_fetch writes it (its image, recipe checksum and NEEDS).  Every
-# build step writes the rows of its whole plan, plus any it was given, to
-# --rows' DIR/out, and the step's command stores that as the build's
-# meta-data fstab:<pkg>; a later step's command gets those of the few
-# steps whose plans cover its own (ci/pipeline.py) into DIR/in, and
-# swctl takes them, after sort -u, instead of computing them.  They cover
-# the step's whole plan; only the target's own recipe checksum is
+# cache_fetch writes it (its image, recipe checksum and NEEDS).  A build
+# step writes the rows of its whole plan, plus any it was given, to --rows'
+# DIR/out; a later step gets those of the steps that cover its plan
+# (ci/pipeline.py, ci/step) in DIR/in, and takes them, after sort -u,
+# instead of working them out.  Only the target's own recipe checksum is
 # computed: it is what the step is about.
 ci_rows=""
 declare -A ci_row_line=()

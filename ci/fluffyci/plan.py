@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-LISTS = {"targets", "build-needs", "needs", "mounts", "after", "in"}
+LISTS = {"targets", "build-needs", "needs", "mounts", "after"}
 
 
 def load(targets, rows=None):
