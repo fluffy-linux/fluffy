@@ -1362,12 +1362,7 @@ build_single_pkg() {
                 ${dropped[@]:+-e "${dropped[@]}"}
         }
 
-        if test -v CROSS
-        then
-            ON=cross-build
-        else
-            ON=fluffy-build
-        fi
+        default_on
         # shellcheck disable=SC1090
         source "$pkg_file"
 
@@ -1725,6 +1720,17 @@ format_recipe_mime() {
     printf -- '--%s--\r\n' "$boundary"
 }
 
+# default_on: ON, the toolset a recipe builds ON unless it says otherwise:
+# cross-build's -pass1 tools in a cross build, fluffy-build's natively.
+default_on() {
+    if test -v CROSS
+    then
+        ON=cross-build
+    else
+        ON=fluffy-build
+    fi
+}
+
 # The plan (plan_pkgs): its packages in order, and per package its
 # version, BUILD_NEEDS (ON first), NEEDS, sourced files, CHECK, and image,
 # recipe checksum and what its build mounts once known.  One command per
@@ -1755,12 +1761,7 @@ plan_pkgs() {
                 fatal "recipe file not found: $recipe_file"
             fi
 
-            if test -v CROSS
-            then
-                ON=cross-build
-            else
-                ON=fluffy-build
-            fi
+            default_on
             VERSION=""
             ARCHIVES=()
             NEEDS=()
@@ -1776,26 +1777,12 @@ plan_pkgs() {
             fi
             unset -f MAKE CHECK INSTALL
 
-            local need_pkg
-            for need_pkg in "${NEEDS[@]}"
+            local need kind
+            for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
             do
-                need_pkg="${need_pkg##*/}"
-                validate_pkg_name "$need_pkg"
-                if test ! -f "sw/$need_pkg"
-                then
-                    fatal "recipe file not found: sw/$need_pkg (in NEEDS of $pkg_name)"
-                fi
-            done
-
-            local bneed_pkg
-            for bneed_pkg in "${BUILD_NEEDS[@]}"
-            do
-                bneed_pkg="${bneed_pkg##*/}"
-                validate_pkg_name "$bneed_pkg"
-                if test ! -f "sw/$bneed_pkg"
-                then
-                    fatal "recipe file not found: sw/$bneed_pkg (in BUILD_NEEDS of $pkg_name)"
-                fi
+                kind="${need%%:*}" need="${need#*:}" need="${need##*/}"
+                validate_pkg_name "$need"
+                test -f "sw/$need" || fatal "recipe file not found: sw/$need (in $kind of $pkg_name)"
             done
 
             pkg_loaded["$pkg_name"]=1
@@ -1815,36 +1802,18 @@ plan_pkgs() {
             unset ON VERSION ARCHIVES NEEDS BUILD_NEEDS
         }
 
+        # A package's build needs its BUILD_NEEDS to run; to run, it needs
+        # its build and its NEEDS to run.
         build_step() {
             local mode="${1%%:*}" pkg_name="${1#*:}" dep
-            local -a deps_arr=()
             load_pkg_meta "$pkg_name"
-
             case "$mode" in
-                build)
-                    if test -n "${pkg_bneeds[$pkg_name]:-}"
-                    then
-                        read -ra deps_arr <<< "${pkg_bneeds[$pkg_name]}"
-                        for dep in "${deps_arr[@]}"
-                        do
-                            step_deps+=("run:${dep##*/}")
-                        done
-                    fi
-                    ;;
+                build) for dep in ${pkg_bneeds[$pkg_name]:-}; do step_deps+=("run:${dep##*/}"); done ;;
                 run)
                     step_deps+=("build:$pkg_name")
-                    if test -n "${pkg_needs[$pkg_name]:-}"
-                    then
-                        read -ra deps_arr <<< "${pkg_needs[$pkg_name]}"
-                        for dep in "${deps_arr[@]}"
-                        do
-                            step_deps+=("run:${dep##*/}")
-                        done
-                    fi
+                    for dep in ${pkg_needs[$pkg_name]:-}; do step_deps+=("run:${dep##*/}"); done
                     ;;
-                *)
-                    fatal "unknown plan mode: $mode"
-                    ;;
+                *) fatal "unknown plan mode: $mode" ;;
             esac
         }
 
