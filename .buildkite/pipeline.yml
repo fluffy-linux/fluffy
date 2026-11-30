@@ -13,7 +13,22 @@ agents:
   queue: gha
 
 steps:
+  # One CI build at a time, in push order (user, 2026-11-30: "I want an
+  # immaculate record of something that broke a package"): a concurrency
+  # gate.  "lock" and "unlock" share the concurrency group fluffy/ci with
+  # concurrency 1 and are created together, when this file is uploaded; a
+  # group runs its jobs in the order they were created, so a later build's
+  # lock waits for this build's unlock (or for this build to end, when a
+  # failure stops it before the unlock).  Every push gets a build of its
+  # own: no build is skipped or cancelled for a newer one.
+  - label: "lock"
+    key: "lock"
+    command: "true"
+    concurrency: 1
+    concurrency_group: "fluffy/ci"
+
   - label: "plan"
+    depends_on: "lock"
     command: |
       set -euo pipefail
       sudo --preserve-env=BUILDKITE FLUFFY="$$FLUFFY" ./bootstrap.sh
@@ -31,3 +46,12 @@ steps:
 
   - label: "bootstrap"
     command: sudo --preserve-env=BUILDKITE FLUFFY="$$FLUFFY" ./bootstrap.sh
+
+  - wait:
+    continue_on_failure: true
+
+  - label: "unlock"
+    command: "true"
+    concurrency: 1
+    concurrency_group: "fluffy/ci"
+    allow_dependency_failure: true
