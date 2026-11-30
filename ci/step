@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# ci/step KIND ARG...: one step of CI's pipeline (ci/pipeline.py), run by
+# the agent.  It gets the rows the step takes from the build's meta-data
+# into a directory of its own, bootstraps the agent's root, runs the step
+# as root, and stores what the step leaves for the steps after it.  Rows
+# are fstab lines (see swctl plan): build-<pkg>'s, the rows of its whole
+# plan, are the build's meta-data fstab:<pkg>.  Only this script talks to
+# buildkite-agent, as the agent's user: the job's token never reaches a
+# command run as root, which only reads and writes the rows' files.
+#
+#   build PKG [KEY...]  swctl build --defer-check PKG, with the rows of the
+#                       meta-data KEYs (fstab:<pkg> of the steps that cover
+#                       what it mounts); its own rows stored as fstab:PKG
+#   check PKG           swctl check PKG, with build-PKG's rows
+#   boot-test TARGET... the targets' images restored from their rows, then
+#                       boot-test.sh, its annotation posted pass or fail
+#   promote TARGET...   ci/promote.py, with the targets' rows
+#
+# FLUFFY and CROSS are the build's, passed on to every command; sudo
+# keeps the agent's variables each command needs, and only those:
+# promote alone gets the build's branch and commit and the world's signing
+# key (FLUFFY_WORLD_KEY_FILE).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+kind="${1:?Usage: ci/step build|check|boot-test|promote ARG...}"
+shift
+env=()
+test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
+test ! -v CROSS || env+=("CROSS=$CROSS")
+cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,BUILDKITE_BUILD_ID
+rows="$(mktemp -d)"
+trap 'rm -rf "$rows"' EXIT
+
+# get KEY...: the meta-data KEYs, each its own file, at once, then all of
+# them as the rows the step takes (xargs fails if one get does).
+get() {
+    touch "$rows/in"
+    (( $# > 0 )) || return 0
+    printf '%s\n' "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$rows"
+    cat "$rows"/fstab:* > "$rows/in"
+}
+
+# targets TARGET...: the targets' build steps' rows, as the rows the step
+# takes.
+targets() {
+    local t
+    for t
+    do
+        buildkite-agent meta-data get "fstab:$t" >> "$rows/in" || return
+    done
+}
+
+# A step can land on a fresh agent: bootstrap its root first
+# (bootstrap.sh does only what is not done yet).
+bootstrap() {
+    sudo --preserve-env=BUILDKITE "${env[@]}" ./bootstrap.sh
+}
+
+case "$kind" in
+build)
+    pkg="${1:?Usage: ci/step build PKG [KEY...]}"
+    shift
+    get "$@"
+    bootstrap
+    sudo --preserve-env="$cache" "${env[@]}" ./swctl build --defer-check --rows "$rows" "$pkg"
+    buildkite-agent meta-data set "fstab:$pkg" < "$rows/out"
+    ;;
+check)
+    pkg="${1:?Usage: ci/step check PKG}"
+    buildkite-agent meta-data get "fstab:$pkg" > "$rows/in"
+    bootstrap
+    sudo --preserve-env="$cache" "${env[@]}" ./swctl check --rows "$rows" "$pkg"
+    ;;
+boot-test)
+    (( $# > 0 )) || { echo "Usage: ci/step boot-test TARGET..." >&2; exit 2; }
+    # The images come from the cache only, all at once: swctl build then
+    # finds them up to date.  The annotation (the result, systemd-analyze's
+    # times and plot) is posted whether the boot passed or not.
+    # (One && chain: errexit doesn't hold in front of ||.)
+    rc=0
+    targets "$@" &&
+        bootstrap &&
+        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swctl restore --rows "$rows" "$@" &&
+        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swctl build "$@" &&
+        sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test ||
+        rc=$?
+    if test -s boot-test/annotation.md
+    then
+        buildkite-agent annotate --context boot-test --style "$(cat boot-test/annotation-style)" < boot-test/annotation.md || true
+    fi
+    exit "$rc"
+    ;;
+promote)
+    (( $# > 0 )) || { echo "Usage: ci/step promote TARGET..." >&2; exit 2; }
+    touch "$rows/in"
+    targets "$@"
+    bootstrap
+    sudo --preserve-env="$cache,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
+        python3 -I ci/promote.py --rows "$rows" "$@"
+    ;;
+*)
+    echo "ci/step: no such step: $kind" >&2
+    exit 2
+    ;;
+esac
