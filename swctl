@@ -773,49 +773,40 @@ save_fstab() {
     chmod 0644 "$FSTAB"
 }
 
+# dfs VAR STEP NODE...: into the array VAR, NODEs and all they lead to,
+# depth first, each after all it leads to.  STEP NODE sets step_deps to
+# what NODE leads to.  A cycle is fatal.
 dfs() {
-    local step_fn="$1"
-    shift
+    local -n __dfs_out="$1"
+    local step_fn="$2"
+    shift 2
     local -A state=()
     local -a call_stack=()
-    order=()
+    __dfs_out=()
 
     dfs_visit() {
-        local raw_node="${1##*/}"
-        case "${state[$raw_node]:-0}" in
+        local node="$1" dep
+        case "${state[$node]:-0}" in
             2) return 0 ;;
-            1) fatal "circular dependency detected: ${call_stack[*]} -> $raw_node" ;;
+            1) fatal "circular dependency detected: ${call_stack[*]} -> $node" ;;
         esac
-
-        local node_id="$raw_node"
         local -a step_deps=()
-        "$step_fn" "$raw_node"
-
-        case "${state[$node_id]:-0}" in
-            2) state["$raw_node"]=2; return 0 ;;
-            1) fatal "circular dependency detected: ${call_stack[*]} -> $raw_node" ;;
-        esac
-
-        state["$raw_node"]=1
-        state["$node_id"]=1
-        call_stack+=("$raw_node")
-
-        local dep
+        "$step_fn" "$node"
+        state["$node"]=1
+        call_stack+=("$node")
         for dep in "${step_deps[@]}"
         do
             dfs_visit "$dep"
         done
-
         call_stack=("${call_stack[@]:0:${#call_stack[@]}-1}")
-        state["$raw_node"]=2
-        state["$node_id"]=2
-        order+=("$node_id")
+        state["$node"]=2
+        __dfs_out+=("$node")
     }
 
-    local root_node
-    for root_node in "$@"
+    local node
+    for node in "$@"
     do
-        dfs_visit "$root_node"
+        dfs_visit "$node"
     done
 }
 
@@ -846,9 +837,10 @@ install_targets() {
     fi
 
     local -a order=()
+    local -A line=()
 
     install_step() {
-        local pkg_name="$1" fs="$NULL" src needs_str=""
+        local pkg_name="$1" fs src needs_str=""
         plain_name package "$pkg_name"
 
         fs_by_name fs "$pkg_name"
@@ -863,7 +855,7 @@ install_targets() {
             fatal "squashfs file not found: $src"
         fi
 
-        node_id="$fs"
+        line["$pkg_name"]="$fs"
         if get_fs_opt "$fs" "X-fluffy.needs" needs_str && test -n "$needs_str"
         then
             local old_ifs="$IFS"
@@ -873,16 +865,17 @@ install_targets() {
         fi
     }
 
-    dfs install_step "$@"
+    dfs order install_step "$@"
 
     # A package's final image takes its mount point from a -passN's, which
     # stands in for it until it is built (where both are needed, as
     # libgcc-pass1 and libgcc are for most of world); of two passes, the
     # later one.
-    local -A target_fs=() target_is_final=() mounted_tgt=()
-    local fs tgt src
-    for fs in "${order[@]}"
+    local -A target_fs=() target_is_final=()
+    local name fs tgt src
+    for name in "${order[@]}"
     do
+        fs="${line[$name]}"
         fs_str "$fs" target tgt
         fs_str "$fs" source src
         if [[ "$src" != *-pass*.squashfs ]]
@@ -898,14 +891,11 @@ install_targets() {
     call_ptr mtab mnt_new_table
     call mnt_table_parse_mtab "$mtab" $NULL
 
-    for fs in "${order[@]}"
+    for name in "${order[@]}"
     do
+        fs="${line[$name]}"
         fs_str "$fs" target tgt
-        if test "${target_fs[$tgt]}" != "$fs" || test -n "${mounted_tgt[$tgt]:-}"
-        then
-            continue
-        fi
-        mounted_tgt["$tgt"]=1
+        test "${target_fs[$tgt]}" == "$fs" || continue
         fs_str "$fs" source src
 
         local is_mnt
@@ -1706,7 +1696,7 @@ plan_load() {
         root_nodes+=("$plan_mode:${arg##*/}")
     done
 
-    dfs build_step "${root_nodes[@]}"
+    dfs order build_step "${root_nodes[@]}"
 
     # The packages, in the order their builds come.
     local node
