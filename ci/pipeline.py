@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ci/pipeline.py PKG...: CI's build of PKGs as a Buildkite pipeline, for
-`buildkite-agent pipeline upload`, from `swctl plan --json PKG...`.
+`buildkite-agent pipeline upload`, from `swctl plan PKG...`.
 
 Each plan step becomes a Buildkite step, which ci/step runs:
   build-<pkg>   with the rows of the steps the plan's "in" names (their
@@ -18,14 +18,15 @@ Environment: FLUFFY and CROSS, passed on to every step;
 FLUFFY_CI_QUEUE, the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the
 queue of promote alone, whose agents hold the world's signing key.
 """
-import json
 import os
 import re
-import subprocess
 import sys
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import fluffyci.plan  # noqa: E402
+
 BOOT_PKGS = ["linux", "grub", "init", "systemd", "util-linux"]
-REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 
 def shq(s):
@@ -47,8 +48,7 @@ def step_key(s):
 def main(targets):
     if not targets:
         sys.exit(f"Usage: {sys.argv[0]} <package...>")
-    plan = json.loads(subprocess.run([os.path.join(REPO, "swctl"), "plan", "--json", *targets],
-                                     cwd=REPO, check=True, stdout=subprocess.PIPE).stdout)
+    plan = fluffyci.plan.load(targets)
     targets = [t.rsplit("/", 1)[-1] for t in targets]
     # The build's FLUFFY and CROSS, for ci/step to pass on.
     env = ""

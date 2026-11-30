@@ -33,7 +33,6 @@ package's tests), and a line that doesn't match is skipped.
 Environment: FLUFFY, CROSS; FLUFFY_CACHE_REGISTRY and a readable
 FLUFFY_CACHE_TOKEN_FILE.  Run as root.
 """
-import json
 import os
 import re
 import stat
@@ -43,7 +42,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
-from fluffyci import registry  # noqa: E402
+from fluffyci import plan, registry  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ROOT = os.environ.get("FLUFFY", "")
@@ -105,11 +104,7 @@ def swctl(*args):
 
 def target(rows, pkg):
     """PKG's entry of its plan, with its recipe checksum (from the rows)."""
-    out = subprocess.run([os.path.join(REPO, "swctl"), "plan", "--json", "--rows", rows, pkg],
-                         cwd=REPO, stdout=subprocess.PIPE)
-    if out.returncode:
-        sys.exit(out.returncode)
-    p = next(p for p in json.loads(out.stdout)["packages"] if p["name"] == pkg)
+    p = next(p for p in plan.load([pkg], rows)["packages"] if p["name"] == pkg)
     if not p["recipe"]:
         fatal(f"{pkg}: the rows don't name every image it builds with")
     return p

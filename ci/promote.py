@@ -51,7 +51,6 @@ Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE (not for
 --check); CROSS, as for the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT,
 BUILDKITE_PULL_REQUEST; FLUFFY_WORLD_KEY_FILE.
 """
-import json
 import os
 import re
 import subprocess
@@ -61,17 +60,9 @@ import tempfile
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
-from fluffyci import registry, world  # noqa: E402
+from fluffyci import plan, registry, world  # noqa: E402
 
 REPO = world.REPO
-
-
-def plan(rows, targets):
-    out = subprocess.run([os.path.join(REPO, "swctl"), "plan", "--json", "--rows", rows, *targets],
-                         cwd=REPO, stdout=subprocess.PIPE)
-    if out.returncode:
-        sys.exit(out.returncode)
-    return json.loads(out.stdout)
 
 
 def tag(p, suffix=None):
@@ -179,7 +170,7 @@ def main(args):
         fatal("promote is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     reg = registry.Registry(name, registry.read_token(token_file) if token_file else None, what="cache")
     section("PREPARE")
-    packages = plan(rows, targets)["packages"]
+    packages = plan.load(targets, rows)["packages"]
     todo, n_vetted = [], 0
     for p in packages:
         if not p["row"]:

@@ -2401,44 +2401,34 @@ reach_run() {
     done
 }
 
-# swctl plan [--json] [--rows DIR] PKG...: the build of PKGs as a graph any
-# CI can run, from the recipes alone (no root, no fstab).  One record per
-# line, tab-separated fields, the first the record's kind; lists are
+# swctl plan [--rows DIR] PKG...: the build of PKGs as a graph any CI can
+# run, from the recipes alone (no root, no fstab).  One record per line,
+# tab-separated fields, the first the record's kind; lists are
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
 #   pkg   NAME  version=V  check=0|1  build-needs=...  needs=...  mounts=...
-#         [recipe=SHA256  image=SHA256  row=LINE]
+#         [recipe=SHA256  [image=SHA256  row=LINE]]
 #   step  ID  kind=build|check  pkg=NAME  after=ID,...  in=ID.out,...
-# Packages and steps come in plan order, each package's build step before
-# its check step (a package with a CHECK).  build-needs are its direct
-# BUILD_NEEDS, ON first (what its recipe checksum is made from); mounts,
-# what its build mounts (those and all they NEED).  A step's after are the
-# steps it waits for: build:P waits for the build steps of what P's build
-# mounts, check:P for build:P.  Its in are the steps whose rows (fstab
-# lines, see ci_rows) it takes: build:P's out holds the rows of P's whole
-# plan, so a step takes the fewest that cover what it mounts, biggest
-# first.  --rows DIR: each package that DIR/in has a row for (see ci_rows)
-# with its recipe and image checksums and the row, which must be the one
-# the plan gives for them; one without, with its recipe checksum when the
-# rows name every image it builds with.  --json: the same as one JSON object, {"plan": 1,
-# "mode", "targets", "packages": [{"name", "version", "check",
-# "build_needs", "needs", "mounts", "recipe", "image", "row"}], "steps":
-# [{"id", "kind", "pkg", "after", "in"}]}, the last three null without a
-# row.
+# Packages, then steps, come in plan order, each package's build step
+# before its check step (a package with a CHECK).  build-needs are its
+# direct BUILD_NEEDS, ON first (what its recipe checksum is made from);
+# mounts, what its build mounts (those and all they NEED).  A step's after
+# are the steps it waits for: build:P waits for the build steps of what P's
+# build mounts, check:P for build:P.  Its in are the steps whose rows
+# (fstab lines, see ci_rows) it takes: build:P's out holds the rows of P's
+# whole plan, so a step takes the fewest that cover what it mounts,
+# biggest first.  --rows DIR: each package that DIR/in has a row for (see
+# ci_rows) with its recipe and image checksums and the row, which must be
+# the one the plan gives for them; one without, with its recipe checksum
+# when the rows name every image it builds with.
 cmd_plan() {
-    local json=""
-    if test "${1:-}" == --json
-    then
-        json=1
-        shift
-    fi
     if test "${1:-}" == --rows
     then
         ci_rows="${2:?--rows needs a directory}"
         test -d "$ci_rows" || fatal "--rows: no directory $ci_rows"
         shift 2
     fi
-    test $# -ge 1 || fatal "Usage: $0 plan [--json] [--rows DIR] <package...>"
+    test $# -ge 1 || fatal "Usage: $0 plan [--rows DIR] <package...>"
     plan_pkgs build "$@"
     ci_rows_load
 
@@ -2451,9 +2441,7 @@ cmd_plan() {
         test -z "${closing[$p]:-}" || return 0
         closing["$p"]=1
         local -A u=(["$p"]=1)
-        local -a bs=() ns=()
-        read -ra bs <<< "${pkg_bneeds[$p]:-}"
-        for b in "${bs[@]}"
+        for b in ${pkg_bneeds[$p]:-}
         do
             run_closure "${b##*/}"
             for x in ${run_of[${b##*/}]:-}
@@ -2463,8 +2451,7 @@ cmd_plan() {
         done
         plan_of["$p"]=" ${!u[*]} "
         plan_n["$p"]="${#u[@]}"
-        read -ra ns <<< "${pkg_needs[$p]:-}"
-        for b in "${ns[@]}"
+        for b in ${pkg_needs[$p]:-}
         do
             run_closure "${b##*/}"
             for x in ${run_of[${b##*/}]:-}
@@ -2474,12 +2461,12 @@ cmd_plan() {
         done
         run_of["$p"]="${!u[*]}"
     }
-    # rows_from: the cover of reach, into rows_from.
-    local -a rows_from=()
-    rows_from() {
+    # cover: the build steps whose rows cover reach, biggest first.
+    local -a cover=()
+    rows_cover() {
         local d x
         local -A covered=()
-        rows_from=()
+        cover=()
         for d in "${!reach[@]}"
         do
             run_closure "$d"
@@ -2487,56 +2474,37 @@ cmd_plan() {
         while read -r _ d
         do
             test -z "${covered[$d]:-}" || continue
-            rows_from+=("$d")
+            cover+=("build:$d.out")
             for x in ${plan_of[$d]}
             do
                 covered["$x"]=1
             done
         done < <(for d in "${!reach[@]}"; do printf '%s %s\n' "${plan_n[$d]}" "$d"; done | sort -k1,1nr -k2,2)
     }
-    # list PREFIX SUFFIX WORD...: the words as PREFIX<word>SUFFIX, comma-
-    # separated (- for none), or as a JSON array.
-    list() {
-        local pre="$1" suf="$2" w out=""
-        shift 2
-        for w
-        do
-            if test -n "$json"
-            then
-                out+="${out:+,}\"$pre$w$suf\""
-            else
-                out+="${out:+,}$pre$w$suf"
-            fi
-        done
-        if test -n "$json"
-        then
-            printf '[%s]' "$out"
-        else
-            printf '%s' "${out:--}"
-        fi
+    csv() {
+        local IFS=,
+        printf '%s' "${*:--}"
     }
-    local mode=native pkg d check row chk
-    test -v CROSS && mode=cross
-    local -a ns=() bs=() mounts=() after=() packages=() steps=()
+    local mode=native pkg d chk extra
+    local -a mounts=() bs=() steps=()
+    test ! -v CROSS || mode=cross
+    printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "$(csv "${@##*/}")"
     for pkg in "${order[@]}"
     do
         reach_of "$pkg"
-        mounts=() after=()
+        mounts=()
         for d in "${order[@]}"
         do
             test -z "${reach[$d]:-}" || mounts+=("$d")
         done
-        rows_from
+        rows_cover
         read -ra bs <<< "${pkg_bneeds[$pkg]:-}"
-        read -ra ns <<< "${pkg_needs[$pkg]:-}"
-        bs=("${bs[@]##*/}") ns=("${ns[@]##*/}")
-        check=0
-        test -z "${pkg_has_check[$pkg]}" || check=1
-        row="" chk=""
+        bs=("${bs[@]##*/}")
+        extra=""
         if test -n "${ci_row_line[$pkg]:-}"
         then
             ci_row_take "$pkg"
-            row="${ci_row_line[$pkg]}" chk="${pkg_recipe_chk[$pkg]}"
+            printf -v extra '\trecipe=%s\timage=%s\trow=%s' "${pkg_recipe_chk[$pkg]}" "${pkg_img_chk[$pkg]}" "${ci_row_line[$pkg]}"
         elif test -n "$ci_rows"
         then
             # Without a row of its own, its recipe checksum when the rows
@@ -2546,40 +2514,15 @@ cmd_plan() {
             do
                 test -n "${pkg_img_chk[$d]:-}" || chk=""
             done
-            if test -n "$chk"
-            then
-                chk="$(format_recipe_mime "$pkg" | sha256sum)"
-                chk="${chk%% *}"
-            fi
+            test -z "$chk" || extra="$(printf '\trecipe=%s' "$(format_recipe_mime "$pkg" | sha256sum | cut -c1-64)")"
         fi
-        if test -n "$json"
-        then
-            local rj='"recipe":null,"image":null,"row":null'
-            test -z "$chk" || rj="\"recipe\":\"$chk\",\"image\":null,\"row\":null"
-            test -z "$row" || rj="\"recipe\":\"$chk\",\"image\":\"${pkg_img_chk[$pkg]}\",\"row\":\"$(json_escape "$row")\""
-            packages+=("{\"name\":\"$pkg\",\"version\":\"$(json_escape "${pkg_ver[$pkg]}")\",\"check\":$( ((check)) && echo true || echo false),\"build_needs\":$(list "" "" "${bs[@]}"),\"needs\":$(list "" "" "${ns[@]}"),\"mounts\":$(list "" "" "${mounts[@]}"),$rj}")
-            steps+=("{\"id\":\"build:$pkg\",\"kind\":\"build\",\"pkg\":\"$pkg\",\"after\":$(list build: "" "${mounts[@]}"),\"in\":$(list build: .out "${rows_from[@]}")}")
-            ((check)) && steps+=("{\"id\":\"check:$pkg\",\"kind\":\"check\",\"pkg\":\"$pkg\",\"after\":[\"build:$pkg\"],\"in\":[\"build:$pkg.out\"]}")
-        else
-            packages+=("$(printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s' "$pkg" "${pkg_ver[$pkg]}" "$check" "$(list "" "" "${bs[@]}")" "$(list "" "" "${ns[@]}")" "$(list "" "" "${mounts[@]}")")${chk:+$(printf '\trecipe=%s' "$chk")}${row:+$(printf '\timage=%s\trow=%s' "${pkg_img_chk[$pkg]}" "$row")}")
-            steps+=("$(printf 'step\tbuild:%s\tkind=build\tpkg=%s\tafter=%s\tin=%s' "$pkg" "$pkg" "$(list build: "" "${mounts[@]}")" "$(list build: .out "${rows_from[@]}")")")
-            ((check)) && steps+=("$(printf 'step\tcheck:%s\tkind=check\tpkg=%s\tafter=build:%s\tin=build:%s.out' "$pkg" "$pkg" "$pkg" "$pkg")")
-        fi
+        read -ra d <<< "${pkg_needs[$pkg]:-}"
+        printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s%s\n' "$pkg" "${pkg_ver[$pkg]}" \
+            "$(( ${#pkg_has_check[$pkg]} > 0 ))" "$(csv "${bs[@]}")" "$(csv "${d[@]##*/}")" "$(csv "${mounts[@]}")" "$extra"
+        steps+=("$(printf 'step\tbuild:%s\tkind=build\tpkg=%s\tafter=%s\tin=%s' "$pkg" "$pkg" "$(csv "${mounts[@]/#/build:}")" "$(csv "${cover[@]}")")")
+        test -z "${pkg_has_check[$pkg]}" || steps+=("$(printf 'step\tcheck:%s\tkind=check\tpkg=%s\tafter=build:%s\tin=build:%s.out' "$pkg" "$pkg" "$pkg" "$pkg")")
     done
-    if test -n "$json"
-    then
-        local IFS=,
-        printf '{"plan":1,"mode":"%s","targets":%s,"packages":[%s],"steps":[%s]}\n' "$mode" "$(list "" "" "${@##*/}")" "${packages[*]}" "${steps[*]}"
-    else
-        printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "$(list "" "" "${@##*/}")"
-        printf '%s\n' "${packages[@]}" "${steps[@]}"
-    fi
-}
-
-# json_escape STRING: STRING with JSON's escapes for \ and ".
-json_escape() {
-    local s="${1//\\/\\\\}"
-    printf '%s' "${s//\"/\\\"}"
+    printf '%s\n' "${steps[@]}"
 }
 
 # CI's rows: a step passes on what it resolved, so that no step after it
