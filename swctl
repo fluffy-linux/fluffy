@@ -2298,6 +2298,7 @@ cmd_run() {
         cmd_build --run bash "$target"
     ) < /dev/null
     reload_fstab
+    root_made=""
     if test -n "${FLUFFY:-}"
     then
         # The checkout is bind-mounted at its own path in the root, for the
@@ -2305,7 +2306,6 @@ cmd_run() {
         # (root_made: the topmost; none when the root has the path) are
         # removed after the command, so the root keeps no trace of where
         # the checkout is.
-        root_made=""
         d="$root"
         while test "$d" != / && test ! -e "$FLUFFY$d"
         do
@@ -2314,36 +2314,29 @@ cmd_run() {
             d="${d:-/}"
         done
         root_mounts
-        install_targets bash "$target"
-        root_enter
-        unset FLUFFY
-        export PATH='/sw/*/bin'
-        if test -z "$root_made"
-        then
-            exec /sw/bash/bin/bash -c 'exec "$@"' bash "$@"
-        fi
-        # Not exec, so as to clean up after it, with libc's calls (the
-        # chroot may have no rmdir).  The command's interrupt is its own:
-        # this waits for it, then cleans up.
-        trap : INT
-        rc=0
-        /sw/bash/bin/bash -c 'exec "$@"' bash "$@" || rc=$?
-        # Best effort: the command's status is what counts.
-        dlcall -r int chdir "string:/"
-        dlcall -r int umount2 "string:$root" "int:$MNT_DETACH"
-        d="$root"
-        while :
-        do
-            dlcall -r int rmdir "string:$d"
-            test "$d" != "$root_made" || break
-            d="${d%/*}"
-        done
-        exit "$rc"
-    else
-        install_targets bash "$target"
-        export PATH='/sw/*/bin'
-        exec /sw/bash/bin/bash -c 'exec "$@"' bash "$@"
     fi
+    install_targets bash "$target"
+    test -z "${FLUFFY:-}" || root_enter
+    unset FLUFFY
+    export PATH='/sw/*/bin'
+    test -n "$root_made" || exec /sw/bash/bin/bash -c 'exec "$@"' bash "$@"
+    # Not exec, so as to clean up after it, with libc's calls (the chroot
+    # may have no rmdir).  The command's interrupt is its own: this waits
+    # for it, then cleans up.
+    trap : INT
+    rc=0
+    /sw/bash/bin/bash -c 'exec "$@"' bash "$@" || rc=$?
+    # Best effort: the command's status is what counts.
+    dlcall -r int chdir "string:/"
+    dlcall -r int umount2 "string:$root" "int:$MNT_DETACH"
+    d="$root"
+    while :
+    do
+        dlcall -r int rmdir "string:$d"
+        test "$d" != "$root_made" || break
+        d="${d%/*}"
+    done
+    exit "$rc"
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
