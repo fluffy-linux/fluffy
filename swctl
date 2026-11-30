@@ -1653,11 +1653,13 @@ declare -A pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 
+# plan_pkgs MODE PKG...: the plan of building (MODE build) or running (run)
+# PKGs.  Each recipe is sourced once, in a subshell, so that what recipes
+# define stays there; the plan's arrays come out of it as declarations.
 plan_pkgs() {
-    local plan_mode="$1" tmp_plan
+    local plan_mode="$1" plan
     shift
-    tmp_plan="$(mktemp)"
-    if ! (
+    plan="$(
         declare -a order=() root_nodes=()
         declare -A pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
 
@@ -1735,41 +1737,19 @@ plan_pkgs() {
 
         dfs build_step "${root_nodes[@]}"
 
-        local node pkg
+        # The packages, in the order their builds come.
+        local node
+        local -a pkgs=()
         for node in "${order[@]}"
         do
-            if [[ "$node" != build:* ]]
-            then
-                continue
-            fi
-            pkg="${node#build:}"
-            printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "$pkg" "${pkg_ver[$pkg]}" "${pkg_bneeds[$pkg]:-}" "${pkg_sourced[$pkg]:-}" "${pkg_needs[$pkg]:-}" "${pkg_has_check[$pkg]:-}"
+            [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
         done
-    ) > "$tmp_plan"
-    then
-        rm -f "$tmp_plan"
-        exit 1
-    fi
-
-    order=()
-    pkg_ver=()
-    pkg_bneeds=()
-    pkg_img_chk=()
-    pkg_sourced=()
-    pkg_needs=()
-    pkg_has_check=()
-    pkg_mounts=() plan_run=() plan_at=()
-    local p v b inc n c
-    while IFS=$'\x1f' read -r p v b inc n c
-    do
-        order+=("$p")
-        pkg_ver["$p"]="$v"
-        pkg_bneeds["$p"]="$b"
-        pkg_sourced["$p"]="$inc"
-        pkg_needs["$p"]="$n"
-        pkg_has_check["$p"]="$c"
-    done < "$tmp_plan"
-    rm -f "$tmp_plan"
+        order=("${pkgs[@]}")
+        declare -p order pkg_ver pkg_bneeds pkg_sourced pkg_needs pkg_has_check
+    )" || exit 1
+    # Each "declare -" starts a line: as globals.
+    plan="${plan//$'\n'declare -/$'\n'declare -g}"
+    eval "${plan/#declare -/declare -g}"
 }
 
 # plan_mounts PKG: pkg_mounts[PKG], what PKG's build mounts (its
