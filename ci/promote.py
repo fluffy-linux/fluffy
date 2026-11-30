@@ -169,7 +169,7 @@ def plan_rows(rows, targets):
     packages = plan.load(targets)["packages"]
     for p in packages:
         s = status[p["name"]]
-        if s["state"] not in ("done", "fetch"):
+        if s["state"] not in ("here", "fetch"):
             fatal(f"promote: no row for {p['name']}, of its recipe")
         p.update(recipe=s["recipe"], image=s["image"], row=s["line"])
     return packages

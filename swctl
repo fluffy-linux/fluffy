@@ -2115,8 +2115,10 @@ cmd_build() {
     # mounts: every other package of its plan comes from the fstab's lines
     # the step was given, its image not needed.
     local total="${#order[@]}" pkg target="${1##*/}" tree_file=/sw/.build/tree.squashfs
+    local lookup=lookup
     local -A at=() mounts=()
     local -a fetch=()
+    test -z "$ci_mode" || lookup=""
     for pkg in ${pkg_mounts[$target]:-}
     do
         mounts["$pkg"]=1
@@ -2128,12 +2130,12 @@ cmd_build() {
     plan_state=()
     while :
     do
-        plan_resolve $(test -n "$ci_mode" || echo lookup)
+        plan_resolve "$lookup"
         fetch=()
         for pkg in "${order[@]}"
         do
             case "${plan_state[$pkg]:-}" in
-                done) test -n "${at[$pkg]:-}" || continue; log "$pkg ${at[$pkg]}: UP-TO-DATE"; at["$pkg"]="" ;;
+                here) test -n "${at[$pkg]:-}" || continue; log "$pkg ${at[$pkg]}: UP-TO-DATE"; at["$pkg"]="" ;;
                 fetch) test -z "$ci_mode" || test -n "${mounts[$pkg]:-}" && fetch+=("$pkg") ;;
             esac
         done
@@ -2143,7 +2145,7 @@ cmd_build() {
             for pkg in "${fetch[@]}"
             do
                 cache_fetch "$pkg" "${pkg_recipe_chk[$pkg]}" "${pkg_img_chk[$pkg]}"
-                plan_state["$pkg"]=done
+                plan_state["$pkg"]=here
                 log "$pkg ${at[$pkg]}: CACHED"
                 at["$pkg"]=""
             done
@@ -2165,12 +2167,12 @@ cmd_build() {
         reload_fstab
         fstab_get "$pkg" || fatal "failed to locate registered fstab entry for $pkg after build"
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $pkg after build"
-        pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=done
+        pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=here
     done
     for pkg in "${order[@]}"
     do
         case "${plan_state[$pkg]:-}" in
-            done) ;;
+            here) ;;
             fetch) test -n "$ci_mode" || fatal "$pkg: its image was never fetched" ;;
             *) fatal "$pkg: what it builds with was never resolved" ;;
         esac
@@ -2189,7 +2191,7 @@ cmd_build() {
 # order, once the images it builds with are known (their pkg_img_chk), by
 # its recipe checksum (worked out here, never taken from a line), into
 # plan_state:
-#   done   the fstab's line for it is its recipe's, and its image is here
+#   here   the fstab's line for it is its recipe's, and its image is here
 #          (its sha256 checked, by the xattr);
 #   fetch  the line is its recipe's, but its image isn't here; or, with
 #          lookup, the cache's vetted tag names its image (only looked up):
@@ -2220,7 +2222,7 @@ plan_resolve() {
             pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=fetch
             if test "$fs_src" == "/sw/$pkg-${pkg_ver[$pkg]}.squashfs" && check_sha256 "$fs_src" "$fs_img"
             then
-                plan_state["$pkg"]=done
+                plan_state["$pkg"]=here
             fi
             continue
         fi
@@ -2238,10 +2240,10 @@ plan_resolve() {
 
 # swctl status PKG...: what swctl build would do with each package of
 # PKGs' plan, from the fstab alone (the cache isn't asked), one line each:
-#   NAME  recipe=SHA256|-  image=SHA256|-  state=done|fetch|build|waiting  line=LINE|-
+#   NAME  recipe=SHA256|-  image=SHA256|-  state=here|fetch|build|waiting  line=LINE|-
 # recipe is its recipe checksum once the images it builds with are known;
 # state is plan_resolve's (waiting: on a package to be built); line, for a
-# package done or to fetch, is its fstab line as swctl writes it.
+# package here or to fetch, is its fstab line as swctl writes it.
 cmd_status() {
     test $# -ge 1 || fatal "Usage: $0 status <package...>"
     local pkg line
@@ -2251,7 +2253,7 @@ cmd_status() {
     do
         line="-"
         case "${plan_state[$pkg]:-}" in
-            done|fetch) fstab_row "$pkg" line ;;
+            here|fetch) fstab_row "$pkg" line ;;
         esac
         printf '%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_recipe_chk[$pkg]:--}" \
             "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
