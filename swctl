@@ -216,14 +216,19 @@ arc_has_dirs() {
 # with no process.
 sha256_xattr=user.fluffy.sha256
 
+# sha256_keep FILE SHA256: SHA256, just worked out from FILE, in its xattr.
+sha256_keep() {
+    local ret
+    dlcall -r int -n ret setxattr "string:$1" "string:$sha256_xattr" "string:$2" ulong:${#2} int:0
+}
+
 # sha256_hash FILE VAR: hash FILE into VAR, and record it in the xattr.
 sha256_hash() {
     local -n __sh_out="$2"
-    local __sh_sum __sh_ret
+    local __sh_sum
     __sh_sum="$(sha256sum "$1")"
     __sh_out="${__sh_sum%% *}"
-    dlcall -r int -n __sh_ret setxattr "string:$1" "string:$sha256_xattr" \
-        "string:$__sh_out" ulong:${#__sh_out} int:0
+    sha256_keep "$1" "$__sh_out"
 }
 
 # sha256_of FILE VAR: FILE's sha256 into VAR, from the xattr if it has one.
@@ -253,22 +258,6 @@ check_sha256() {
     test -f "$1" || return 1
     sha256_of "$1" actual
     test "$actual" == "$2"
-}
-
-# verify_sha256 FILE SHA256 NAME [new]: fatal unless FILE has that
-# checksum; with "new", FILE was just written, and is hashed.
-verify_sha256() {
-    local file="$1" expected="$2" name="$3" actual
-    if test "${4:-}" == new
-    then
-        sha256_hash "$file" actual
-    else
-        sha256_of "$file" actual
-    fi
-    if test "$actual" != "$expected"
-    then
-        fatal "checksum mismatch for $name: $actual != $expected"
-    fi
 }
 
 # An ARCHIVES URL https://<host>/<path>.git#refs/{heads,tags}/<name> is a git
@@ -1526,17 +1515,16 @@ build_single_pkg() {
 
                     if ! check_sha256 "$cached_file" "$sha256"
                     then
-                        local tmp_dl="$cached_file.part.$$"
+                        local tmp_dl="$cached_file.part.$$" got
                         rm -f "$tmp_dl"
                         [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$PWD/sw/${url#file://}"
                         # Retried as the cache's requests are: a release
                         # download's 504 failed a CI step (build #74, grub).
                         curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
                             --proto '=https,http,file' --output "$tmp_dl" -- "$url"
-                        verify_sha256 "$tmp_dl" "$sha256" "$filename" new
+                        sha256_hash "$tmp_dl" got
+                        test "$got" == "$sha256" || fatal "checksum mismatch for $filename: $got != $sha256"
                         mv -f "$tmp_dl" "$cached_file"
-                    else
-                        verify_sha256 "$cached_file" "$sha256" "$filename"
                     fi
                 done
 
@@ -1978,12 +1966,12 @@ cache_prefetch() {
         done
     } | curl -sS -L --fail --retry 3 --retry-all-errors \
         --parallel --parallel-max "${FLUFFY_CACHE_PARALLEL:-8}" -K - || true
-    local sum ret
+    local sum
     while read -r sum file
     do
         if test "$sum" == "${want[$file]:-}"
         then
-            dlcall -r int -n ret setxattr "string:$file" "string:$sha256_xattr" "string:$sum" ulong:64 int:0
+            sha256_keep "$file" "$sum"
             mv -f "$file" "${file%.new}"
             unset 'want[$file]'
         fi
