@@ -1044,212 +1044,196 @@ make_dirs() {
     done
 }
 
-lockdown_exec() {
-    (
-        wd="$PWD"
-        # A phase sees $work_dir/src at /work: the source directory, and
-        # beside it ARCHIVES[1..N], which recipes use as ../<file>.
-        local src_root="$work_dir/src" sub=""
-        if test "$1" != SQUASHFS
-        then
-            case "$wd" in
-                "$src_root") ;;
-                "$src_root"/*) sub="${wd#"$src_root"}" ;;
-                *) fatal "phase $1 starts outside $src_root: $wd" ;;
-            esac
-        fi
-
-        case "$1" in
-            CHECK)
-                mkdir -p "$work_dir/test-results" "$work_dir/test-work"
-                ;;
-            INSTALL)
-                mkdir -p "$work_dir/installed"
-                ;;
-        esac
-
-        call setresuid 0 0 0
-        call setresgid 0 0 0
-
-        call unshare $(( CLONE_NEWNET | CLONE_NEWNS ))
-        bring_up_lo
-
-        call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
-
-        # Every phase, SQUASHFS too, starts from an empty /sw and mounts
-        # exactly its own toolset: what it would inherit from the outer
-        # namespace can't be recognised reliably (a loop device's backing
-        # file reads /<image> when it was set up through a mount this
-        # namespace can't see), and mounting an image again where it is
-        # already mounted fails with -EBUSY.
-        local nproc_val
-        nproc_val="$(nproc)"
-        clear_sw
-
-        if test "$ON" == host-build
-        then
-            mkdir -p /sw/bash/bin
-            touch /sw/bash/bin/bash
-            call mount /bin/bash /sw/bash/bin/bash $NULL $MS_BIND $NULL
-        fi
-
-        # SQUASHFS is swctl's own work, with its own tools; a build phase gets
-        # exactly its BUILD_NEEDS.
-        local -a mount_targets=("${BUILD_NEEDS[@]}")
-        if test "$1" == SQUASHFS
-        then
-            mount_targets=()
-            test "$ON" == host-build || mount_targets=("$ON")
-        fi
-        (( ${#mount_targets[@]} == 0 )) || install_targets "${mount_targets[@]}"
-
-        call mount /sw /sw $NULL $(( MS_BIND | MS_REC )) $NULL
-
-        # /sw/.build (keys, fstab) hidden behind a tmpfs in every build phase.
-        if test "$1" != SQUASHFS && test -d /sw/.build
-        then
-            if test "$1" == INSTALL
-            then
-                call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
-            else
-                call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV | MS_RDONLY )) "mode=0555"
-            fi
-        fi
-
-        # /work is $work_dir/src, read-only, with only the source directory
-        # writable (MAKE, INSTALL) or overlaid (CHECK).  Without an extracted
-        # source directory, /work itself is the phase's directory.  A recipe
-        # with DIRECTORY entries moves them into its source in MAKE, so
-        # there /work stays writable.
-        mount_work() {
-            local dir=/work
-            if test -n "$sub"
-            then
-                call mount "$src_root" /work $NULL $(( MS_BIND | MS_REC )) $NULL
-                if test "$1" != MAKE || ! arc_has_dirs
-                then
-                    call mount none /work $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
-                fi
-                dir="/work$sub"
-            fi
-            if test "$1" == CHECK
-            then
-                # A deferred check's lower layer is the tree's squashfs, on
-                # another filesystem than the upper layer, and then only
-                # xino makes inode numbers agree: without it, readdir's
-                # d_ino and stat's st_ino differ for a new entry in a merged
-                # directory (glibc's posix/tst-dir matches by them).  Inline,
-                # both layers are on one filesystem and need nothing.
-                local xino=""
-                test "${ci_mode:-}" != check || xino=",xino=on"
-                call mount overlay "$dir" overlay 0 "lowerdir=$wd,upperdir=$work_dir/test-results,workdir=$work_dir/test-work$xino"
-            else
-                call mount "$wd" "$dir" $NULL $(( MS_BIND | MS_REC )) $NULL
-            fi
-        }
-
-        case "$1" in
-            MAKE|CHECK)
-                mount_work "$1"
-                ;;
-            INSTALL)
-                make_dirs "/sw/.build/destdir/sw/$mount_pkg"
-                call mount "$work_dir/installed" "/sw/.build/destdir/sw/$mount_pkg" $NULL $(( MS_BIND | MS_REC )) $NULL
-                if test -d /sw/.build
-                then
-                    call mount none /sw/.build $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
-                fi
-                mount_work "$1"
-                ;;
-            SQUASHFS)
-                ;;
-            *)
-                fatal "unknown phase: $1"
-                ;;
-        esac
-
-        if test "$1" != SQUASHFS
-        then
-            call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
-        fi
-
-        call mount / / $NULL $(( MS_BIND | MS_REC )) $NULL
-        call chroot /..
-        call chdir "$wd"
-        call mount none / $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
-
-        if test "$1" == SQUASHFS
-        then
-            call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT )) $NULL
-        fi
-
-        call mount tmpfs /tmp tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-        if test -d /var/tmp
-        then
-            call mount tmpfs /var/tmp tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-        fi
-
-        if test "$1" != SQUASHFS
-        then
-            cd "/work$sub"
-            call setgroups 0 $NULL
-            call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
-            call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
-        fi
-
-        set +h
-        umask 022
-
-        local saved_term="${TERM:-dumb}" saved_fluffy="${FLUFFY:-}"
-
-        for var in $(compgen -e)
-        do
-            if [[ "$var" != @(PWD|SHLVL|_) ]]
-            then
-                unset "$var"
-            fi
-        done
-
-        # SOURCE_DATE_EPOCH is 1, the same for every build of every recipe,
-        # so that a change that doesn't change the result (a test, a
-        # comment) still gives the same image.  Not 0: texinfo's makeinfo
-        # takes 0 as unset and prints today's date for @today, so a manual
-        # differed from day to day.  (Not a commit's date either: every new
-        # commit would change the image.)
-        export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$nproc_val" TESTSUITEFLAGS="-j$nproc_val"
-        if test "$ON" != host-build
-        then
-            export MAKEFLAGS="$MAKEFLAGS SHELL=/sw/bash/bin/bash"
-            export PATH='/sw/*/bin' SHELL=/sw/bash/bin/bash CONFIG_SHELL=/sw/bash/bin/bash
-        else
-            export PATH=/usr/bin
-            if test ! -L /bin
-            then
-                export PATH="/bin:$PATH"
-            fi
-            shopt -s nullglob
-            for d in /sw/*/bin
-            do
-                export PATH="$d:$PATH"
-            done
-            shopt -u nullglob
-            local fluffy_tgt
-            fluffy_tgt="$(uname -m)-fluffy-linux-gnu"
-            export FLUFFY="$saved_fluffy" FLUFFY_TGT="$fluffy_tgt" CONFIG_SITE=/dev/null
-        fi
-
-        if test "$1" == INSTALL
-        then
-            export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir" PATH="/sw/.build/destdir/sw/$mount_pkg/bin:$PATH"
-        fi
-
-        "$1"
-        if test "$1" == INSTALL && test -n "$sub"
-        then
-            install_notices "/work$sub" "$DESTDIR/sw/$mount_pkg"
-        fi
-    )
+# A phase runs in a sandbox of its own, entered in steps:
+#
+# sandbox_tools TOOL...: root again (the saved uid), in a new network and
+# mount namespace, lo up, / private, and an empty /sw with exactly TOOLs
+# mounted (install_targets; a host-build's /sw/bash/bin/bash is the
+# host's bash), bound onto itself.  Every sandbox starts from an empty /sw:
+# what it would inherit from the outer namespace can't be recognised
+# reliably (a loop device's backing file reads /<image> when it was set up
+# through a mount this namespace can't see), and mounting an image again
+# where it is already mounted fails with -EBUSY.  nproc is asked first: a
+# toolset may have none.
+sandbox_tools() {
+    call setresuid 0 0 0
+    call setresgid 0 0 0
+    call unshare $(( CLONE_NEWNET | CLONE_NEWNS ))
+    bring_up_lo
+    call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
+    nproc_val="$(nproc)"
+    clear_sw
+    if test "$ON" == host-build
+    then
+        mkdir -p /sw/bash/bin
+        touch /sw/bash/bin/bash
+        call mount /bin/bash /sw/bash/bin/bash $NULL $MS_BIND $NULL
+    fi
+    (( $# == 0 )) || install_targets "$@"
+    call mount /sw /sw $NULL $(( MS_BIND | MS_REC )) $NULL
 }
+
+# sandbox_root DIR: / read-only, entered again so that the mounts below it
+# are in place, with DIR the working directory, and /tmp and /var/tmp
+# tmpfs.
+sandbox_root() {
+    call mount / / $NULL $(( MS_BIND | MS_REC )) $NULL
+    call chroot /..
+    call chdir "$1"
+    call mount none / $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+    call mount tmpfs /tmp tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+    if test -d /var/tmp
+    then
+        call mount tmpfs /var/tmp tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+    fi
+}
+
+# sandbox_env: the environment, nothing of swctl's but TERM (and, for a
+# host-build, FLUFFY).  SOURCE_DATE_EPOCH is 1, the same for every build
+# of every recipe, so that a change that doesn't change the result (a
+# test, a comment) still gives the same image.  Not 0: texinfo's makeinfo
+# takes 0 as unset and prints today's date for @today, so a manual
+# differed from day to day.  (Not a commit's date either: every new commit
+# would change the image.)
+sandbox_env() {
+    set +h
+    umask 022
+    local saved_term="${TERM:-dumb}" saved_fluffy="${FLUFFY:-}" var d
+    for var in $(compgen -e)
+    do
+        if [[ "$var" != @(PWD|SHLVL|_) ]]
+        then
+            unset "$var"
+        fi
+    done
+    export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$nproc_val" TESTSUITEFLAGS="-j$nproc_val"
+    if test "$ON" != host-build
+    then
+        export MAKEFLAGS="$MAKEFLAGS SHELL=/sw/bash/bin/bash"
+        export PATH='/sw/*/bin' SHELL=/sw/bash/bin/bash CONFIG_SHELL=/sw/bash/bin/bash
+    else
+        export PATH=/usr/bin
+        if test ! -L /bin
+        then
+            export PATH="/bin:$PATH"
+        fi
+        shopt -s nullglob
+        for d in /sw/*/bin
+        do
+            export PATH="$d:$PATH"
+        done
+        shopt -u nullglob
+        local fluffy_tgt
+        fluffy_tgt="$(uname -m)-fluffy-linux-gnu"
+        export FLUFFY="$saved_fluffy" FLUFFY_TGT="$fluffy_tgt" CONFIG_SITE=/dev/null
+    fi
+}
+
+# phase_mounts PHASE DIR SUB: what a build phase sees under /sw and at
+# /work, its source directory DIR being $work_dir/src/SUB.  /sw/.build
+# (keys, fstab) is hidden behind a tmpfs, writable only for INSTALL's
+# DESTDIR; /sw is read-only.  /work is $work_dir/src, read-only, with only
+# the source directory writable (MAKE, INSTALL) or overlaid (CHECK).
+# Without an extracted source directory, /work itself is the phase's
+# directory.  A recipe with DIRECTORY entries moves them into its source
+# in MAKE, so there /work stays writable.
+phase_mounts() {
+    local phase="$1" wd="$2" sub="$3" src_root="$work_dir/src"
+    if test -d /sw/.build
+    then
+        if test "$phase" == INSTALL
+        then
+            call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
+        else
+            call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV | MS_RDONLY )) "mode=0555"
+        fi
+    fi
+    if test "$phase" == INSTALL
+    then
+        make_dirs "/sw/.build/destdir/sw/$mount_pkg"
+        call mount "$work_dir/installed" "/sw/.build/destdir/sw/$mount_pkg" $NULL $(( MS_BIND | MS_REC )) $NULL
+        if test -d /sw/.build
+        then
+            call mount none /sw/.build $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+        fi
+    fi
+    local dir=/work
+    if test -n "$sub"
+    then
+        call mount "$src_root" /work $NULL $(( MS_BIND | MS_REC )) $NULL
+        if test "$phase" != MAKE || ! arc_has_dirs
+        then
+            call mount none /work $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+        fi
+        dir="/work$sub"
+    fi
+    if test "$phase" == CHECK
+    then
+        # A deferred check's lower layer is the tree's squashfs, on
+        # another filesystem than the upper layer, and then only xino
+        # makes inode numbers agree: without it, readdir's d_ino and
+        # stat's st_ino differ for a new entry in a merged directory
+        # (glibc's posix/tst-dir matches by them).  Inline, both layers
+        # are on one filesystem and need nothing.
+        local xino=""
+        test "${ci_mode:-}" != check || xino=",xino=on"
+        call mount overlay "$dir" overlay 0 "lowerdir=$wd,upperdir=$work_dir/test-results,workdir=$work_dir/test-work$xino"
+    else
+        call mount "$wd" "$dir" $NULL $(( MS_BIND | MS_REC )) $NULL
+    fi
+    call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+}
+
+# lockdown_exec PHASE: the recipe's MAKE, CHECK or INSTALL, as the build
+# user, with exactly its BUILD_NEEDS, its source at /work (a phase sees
+# $work_dir/src there: the source directory, and beside it
+# ARCHIVES[1..N], which recipes use as ../<file>), no network, and
+# nothing else of the system writable.
+lockdown_exec() (
+    local wd="$PWD" src_root="$work_dir/src" sub=""
+    case "$1" in
+        MAKE|CHECK|INSTALL) ;;
+        *) fatal "unknown phase: $1" ;;
+    esac
+    case "$wd" in
+        "$src_root") ;;
+        "$src_root"/*) sub="${wd#"$src_root"}" ;;
+        *) fatal "phase $1 starts outside $src_root: $wd" ;;
+    esac
+    case "$1" in
+        CHECK) mkdir -p "$work_dir/test-results" "$work_dir/test-work" ;;
+        INSTALL) mkdir -p "$work_dir/installed" ;;
+    esac
+    sandbox_tools "${BUILD_NEEDS[@]}"
+    phase_mounts "$1" "$wd" "$sub"
+    sandbox_root "$wd"
+    cd "/work$sub"
+    call setgroups 0 $NULL
+    call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
+    call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
+    sandbox_env
+    if test "$1" == INSTALL
+    then
+        export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir" PATH="/sw/.build/destdir/sw/$mount_pkg/bin:$PATH"
+    fi
+    "$1"
+    if test "$1" == INSTALL && test -n "$sub"
+    then
+        install_notices "/work$sub" "$DESTDIR/sw/$mount_pkg"
+    fi
+)
+
+# squashfs_exec: SQUASHFS, swctl's own work, as root, with its own tools
+# (ON's packages), /sw writable.
+squashfs_exec() (
+    local wd="$PWD" tools=()
+    test "$ON" == host-build || tools=("$ON")
+    sandbox_tools "${tools[@]}"
+    sandbox_root "$wd"
+    call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT )) $NULL
+    sandbox_env
+    SQUASHFS
+)
 
 # install_notices SRC DEST: the source's top-level licence and notice files
 # (COPYING, LICENSE, LICENCE, COPYRIGHT, NOTICE, AUTHORS, README, with any
@@ -1450,13 +1434,13 @@ make_tree() {
         rm -f "$tree_file"
         mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
     }
-    lockdown_exec SQUASHFS
+    squashfs_exec
 }
 
 # package_image (PACKAGE): the image made (SQUASHFS) and registered.
 package_image() {
     cd "$root"
-    lockdown_exec SQUASHFS
+    squashfs_exec
     (
         call setresuid 0 0 0
         call setresgid 0 0 0
