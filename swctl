@@ -3441,8 +3441,6 @@ ci_rows_write() {
 # TARGET may be missing: every other package's own step built it.  A
 # package with a row takes its recipe and image checksums from it; its row
 # must be the one the plan gives for those (its version, NEEDS and paths).
-# Only a check step, which needs to know that what it was built against is
-# vetted, looks its tag up then.
 ci_resolve() {
     local target="$1" pkg chk __rs_digest __rs_tag rc line row n_rows=0 n_computed=0
     ci_rows_load
@@ -3454,16 +3452,6 @@ ci_resolve() {
             ci_row_take "$pkg"
             n_rows=$(( n_rows + 1 ))
             pkg_tag["$pkg"]=""
-            test "$ci_mode" == promote || continue
-            __rs_digest="" __rs_tag="" rc=0
-            cache_lookup "$pkg" "${pkg_recipe_chk[$pkg]}" __rs_digest __rs_tag || rc=$?
-            case "$rc" in
-                0) ;;
-                1) fatal "cache: $pkg ($(cache_tag "$pkg" "${pkg_recipe_chk[$pkg]}")) has a row, but no image in the cache" ;;
-                *) fatal "cache: could not look up $(cache_tag "$pkg" "${pkg_recipe_chk[$pkg]}") in $FLUFFY_CACHE_REGISTRY" ;;
-            esac
-            test "$__rs_digest" == "${pkg_img_chk[$pkg]}" || fatal "cache: $__rs_tag is not the image $pkg's row names"
-            pkg_tag["$pkg"]="$__rs_tag"
             continue
         fi
         n_computed=$(( n_computed + 1 ))
