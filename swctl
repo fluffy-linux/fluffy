@@ -485,38 +485,49 @@ submodule_paths() {
     (( ${#__sp_out[@]} > 0 )) || fatal "submodule $2: its fluffy-sparse patterns keep nothing"
 }
 
-# Extracts REPO's COMMIT, with its submodules, into the directory DIR.
-extract_git() {
-    local repo="$1" commit="$2" dir="$3" list sub url path name
+# git_parts REPO COMMIT STEP: STEP COMMIT PATH [PATHSPEC...], for REPO's
+# COMMIT (PATH empty) and then for each of its submodules, at its PATH,
+# with the paths to extract (submodule_paths; none, meaning all).
+git_parts() {
+    local repo="$1" commit="$2" step="$3" list sub url path name
     local -a paths=()
-    store_git archive --format=tar "$commit" |
-        tar --no-same-owner --no-same-permissions -C "$dir" -xf -
+    "$step" "$commit" ""
     list="$(git_submodules "$repo" "$commit")"
     while read -r sub url path name
     do
         test -n "$sub" || continue
-        mkdir -p "$dir/$path"
         submodule_paths "$commit" "$name" "$sub" paths
-        store_git --literal-pathspecs archive --format=tar "$sub" -- "${paths[@]}" |
-            tar --no-same-owner --no-same-permissions -C "$dir/$path" -xf -
+        "$step" "$sub" "$path" "${paths[@]}"
     done <<< "$list"
 }
 
-# Writes REPO's COMMIT, with its submodules, as the tar file TAR holding
-# PREFIX/.
+# extract_git REPO COMMIT DIR: REPO's COMMIT, with its submodules,
+# extracted into the directory DIR.
+extract_git() {
+    local dir="$3"
+    extract_part() {
+        mkdir -p "$dir/$2"
+        store_git --literal-pathspecs archive --format=tar "$1" -- "${@:3}" |
+            tar --no-same-owner --no-same-permissions -C "$dir/$2" -xf -
+    }
+    git_parts "$1" "$2" extract_part
+}
+
+# tar_git REPO COMMIT TAR PREFIX: REPO's COMMIT, with its submodules, as
+# the tar file TAR holding PREFIX/.
 tar_git() {
-    local repo="$1" commit="$2" tar="$3" prefix="$4" list sub url path name
-    local -a paths=()
-    store_git archive --format=tar --prefix="$prefix/" "$commit" > "$tar"
-    list="$(git_submodules "$repo" "$commit")"
-    while read -r sub url path name
-    do
-        test -n "$sub" || continue
-        submodule_paths "$commit" "$name" "$sub" paths
-        store_git --literal-pathspecs archive --format=tar --prefix="$prefix/$path/" "$sub" -- "${paths[@]}" > "$tar.sub"
+    local tar="$3" prefix="$4"
+    tar_part() {
+        if test -z "$2"
+        then
+            store_git archive --format=tar --prefix="$prefix/" "$1" > "$tar"
+            return 0
+        fi
+        store_git --literal-pathspecs archive --format=tar --prefix="$prefix/$2/" "$1" -- "${@:3}" > "$tar.sub"
         tar --concatenate --file="$tar" "$tar.sub"
         rm -f "$tar.sub"
-    done <<< "$list"
+    }
+    git_parts "$1" "$2" tar_part
 }
 
 bring_up_lo() {
