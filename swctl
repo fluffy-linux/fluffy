@@ -743,65 +743,58 @@ find_fs_by_pkg() {
 }
 
 
+# fstab_get PKG: PKG's line, by its image's path, else by its name, into
+# fs (NULL without one), and its source, image and recipe checksums into
+# fs_src, fs_img and fs_chk (empty without one).
+fs="$NULL" fs_src="" fs_img="" fs_chk=""
+fstab_get() {
+    fs="$NULL" fs_src="" fs_img="" fs_chk=""
+    dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:/sw/$1-${pkg_ver[$1]:-}.squashfs" "int:$MNT_ITER_FORWARD"
+    test "$fs" != "$NULL" || find_fs_by_pkg "$1" fs 1
+    test "$fs" != "$NULL" || return 1
+    fs_str "$fs" source fs_src
+    get_fs_opt "$fs" X-fluffy.image-checksum fs_img || true
+    get_fs_opt "$fs" X-fluffy.recipe-checksum fs_chk || true
+}
+
+# fstab_options VAR IMAGE NEEDS RECIPE: a line's options, NEEDS (comma-
+# separated) left out when empty, in the order every line has them.
+fstab_options() {
+    local -n __fo="$1"
+    __fo="X-fluffy.image-checksum=$2${3:+,X-fluffy.needs=\"$3\"},X-fluffy.recipe-checksum=$4"
+}
+
+# fstab_put PKG SRC OPTIONS: PKG's line (fstab_get's fs, or a new one) set
+# to its image SRC, mounted at /sw/PKG less any -passN, with OPTIONS.
+fstab_put() {
+    if test "$fs" == "$NULL"
+    then
+        call_ptr fs mnt_new_fs
+        call mnt_table_add_fs "$mnt_table" "$fs"
+        dlcall mnt_unref_fs "$fs"
+    fi
+    call mnt_fs_set_source "$fs" "string:$2"
+    call mnt_fs_set_target "$fs" "string:/sw/${1%-pass*}"
+    call mnt_fs_set_fstype "$fs" "string:squashfs"
+    call mnt_fs_set_options "$fs" "string:$3"
+}
+
+# register_entry IMAGE: after a build, IMAGE.new is $pkg's image IMAGE,
+# its line made from the recipe (NEEDS) and FLUFFY_RECIPE_CHECKSUM.  An
+# image the same as the line's keeps its file (and the links to it).
 register_entry() {
-    local squashfs="$1"
-    local pkg_filename="${squashfs##*/}"
-    local mountpoint="/sw/$mount_pkg"
-    local recipe_checksum="${FLUFFY_RECIPE_CHECKSUM}"
-    local needs=""
-
-    if (( ${#NEEDS[@]} > 0 ))
-    then
-        local old_ifs="$IFS"
-        IFS=,
-        needs="${NEEDS[*]}"
-        IFS="$old_ifs"
-    fi
-
-    local mnt_fs="$NULL" old_src="" old_img_chk="" img_chk=""
-    find_fs_by_pkg "$pkg" mnt_fs 1
-    if test "$mnt_fs" != "$NULL"
-    then
-        fs_str "$mnt_fs" source old_src
-        get_fs_opt "$mnt_fs" "X-fluffy.image-checksum" old_img_chk || true
-    fi
-
+    local squashfs="$1" img_chk options
+    fstab_get "$pkg" || true
     sha256_hash "$squashfs.new" img_chk
-    if test -n "$old_src" && test -f "$old_src" && test "$img_chk" == "$old_img_chk"
+    if test "$fs_src" == "$squashfs" && test -f "$fs_src" && test "$img_chk" == "$fs_img"
     then
-        if test "$old_src" == "$squashfs"
-        then
-            rm -f "$squashfs.new"
-        else
-            mv -f "$squashfs.new" "$squashfs"
-            rm -f "$old_src"
-        fi
+        rm -f "$squashfs.new"
     else
         mv -f "$squashfs.new" "$squashfs"
-        if test -n "$old_src" && test "$old_src" != "$squashfs"
-        then
-            rm -f "$old_src"
-        fi
+        test -z "$fs_src" || test "$fs_src" == "$squashfs" || rm -f "$fs_src"
     fi
-
-    if test "$mnt_fs" == "$NULL"
-    then
-        call_ptr mnt_fs mnt_new_fs
-        call mnt_table_add_fs "$mnt_table" "$mnt_fs"
-        dlcall mnt_unref_fs "$mnt_fs"
-    fi
-
-    local options="X-fluffy.image-checksum=$img_chk"
-    if test -n "$needs"
-    then
-        options="$options,X-fluffy.needs=\"$needs\""
-    fi
-    options="$options,X-fluffy.recipe-checksum=$recipe_checksum"
-
-    call mnt_fs_set_source "$mnt_fs" "string:/sw/$pkg_filename"
-    call mnt_fs_set_target "$mnt_fs" "string:$mountpoint"
-    call mnt_fs_set_fstype "$mnt_fs" "string:squashfs"
-    call mnt_fs_set_options "$mnt_fs" "string:$options"
+    fstab_options options "$img_chk" "$(IFS=,; printf '%s' "${NEEDS[*]}")" "$FLUFFY_RECIPE_CHECKSUM"
+    fstab_put "$pkg" "$squashfs" "$options"
 }
 
 save_fstab() {
@@ -2010,34 +2003,15 @@ cache_restore() {
 # cache_fetch PKG RECIPE_CHECKSUM IMAGE_CHECKSUM: register the image
 # IMAGE_CHECKSUM as PKG's, downloading it unless it is already here.
 cache_fetch() {
-    local pkg="$1" recipe_chk="$2" img_chk="$3"
-    local src="/sw/$pkg-${pkg_ver[$pkg]}.squashfs" tgt="/sw/${pkg%-pass*}"
-    cache_blob "$img_chk" "$src" "image for $pkg"
-
-    # The fstab line exactly as register_entry writes it after a build.
-    local options
-    ci_fstab_options "$pkg" "$recipe_chk" "$img_chk" options
-
-    local mnt_fs="$NULL" old_src=""
+    local pkg="$1" src="/sw/$1-${pkg_ver[$1]}.squashfs" options old
+    cache_blob "$3" "$src" "image for $pkg"
+    fstab_options options "$3" "${pkg_needs[$pkg]// /,}" "$2"
     reload_fstab
-    find_fs_by_pkg "$pkg" mnt_fs 1
-    if test "$mnt_fs" == "$NULL"
-    then
-        call_ptr mnt_fs mnt_new_fs
-        call mnt_table_add_fs "$mnt_table" "$mnt_fs"
-        dlcall mnt_unref_fs "$mnt_fs"
-    else
-        fs_str "$mnt_fs" source old_src
-    fi
-    call mnt_fs_set_source "$mnt_fs" "string:$src"
-    call mnt_fs_set_target "$mnt_fs" "string:$tgt"
-    call mnt_fs_set_fstype "$mnt_fs" "string:squashfs"
-    call mnt_fs_set_options "$mnt_fs" "string:$options"
+    fstab_get "$pkg" || true
+    old="$fs_src"
+    fstab_put "$pkg" "$src" "$options"
     save_fstab
-    if test -n "$old_src" && test "$old_src" != "$src"
-    then
-        rm -f "$old_src"
-    fi
+    test -z "$old" || test "$old" == "$src" || rm -f "$old"
 }
 
 # cache_prefetch PKG...: the images of PKGs (pkg_img_chk) that aren't here
@@ -2275,68 +2249,31 @@ cmd_build() {
     bk_section PREPARE
     plan_pkgs "$plan_mode" "$@"
 
-    local total="${#order[@]}" idx=0 pkg
+    local total="${#order[@]}" idx=0 pkg chk start
     for pkg in "${order[@]}"
     do
         idx=$(( idx + 1 ))
-        local sq="/sw/$pkg-${pkg_ver[$pkg]}.squashfs" fs="$NULL"
-        dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:$sq" "int:$MNT_ITER_FORWARD"
-        if test "$fs" == "$NULL"
-        then
-            find_fs_by_pkg "$pkg" fs 1
-        fi
-
-        local img_chk="" recorded_recipe_chk="" src=""
-        if test "$fs" != "$NULL"
-        then
-            fs_str "$fs" source src
-            get_fs_opt "$fs" "X-fluffy.image-checksum" img_chk || true
-            get_fs_opt "$fs" "X-fluffy.recipe-checksum" recorded_recipe_chk || true
-            pkg_img_chk["$pkg"]="$img_chk"
-        fi
-
-        local current_recipe_chk
-        current_recipe_chk="$( format_recipe_mime "$pkg" | sha256sum )"
-        current_recipe_chk="${current_recipe_chk%% *}"
-
-        if test -n "$src" && test "$src" == "$sq" && test -s "$src" && test -n "$recorded_recipe_chk" && test "$recorded_recipe_chk" == "$current_recipe_chk"
+        fstab_get "$pkg" || true
+        pkg_img_chk["$pkg"]="$fs_img"
+        chk="$(format_recipe_mime "$pkg" | sha256sum)"
+        chk="${chk%% *}"
+        if test "$fs_src" == "/sw/$pkg-${pkg_ver[$pkg]}.squashfs" && test -s "$fs_src" && test "$fs_chk" == "$chk"
         then
             log "$pkg [$idx/$total]: UP-TO-DATE"
             continue
         fi
-
-        local cache_start=$SECONDS
-        if cache_enabled && cache_restore "$pkg" "$current_recipe_chk"
+        start=$SECONDS
+        if cache_enabled && cache_restore "$pkg" "$chk"
         then
-            log "$pkg [$idx/$total]: CACHED($(format_elapsed $(( SECONDS - cache_start ))))"
-            reload_fstab
-            fs="$NULL"
-            find_fs_by_pkg "$pkg" fs 1
-            get_fs_opt "$fs" "X-fluffy.image-checksum" img_chk || true
-            pkg_img_chk["$pkg"]="$img_chk"
-            continue
+            log "$pkg [$idx/$total]: CACHED($(format_elapsed $(( SECONDS - start ))))"
+        else
+            export FLUFFY_PROGRESS="[$idx/$total]" FLUFFY_RECIPE_CHECKSUM="$chk"
+            build_single_pkg "$pkg"
         fi
-
-        export FLUFFY_PROGRESS="[$idx/$total]" FLUFFY_RECIPE_CHECKSUM="$current_recipe_chk"
-        build_single_pkg "$pkg"
         reload_fstab
-
-        fs="$NULL"
-        dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:$sq" "int:$MNT_ITER_FORWARD"
-        if test "$fs" == "$NULL"
-        then
-            find_fs_by_pkg "$pkg" fs 1
-        fi
-        if test "$fs" == "$NULL"
-        then
-            fatal "failed to locate registered fstab entry for $pkg after build"
-        fi
-        get_fs_opt "$fs" "X-fluffy.image-checksum" img_chk || true
-        if test -z "$img_chk"
-        then
-            fatal "missing X-fluffy.image-checksum for $pkg after build"
-        fi
-        pkg_img_chk["$pkg"]="$img_chk"
+        fstab_get "$pkg" || fatal "failed to locate registered fstab entry for $pkg after build"
+        test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $pkg after build"
+        pkg_img_chk["$pkg"]="$fs_img"
     done
 }
 
@@ -2506,26 +2443,13 @@ cmd_plan() {
 ci_rows=""
 declare -A ci_row_line=()
 
-# ci_row PKG VAR: PKG's row, from pkg_img_chk, pkg_recipe_chk and the plan.
+# ci_row PKG VAR: PKG's row, from pkg_img_chk, pkg_recipe_chk and the
+# plan, as cache_fetch writes the line.
 ci_row() {
     local -n __cr_out="$2"
     local __cr_opts
-    ci_fstab_options "$1" "${pkg_recipe_chk[$1]}" "${pkg_img_chk[$1]}" __cr_opts
-    printf -v __cr_out '%s %s squashfs %s 0 0' \
-        "/sw/$1-${pkg_ver[$1]}.squashfs" "/sw/${1%-pass*}" "$__cr_opts"
-}
-
-# ci_fstab_options PKG RECIPE_CHECKSUM IMAGE_CHECKSUM VAR: the options of
-# PKG's fstab line, as register_entry writes them after a build.
-ci_fstab_options() {
-    local -n __fo_out="$4"
-    local __fo_needs="${pkg_needs[$1]:-}"
-    __fo_out="X-fluffy.image-checksum=$3"
-    if test -n "$__fo_needs"
-    then
-        __fo_out+=",X-fluffy.needs=\"${__fo_needs// /,}\""
-    fi
-    __fo_out+=",X-fluffy.recipe-checksum=$2"
+    fstab_options __cr_opts "${pkg_img_chk[$1]}" "${pkg_needs[$1]// /,}" "${pkg_recipe_chk[$1]}"
+    printf -v __cr_out '%s %s squashfs %s 0 0' "/sw/$1-${pkg_ver[$1]}.squashfs" "/sw/${1%-pass*}" "$__cr_opts"
 }
 
 # ci_rows_load: the rows of DIR/in that name packages of the plan, by
@@ -2662,11 +2586,8 @@ ci_step() {
     export FLUFFY_RECIPE_CHECKSUM="${pkg_recipe_chk[$pkg]}"
     build_single_pkg "$pkg"
     reload_fstab
-    local built_fs="$NULL" built_img=""
-    find_fs_by_pkg "$pkg" built_fs 1
-    test "$built_fs" != "$NULL" && get_fs_opt "$built_fs" "X-fluffy.image-checksum" built_img ||
-        fatal "rows: $pkg's built image has no checksum in fstab"
-    pkg_img_chk["$pkg"]="$built_img"
+    fstab_get "$pkg" && test -n "$fs_img" || fatal "rows: $pkg's built image has no checksum in fstab"
+    pkg_img_chk["$pkg"]="$fs_img"
     ci_rows_write
 }
 
