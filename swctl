@@ -674,56 +674,29 @@ src_matches_pkg() {
     [[ "$__ver" =~ ^[0-9][^-]*(-fluffy[0-9]+)?$ ]]
 }
 
-find_fs_by_pkg() {
-    local __query="$1"
-    local -n __find_out="$2"
-    local __exact="${3:-0}"
-    local __query_name="${__query##*/}"
-    local __query_base="${__query_name%-pass*}"
-
-    __find_out="$NULL"
-    local __fallback="$NULL"
-
+# fs_by_name VAR PKG: into VAR, the first line whose image is PKG's,
+# /sw/PKG-VERSION.squashfs whatever its VERSION (src_matches_pkg); NULL
+# without one.
+fs_by_name() {
+    local -n __fbn="$1"
+    local itr p_fs ret src
+    local -a val=(pointer:0)
+    __fbn="$NULL"
     call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
     call_ptr p_fs malloc "ulong:8"
-    local val=(pointer:0)
     pack "$p_fs" val
-
-    while true
+    while dlcall -r int -n ret mnt_table_next_fs "$mnt_table" "$itr" "$p_fs" && test "$ret" == "int:0"
     do
-        dlcall -r int -n ret mnt_table_next_fs "$mnt_table" "$itr" "$p_fs"
-        if test "$ret" != "int:0"
-        then
-            break
-        fi
         unpack "$p_fs" val
-        local curr_fs="${val[0]}" src
-        fs_str "$curr_fs" source src
-
-        if src_matches_pkg "$src" "$__query_name"
+        fs_str "${val[0]}" source src
+        if src_matches_pkg "$src" "$2"
         then
-            __find_out="$curr_fs"
+            __fbn="${val[0]}"
             break
-        fi
-
-        if test "$__exact" -eq 0 && test "$__fallback" == "$NULL"
-        then
-            local tgt
-            fs_str "$curr_fs" target tgt
-            if test "$tgt" == "/sw/$__query_base" || src_matches_pkg "$src" "$__query_base"
-            then
-                __fallback="$curr_fs"
-            fi
         fi
     done
-
     dlcall free "$p_fs"
     dlcall mnt_free_iter "$itr"
-
-    if test "$__find_out" == "$NULL" && test "$__fallback" != "$NULL"
-    then
-        __find_out="$__fallback"
-    fi
 }
 
 # A package's image is /sw/PKG-VERSION.squashfs (image_path VAR PKG
@@ -736,14 +709,15 @@ mount_name() {
     printf -v "$1" '%s' "${2%-pass*}"
 }
 
-# fstab_get PKG: PKG's line, by its image's path, else by its name, into
-# fs (NULL without one), and its source, image and recipe checksums into
-# fs_src, fs_img and fs_chk (empty without one).
+# fstab_get PKG IMAGE: PKG's line, the current line, by its image's path
+# IMAGE, else by its name (an earlier version's), into fs (NULL without
+# one), and its source, image and recipe checksums into fs_src, fs_img and
+# fs_chk (empty without one), which fstab_put then writes.
 fs="$NULL" fs_src="" fs_img="" fs_chk=""
 fstab_get() {
     fs="$NULL" fs_src="" fs_img="" fs_chk=""
-    dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:${pkg_img[$1]:-}" "int:$MNT_ITER_FORWARD"
-    test "$fs" != "$NULL" || find_fs_by_pkg "$1" fs 1
+    dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:$2" "int:$MNT_ITER_FORWARD"
+    test "$fs" != "$NULL" || fs_by_name fs "$1"
     test "$fs" != "$NULL" || return 1
     fs_str "$fs" source fs_src
     get_fs_opt "$fs" X-fluffy.image-checksum fs_img || true
@@ -780,7 +754,7 @@ fstab_put() {
 # the links to it).
 register_entry() {
     local pkg="$1" squashfs="$2" img_chk options
-    fstab_get "$pkg" || true
+    fstab_get "$pkg" "$squashfs" || true
     sha256_hash "$squashfs.new" img_chk
     if test "$fs_src" == "$squashfs" && test -f "$fs_src" && test "$img_chk" == "$fs_img"
     then
@@ -877,7 +851,7 @@ install_targets() {
         local pkg_name="$1" fs="$NULL" src needs_str=""
         plain_name package "$pkg_name"
 
-        find_fs_by_pkg "$pkg_name" fs
+        fs_by_name fs "$pkg_name"
         if test "$fs" == "$NULL"
         then
             fatal "package $pkg_name not found in $FSTAB"
@@ -901,6 +875,10 @@ install_targets() {
 
     dfs install_step "$@"
 
+    # A package's final image takes its mount point from a -passN's, which
+    # stands in for it until it is built (where both are needed, as
+    # libgcc-pass1 and libgcc are for most of world); of two passes, the
+    # later one.
     local -A target_fs=() target_is_final=() mounted_tgt=()
     local fs tgt src
     for fs in "${order[@]}"
@@ -945,30 +923,7 @@ install_targets() {
 
         # X-mount.mkdir makes $tgt: no external mkdir, which a phase whose
         # /sw holds only its BUILD_NEEDS may not have.
-        if ! mount_image "$src" "$tgt" ro,X-mount.mkdir
-        then
-            # Show what is already at $tgt: libmount refuses (-EBUSY) to mount
-            # an image again where it is already mounted, even under another.
-            local mi_line mi_dev mi_bf
-            local -a mi_fields
-            log "mounts at $tgt:"
-            while read -r mi_line
-            do
-                read -ra mi_fields <<< "$mi_line"
-                test "${mi_fields[4]}" == "$tgt" || continue
-                mi_dev="${mi_line##* - }"
-                read -ra mi_fields <<< "$mi_dev"
-                mi_dev="${mi_fields[1]}"
-                mi_bf="/sys/class/block/${mi_dev##*/}/loop/backing_file"
-                if test -r "$mi_bf"
-                then
-                    log "  $mi_dev ($(< "$mi_bf"))"
-                else
-                    log "  $mi_dev (no readable $mi_bf)"
-                fi
-            done < /proc/self/mountinfo
-            fatal "failed to mount $src on $tgt"
-        fi
+        mount_image "$src" "$tgt" ro,X-mount.mkdir || fatal "failed to mount $src on $tgt"
         log "mounted $src on $tgt"
     done
     dlcall mnt_free_table "$mtab"
@@ -1908,7 +1863,7 @@ cache_fetch() {
     cache_blob "$3" "$src" "image for $pkg"
     fstab_options options "$3" "${pkg_needs[$pkg]// /,}" "$2"
     reload_fstab
-    fstab_get "$pkg" || true
+    fstab_get "$pkg" "$src" || true
     old="$fs_src"
     fstab_put "$pkg" "$src" "$options"
     save_fstab
@@ -2145,7 +2100,7 @@ cmd_build() {
         build_single_pkg "$pkg"
         at["$pkg"]=""
         reload_fstab
-        fstab_get "$pkg" || fatal "failed to locate registered fstab entry for $pkg after build"
+        fstab_get "$pkg" "${pkg_img[$pkg]}" || fatal "failed to locate registered fstab entry for $pkg after build"
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $pkg after build"
         pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=here
     done
@@ -2189,7 +2144,7 @@ plan_resolve() {
         chk="$(format_recipe_mime "$pkg" | sha256sum)"
         chk="${chk%% *}"
         pkg_recipe_chk["$pkg"]="$chk"
-        fstab_get "$pkg" || true
+        fstab_get "$pkg" "${pkg_img[$pkg]}" || true
         if test -n "$fs_img" && test "$fs_chk" == "$chk"
         then
             pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=line
