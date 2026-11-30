@@ -1048,31 +1048,6 @@ run_phase() {
     log -n "($elapsed)"
 }
 
-# apply_patch FILE: apply FILE (any patch, such as git format-patch output)
-# with patch -Np1 in the current directory, then give every file that was
-# already there its old mtime back.  Patching then never makes a source look
-# newer than what make generates from it (configure.ac than configure, say),
-# without timestamps in the patch.  New files keep the time of patching.
-# Recipes call it from their phases.
-apply_patch() {
-    local -A stamps
-    local mtime path marker
-    while IFS=$'\t' read -r -d '' mtime path
-    do
-        stamps["$path"]="$mtime"
-    done < <(find . -type f -printf '%T@\t%p\0')
-    marker="$(mktemp)"
-    patch -Np1 -i "$1"
-    while IFS= read -r -d '' path
-    do
-        if test -n "${stamps[$path]+set}"
-        then
-            touch -d "@${stamps[$path]}" -- "$path"
-        fi
-    done < <(find . -type f -newer "$marker" -print0)
-    rm -f -- "$marker"
-}
-
 # A build phase (MAKE, CHECK, INSTALL) sees only its BUILD_NEEDS under /sw,
 # not swctl's own tools (ON's packages, mounted for PREPARE and SQUASHFS and
 # by the chroot's setup).  clear_sw unmounts every package under /sw except

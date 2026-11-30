@@ -809,18 +809,13 @@ This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back
 
 ### Working Rules
 
-- **Patches are generated from git (started 2026-11-18; readline converted first).** Each package's changes are real commits on `fluffy/<upstream-tag>` in its repository one level up (`../<pkg>`). The recipe applies one file, `sw/<pkg>-<ver>-fluffy.patch`, generated from them with stock git.
-  - **Base.** The first commit on the branch makes the tree exactly the release tarball the recipe downloads (upstream tags often differ: coreutils by about 2,400 generated files), and is tagged `fluffy-base/<upstream-tag>`. It is not part of the series. For glibc the tag equals the tarball.
-  - **Generating.** Stock git, from the package repository: `git format-patch --stdout --no-signature --no-renames fluffy-base/<tag>..fluffy/<tag> > ../fluffy/sw/<pkg>-<ver>-fluffy.patch`. The file is an mbox: `git am` rebuilds the commits from it, and GNU `patch` skips the messages. `--no-signature` keeps git's version out of the file; `--no-renames` keeps renames as delete-and-add, which `patch` can apply. Binary files cannot go in (`patch` cannot apply them), and a commit message must not quote a diff, which `patch` would apply too; `series-equiv` catches both.
-  - **Applying.** Recipes call `apply_patch <file>` (a swctl function), not `patch` directly. Git diffs carry no timestamps and GNU `patch` has no option to keep a file's mtime, so `apply_patch` runs `patch -Np1` and then gives every file that already existed its old mtime back. Otherwise a patched `configure.ac` could look newer than `configure` and make would rerun autoconf. New files keep the time of patching.
-  - **Proving a conversion.** `tools/series-equiv <tarball> <old1.patch>:<old2.patch>... <new.patch>` applies the old patches as the old recipe did (`patch -Z`) and the new one through `apply_patch`, with swctl's umask, and compares contents, types, modes, and tarball files' mtimes (new files' mtimes are only noted). Run it before deleting the old patches.
-  - **History.** Interactive-rebase the branches freely until release, then regenerate. Upstream fixes are their own commits with the upstream author and commit named in the message.
+- **Patches were generated from git (2026-11-18 to the git-sources move; superseded).** Each package's changes are real commits on `fluffy/<upstream-tag>` in its repository one level up (`../<pkg>`). The recipe applies one file, `sw/<pkg>-<ver>-fluffy.patch`, generated from them with stock git.
+  - **Superseded.** Recipes now build straight from the forks' pinned `fluffy/<tag>` commits (`.git` ARCHIVES entries), so there are no patch files to generate or apply. swctl's `apply_patch` and `tools/series-equiv`, which applied and compared them, were removed on 2026-11-30 (no recipe called them).
 
 - **Archives (decided 2026-11-18).** swctl unpacks `ARCHIVES[0]` (if it is a tarball) and changes into it. `ARCHIVES[1…N]` are placed one level up, beside that directory and never unpacked, and the recipe uses them from there, as LFS does:
   ```
   tar -xf ../mpfr-$MPFR_VERSION.tar.xz
   mv -v mpfr-$MPFR_VERSION mpfr
-  apply_patch ../gcc-$VERSION-fluffy.patch
   ```
   An earlier build script had swctl unpack every tarball into the first archive's directory. All recipes were moved to this layout on 2026-11-18: gcc-pass1, gcc-pass2 and pkgconf unpack their extra tarballs themselves; glibc, python, systemd and tcl unpack their data and docs tarballs at install time, LFS-style. python's HTML docs were silently never installed under the old layout.
 
