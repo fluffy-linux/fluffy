@@ -756,11 +756,12 @@ fstab_put() {
     call mnt_fs_set_options "$fs" "string:$3"
 }
 
-# register_entry IMAGE: after a build, IMAGE.new is $pkg's image IMAGE,
-# its line made from the recipe (NEEDS) and FLUFFY_RECIPE_CHECKSUM.  An
-# image the same as the line's keeps its file (and the links to it).
+# register_entry PKG IMAGE NEEDS RECIPE: after a build, IMAGE.new is PKG's
+# image IMAGE, its line made with NEEDS (comma-separated) and the recipe
+# checksum RECIPE.  An image the same as the line's keeps its file (and
+# the links to it).
 register_entry() {
-    local squashfs="$1" img_chk options
+    local pkg="$1" squashfs="$2" img_chk options
     fstab_get "$pkg" || true
     sha256_hash "$squashfs.new" img_chk
     if test "$fs_src" == "$squashfs" && test -f "$fs_src" && test "$img_chk" == "$fs_img"
@@ -770,7 +771,7 @@ register_entry() {
         mv -f "$squashfs.new" "$squashfs"
         test -z "$fs_src" || test "$fs_src" == "$squashfs" || rm -f "$fs_src"
     fi
-    fstab_options options "$img_chk" "$(IFS=,; printf '%s' "${NEEDS[*]}")" "$FLUFFY_RECIPE_CHECKSUM"
+    fstab_options options "$img_chk" "$3" "$4"
     fstab_put "$pkg" "$squashfs" "$options"
 }
 
@@ -1580,7 +1581,7 @@ build_single_pkg() {
                 call setresuid 0 0 0
                 call setresgid 0 0 0
                 reload_fstab
-                register_entry "$squashfs_file"
+                register_entry "$pkg" "$squashfs_file" "$(IFS=,; printf '%s' "${NEEDS[*]}")" "$FLUFFY_RECIPE_CHECKSUM"
                 save_fstab
                 rm -rf "$work_dir"/{src,installed,test-results,test-work}
             )
