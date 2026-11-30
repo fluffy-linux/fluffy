@@ -835,24 +835,22 @@ dfs() {
 
 # mount_image SRC TGT OPTIONS: the squashfs SRC mounted on TGT, read-only,
 # through libmount, with no mount command (a phase's /sw may have none);
-# on failure, 1 with libmount's code and the syscall's errno in mount_rc
-# and mount_errno.
+# on failure, 1, with libmount's code and the syscall's errno logged.
 mount_image() {
-    local cxt ret
+    local cxt rc errno
     call_ptr cxt mnt_new_context
     call mnt_context_set_source "$cxt" "string:$1"
     call mnt_context_set_target "$cxt" "string:$2"
     call mnt_context_set_fstype "$cxt" "string:squashfs"
     call mnt_context_set_options "$cxt" "string:$3"
-    dlcall -r int -n ret mnt_context_mount "$cxt"
-    mount_rc="${ret#*:}"
-    if test "$ret" != "int:0"
+    dlcall -r int -n rc mnt_context_mount "$cxt"
+    if test "$rc" != "int:0"
     then
-        dlcall -r int -n ret mnt_context_get_syscall_errno "$cxt"
-        mount_errno="${ret#*:}"
-        return 1
+        dlcall -r int -n errno mnt_context_get_syscall_errno "$cxt"
+        log "mount $1 on $2: libmount rc=${rc#*:} errno=${errno#*:}"
     fi
     dlcall mnt_free_context "$cxt"
+    test "$rc" == "int:0"
 }
 
 install_targets() {
@@ -957,13 +955,15 @@ install_targets() {
                     log "  $mi_dev (no readable $mi_bf)"
                 fi
             done < /proc/self/mountinfo
-            fatal "failed to mount $src on $tgt: rc=$mount_rc errno=$mount_errno"
+            fatal "failed to mount $src on $tgt"
         fi
         log "mounted $src on $tgt"
     done
     dlcall mnt_free_table "$mtab"
 }
 
+# report_phase_err PHASE: run_phase's ERR trap.  With the build's pkg,
+# work_dir and phase_log (build_single_pkg's).
 report_phase_err() {
     local rc=$?
     # On Buildkite the output is in the phase's section already, which
@@ -986,7 +986,7 @@ report_phase_err() {
             rm -rf "$work_dir/test-work"
         ) || true
     fi
-    fatal "$phase_name ($pkg) failed with exit code $rc"
+    fatal "$1 ($pkg) failed with exit code $rc"
 }
 
 format_elapsed() {
@@ -1012,7 +1012,7 @@ run_phase() {
     else
         log -n " $phase_name"
     fi
-    trap report_phase_err ERR
+    trap 'report_phase_err "$phase_name"' ERR
     if (( bk_log ))
     then
         ( "$@" ) >&2
@@ -1456,7 +1456,7 @@ build_single_pkg() {
                 rm -rf "$work_dir"/{src,installed,test-results,test-work}
                 mkdir -p "$work_dir/src"
                 mount_image "$tree_file" "$work_dir/src" ro,nodev,nosuid ||
-                    fatal "failed to mount $tree_file on $work_dir/src: rc=$mount_rc"
+                    fatal "failed to mount $tree_file on $work_dir/src"
             }
             run_phase TREE tree_mount_exec
             cd "$src_dir"
