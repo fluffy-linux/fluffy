@@ -6,9 +6,11 @@ The binary cache's garbage collector (the user's design, 2026-11-29).  It
 keeps:
   - the roots: for each mode (cross, native), the N (10) newest world
     manifests of the branch (🐶) and the one its moving tag names, with
-    every image their rows name: a tag <pkg>.<recipe-checksum>, or that
-    with .built, .checked or .tree (the deferred checks' tree), whose
-    recipe checksum is a row's;
+    every image their rows name: a tag <recipe-checksum>, or that with
+    .built, .checked or .tree (the deferred checks' tree), whose recipe
+    checksum is a row's; and so too a tag of the cache's first scheme,
+    <pkg>.<recipe-checksum>[.built|.checked|.tree] (until 2026-12-01),
+    so that the worlds made with them stay whole until they age out;
   - anything created or tagged in the last D (3) days: a running or recent
     build's .built, .checked and .tree images, and worlds of other branches
     while they are new.  Three days is far longer than a build (at most 12
@@ -58,6 +60,8 @@ from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import fstab, registry, world  # noqa: E402
 
 WORLD_TAG = re.compile(r"world\.([0-9a-f]{40}|branch-[0-9a-f]+)(\.cross)?")
+# A recipe's tag (vetted, or CI's own), <pkg>. before it in the first scheme.
+RECIPE_TAG = re.compile(r"(?:.+\.)?([0-9a-f]{64})(?:\.(built|checked|tree))?")
 
 
 def busy(pipeline):
@@ -263,7 +267,7 @@ def doomed(rows, roots, keep_chk, grace_days, apply):
         kept = "root" if digest in roots else ""
         for tag in ts:
             n_tags += 1
-            m = re.fullmatch(r".+\.([0-9a-f]{64})(\.(built|checked|tree))?", tag)
+            m = RECIPE_TAG.fullmatch(tag)
             if m and m.group(1) in keep_chk:
                 kept = "root"
                 if not m.group(2):
@@ -283,10 +287,8 @@ def doomed(rows, roots, keep_chk, grace_days, apply):
             n_del_tags += 1
             if WORLD_TAG.fullmatch(tag):
                 kind = "world"
-            elif re.fullmatch(r".+\.[0-9a-f]{64}", tag):
-                kind = "vetted"
-            elif m := re.fullmatch(r".+\.[0-9a-f]{64}\.(built|checked|tree)", tag):
-                kind = m.group(1)
+            elif m := RECIPE_TAG.fullmatch(tag):
+                kind = m.group(2) or "vetted"
             elif re.fullmatch(r".+\.[0-9a-f]{64}\.b[0-9a-f-]{36}", tag):
                 kind = "b-build-id"
             else:
