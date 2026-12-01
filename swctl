@@ -553,21 +553,19 @@ bring_up_lo() {
     local ptr flags sock fd
     local -a arr=(short)
 
+    dlcall -r int -n sock socket int:$AF_INET int:$SOCK_DGRAM int:0
+    fd="${sock#*:}"
+    (( fd != -1 )) || fatal "call failed: socket"
     dlcall -r pointer -n ptr malloc $IFREQ_SIZE
     dlcall memset "$ptr" int:0 ulong:$IFREQ_SIZE
     dlcall strcpy "$ptr" string:lo
-    dlcall -r int -n sock socket int:$AF_INET int:$SOCK_DGRAM int:0
-    fd="${sock#*:}"
-    if (( fd != -1 ))
-    then
-        call ioctl int:$fd ulong:$(( SIOCGIFFLAGS )) "$ptr"
-        printf -v flags "pointer:0x%x" $(( ${ptr#*:} + IFR_FLAGS ))
-        unpack "$flags" arr
-        arr=(short:$(( ${arr[0]#*:} | IFF_UP )))
-        pack "$flags" arr
-        call ioctl int:$fd ulong:$(( SIOCSIFFLAGS )) "$ptr"
-        call close int:$fd
-    fi
+    call ioctl int:$fd ulong:$(( SIOCGIFFLAGS )) "$ptr"
+    printf -v flags "pointer:0x%x" $(( ${ptr#*:} + IFR_FLAGS ))
+    unpack "$flags" arr
+    arr=(short:$(( ${arr[0]#*:} | IFF_UP )))
+    pack "$flags" arr
+    call ioctl int:$fd ulong:$(( SIOCSIFFLAGS )) "$ptr"
+    call close int:$fd
     dlcall free "$ptr"
 }
 
