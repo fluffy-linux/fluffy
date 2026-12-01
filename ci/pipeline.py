@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""ci/pipeline.py PKG...: CI's build of PKGs as a Buildkite pipeline, in
-JSON (which YAML includes), for `buildkite-agent pipeline upload`, from
-`swctl plan PKG...`.
+"""ci/pipeline.py RECIPE...: CI's build of the packages of RECIPEs (recipe
+files' paths, as swctl takes them, all in one directory) as a Buildkite
+pipeline, in JSON (which YAML includes), for `buildkite-agent pipeline
+upload`, from `swctl plan RECIPE...`.
 
-Each plan step becomes a Buildkite step, which ci/step runs:
+Each plan step becomes a Buildkite step, which ci/step runs, given the
+recipe of its package (in the targets' directory, as swctl finds it):
   build-<pkg>   with the rows of the build steps that cover what it mounts
                 (their meta-data fstab:<pkg>; see cover)
   check-<pkg>   after build-<pkg>
@@ -73,11 +75,17 @@ def cover(plan):
     return out
 
 
-def main(targets):
-    if not targets:
-        sys.exit(f"Usage: {sys.argv[0]} <package...>")
-    plan = fluffyci.plan.load(targets)
-    targets = [t.rsplit("/", 1)[-1] for t in targets]
+def main(recipes):
+    if not recipes:
+        sys.exit(f"Usage: {sys.argv[0]} <recipe...>")
+    if len({os.path.dirname(r) for r in recipes}) != 1:
+        sys.exit(f"{sys.argv[0]}: the recipes are not all in one directory")
+    plan = fluffyci.plan.load(recipes)
+    targets = [os.path.basename(r) for r in recipes]
+
+    def recipe(pkg):
+        return os.path.join(os.path.dirname(recipes[0]), pkg)
+
     # The build's FLUFFY and CROSS, for ci/step to pass on.
     env = ""
     if os.environ.get("FLUFFY"):
@@ -102,7 +110,7 @@ def main(targets):
 
     checks, rows_from = [], cover(plan)
     for s in plan["steps"]:
-        p = shq(s["pkg"])
+        p = shq(recipe(s["pkg"]))
         if s["kind"] == "build":
             cmd = f"{step_cmd} build {p}" + "".join(" " + shq("fstab:" + r) for r in rows_from[s["pkg"]])
         elif s["kind"] == "check":
@@ -112,7 +120,7 @@ def main(targets):
             sys.exit(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")
         step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
-    tq = "".join(" " + shq(t) for t in targets)
+    tq = "".join(" " + shq(r) for r in recipes)
     have = {p["name"] for p in plan["packages"]}
     boots = all(p in have for p in BOOT_PKGS)
     if boots:

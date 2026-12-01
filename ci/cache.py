@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""ci/cache.py build|check --rows DIR PKG: a CI build step's or check
-step's dealings with the binary cache, around swctl, which builds and
+"""ci/cache.py build|check --rows DIR RECIPE: a CI build step's or check
+step's dealings with the binary cache for PKG, the package of RECIPE (a
+recipe file's path, as swctl takes it), around swctl, which builds and
 checks and only ever reads the cache.
 
 CI's tags (the user's design, 2026-11-28: a commit is all or nothing).  A
@@ -112,15 +113,16 @@ def swctl(*args):
         sys.exit(r.returncode)
 
 
-def target(rows, pkg):
-    """Once the step's rows (DIR/in) are the root's fstab, PKG's plan as
-    swctl status gives it, and PKG's entry of it (its version, CHECK,
-    NEEDS, recipe checksum, image, state and line)."""
+def target(rows, recipe):
+    """Once the step's rows (DIR/in) are the root's fstab, the plan of
+    RECIPE's package as swctl status gives it, and that package's entry of
+    it (its version, CHECK, NEEDS, recipe checksum, image, state and line),
+    and as path, RECIPE."""
     plan.write_fstab(FSTAB, plan.rows(os.path.join(rows, "in")))
-    status = plan.status([pkg])
-    p = next(s for s in status if s["name"] == pkg)
+    status = plan.status([recipe])
+    p = {**next(s for s in status if s["name"] == os.path.basename(recipe)), "path": recipe}
     if not p["recipe"]:
-        fatal(f"{pkg}: the rows don't name every image it builds with")
+        fatal(f"{p['name']}: the rows don't name every image it builds with")
     return status, p
 
 
@@ -145,11 +147,11 @@ def build(cache, rows, status, p):
     for t in (vetted, built):
         d = cache.digest(t)
         if d:
-            swctl("register", p["name"], d)
-            write_out(rows, plan.status([p["name"]]))
+            swctl("register", p["path"], d)
+            write_out(rows, plan.status([p["path"]]))
             log(f"CACHED({t})")
             return
-    swctl("build", "--defer-check", p["name"])
+    swctl("build", "--defer-check", p["path"])
     section("PUBLISH")
     if os.path.exists(TREE):
         tree = tag(p, "tree")
@@ -164,7 +166,7 @@ def build(cache, rows, status, p):
     if not cache.digest(built) and not cache.push(image, built, "application/vnd.fluffy.image.v1"):
         fatal(f"cache: could not publish {built}")
     log(f"published {built}")
-    write_out(rows, plan.status([p["name"]]))
+    write_out(rows, plan.status([p["path"]]))
 
 
 def check(cache, rows, status, p):
@@ -184,7 +186,7 @@ def check(cache, rows, status, p):
         if not d:
             fatal(f"check {p['name']}: the cache has no {tree}")
         cache.reg.blob("sha256:" + d, TREE)
-        swctl("check", p["name"])
+        swctl("check", p["path"])
     section("PUBLISH")
     if not cache.tag(built, checked):
         fatal(f"cache: could not tag {checked}")
@@ -193,14 +195,14 @@ def check(cache, rows, status, p):
 
 def main(args):
     if len(args) != 4 or args[0] not in ("build", "check") or args[1] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} build|check --rows DIR <package>")
-    kind, rows, pkg = args[0], args[2], args[3].rsplit("/", 1)[-1]
+        fatal(f"Usage: {sys.argv[0]} build|check --rows DIR <recipe>")
+    kind, rows, recipe = args[0], args[2], args[3]
     name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not token_file or not os.access(token_file, os.R_OK):
         fatal(f"{kind} is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     section("PREPARE")
     cache = Cache(name, token_file)
-    (build if kind == "build" else check)(cache, rows, *target(rows, pkg))
+    (build if kind == "build" else check)(cache, rows, *target(rows, recipe))
 
 
 if __name__ == "__main__":

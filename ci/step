@@ -10,14 +10,17 @@
 # buildkite-agent, as the agent's user: the job's token never reaches a
 # command run as root, which only reads and writes the rows' files.
 #
-#   build PKG [KEY...]  ci/cache.py build PKG, with the rows of the meta-data
-#                       KEYs (fstab:<pkg> of the steps that cover what it
-#                       mounts); its own rows stored as fstab:PKG
-#   check PKG           ci/cache.py check PKG, with build-PKG's rows
-#   boot-test TARGET... the targets' rows as the root's fstab, swctl build
+#   build RECIPE [KEY...]  ci/cache.py build RECIPE, with the rows of the
+#                       meta-data KEYs (fstab:<pkg> of the steps that cover
+#                       what it mounts); its own rows stored as fstab:PKG
+#   check RECIPE        ci/cache.py check RECIPE, with build-PKG's rows
+#   boot-test RECIPE... the targets' rows as the root's fstab, swctl build
 #                       of the targets (fetching their images), then
 #                       boot-test.sh, its annotation posted pass or fail
-#   promote TARGET...   ci/promote.py, with the targets' rows
+#   promote RECIPE...   ci/promote.py, with the targets' rows
+#
+# A RECIPE is a recipe file's path, as swctl takes it; PKG, its package's
+# name (the file's), names the meta-data.
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
@@ -43,13 +46,13 @@ get() {
     cat "$rows"/fstab:* > "$rows/in"
 }
 
-# targets TARGET...: the targets' build steps' rows, as the rows the step
+# targets RECIPE...: the targets' build steps' rows, as the rows the step
 # takes.
 targets() {
     local t
     for t
     do
-        buildkite-agent meta-data get "fstab:$t" >> "$rows/in" || return
+        buildkite-agent meta-data get "fstab:${t##*/}" >> "$rows/in" || return
     done
 }
 
@@ -61,21 +64,21 @@ bootstrap() {
 
 case "$kind" in
 build)
-    pkg="${1:?Usage: ci/step build PKG [KEY...]}"
+    recipe="${1:?Usage: ci/step build RECIPE [KEY...]}"
     shift
     get "$@"
     bootstrap
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build --rows "$rows" "$pkg"
-    buildkite-agent meta-data set "fstab:$pkg" < "$rows/out"
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build --rows "$rows" "$recipe"
+    buildkite-agent meta-data set "fstab:${recipe##*/}" < "$rows/out"
     ;;
 check)
-    pkg="${1:?Usage: ci/step check PKG}"
-    buildkite-agent meta-data get "fstab:$pkg" > "$rows/in"
+    recipe="${1:?Usage: ci/step check RECIPE}"
+    buildkite-agent meta-data get "fstab:${recipe##*/}" > "$rows/in"
     bootstrap
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check --rows "$rows" "$pkg"
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check --rows "$rows" "$recipe"
     ;;
 boot-test)
-    (( $# > 0 )) || { echo "Usage: ci/step boot-test TARGET..." >&2; exit 2; }
+    (( $# > 0 )) || { echo "Usage: ci/step boot-test RECIPE..." >&2; exit 2; }
     # The targets' rows, the lines of their whole plan, are the root's
     # fstab (replaced whole, as ci/cache.py does): swctl build finds every
     # package by its line and fetches the images, all at once, as swctl
@@ -97,7 +100,7 @@ boot-test)
     exit "$rc"
     ;;
 promote)
-    (( $# > 0 )) || { echo "Usage: ci/step promote TARGET..." >&2; exit 2; }
+    (( $# > 0 )) || { echo "Usage: ci/step promote RECIPE..." >&2; exit 2; }
     touch "$rows/in"
     targets "$@"
     bootstrap

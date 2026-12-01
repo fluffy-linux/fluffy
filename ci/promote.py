@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""ci/promote.py [--check] --rows DIR PKG...: the last step of a CI build,
-after every check step and the boot test passed: every image of PKGs' plan
-is vetted, all at once (a commit is all or nothing), then the world's
+"""ci/promote.py [--check] --rows DIR RECIPE...: the last step of a CI
+build, after every check step and the boot test passed: every image of
+the plan of RECIPEs (recipe files' paths, as swctl takes them) is
+vetted, all at once (a commit is all or nothing), then the world's
 manifest is published.
 
 The rows (DIR/in: the targets' build steps' rows, see ci/pipeline.py)
@@ -177,7 +178,7 @@ def main(args):
     check_only = args[:1] == ["--check"]
     args = args[1:] if check_only else args
     if len(args) < 3 or args[0] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} [--check] --rows DIR <package...>")
+        fatal(f"Usage: {sys.argv[0]} [--check] --rows DIR <recipe...>")
     rows, targets = args[1], args[2:]
     if not os.path.isdir(rows):
         fatal(f"promote: no directory {rows}")
@@ -213,7 +214,8 @@ def main(args):
                 not registry.oras(["tag", f"{name}:{tag(p, 'built')}", tag(p)], token_file):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
-    publish_world(reg, token_file, packages, targets)
+    # The manifest names its targets by their packages' names.
+    publish_world(reg, token_file, packages, [os.path.basename(t) for t in targets])
 
 
 if __name__ == "__main__":

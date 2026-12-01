@@ -25,7 +25,8 @@ def fields(fs):
 
 def load(targets):
     """{"mode", "targets", "packages": [...], "steps": [...]} of
-    `swctl plan TARGET...`; each package or step a dict of its fields
+    `swctl plan TARGET...` (recipe files' paths: the plan's targets are
+    their packages' names); each package or step a dict of its fields
     (lists as lists, check as a bool), with its name or id as "name" or
     "id"."""
     plan = {"packages": [], "steps": []}
@@ -42,8 +43,9 @@ def load(targets):
 
 def status(targets, fstab=None):
     """[{"name", "version", "check", "needs", "recipe", "image", "state",
-    "line"}] of `swctl status TARGET...` (run as root), in plan order, with
-    FSTAB=fstab when given: check a bool, needs a list, - as None."""
+    "line"}] of `swctl status TARGET...` (recipe files' paths; run as
+    root), in plan order, with FSTAB=fstab when given: check a bool, needs
+    a list, - as None."""
     out = []
     for name, fs in records("status", *targets, env={"FSTAB": fstab} if fstab else None):
         rec = {k: None if v == "-" else v for k, v in fields(fs).items()}
