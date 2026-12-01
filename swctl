@@ -1913,8 +1913,8 @@ cmd_build() {
     do
         plan_resolve "$here"
         # The images needed (a CI step's: what the target's build mounts):
-        # here, a line's, its sha256 checked (by the xattr); else fetched,
-        # which only a CI step's line can need (plan_resolve).
+        # here, a line's, its sha256 checked (by the xattr); else fetched
+        # from the registry by the sha256 its line names (plan_resolve).
         fetch=()
         for pkg in "${order[@]}"
         do
@@ -1978,8 +1978,10 @@ cmd_build() {
 #          image (only looked up);
 #   build  neither: it is to be built.
 # here is a build's own (not status's, nor a CI step's, which is given
-# its lines): a line whose image is gone resolves as if there were none,
-# by the registry if one is set, else by a build; and what builds with it
+# its lines): a line whose image is gone counts when a registry is set
+# (cmd_build fetches the image it names, by its sha256: a CI step's lines
+# name images its build steps published, not vetted yet), and otherwise
+# resolves as if there were none, by a build; what builds with it then
 # waits for that image, whatever its sha256 turns out to be.
 # cmd_build then makes a package whose image is here (or fetched, or
 # built) here.
@@ -2003,7 +2005,7 @@ plan_resolve() {
         pkg_recipe_chk["$pkg"]="$chk"
         fstab_get "$pkg" "${pkg_img[$pkg]}" || true
         if test -n "$fs_img" && test "$fs_chk" == "$chk" &&
-            { test -z "${1:-}" || check_sha256 "${pkg_img[$pkg]}" "$fs_img"; }
+            { test -z "${1:-}" || check_sha256 "${pkg_img[$pkg]}" "$fs_img" || cache_enabled; }
         then
             pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=line
             continue
