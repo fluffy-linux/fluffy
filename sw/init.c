@@ -257,25 +257,32 @@ static void mount_etc_fstab(const char *fstab_path)
     endmntent(fp);
 }
 
-static void mount_fluffy_packages(const char *fluffy_fstab_path)
+/* mount_fluffy_packages: the packages of the fstab, each named when it
+ * isn't mounted; how many weren't (-1: no fstab). */
+static int mount_fluffy_packages(const char *fluffy_fstab_path)
 {
     FILE *fp = setmntent(fluffy_fstab_path, "r");
     if (!fp) {
         fprintf(stderr, "init: error: %s not found\n", fluffy_fstab_path);
-        return;
+        return -1;
     }
 
     struct mntent *ent;
-    int count = 0;
+    int count = 0, failed = 0;
     while ((ent = getmntent(fp)) != NULL) {
         if (!ent->mnt_fsname || ent->mnt_fsname[0] == '#' || !ent->mnt_dir)
             continue;
 
-        if (loop_mount_squashfs(ent->mnt_fsname, ent->mnt_dir) == 0)
+        if (loop_mount_squashfs(ent->mnt_fsname, ent->mnt_dir) == 0) {
             count++;
+        } else {
+            fprintf(stderr, "init: not mounted: %s on %s\n", ent->mnt_fsname, ent->mnt_dir);
+            failed++;
+        }
     }
     endmntent(fp);
     fprintf(stderr, "init: mounted %d fluffy squashfs packages\n", count);
+    return failed;
 }
 
 /*
@@ -288,9 +295,11 @@ static void mount_fluffy_packages(const char *fluffy_fstab_path)
  * found in PATH.  Not /etc/fstab: it names the system's own file systems,
  * which there belong to whoever runs init; a remount of / would change
  * the superblock under the caller's own mount of it.  Nor the console:
- * COMMAND keeps the caller's stdin, stdout and stderr.  Every mount goes
- * when the namespace does, its last process gone, and with them the
- * packages' loop devices (LO_FLAGS_AUTOCLEAR).
+ * COMMAND keeps the caller's stdin, stdout and stderr.  A package that
+ * isn't mounted is fatal there (named, and COMMAND not run), where as PID
+ * 1 the boot goes on without it.  Every mount goes when the namespace
+ * does, its last process gone, and with them the packages' loop devices
+ * (LO_FLAGS_AUTOCLEAR).
  */
 int main(int argc, char *argv[])
 {
@@ -326,11 +335,18 @@ int main(int argc, char *argv[])
         mount_etc_fstab(SYSTEM_FSTAB);
 
     /* 3. Mount fluffy squashfs packages from /etc/fluffy/fstab */
-    mount_fluffy_packages(FLUFFY_FSTAB);
+    int failed = mount_fluffy_packages(FLUFFY_FSTAB);
 
     /* 4. Prepare environment and forward arguments to systemd */
     setenv("PATH", "/sw/*/bin:/sw/systemd/bin:/sw/coreutils/bin", 1);
     if (!pid1) {
+        if (failed) {
+            if (failed > 0)
+                fprintf(stderr, "init: %d packages not mounted: not running %s\n", failed, argv[1]);
+            else
+                fprintf(stderr, "init: no packages: not running %s\n", argv[1]);
+            return 1;
+        }
         execvp(argv[1], argv + 1);
         fprintf(stderr, "init: exec %s failed: %s\n", argv[1], strerror(errno));
         return 127;
