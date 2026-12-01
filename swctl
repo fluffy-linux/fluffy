@@ -1799,38 +1799,12 @@ cache_image_digest() {
     __digest_out="${BASH_REMATCH[1]}"
 }
 
-# cache_blob DIGEST FILE NAME: download the blob DIGEST, NAME in messages,
-# as FILE, unless FILE already holds it.
-cache_blob() {
-    local digest="$1" file="$2" name="$3" code got=""
-    check_sha256 "$file" "$digest" && return 0
-    cache_auth || fatal "cache: no registry token"
-    rm -f "$file.new"
-    code="$(cache_curl -sS -L --retry 3 --retry-all-errors -o "$file.new" -w '%{http_code}' \
-        "$cache_v2/blobs/sha256:$digest")" || code=000
-    test "$code" != 200 || sha256_hash "$file.new" got
-    if test "$got" != "$digest"
-    then
-        rm -f "$file.new"
-        fatal "cache: could not fetch a good $name from $FLUFFY_CACHE_REGISTRY (HTTP $code)"
-    fi
-    mv -f "$file.new" "$file"
-}
-
-# cache_fetch PKG RECIPE_CHECKSUM IMAGE_CHECKSUM: register the image
-# IMAGE_CHECKSUM as PKG's, downloading it unless it is already here.
-cache_fetch() {
-    cache_blob "$3" "${pkg_img[$1]}" "image for $1"
-    fstab_register "$1" "${pkg_img[$1]}" "$3" "${pkg_needs[$1]}" "$2"
-}
-
-# cache_prefetch PKG...: the images of PKGs (pkg_img_chk) that aren't here
+# cache_fetch PKG...: the images of PKGs (pkg_img_chk) that aren't here
 # yet, fetched all at once: one curl --parallel (8 at a time), then
 # hashed several at a time, each given its xattr (see sha256_of) and
-# moved into place, so that cache_fetch finds it here.  A download that
-# fails, or isn't the image it should be, is dropped: cache_fetch fetches
-# it again on its own, and fails if it can't.
-cache_prefetch() {
+# moved into place.  A download that fails, or isn't the image it should
+# be, is fatal.
+cache_fetch() {
     local pkg src digest
     local -A want=()
     for pkg
@@ -1868,10 +1842,12 @@ cache_prefetch() {
         fi
     done < <(for file in "${!want[@]}"; do test -f "$file" && printf '%s\0' "$file"; done |
         xargs -0 -r -n 1 -P "$(nproc)" sha256sum)
-    for file in "${!want[@]}"
-    do
-        rm -f "$file"
-    done
+    local -a bad=("${!want[@]}")
+    if (( ${#bad[@]} > 0 ))
+    then
+        rm -f "${bad[@]}"
+        fatal "cache: could not fetch ${bad[*]%.new} from $FLUFFY_CACHE_REGISTRY"
+    fi
 }
 
 # swctl verify-world FILE [SIG]: fatal unless SIG (FILE.sig) is a good
@@ -2027,16 +2003,13 @@ cmd_build() {
                 fetch+=("$pkg")
             fi
         done
-        if (( ${#fetch[@]} > 0 ))
-        then
-            cache_prefetch "${fetch[@]}"
-            for pkg in "${fetch[@]}"
-            do
-                cache_fetch "$pkg" "${pkg_recipe_chk[$pkg]}" "${pkg_img_chk[$pkg]}"
-                plan_state["$pkg"]=here
-                log "$pkg ${at[$pkg]}: CACHED"
-            done
-        fi
+        cache_fetch "${fetch[@]}"
+        for pkg in "${fetch[@]}"
+        do
+            fstab_register "$pkg" "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}"
+            plan_state["$pkg"]=here
+            log "$pkg ${at[$pkg]}: CACHED"
+        done
         for pkg in "${order[@]}"
         do
             test "${plan_state[$pkg]:-}" == build && break
@@ -2177,7 +2150,7 @@ cmd_plan() {
 }
 
 # fstab_row PKG VAR: PKG's fstab line, from pkg_img_chk, pkg_recipe_chk and
-# the plan, as cache_fetch writes it.
+# the plan, as fstab_register writes it.
 fstab_row() {
     local -n __cr_out="$2"
     local __cr_opts __cr_name
