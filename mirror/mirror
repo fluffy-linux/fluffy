@@ -300,6 +300,15 @@ cmd_sync() {
             *) fk[$ref]=$sha ;;
         esac
     done <<< "$forkrefs"
+    # tree-sitter's nightly is a tag upstream moves every night: here it is
+    # the branch it should be, fetched from upstream's tag (from).
+    local -A from=()
+    if test "$repo" = tree-sitter && test -n "${up[refs/tags/nightly]:-}"
+    then
+        up[refs/heads/nightly]=${upc[refs/tags/nightly]:-${up[refs/tags/nightly]}}
+        from[refs/heads/nightly]=refs/tags/nightly
+        unset 'up[refs/tags/nightly]' 'upc[refs/tags/nightly]'
+    fi
 
     local creates=() updates=() deletes=() tags=() moved=() retagged=() line
     while read -r ref
@@ -452,7 +461,12 @@ cmd_sync() {
         printf '%s\n' "${fk[$ref]}"
     done | commits %T | sort -u |
         fork_fetch "the trees of the tips the branches move from" -c fetch.negotiationAlgorithm=noop --filter=blob:none
-    (( ${#want[@]} == 0 )) || upstream_fetch "${#want[@]} refs" "${want[@]}"
+    local fetch=()
+    for ref in "${want[@]}"
+    do
+        fetch+=("${from[$ref]:-$ref}")
+    done
+    (( ${#want[@]} == 0 )) || upstream_fetch "${#want[@]} refs" "${fetch[@]}"
     if tgit cat-file --batch-check='%(objectname)' < "$tmp/values" | grep -q ' missing$'
     then
         fatal "$repo: upstream changed while it was fetched; the next sync catches up"
