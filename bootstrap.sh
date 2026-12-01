@@ -212,6 +212,11 @@ else
     fi
 fi
 
+# The lines the system mounts: the build's fstab without -passN builds and
+# cross- or host-build environments, -passN dropped from the rest.
+# Interim, as are boot-test.sh's copy of this filter and ci/gc.py's reading
+# of rows: no tool owns these lines until the installer writes
+# /etc/sw/fstab (NOTES, "The installer").
 if test -f "$FLUFFY/sw/.build/fstab"
 then
     mkdir -pv "$FLUFFY/etc/fluffy"

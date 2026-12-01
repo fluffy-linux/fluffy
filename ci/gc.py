@@ -235,7 +235,9 @@ def roots_of(reg, rows, manifests, tmp, branch, keep):
 
 
 def recipes_of(roots):
-    """The recipe checksums the roots' rows name."""
+    """The recipe checksums the roots' rows name.  Reading them out of the
+    rows is interim, until the installer owns the lines (NOTES, "The
+    installer"): elsewhere ci/ treats a line as opaque."""
     keep_chk, keep_img = set(), set()
     for digest, (mode, rev, f) in roots.items():
         what, n = f"world.{rev} ({mode})", 0

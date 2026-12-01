@@ -176,7 +176,9 @@ mount -o subvol=@ "${LOOP}p2" "$MNT"
 
 # The packages' images that a running system mounts (no -passN builds, no
 # cross- or host-build environments) and swctl's fstab of them; then
-# bootstrap.sh makes the rest of the root.
+# bootstrap.sh makes the rest of the root.  The filter is bootstrap.sh's,
+# again: interim, until the installer writes /etc/sw/fstab (NOTES, "The
+# installer").
 mkdir -p "$MNT/sw/.build"
 for img in "$FLUFFY"/sw/*.squashfs
 do
