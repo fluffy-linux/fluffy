@@ -62,10 +62,11 @@ import tempfile
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import fluffyci  # noqa: E402
 from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import plan, registry, world  # noqa: E402
 
-REPO = world.REPO
+REPO = fluffyci.REPO
 
 
 def tag(p, suffix=None):

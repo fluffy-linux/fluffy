@@ -2,6 +2,8 @@
 import os
 import sys
 
+# The checkout: ci/'s parent.
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
 BUILDKITE = os.environ.get("BUILDKITE") == "true"
 
 

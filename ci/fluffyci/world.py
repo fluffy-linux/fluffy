@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from . import REPO
 
 
 def branch_tag(branch, mode):

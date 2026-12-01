@@ -1,12 +1,21 @@
-"""swctl plan's and swctl status's records, read into dicts, and the rows:
-the fstab lines CI's steps pass on (see ci/step), which a step writes into
-its root's fstab for swctl to build or check with."""
+"""ci/'s side of swctl: its commands run (run), swctl plan's and swctl
+status's records, read into dicts, and the rows: the fstab lines CI's
+steps pass on (see ci/step), which a step writes into its root's fstab for
+swctl to build or check with."""
 import os
 import subprocess
 import sys
 
-REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from . import REPO
+
 LISTS = {"targets", "build-needs", "needs", "mounts", "after"}
+
+
+def run(*args):
+    """swctl ARGS, in the checkout; its failure, ci/'s."""
+    r = subprocess.run([os.path.join(REPO, "swctl"), *args], cwd=REPO)
+    if r.returncode:
+        sys.exit(r.returncode)
 
 
 def records(*args, env=None):

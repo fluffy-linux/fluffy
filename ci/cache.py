@@ -46,7 +46,6 @@ FLUFFY_CACHE_TOKEN_FILE.  Run as root.
 import os
 import re
 import stat
-import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -54,7 +53,6 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import plan, registry  # noqa: E402
 
-REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 ROOT = os.environ.get("FLUFFY", "")
 TREE = f"{ROOT}/sw/.build/tree.squashfs"
 FSTAB = f"{ROOT}/sw/.build/fstab"
@@ -107,12 +105,6 @@ class Cache:
         return bool(self.digest(dst)) or registry.oras(["tag", f"{self.name}:{src}", dst], self.token_file)
 
 
-def swctl(*args):
-    r = subprocess.run([os.path.join(REPO, "swctl"), *args], cwd=REPO)
-    if r.returncode:
-        sys.exit(r.returncode)
-
-
 def target(rows, recipe):
     """Once the step's rows (DIR/in) are the root's fstab, the plan of
     RECIPE's package as swctl status gives it, and that package's entry of
@@ -147,11 +139,11 @@ def build(cache, rows, status, p):
     for t in (vetted, built):
         d = cache.digest(t)
         if d:
-            swctl("register", p["path"], d)
+            plan.run("register", p["path"], d)
             write_out(rows, plan.status([p["path"]]))
             log(f"CACHED({t})")
             return
-    swctl("build", "--defer-check", p["path"])
+    plan.run("build", "--defer-check", p["path"])
     section("PUBLISH")
     if os.path.exists(TREE):
         tree = tag(p, "tree")
@@ -186,7 +178,7 @@ def check(cache, rows, status, p):
         if not d:
             fatal(f"check {p['name']}: the cache has no {tree}")
         cache.reg.blob("sha256:" + d, TREE)
-        swctl("check", p["path"])
+        plan.run("check", p["path"])
     section("PUBLISH")
     if not cache.tag(built, checked):
         fatal(f"cache: could not tag {checked}")
