@@ -506,7 +506,7 @@ The question Fluffy asks is "how far can I push squashfs packages using glob() a
 - **With the 2026-11-20 plan above:** that split separates where a build runs from swctl's own toolset; this one separates the tools. They combine: a `swctl` package for installed systems, and a `swbuild` package whose NEEDS are what `fluffy-build` is today (the profile can become swbuild's NEEDS), each with a `-pass1` variant for cross builds.
 - **Order:**
   1. after the native-world branch (cycle support) merges, since it rewrites swbuild's build paths;
-  2. move the build commands to swbuild with the shared library, and point CI at swbuild. The rename came first (2026-12-01, the user: "go ahead and rename swctl to swbuild"): the build tool is `swbuild`, CI and the scripts call it, and `swctl` is the installer's name. The recipes' comments still say swctl: they are part of every recipe checksum, so changing them rebuilds world, and that is not done yet;
+  2. move the build commands to swbuild with the shared library, and point CI at swbuild. The rename came first (2026-12-01, the user: "go ahead and rename swctl to swbuild"): the build tool is `swbuild`, CI and the scripts call it, and `swctl` is the installer's name. The recipes' comments followed, though a recipe's text is part of its recipe checksum, so they rebuild world (the same images);
   3. package swctl and swbuild;
   4. build `swctl add`, `remove` and `upgrade` on top.
 
