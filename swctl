@@ -171,7 +171,7 @@ tree_file=/sw/.build/tree.squashfs
 # a git object id: 40 or 64 hex digits) starts each entry, so an entry ends
 # at the next one or at the array's end; a third word is the entry's
 # DIRECTORY, a plain name, under which it is placed beside the source
-# instead of under its own (see fetch_sources).  The first entry is the
+# instead of under its own (see place_archive).  The first entry is the
 # source itself and takes none.
 is_checksum() {
     [[ "$1" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
@@ -220,6 +220,7 @@ parse_archives() {
         else
             arc_name+=("${url##*/}")
         fi
+        plain_name archive "${arc_name[i]}"
         dest="${arc_dir[i]}"
         if (( i == 0 )) && { is_git_url "${arc_url[0]}" || [[ "${arc_name[0]}" == *.tar.* ]]; }
         then
@@ -347,7 +348,6 @@ fetch_git() {
     then
         fatal "invalid git URL (want https://<host>/<path>.git#refs/{heads,tags}/<name>): $url"
     fi
-    is_checksum "$want" || fatal "invalid object id for $url: $want"
     repo="${url%%#*}"
     ref="${url#*#}"
     store_ref local_ref "$repo" "$ref"
@@ -1358,78 +1358,77 @@ check_tree() {
     log ""
 }
 
+# fetch_archive I: ARCHIVES' entry I in work/git (a git repository) or
+# in $work_dir/archives, fetched unless it is there.
+fetch_archive() {
+    local sum="${arc_sum[$1]}" url="${arc_url[$1]}" file="$work_dir/archives/${arc_name[$1]}" got
+    if is_git_url "$url"
+    then
+        fetch_git "$sum" "$url"
+        return 0
+    fi
+    check_sha256 "$file" "$sum" && return 0
+    rm -f "$file.part.$$"
+    [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$PWD/sw/${url#file://}"
+    # Retried as the cache's requests are: a release download's 504
+    # failed a CI step (build #74, grub).
+    curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+        --proto '=https,http,file' --output "$file.part.$$" -- "$url"
+    sha256_hash "$file.part.$$" got
+    test "$got" == "$sum" || fatal "checksum mismatch for ${arc_name[$1]}: $got != $sum"
+    mv -f "$file.part.$$" "$file"
+}
+
+# place_archive I: ARCHIVES' entry I where it goes (parse_archives), in
+# the current directory, $work_dir/src.  A tarball's single top-level
+# directory is stripped, whatever it is called (a GitHub branch archive's
+# is <repo>-<branch>); a git repository comes with its submodules, and
+# git archive gives every file the commit's time, so make sees no
+# generated file as stale.  The recipe uses what is placed beside its
+# source as ../<file> (a git repository as ../<repo>.tar holding
+# <repo>/), and moves what is in a DIRECTORY where it belongs, as LFS's
+# steps do.
+place_archive() {
+    local name="${arc_name[$1]}" dest="${arc_into[$1]}" url="${arc_url[$1]}"
+    if test -n "$dest"
+    then
+        mkdir "$dest"
+        if is_git_url "$url"
+        then
+            extract_git "${url%%#*}" "${arc_sum[$1]}" "$dest"
+        elif [[ "$name" == *.tar.* || "$name" == *.tar || "$name" == *.tgz ]]
+        then
+            tar --no-same-owner --no-same-permissions --strip-components=1 -C "$dest" -xf "$work_dir/archives/$name"
+        else
+            cp -- "$work_dir/archives/$name" "$dest/"
+        fi
+    elif is_git_url "$url"
+    then
+        tar_git "${url%%#*}" "${arc_sum[$1]}" "$name" "${name%.tar}"
+    else
+        cp -- "$work_dir/archives/$name" .
+    fi
+}
+
 # fetch_sources (PREPARE): the archives fetched, or found in
 # $work_dir/archives and work/git, and each placed under $work_dir/src.
 fetch_sources() {
+    local i
     clear_work
     mkdir -p "$work_dir/src" "$work_dir/installed"
-
     # Saved-uid and saved-gid 0 dropped for good before any download
     # or extraction (supplementary groups went at the start).
     (
         call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
         call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
-
         for i in "${!arc_url[@]}"
         do
-            sha256="${arc_sum[i]}"
-            url="${arc_url[i]}"
-            if is_git_url "$url"
-            then
-                plain_name archive "${arc_name[i]}"
-                fetch_git "$sha256" "$url"
-                continue
-            fi
-            filename="${url##*/}"
-            plain_name archive "$filename"
-            cached_file="$work_dir/archives/$filename"
-
-            if ! check_sha256 "$cached_file" "$sha256"
-            then
-                local tmp_dl="$cached_file.part.$$" got
-                rm -f "$tmp_dl"
-                [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$PWD/sw/${url#file://}"
-                # Retried as the cache's requests are: a release
-                # download's 504 failed a CI step (build #74, grub).
-                curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
-                    --proto '=https,http,file' --output "$tmp_dl" -- "$url"
-                sha256_hash "$tmp_dl" got
-                test "$got" == "$sha256" || fatal "checksum mismatch for $filename: $got != $sha256"
-                mv -f "$tmp_dl" "$cached_file"
-            fi
+            fetch_archive "$i"
         done
-
-        # Each where it goes (parse_archives).  A tarball's single
-        # top-level directory is stripped, whatever it is called (a
-        # GitHub branch archive's is <repo>-<branch>); a git
-        # repository comes with its submodules, and git archive gives
-        # every file the commit's time, so make sees no generated
-        # file as stale.  The recipe uses what is placed beside its
-        # source as ../<file> (a git repository as ../<repo>.tar
-        # holding <repo>/), and moves what is in a DIRECTORY where it
-        # belongs, as LFS's steps do.
         cd "$work_dir/src"
-        for idx in "${!arc_name[@]}"
+        for i in "${!arc_url[@]}"
         do
-            archive="${arc_name[idx]}" dest="${arc_into[idx]}" url="${arc_url[idx]}"
-            if test -n "$dest"
-            then
-                mkdir "$dest"
-                if is_git_url "$url"
-                then
-                    extract_git "${url%%#*}" "${arc_sum[idx]}" "$dest"
-                elif [[ "$archive" == *.tar.* || "$archive" == *.tar || "$archive" == *.tgz ]]
-                then
-                    tar --no-same-owner --no-same-permissions --strip-components=1 -C "$dest" -xf "$work_dir/archives/$archive"
-                else
-                    cp -- "$work_dir/archives/$archive" "$dest/"
-                fi
-            elif is_git_url "$url"
-            then
-                tar_git "${url%%#*}" "${arc_sum[idx]}" "$archive" "${archive%.tar}"
-            else
-                cp -- "$work_dir/archives/$archive" .
-            fi
+            place_archive "$i"
         done
     )
 }
