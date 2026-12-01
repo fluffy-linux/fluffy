@@ -563,7 +563,11 @@ has_id() {
     return 1
 }
 
-mount_chroot_resolv_conf() {
+# mount_chroot_etc: at FLUFFY's /etc, a copy of it (on the root's /run,
+# a tmpfs) with, under sudo, the users and groups a build needs that it
+# lacks (root, nobody, the build user's ids as builder, tty, nogroup),
+# and the host's resolv.conf wherever the root's /etc/resolv.conf leads.
+mount_chroot_etc() {
     local chroot_etc="$FLUFFY/run/.chroot-etc"
     rm -rf "$chroot_etc"
     mkdir -p "$chroot_etc"
@@ -627,7 +631,7 @@ mount_chroot_resolv_conf() {
 
 # root_mounts: FLUFFY's root made ready to chroot into, in this mount
 # namespace: its API file systems, /dev/shm, its own /etc with the host's
-# resolv.conf (mount_chroot_resolv_conf), and the checkout ($root) at its
+# resolv.conf (mount_chroot_etc), and the checkout ($root) at its
 # own path.  root_enter, once its packages are mounted at /sw: /sw in it,
 # chroot, and back to the checkout.
 root_mounts() {
@@ -640,7 +644,7 @@ root_mounts() {
     call mount tmpfs "$FLUFFY/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
     call mount tmpfs "$FLUFFY/var/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
     mount_chroot_shm
-    mount_chroot_resolv_conf
+    mount_chroot_etc
     call mount "$root" "$FLUFFY$root" $NULL $MS_BIND $NULL
 }
 root_enter() {
