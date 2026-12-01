@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/ioctl.h>
+#include <sched.h>
 #include <sys/wait.h>
 #include <linux/loop.h>
 
@@ -21,8 +22,7 @@
 
 static void log_msg(const char *msg)
 {
-    printf("init: %s\n", msg);
-    fflush(stdout);
+    fprintf(stderr, "init: %s\n", msg);
 }
 
 static int mkdir_p(const char *path, mode_t mode)
@@ -70,7 +70,7 @@ static int mount_pseudo(const char *source, const char *target, const char *fsty
     mkdir_p(target, 0755);
     if (mount(source, target, fstype, flags, data) < 0) {
         if (errno != EBUSY) {
-            printf("init: failed to mount %s on %s (%s): %s\n",
+            fprintf(stderr, "init: failed to mount %s on %s (%s): %s\n",
                    source, target, fstype, strerror(errno));
             return -1;
         }
@@ -82,14 +82,14 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
 {
     int ctrl_fd = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
     if (ctrl_fd < 0) {
-        printf("init: open /dev/loop-control failed: %s\n", strerror(errno));
+        fprintf(stderr, "init: open /dev/loop-control failed: %s\n", strerror(errno));
         return -1;
     }
 
     int devnr = ioctl(ctrl_fd, LOOP_CTL_GET_FREE);
     close(ctrl_fd);
     if (devnr < 0) {
-        printf("init: LOOP_CTL_GET_FREE failed: %s\n", strerror(errno));
+        fprintf(stderr, "init: LOOP_CTL_GET_FREE failed: %s\n", strerror(errno));
         return -1;
     }
 
@@ -98,7 +98,7 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
 
     int file_fd = open(image_path, O_RDONLY | O_CLOEXEC);
     if (file_fd < 0) {
-        printf("init: open %s failed: %s\n", image_path, strerror(errno));
+        fprintf(stderr, "init: open %s failed: %s\n", image_path, strerror(errno));
         return -1;
     }
 
@@ -107,7 +107,7 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
         loop_fd = open(loop_dev, O_RDONLY | O_CLOEXEC);
 
     if (loop_fd < 0) {
-        printf("init: open %s failed: %s\n", loop_dev, strerror(errno));
+        fprintf(stderr, "init: open %s failed: %s\n", loop_dev, strerror(errno));
         close(file_fd);
         return -1;
     }
@@ -122,7 +122,7 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
 #endif
     {
         if (ioctl(loop_fd, LOOP_SET_FD, file_fd) < 0) {
-            printf("init: LOOP_SET_FD on %s failed: %s\n", loop_dev, strerror(errno));
+            fprintf(stderr, "init: LOOP_SET_FD on %s failed: %s\n", loop_dev, strerror(errno));
             close(loop_fd);
             close(file_fd);
             return -1;
@@ -141,7 +141,7 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
     /* Keep loop_fd open across mount() so LO_FLAGS_AUTOCLEAR does not detach
      * the loop device before the filesystem opens it. */
     if (mount(loop_dev, target_dir, "squashfs", MS_RDONLY, NULL) < 0) {
-        printf("init: mount %s on %s failed: %s\n", loop_dev, target_dir, strerror(errno));
+        fprintf(stderr, "init: mount %s on %s failed: %s\n", loop_dev, target_dir, strerror(errno));
         close(loop_fd);
         return -1;
     }
@@ -230,7 +230,7 @@ static void mount_etc_fstab(const char *fstab_path)
             parse_mount_options(ent->mnt_opts, &flags, extra, sizeof(extra));
             flags |= MS_REMOUNT;
             if (mount(NULL, "/", NULL, flags, extra[0] ? extra : NULL) < 0) {
-                printf("init: warning: remount / failed: %s\n", strerror(errno));
+                fprintf(stderr, "init: warning: remount / failed: %s\n", strerror(errno));
             }
             continue;
         }
@@ -248,10 +248,10 @@ static void mount_etc_fstab(const char *fstab_path)
 
         mkdir_p(ent->mnt_dir, 0755);
         if (mount(ent->mnt_fsname, ent->mnt_dir, ent->mnt_type, flags, extra[0] ? extra : NULL) < 0) {
-            printf("init: warning: mount %s on %s (%s) failed: %s\n",
+            fprintf(stderr, "init: warning: mount %s on %s (%s) failed: %s\n",
                    ent->mnt_fsname, ent->mnt_dir, ent->mnt_type, strerror(errno));
         } else {
-            printf("init: mounted %s on %s\n", ent->mnt_fsname, ent->mnt_dir);
+            fprintf(stderr, "init: mounted %s on %s\n", ent->mnt_fsname, ent->mnt_dir);
         }
     }
     endmntent(fp);
@@ -261,7 +261,7 @@ static void mount_fluffy_packages(const char *fluffy_fstab_path)
 {
     FILE *fp = setmntent(fluffy_fstab_path, "r");
     if (!fp) {
-        printf("init: error: %s not found\n", fluffy_fstab_path);
+        fprintf(stderr, "init: error: %s not found\n", fluffy_fstab_path);
         return;
     }
 
@@ -275,18 +275,45 @@ static void mount_fluffy_packages(const char *fluffy_fstab_path)
             count++;
     }
     endmntent(fp);
-    printf("init: mounted %d fluffy squashfs packages\n", count);
+    fprintf(stderr, "init: mounted %d fluffy squashfs packages\n", count);
 }
 
+/*
+ * As PID 1, under the kernel: the pseudo file systems, /etc/fstab, the
+ * packages of /etc/fluffy/fstab, then systemd, given init's arguments.
+ *
+ * Anywhere else, "init COMMAND [ARG...]" (in a root, say through chroot,
+ * whose / is a mount of its own): the same in a mount namespace of its
+ * own, with / private, so none of it reaches any other, and then COMMAND,
+ * found in PATH.  Not /etc/fstab: it names the system's own file systems,
+ * which there belong to whoever runs init; a remount of / would change
+ * the superblock under the caller's own mount of it.  Nor the console:
+ * COMMAND keeps the caller's stdin, stdout and stderr.  Every mount goes
+ * when the namespace does, its last process gone, and with them the
+ * packages' loop devices (LO_FLAGS_AUTOCLEAR).
+ */
 int main(int argc, char *argv[])
 {
-    (void)argc;
+    int pid1 = getpid() == 1;
+
+    if (!pid1) {
+        if (argc < 2) {
+            fprintf(stderr, "usage: init COMMAND [ARG...] (when not PID 1)\n");
+            return 2;
+        }
+        if (unshare(CLONE_NEWNS) < 0 || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) < 0) {
+            fprintf(stderr, "init: no mount namespace of its own with / private (is / a mount?): %s\n",
+                    strerror(errno));
+            return 1;
+        }
+    }
 
     log_msg("starting fluffy init...");
 
     /* 1. Early pseudo filesystems */
     mount_pseudo("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, "mode=0755");
-    setup_console();
+    if (pid1)
+        setup_console();
 
     mount_pseudo("proc", "/proc", "proc", MS_NODEV | MS_NOEXEC | MS_NOSUID, NULL);
     mount_pseudo("sysfs", "/sys", "sysfs", MS_NODEV | MS_NOEXEC | MS_NOSUID, NULL);
@@ -295,32 +322,38 @@ int main(int argc, char *argv[])
     mount_pseudo("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
 
     /* 2. Mount persistent standard filesystems from /etc/fstab */
-    mount_etc_fstab(SYSTEM_FSTAB);
+    if (pid1)
+        mount_etc_fstab(SYSTEM_FSTAB);
 
     /* 3. Mount fluffy squashfs packages from /etc/fluffy/fstab */
     mount_fluffy_packages(FLUFFY_FSTAB);
 
     /* 4. Prepare environment and forward arguments to systemd */
-    log_msg("executing systemd...");
     setenv("PATH", "/sw/*/bin:/sw/systemd/bin:/sw/coreutils/bin", 1);
+    if (!pid1) {
+        execvp(argv[1], argv + 1);
+        fprintf(stderr, "init: exec %s failed: %s\n", argv[1], strerror(errno));
+        return 127;
+    }
+    log_msg("executing systemd...");
     setenv("TERM", "linux", 0);
 
     argv[0] = (char *)SYSTEMD_PATH;
     execv(SYSTEMD_PATH, argv);
 
     /* Fallback to /sw/systemd/bin/init if direct path fails */
-    printf("init: exec %s failed (%s), trying fallback %s...\n",
+    fprintf(stderr, "init: exec %s failed (%s), trying fallback %s...\n",
            SYSTEMD_PATH, strerror(errno), SYSTEMD_FALLBACK);
     argv[0] = (char *)SYSTEMD_FALLBACK;
     execv(SYSTEMD_FALLBACK, argv);
 
     /* Emergency shell */
-    printf("init: FATAL: failed to exec systemd: %s\n", strerror(errno));
-    printf("init: spawning emergency shell: %s\n", EMERGENCY_SHELL);
+    fprintf(stderr, "init: FATAL: failed to exec systemd: %s\n", strerror(errno));
+    fprintf(stderr, "init: spawning emergency shell: %s\n", EMERGENCY_SHELL);
     char *const sh_argv[] = { (char *)EMERGENCY_SHELL, NULL };
     execv(EMERGENCY_SHELL, sh_argv);
 
-    printf("init: FATAL: emergency shell failed: %s\n", strerror(errno));
+    fprintf(stderr, "init: FATAL: emergency shell failed: %s\n", strerror(errno));
     while (1) {
         sleep(3600);
     }
