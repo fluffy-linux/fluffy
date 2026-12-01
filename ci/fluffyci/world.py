@@ -1,6 +1,6 @@
 """World manifests: the signed fstab of a promoted plan (see ci/promote).
 Trusted keys are /etc/sw/<source>.fstab.pub, or on a system with none (a
-CI agent) the checkout's etc/sw/*.fstab.pub, as swctl verify-world says."""
+CI agent) the checkout's etc/sw/*.fstab.pub."""
 import glob
 import os
 import re

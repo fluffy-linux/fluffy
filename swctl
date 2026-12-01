@@ -158,9 +158,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 root="$PWD"
 
 # swctl_root: what every command needs but plan, which reads only the
-# recipes, and verify-world, which reads only a world manifest and keys:
-# root, FLUFFY's /sw at /sw in a mount namespace of swctl's own, libmount,
-# and the fstab.
+# recipes: root, FLUFFY's /sw at /sw in a mount namespace of swctl's own,
+# libmount, and the fstab.
 swctl_root() {
     if (( EUID != 0 ))
     then
@@ -1844,58 +1843,6 @@ cache_fetch() {
     fi
 }
 
-# swctl verify-world FILE [SIG]: fatal unless SIG (FILE.sig) is a good
-# signature of FILE by a trusted key, and FILE a world manifest (see
-# ci/promote.py) with its commit, time and mode.  The trusted keys are the
-# sources', /etc/sw/<source>.fstab.pub, which bootstrap writes and no
-# package does (whom to trust is the user's choice), or, on a system with
-# none (a host, a VM still to be bootstrapped), the checkout's
-# etc/sw/*.fstab.pub, as trusted as the checkout itself.  signify is
-# OpenBSD's: Fluffy's is signify, Debian and Ubuntu's signify-openbsd.
-cmd_verify_world() {
-    test $# -ge 1 && test $# -le 2 || fatal "Usage: $0 verify-world <world.fstab> [<world.fstab.sig>]"
-    local file="$1" sig="${2:-$1.sig}" signify k good="" line commit="" created="" mode=""
-    local -a keys=()
-    test -r "$file" && test -r "$sig" || fatal "verify-world: can't read $file and $sig"
-    signify="$(command -v signify-openbsd || command -v signify)" ||
-        fatal "world: no signify (Debian and Ubuntu: apt-get install signify-openbsd)"
-    for k in /etc/sw/*.fstab.pub
-    do
-        test -f "$k" && keys+=("$k")
-    done
-    if (( ${#keys[@]} == 0 ))
-    then
-        for k in etc/sw/*.fstab.pub
-        do
-            test -f "$k" && keys+=("$PWD/$k")
-        done
-    fi
-    (( ${#keys[@]} > 0 )) || fatal "world: no trusted keys (/etc/sw/*.fstab.pub)"
-    for k in "${keys[@]}"
-    do
-        "$signify" -V -q -p "$k" -m "$file" -x "$sig" 2>/dev/null || continue
-        good="$k"
-        break
-    done
-    test -n "$good" || fatal "verify-world: $file: no good signature by a trusted key (${keys[*]})"
-    IFS= read -r line < "$file" || true
-    test "$line" == "# fluffy-world 1" || fatal "verify-world: $file is not a world manifest of format 1"
-    while IFS= read -r line
-    do
-        case "$line" in
-            "# commit "*) commit="${line#"# commit "}" ;;
-            "# created "*) created="${line#"# created "}" ;;
-            "# mode "*) mode="${line#"# mode "}" ;;
-            "#"*) ;;
-            *) break ;;
-        esac
-    done < "$file"
-    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$mode" =~ ^(cross|native)$ ]] &&
-        [[ "$created" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
-        fatal "verify-world: $file lacks its commit, its time (created, ISO 8601 UTC) or its mode"
-    log "verify-world: $file: world.$commit of $created, $mode, signed by ${good##*/}"
-}
-
 # A CI step's mode, set by build --defer-check (defer) and check (check):
 # what the step builds, and how (cmd_build, build_single_pkg).
 ci_mode=""
@@ -2197,8 +2144,5 @@ cmd_run() {
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
-case "$1" in
-    plan|verify-world) ;;
-    *) swctl_root ;;
-esac
+test "$1" == plan || swctl_root
 "cmd_${1//-/_}" "${@:2}"
