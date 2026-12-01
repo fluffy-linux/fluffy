@@ -189,9 +189,17 @@ cp "$FLUFFY/sw/.build/fstab" "$MNT/sw/.build/fstab"
 (cd "$REPO" && env -u BUILDKITE FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
     || { cat "$OUT/bootstrap.log" >&2; die "bootstrap.sh failed on the image"; }
 cfg="$MNT/boot/grub/grub.cfg"
+n=0
 while read -r src _
 do
-    test -f "$MNT$src" || die "/etc/fluffy/fstab names $src, which the image lacks"
+    n=$(( n + 1 ))
+    if test ! -f "$MNT$src"
+    then
+        # Both fstabs go up as artifacts, for what made the line.
+        cp "$MNT/etc/fluffy/fstab" "$OUT/etc-fluffy-fstab.log"
+        cp "$FLUFFY/sw/.build/fstab" "$OUT/build-fstab.log"
+        die "/etc/fluffy/fstab line $n names $src, which the image lacks: $(sed -n "${n}p" "$MNT/etc/fluffy/fstab" | od -c | head -3)"
+    fi
 done < "$MNT/etc/fluffy/fstab"
 mkdir -p "$MNT/boot/grub"
 test ! -f "$cfg" || cp "$cfg" "$OUT/grub.cfg.bootstrap"
