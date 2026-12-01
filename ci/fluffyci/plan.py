@@ -1,7 +1,7 @@
-"""ci/'s side of swctl: its commands run (run), swctl plan's and swctl
+"""ci/'s side of swbuild: its commands run (run), swbuild plan's and swbuild
 status's records, read into dicts, and the rows: the fstab lines CI's
 steps pass on (see ci/step), which a step writes into its root's fstab for
-swctl to build or check with."""
+swbuild to build or check with."""
 import os
 import subprocess
 import sys
@@ -12,14 +12,14 @@ LISTS = {"targets", "build-needs", "needs", "mounts", "after"}
 
 
 def run(*args):
-    """swctl ARGS, in the checkout; its failure, ci/'s."""
-    r = subprocess.run([os.path.join(REPO, "swctl"), *args], cwd=REPO)
+    """swbuild ARGS, in the checkout; its failure, ci/'s."""
+    r = subprocess.run([os.path.join(REPO, "swbuild"), *args], cwd=REPO)
     if r.returncode:
         sys.exit(r.returncode)
 
 
 def records(*args, env=None):
-    out = subprocess.run([os.path.join(REPO, "swctl"), *args], cwd=REPO, stdout=subprocess.PIPE, text=True,
+    out = subprocess.run([os.path.join(REPO, "swbuild"), *args], cwd=REPO, stdout=subprocess.PIPE, text=True,
                          env={**os.environ, **(env or {})})
     if out.returncode:
         sys.exit(out.returncode)
@@ -34,7 +34,7 @@ def fields(fs):
 
 def load(targets):
     """{"mode", "targets", "packages": [...], "steps": [...]} of
-    `swctl plan TARGET...` (recipe files' paths: the plan's targets are
+    `swbuild plan TARGET...` (recipe files' paths: the plan's targets are
     their packages' names); each package or step a dict of its fields
     (lists as lists, check as a bool), with its name or id as "name" or
     "id"."""
@@ -52,7 +52,7 @@ def load(targets):
 
 def status(targets, fstab=None):
     """[{"name", "file", "check", "needs", "recipe", "image", "state",
-    "line"}] of `swctl status TARGET...` (recipe files' paths; run as
+    "line"}] of `swbuild status TARGET...` (recipe files' paths; run as
     root), in plan order, with FSTAB=fstab when given: check a bool, needs
     a list, - as None."""
     out = []
@@ -64,7 +64,7 @@ def status(targets, fstab=None):
 
 
 def rows(path):
-    """The rows in the file path, sorted, each once, as swctl's lines are
+    """The rows in the file path, sorted, each once, as swbuild's lines are
     compared (LC_ALL=C sort -u)."""
     with open(path, encoding="utf-8") as f:
         return sorted({line for line in f.read().split("\n") if line.strip()}, key=lambda l: l.encode())

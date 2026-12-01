@@ -147,7 +147,7 @@ def github(token, path, method="GET"):
 def tag(p, suffix=None):
     """The cache's tag of a package's recipe (p, a status record):
     <pkg>.<recipe-checksum>, vetted, or with a SUFFIX (built, checked,
-    tree), + as _ (no tag character).  swctl looks up the vetted one
+    tree), + as _ (no tag character).  swbuild looks up the vetted one
     (cache_tag)."""
     return f"{p['name'].replace('+', '_')}.{p['recipe']}" + (f".{suffix}" if suffix else "")
 

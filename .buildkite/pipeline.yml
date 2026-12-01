@@ -2,7 +2,7 @@ env:
   FLUFFY: /mnt/ci
   CROSS: "1"
   # Every step on GitHub-hosted runners (the gha queue), the plan's and
-  # those swctl generates.  Unset, and without the agents: below, CI runs
+  # those swbuild generates.  Unset, and without the agents: below, CI runs
   # on the GCP agents (the cluster's default queue).
   FLUFFY_CI_QUEUE: gha
   # promote alone on agents of its own, which hold the world manifest's
@@ -33,9 +33,9 @@ steps:
       set -euo pipefail
       sudo --preserve-env=BUILDKITE FLUFFY="$$FLUFFY" ./bootstrap.sh
       plan="$$(mktemp)"
-      # From swctl's plan: build-<pkg> and check-<pkg> per package, in
+      # From swbuild's plan: build-<pkg> and check-<pkg> per package, in
       # parallel on as many agents as there are, then boot-test and promote.
-      # As the agent's user (swctl plan reads only the recipes), with
+      # As the agent's user (swbuild plan reads only the recipes), with
       # FLUFFY, CROSS and the queues from env: above.
       python3 -I ci/pipeline.py sw/world > "$$plan"
       buildkite-agent pipeline upload "$$plan"

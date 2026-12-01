@@ -5,7 +5,7 @@
 # as root, and stores what the step leaves for the steps after it.  Rows
 # are fstab lines: build-<pkg>'s, the lines of its whole plan, are the
 # build's meta-data fstab:<pkg>; a step writes those it gets as its root's
-# fstab (/sw/.build/fstab), and swctl builds or checks with them.  swctl
+# fstab (/sw/.build/fstab), and swbuild builds or checks with them.  swbuild
 # knows no rows: only its fstab.  Only this script talks to
 # buildkite-agent, as the agent's user: the job's token never reaches a
 # command run as root, which only reads and writes the rows' files.
@@ -14,12 +14,12 @@
 #                       meta-data KEYs (fstab:<pkg> of the steps that cover
 #                       what it mounts); its own rows stored as fstab:PKG
 #   check RECIPE        ci/cache.py check RECIPE, with build-PKG's rows
-#   boot-test RECIPE... the targets' rows as the root's fstab, swctl build
+#   boot-test RECIPE... the targets' rows as the root's fstab, swbuild build
 #                       of the targets (fetching their images), then
 #                       boot-test.sh, its annotation posted pass or fail
 #   promote RECIPE...   ci/promote.py, with the targets' rows
 #
-# A RECIPE is a recipe file's path, as swctl takes it; PKG, its package's
+# A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
 # name (the file's), names the meta-data.
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
@@ -81,7 +81,7 @@ check)
 boot-test)
     (( $# > 0 )) || { echo "Usage: ci/step boot-test RECIPE..." >&2; exit 2; }
     # The targets' rows, the lines of their whole plan, are the root's
-    # fstab (replaced whole, as ci/cache.py does): swctl build finds every
+    # fstab (replaced whole, as ci/cache.py does): swbuild build finds every
     # package by its line and fetches the images, all at once, as swctl
     # add will install a signed manifest's lines.  (Those of this build's
     # steps aren't vetted yet: promote comes after this.)  The annotation (the result, systemd-analyze's
@@ -91,7 +91,7 @@ boot-test)
     targets "$@" &&
         bootstrap &&
         { grep -hv '^$' "$rows/in" | LC_ALL=C sort -u | sudo tee "${FLUFFY:-}/sw/.build/fstab" > /dev/null; } &&
-        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swctl build "$@" &&
+        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild build "$@" &&
         sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test ||
         rc=$?
     if test -s boot-test/annotation.md

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """ci/promote.py [--check] --rows DIR RECIPE...: the last step of a CI
 build, after every check step and the boot test passed: every image of
-the plan of RECIPEs (recipe files' paths, as swctl takes them) is
+the plan of RECIPEs (recipe files' paths, as swbuild takes them) is
 vetted, all at once (a commit is all or nothing), then the world's
 manifest is published.
 
 The rows (DIR/in: the targets' build steps' rows, see ci/pipeline.py)
-name each image: written as an fstab of its own, swctl status checks
+name each image: written as an fstab of its own, swbuild status checks
 each line is its package's recipe's (its recipe checksum the one worked
 out).  Each image
 must be published as <pkg>.<recipe-checksum>.built and, when its recipe
@@ -155,7 +155,7 @@ def publish_world(reg, token_file, packages, targets):
 
 def plan_rows(rows, targets):
     """The targets' plan, each package with its recipe and image checksums
-    and its line, from the rows, written as an fstab (FSTAB) for swctl
+    and its line, from the rows, written as an fstab (FSTAB) for swbuild
     status, which only counts a line that is its recipe's."""
     with tempfile.TemporaryDirectory() as d:
         fstab = os.path.join(d, "fstab")

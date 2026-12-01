@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ci/cache.py build|check --rows DIR RECIPE: a CI build step's or check
 step's dealings with the binary cache for PKG, the package of RECIPE (a
-recipe file's path, as swctl takes it), around swctl, which builds and
+recipe file's path, as swbuild takes it), around swbuild, which builds and
 checks and only ever reads the cache.
 
 CI's tags (the user's design, 2026-11-28: a commit is all or nothing).  A
@@ -15,7 +15,7 @@ whole plan vetted, <pkg>.<recipe-checksum>: the only tag local builds, and
 anyone else, ask for.  A tag, once there, never moves.
 
 The step's rows (DIR/in, the lines of every package of PKG's plan but
-PKG; see ci/step) become the root's fstab, whole: swctl then finds each
+PKG; see ci/step) become the root's fstab, whole: swbuild then finds each
 package by its line (one that is its recipe's), and fetches what PKG's
 build mounts.  The fstab is replaced, not merged: what the step was
 given is all it builds with, and a line an earlier step on the same
@@ -23,13 +23,13 @@ agent left would count only if it were its recipe's anyway; the images
 stay, and one already here (its xattr checked) isn't downloaded again.
 
 build: unless the cache has PKG's image already (vetted or .built: any
-earlier CI build's, or a retried step's: swctl register writes its line
-into the fstab), swctl builds it with CHECK deferred; its tree and image are
+earlier CI build's, or a retried step's: swbuild register writes its line
+into the fstab), swbuild builds it with CHECK deferred; its tree and image are
 published.  DIR/out then has the rows given and the lines of PKG's whole
 plan, PKG's own too.
 
 check: once PKG's image is vetted or .checked, nothing.  Otherwise its
-CHECK runs on the published tree (swctl check), against the images PKG was
+CHECK runs on the published tree (swbuild check), against the images PKG was
 built against, tested or not, and when it passes the image is tagged
 .checked.  A retried check fetches the tree again; nothing is ever rebuilt.
 
@@ -107,7 +107,7 @@ class Cache:
 
 def target(rows, recipe):
     """Once the step's rows (DIR/in) are the root's fstab, the plan of
-    RECIPE's package as swctl status gives it, and that package's entry of
+    RECIPE's package as swbuild status gives it, and that package's entry of
     it (its image's file, CHECK, NEEDS, recipe checksum, image, state and line),
     and as path, RECIPE."""
     plan.write_fstab(FSTAB, plan.rows(os.path.join(rows, "in")))
@@ -120,7 +120,7 @@ def target(rows, recipe):
 
 def write_out(rows, status):
     """DIR/out: the rows the step was given and the lines of its whole
-    plan (status: swctl status, which checks each is its recipe's)."""
+    plan (status: swbuild status, which checks each is its recipe's)."""
     lines = set(plan.rows(os.path.join(rows, "in")))
     for s in status:
         if not s["line"]:

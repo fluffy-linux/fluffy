@@ -147,7 +147,7 @@ In order, each with its reason:
 | :--- | :--- |
 | `overlayfs` merged view or symlink farm | "Overlayfs can only go so deep"; an installer that skips already-present files makes it incorrect; symlink farms are "verboten" (NOTES.md). A merged view would also bypass `glob()`, so runtimes would not benefit transparently. |
 | SQLite or an LMDB-style mutable single-writer/multi-reader B+tree index | `malloc` and locks under `vfork` corrupt or deadlock the parent (same constraint as R3); in-place mutation needs `swctl` or in-namespace writers (R4/R5). v6 uses an immutable file per `(euid, userns, mntns, prefix)` replaced by `rename()`. |
-| Package identity from the fstab `sha256`, a squashfs xattr, or the loop device's `backing_file` | The fstab is absent in sandboxes (hidden behind a tmpfs by `swctl`) and stale across live upgrades, and it couples `glibc` to Fluffy formats. "I'd really like to avoid a secondary system if we can"; "we don't even need the sha256… we have its inode/mtime/etc and we can do as git does." `backing_file` holds the pre-chroot host path, so it returns `ENOENT` inside `swctl`'s chroot. `SOURCE_DATE_EPOCH=0` gives every package root mtime 0, and loop minors change per phase, so naive `(dev, ino, mtime)` identity misses every phase. Deferred (§4.4). |
+| Package identity from the fstab `sha256`, a squashfs xattr, or the loop device's `backing_file` | The fstab is absent in sandboxes (hidden behind a tmpfs by `swbuild`) and stale across live upgrades, and it couples `glibc` to Fluffy formats. "I'd really like to avoid a secondary system if we can"; "we don't even need the sha256… we have its inode/mtime/etc and we can do as git does." `backing_file` holds the pre-chroot host path, so it returns `ENOENT` inside `swbuild`'s chroot. `SOURCE_DATE_EPOCH=0` gives every package root mtime 0, and loop minors change per phase, so naive `(dev, ino, mtime)` identity misses every phase. Deferred (§4.4). |
 | Content-addressed shared blobs + per-namespace bindings | Aimed at namespaces rebuilding identical indexes. Dropped for simplicity (see §4.9). |
 | Once-per-process mountinfo snapshot; per-process snapshots in `ld.so`/`gcc` | Never sees packages mounted after startup (R5). |
 | Passing a mountinfo poll fd to children; arm-then-poll for long-lived processes | Shared fds race. The arm-then-poll idea was dropped implicitly in v6, not explicitly (§4.9). |
@@ -358,7 +358,7 @@ Consequences: after a namespace is created or packages change, one dynamically l
 
 ### 4.5 Trust
 
-- **Always the current euid's index.** Every call uses the index of the *current* `geteuid()`. A process that changes its euid mid-run (swctl's own bash switches between 0 and `SUDO_UID` with `setresuid`) maps the new euid's index on its next call (`open` + `fstat` + `mmap`, `rtld`-safe; the last few mappings are kept), so `seteuid()` is both correct and fast. Decided 2026-11-17.
+- **Always the current euid's index.** Every call uses the index of the *current* `geteuid()`. A process that changes its euid mid-run (swbuild's own bash switches between 0 and `SUDO_UID` with `setresuid`) maps the new euid's index on its next call (`open` + `fstat` + `mmap`, `rtld`-safe; the last few mappings are kept), so `seteuid()` is both correct and fast. Decided 2026-11-17.
 - A process only reads index files in its euid's `0700` directory, owned by that euid, mode `0400`, opened `O_NOFOLLOW`. Another user can at most squat the directory name, forcing the plain walk.
 - Index names and headers carry the mount-namespace ID, so namespaces never share an index.
 - User-namespace ownership checks compare against the in-namespace `euid`, so in-namespace "root" never trusts real root's files. Because the directory name carries `<userns_id>` (§4.2), in-namespace "root" also never collides with real root's directory and gets its own index.
@@ -764,7 +764,7 @@ Rules for these tests:
 When executing this plan, follow these stages in strict order.
 
 Phases 4–6 were completed against `FSWC` v5 and are independent of the v6 redesign; they remain listed for their gates and audit criteria. Phases 0–3 are the v6 work, followed by Phase 7. Item 2 of Phase 4 (auditing for upstream-changing "defensive" fallbacks) is still open.
-- **Workflow rules**: Never run `sudo` directly from the agent (provide `sudo --preserve-env=FLUFFY,CROSS ./swctl build sw/<pkg>` commands), always apply patches with `patch -Z -Np1`, and keep recipe `*_NEEDS` arrays alphabetically sorted, 4-space indented, with a blank line between `NEEDS` and `BUILD_NEEDS`.
+- **Workflow rules**: Never run `sudo` directly from the agent (provide `sudo --preserve-env=FLUFFY,CROSS ./swbuild build sw/<pkg>` commands), always apply patches with `patch -Z -Np1`, and keep recipe `*_NEEDS` arrays alphabetically sorted, 4-space indented, with a blank line between `NEEDS` and `BUILD_NEEDS`.
 - **Companion Bootstrap Recipe Checksum & Host-Build Rule**: Whenever a shared `*-fluffy-*.patch` file changes, update its SHA-256 checksum in **every** recipe that references it in `ARCHIVES=(...)` (`sw/glibc` + `sw/glibc-pass1`; `sw/binutils` + `sw/binutils-pass{1,2}`; `sw/gcc` + `sw/gcc-pass2` (+ `sw/libstdcpp` for the test patch); `sw/bash` + `sw/bash-pass1`; `sw/python` + `sw/python-pass1`; `sw/perl` + `sw/perl-pass1`; `sw/openssl` + `sw/openssl-pass1`; `sw/curl` + `sw/curl-pass1`; `sw/ncurses` + `sw/ncurses-pass1`; `sw/gawk` + `sw/gawk-pass1`; `sw/zlib` + `sw/zlib-pass1`). *Revised 2026-11-18:* code compiled against the bootstrap host's C library gets no Fluffy glob patches and uses absolute paths instead (gcc-pass1 now; `binutils-pass1` and `ncurses-pass1`'s host `tic` tool still carry standard-`glob()` code and are next). Everything else links Fluffy's glibc and uses `GLOB_PATHS` unconditionally, without `#ifdef` fallbacks.
 - **Spec discipline**: if reality diverges from this document, stop and revise it before continuing. Review adversarially and revise "until you can't find any more flaws". Periodically rebuild from scratch "instead of assuming all our logic fixes are valid". Never disable a failing test; "brainstorm a proper fix at the proper place". Any patched behavior gets a test.
 - **Sequencing**: finish a fully tested `world` build on the current implementation "before we rip the wiring out again". Every `glibc` patch change rebuilds everything downstream, so v6 phases land after the build converges.
@@ -819,7 +819,7 @@ What it shows:
        - `posix` 194 PASS and `elf` 546 PASS, identical to the unmodified v5 tree.
        - Every `tst-fswc-*` passes.
        - 9 failures occur identically in v5. They are host-build artifacts: `ldconfig`/cache tests exec `/sw/glibc/bin/ldconfig` inside the test container, plus `tst-vfork3` and `tst-tunconf1`.
-       - Gate 1 proper is still `swctl build glibc` `CHECK()`.
+       - Gate 1 proper is still `swbuild build glibc` `CHECK()`.
      - **Pre-existing v5 race, out of scope for Phase 1:** a build racing a mount change may publish a snapshot that mixes states; v6's build re-check (§4.4 step 5) addresses it.
 2. **Gate 1**: `glibc` `CHECK()` passes; `tst-fswc-oracle` passes unchanged (results were identical by design, so this is pure removal).
 
@@ -875,7 +875,7 @@ Order is tests first, then a reader, a builder, and consumers one at a time, del
    - add `tst-fswc-startup` (64-program stampede, a mount change during the build, `unshare(CLONE_NEWUSER)` after a build, `vfork`/static never build, `AT_SECURE`);
    - add the privileged mount rows to `tools/test-fswc`, except `move_mount`, which waits for Phase 3.
 8. **Gate 2:**
-   - `glibc` `CHECK()` passes 100% under `swctl`;
+   - `glibc` `CHECK()` passes 100% under `swbuild`;
    - `tools/test-fswc` mount rows pass on the host kernel;
    - `tst-fswc-stack` passes;
    - `bench-fswc` (sealed, `--squashfs`) shows at most 3 validation syscalls per call with a valid index;
@@ -924,7 +924,7 @@ Order is tests first, then a reader, a builder, and consumers one at a time, del
   - **Walker:** a candidate longer than `PATH_MAX` ended the whole element, where the plain walk notes `ENAMETOOLONG` and goes on; such candidates are now reported as `FSWC_TOOLONG`. Without an index, the old fallback reread the directory once per package when the listing did not fit its buffer: on the real `/sw`, about 230 reads in every `execvp` (execvp has 4 KiB for names, `/sw` needs about 5 KiB). It now keeps as many of the smallest remaining names as fit per pass (two passes on `/sw`).
   - **`ld.so`:** a wildcard candidate was built in a buffer sized for the element as written, but a package name is longer than the `*` it replaces, so a long element (say, a deep `LD_LIBRARY_PATH` entry) overflowed it; candidates now get their own `PATH_MAX` buffer. An index-proven missing `lib` directory also left `errno` untouched where `open` would have set `ENOENT`, `ENOTDIR`, or `ENAMETOOLONG`.
   - **Sweep:** an unprivileged build deleted the index of every other live mount namespace of its user, since without `CAP_SYS_ADMIN` `listmount` reports them all as missing. Services in private mount namespaces and the same user's login session would have deleted each other's indexes on every start. Now only a privileged build trusts that answer, and an unprivileged one waits a day.
-- **`world` passed with v6 (2026-11-18)**, every package's tests included. On the real `/sw` in swctl's sandbox, `tst-fswc-real` found 233 entries, 36 of them SquashFS package mounts, and the index sealed exactly those 36. The sandbox has no user namespaces, so `tst-fswc-startup` is UNSUPPORTED there and the oracle skips its mount rows (both pass locally). One more test-only fix on the way: the static oracle's `.out` rule lacked `tst-fswc-oracle-mod.so`.
+- **`world` passed with v6 (2026-11-18)**, every package's tests included. On the real `/sw` in swbuild's sandbox, `tst-fswc-real` found 233 entries, 36 of them SquashFS package mounts, and the index sealed exactly those 36. The sandbox has no user namespaces, so `tst-fswc-startup` is UNSUPPORTED there and the oracle skips its mount rows (both pass locally). One more test-only fix on the way: the static oracle's `.out` rule lacked `tst-fswc-oracle-mod.so`.
 - **Next: the rest of step 8**, the `--squashfs` benchmark in the VM, then Phase 3.
 
 **Budget and checkpoints:**
@@ -962,4 +962,4 @@ Order is tests first, then a reader, a builder, and consumers one at a time, del
    - Every package modified from upstream source has an automated `CHECK()` test exercising its Fluffy wildcard/stateless-`/etc` code paths and passes cleanly.
 
 ### Phase 7: End-to-End `world` Convergence & Final Audit
-1. Run `sudo --preserve-env=FLUFFY,CROSS ./swctl build sw/world` (and verify `CROSS=1` checksum consistency), confirming `git grep fluf''fy-cache -- sw/` returns 0 hits, zero C logic files hardcode `"/sw"`, no `glibc` single-path wrapper references `fswc`, and all `world` `CHECK()` suites pass.
+1. Run `sudo --preserve-env=FLUFFY,CROSS ./swbuild build sw/world` (and verify `CROSS=1` checksum consistency), confirming `git grep fluf''fy-cache -- sw/` returns 0 hits, zero C logic files hardcode `"/sw"`, no `glibc` single-path wrapper references `fswc`, and all `world` `CHECK()` suites pass.

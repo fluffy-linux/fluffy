@@ -15,7 +15,7 @@
 #                 after a failure)
 #
 # Environment:
-#   FLUFFY        the Fluffy root that `swctl build sw/world` built
+#   FLUFFY        the Fluffy root that `swbuild build sw/world` built
 #   SIZE          the image's size (default 5G)
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
@@ -175,7 +175,7 @@ umount "$MNT"
 mount -o subvol=@ "${LOOP}p2" "$MNT"
 
 # The packages' images that a running system mounts (no -passN builds, no
-# cross- or host-build environments) and swctl's fstab of them; then
+# cross- or host-build environments) and swbuild's fstab of them; then
 # bootstrap.sh makes the rest of the root.  The filter is bootstrap.sh's,
 # again: interim, until the installer writes /etc/sw/fstab (NOTES, "The
 # installer").

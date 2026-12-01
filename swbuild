@@ -1,7 +1,7 @@
 #!/sw/bash/bin/bash
 
 # shellcheck disable=SC2154
-# swctl - manage /sw mounts, manifests, and package builds in Fluffy Linux
+# swbuild - build Fluffy Linux packages as squashfs images, and mount them
 
 set -euo pipefail
 shopt -s extglob
@@ -53,7 +53,7 @@ test "${BUILDKITE:-}" != true || bk_log=1
 # bk_section NAME: on Buildkite, start section NAME unless it is the
 # current one.  A step starts PREPARE before it looks its dependencies up
 # and fetches them, so their lines (CACHED, VETTED) are part of PREPARE.
-# The current section is exported, since swctl runs itself again to build
+# The current section is exported, since swbuild runs itself again to build
 # a package, which must not start it a second time.
 bk_current="${FLUFFY_BK_SECTION:-}"
 bk_section() {
@@ -157,7 +157,7 @@ call_ptr() {
     fi
 }
 
-# as_root: root again, for one of swctl's own steps in a subshell; a build
+# as_root: root again, for one of swbuild's own steps in a subshell; a build
 # runs as the build user, with saved-uid 0 kept for these (build_single_pkg).
 as_root() {
     call setresuid 0 0 0
@@ -170,13 +170,13 @@ then
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
-# The checkout, swctl's directory, where every command runs.
+# The checkout, swbuild's directory, where every command runs.
 root="$PWD"
 
-# swctl_root: what every command needs but plan, which reads only the
-# recipes: root, FLUFFY's /sw at /sw in a mount namespace of swctl's own,
+# swbuild_root: what every command needs but plan, which reads only the
+# recipes: root, FLUFFY's /sw at /sw in a mount namespace of swbuild's own,
 # libmount, and the fstab.
-swctl_root() {
+swbuild_root() {
     if (( EUID != 0 ))
     then
         fatal "must be run as root"
@@ -275,7 +275,7 @@ arc_has_dirs() {
     return 1
 }
 
-# A file swctl fetched or made (an image, a tree, an archive) carries its
+# A file swbuild fetched or made (an image, a tree, an archive) carries its
 # sha256 in the xattr user.fluffy.sha256 once it has been hashed, so
 # checking it again needs no hashing (a gcc image is 700 MB, and every CI
 # step checks the images it mounts).  Such files are never rewritten in
@@ -334,7 +334,7 @@ check_sha256() {
 # repository and the ref to fetch from it; its checksum is the object that
 # ref must point at: a commit, or for an annotated tag the tag object, so the
 # tag's message and signature are pinned too.  It is fetched at depth 1 into
-# work/git, a bare store swctl owns as it owns work/archives, under
+# work/git, a bare store swbuild owns as it owns work/archives, under
 # refs/fluffy/<host>/<path>.git/<ref>, and never fetched again while that ref
 # matches.  A branch may move on, so a stale branch ref is refetched; a tag
 # never moves, so a tag ref is fetched only once.  (git's own refusal to
@@ -351,7 +351,7 @@ is_git_url() {
 # No git command on the store starts background work: an automatic gc,
 # detached after a fetch, rewrites the shallow file while the next fetch
 # or archive reads it ("shallow file has changed since we read it", on
-# CI's fresh store filling with openssl's submodules).  swctl owns the
+# CI's fresh store filling with openssl's submodules).  swbuild owns the
 # store and nothing in it needs collecting.
 #
 # Nor does any git read the user's configuration: no system or global
@@ -1003,9 +1003,9 @@ run_phase() {
 }
 
 # A build phase (MAKE, CHECK, INSTALL) sees only its BUILD_NEEDS under /sw,
-# not swctl's own tools (ON's packages, mounted for PREPARE and squashfs_exec and
+# not swbuild's own tools (ON's packages, mounted for PREPARE and squashfs_exec and
 # by the chroot's setup).  clear_sw unmounts every package under /sw except
-# /sw/.build, deepest last-mounted first, lazily: swctl's own bash, ctypes.sh
+# /sw/.build, deepest last-mounted first, lazily: swbuild's own bash, ctypes.sh
 # and libffi stay mapped in this process.  Nothing after it may run an
 # external command the phase's BUILD_NEEDS might not provide.
 clear_sw() {
@@ -1080,7 +1080,7 @@ sandbox_root() {
     done
 }
 
-# sandbox_env JOBS: the environment, nothing of swctl's but TERM (and, for
+# sandbox_env JOBS: the environment, nothing of swbuild's but TERM (and, for
 # a host-build, FLUFFY), with JOBS jobs for make and the test suites
 # (nproc's, asked before sandbox_tools: a toolset may have no nproc).
 # SOURCE_DATE_EPOCH is 1, the same for every build of every recipe, so
@@ -1209,7 +1209,7 @@ lockdown_exec() (
     fi
 )
 
-# squashfs_exec STEP: STEP, swctl's own making of a squashfs, as root,
+# squashfs_exec STEP: STEP, swbuild's own making of a squashfs, as root,
 # with its own tools (ON's packages), /sw writable.
 squashfs_exec() (
     local wd="$PWD" tools=() jobs
@@ -1285,8 +1285,8 @@ squash_image() {
         ${dropped[@]:+-e "${dropped[@]}"}
 }
 
-# build_in_root: the package built in FLUFFY's root, by swctl itself, run
-# again there (swctl build-one), in a mount namespace of its own.
+# build_in_root: the package built in FLUFFY's root, by swbuild itself, run
+# again there (swbuild build-one), in a mount namespace of its own.
 build_in_root() (
     as_root
 
@@ -1312,11 +1312,11 @@ build_in_root() (
 
     unset FLUFFY
     export PATH='/sw/*/bin'
-    /sw/bash/bin/bash "$root/swctl" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk"
+    /sw/bash/bin/bash "$root/swbuild" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk"
 )
 
-# check_tree (swctl check, CI): no sources and no build; the tree a
-# deferred build left after MAKE, fetched by the outer swctl, is mounted
+# check_tree (swbuild check, CI): no sources and no build; the tree a
+# deferred build left after MAKE, fetched by the outer swbuild, is mounted
 # where PREPARE would have unpacked the sources, so CHECK's overlay has it
 # as its lower layer, read-only, and its upper layer starts empty.
 check_tree() {
@@ -1449,7 +1449,7 @@ package_image() {
 # file RECIPE built, its line saying PROGRESS (its place in the plan, as
 # [N/M]), and its image registered with its recipe checksum CHECKSUM.
 # recipe_dir is absolute: a file:// archive is fetched from it, and
-# build_in_root's swctl finds the recipe in the root, where the checkout
+# build_in_root's swbuild finds the recipe in the root, where the checkout
 # is at its own path (a recipe outside the checkout isn't there).
 build_single_pkg() {
     local recipe_dir recipe_name progress="$2" recipe_chk="$3"
@@ -1461,7 +1461,7 @@ build_single_pkg() {
         phase_log="$work_dir/phase.log"
         rm -f "$phase_log"
 
-        # The build user's ids, keeping saved-uid 0 for swctl's own steps as
+        # The build user's ids, keeping saved-uid 0 for swbuild's own steps as
         # root; PREPARE drops it for good, in a subshell of its own.
         call setgroups 0 $NULL
         call setresgid "$SUDO_GID" "$SUDO_GID" 0
@@ -1493,7 +1493,7 @@ build_single_pkg() {
         run_phase PREPARE fetch_sources
         cd "$src_dir"
         lockdown MAKE
-        # `build --defer-check` (CI): CHECK runs in its own step, `swctl
+        # `build --defer-check` (CI): CHECK runs in its own step, `swbuild
         # check`, on a snapshot of the tree as MAKE left it, taken before
         # INSTALL, which can touch it: all of $work_dir/src, so CHECK sees
         # ARCHIVES[1..N] beside the source directory too.  Not -all-root:
@@ -1513,7 +1513,7 @@ build_single_pkg() {
     )
 }
 
-# The image format: what swctl itself puts into or leaves out of every
+# The image format: what swbuild itself puts into or leaves out of every
 # image, beyond the recipe.  It is part of every recipe checksum, so
 # raising it rebuilds every package once.  1: until 2026-11-28; 2: no
 # documentation (squash_image drops share/man, share/info, share/doc, ...);
@@ -1560,7 +1560,7 @@ format_recipe_mime() {
 # worked out by plan_mounts for the packages that need it; and, once
 # plan_resolve has worked them out, its recipe checksum, its image's and
 # its state.  A package's record is its entry in each array, by its name.
-# One command per swctl process: these are global.
+# One command per swbuild process: these are global.
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_ver=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=()
@@ -1705,10 +1705,10 @@ plan_mounts() {
 # manifest's one layer the squashfs, whose digest is the image checksum;
 # the rest of a package's fstab line comes from its recipe.
 #
-# FLUFFY_CACHE_REGISTRY (e.g. ghcr.io/fluffy-linux/sw) turns it on: swctl
+# FLUFFY_CACHE_REGISTRY (e.g. ghcr.io/fluffy-linux/sw) turns it on: swbuild
 # fetches the image of any recipe the registry has vetted instead of
 # building it, with plain curl, anonymously (a public package) unless
-# FLUFFY_CACHE_TOKEN_FILE names a readable file holding a token.  swctl
+# FLUFFY_CACHE_TOKEN_FILE names a readable file holding a token.  swbuild
 # only reads the cache: CI's steps publish (ci/cache.py).  Local builds
 # without these variables never touch it.  A miss (the registry has no
 # such tag) just means building; any other cache failure (network, HTTP
@@ -1820,7 +1820,7 @@ cache_fetch() {
 # what the step builds, and how (cmd_build, build_single_pkg).
 ci_mode=""
 
-# swctl build-one MODE RECIPE PROGRESS CHECKSUM: build_in_root's swctl,
+# swbuild build-one MODE RECIPE PROGRESS CHECKSUM: build_in_root's swbuild,
 # run again in FLUFFY's root: RECIPE's package built there
 # (build_single_pkg), in the CI step's MODE (ci_mode's: empty, defer or
 # check).
@@ -1847,10 +1847,10 @@ lower_priority() {
     test -z "$ioprio_set" || dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
 }
 
-# swctl build RECIPE...: the images of the packages of the recipe files
+# swbuild build RECIPE...: the images of the packages of the recipe files
 # RECIPEs and all they build with here, in plan order, each by its line if
 # its image is here, else fetched from the cache if one is set, else built
-# (plan_resolve).  swctl build --defer-check RECIPE and swctl check RECIPE
+# (plan_resolve).  swbuild build --defer-check RECIPE and swbuild check RECIPE
 # are a CI step's (ci_mode).
 cmd_build() {
     if test "${1:-}" == --defer-check
@@ -2011,7 +2011,7 @@ plan_resolve() {
     done
 }
 
-# swctl status RECIPE...: what swctl build would make of each package of
+# swbuild status RECIPE...: what swbuild build would make of each package of
 # RECIPEs' plan, from the fstab alone (no cache asked, no image looked
 # at), one line each, in plan order:
 #   NAME  file=PATH  check=0|1  needs=...  recipe=SHA256|-  image=SHA256|-
@@ -2051,7 +2051,7 @@ cmd_status() {
     done
 }
 
-# swctl plan RECIPE...: the build of RECIPEs' packages as a graph any CI
+# swbuild plan RECIPE...: the build of RECIPEs' packages as a graph any CI
 # can run, from the recipes alone (no root, no fstab).  One record per line,
 # tab-separated fields, the first the record's kind; lists are
 # comma-separated, - when empty:
@@ -2086,12 +2086,12 @@ cmd_plan() {
     printf '%s\n' "${steps[@]}"
 }
 
-# swctl register RECIPE IMAGE: the line of RECIPE's package, PKG, naming
+# swbuild register RECIPE IMAGE: the line of RECIPE's package, PKG, naming
 # the image whose sha256 is IMAGE, whether it is here or not, written into
 # the fstab (fstab_register) as a build or a fetch writes it.  For a CI
-# step that finds PKG's image under one of CI's own tags, which swctl
+# step that finds PKG's image under one of CI's own tags, which swbuild
 # never reads (ci/cache.py): the fstab's lines, their format and a pass's
-# mount point stay swctl's.  The images PKG builds with need lines of
+# mount point stay swbuild's.  The images PKG builds with need lines of
 # their recipes.
 cmd_register() {
     [[ $# -eq 2 && "$2" =~ ^[0-9a-f]{64}$ ]] || fatal "Usage: $0 register <recipe> <image-sha256>"
@@ -2108,5 +2108,5 @@ cmd_check() {
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
-test "$1" == plan || swctl_root
+test "$1" == plan || swbuild_root
 "cmd_${1//-/_}" "${@:2}"

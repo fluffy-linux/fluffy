@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """ci/pipeline.py RECIPE...: CI's build of the packages of RECIPEs (recipe
-files' paths, as swctl takes them, all in one directory) as a Buildkite
+files' paths, as swbuild takes them, all in one directory) as a Buildkite
 pipeline, in JSON (which YAML includes), for `buildkite-agent pipeline
-upload`, from `swctl plan RECIPE...`.
+upload`, from `swbuild plan RECIPE...`.
 
 Each plan step becomes a Buildkite step, which ci/step runs, given the
-recipe of its package (in the targets' directory, as swctl finds it):
+recipe of its package (in the targets' directory, as swbuild finds it):
   build-<pkg>   with the rows of the build steps that cover what it mounts
                 (their meta-data fstab:<pkg>; see cover)
   check-<pkg>   after build-<pkg>
