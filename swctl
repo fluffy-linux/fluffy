@@ -1275,6 +1275,15 @@ lockdown() {
 # mount_pkg, work_dir, phase_log, src_dir, squashfs_file, the archives
 # (parse_archives) and ci_mode.
 
+# clear_work: the build's work area under work_dir (the sources, what
+# INSTALL installed, CHECK's overlay) gone, as root: CHECK's overlay
+# leaves directories only root may remove.
+clear_work() (
+    call setresuid 0 0 0
+    call setresgid 0 0 0
+    rm -rf "$work_dir"/{src,installed,test-results,test-work}
+)
+
 # SQUASHFS: the image of what INSTALL installed.  No documentation (the
 # user's decision, 2026-11-28: only --help): what a recipe still installs
 # of it is left out of the image (mksquashfs -e; the installed tree is
@@ -1338,7 +1347,7 @@ check_tree() {
     mount_tree() {
         call setresuid 0 0 0
         call setresgid 0 0 0
-        rm -rf "$work_dir"/{src,installed,test-results,test-work}
+        clear_work
         mkdir -p "$work_dir/src"
         mount_image "$tree_file" "$work_dir/src" ro,nodev,nosuid ||
             fatal "failed to mount $tree_file on $work_dir/src"
@@ -1351,7 +1360,7 @@ check_tree() {
         call setresuid 0 0 0
         call setresgid 0 0 0
         call umount2 "string:$work_dir/src" "int:$MNT_DETACH"
-        rm -rf "$work_dir"/{src,installed,test-results,test-work}
+        clear_work
     )
     rm -f "$phase_log"
     log ""
@@ -1360,11 +1369,7 @@ check_tree() {
 # fetch_sources (PREPARE): the archives fetched, or found in
 # $work_dir/archives and work/git, and each placed under $work_dir/src.
 fetch_sources() {
-    (
-        call setresuid 0 0 0
-        call setresgid 0 0 0
-        rm -rf "$work_dir"/{src,installed,test-results,test-work}
-    )
+    clear_work
     mkdir -p "$work_dir/src" "$work_dir/installed"
 
     # Saved-uid and saved-gid 0 dropped for good before any download
@@ -1458,7 +1463,7 @@ package_image() {
         reload_fstab
         register_entry "$pkg" "$squashfs_file" "$(IFS=,; printf '%s' "${NEEDS[*]}")" "$FLUFFY_RECIPE_CHECKSUM"
         save_fstab
-        rm -rf "$work_dir"/{src,installed,test-results,test-work}
+        clear_work
     )
     rm -f "$phase_log"
 }
