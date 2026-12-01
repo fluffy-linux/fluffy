@@ -42,7 +42,7 @@ def load(targets):
 
 
 def status(targets, fstab=None):
-    """[{"name", "version", "check", "needs", "recipe", "image", "state",
+    """[{"name", "file", "check", "needs", "recipe", "image", "state",
     "line"}] of `swctl status TARGET...` (recipe files' paths; run as
     root), in plan order, with FSTAB=fstab when given: check a bool, needs
     a list, - as None."""

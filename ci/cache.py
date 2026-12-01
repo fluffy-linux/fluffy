@@ -116,7 +116,7 @@ def swctl(*args):
 def target(rows, recipe):
     """Once the step's rows (DIR/in) are the root's fstab, the plan of
     RECIPE's package as swctl status gives it, and that package's entry of
-    it (its version, CHECK, NEEDS, recipe checksum, image, state and line),
+    it (its image's file, CHECK, NEEDS, recipe checksum, image, state and line),
     and as path, RECIPE."""
     plan.write_fstab(FSTAB, plan.rows(os.path.join(rows, "in")))
     status = plan.status([recipe])
@@ -162,7 +162,7 @@ def build(cache, rows, status, p):
         else:
             fatal(f"cache: could not publish {tree}")
         os.remove(TREE)
-    image = f"{ROOT}/sw/{p['name']}-{p['version']}.squashfs"
+    image = ROOT + p["file"]
     if not cache.digest(built) and not cache.push(image, built, "application/vnd.fluffy.image.v1"):
         fatal(f"cache: could not publish {built}")
     log(f"published {built}")

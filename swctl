@@ -2014,9 +2014,11 @@ plan_resolve() {
 # swctl status RECIPE...: what swctl build would make of each package of
 # RECIPEs' plan, from the fstab alone (no cache asked, no image looked
 # at), one line each, in plan order:
-#   NAME  version=V  check=0|1  needs=...  recipe=SHA256|-  image=SHA256|-
+#   NAME  file=PATH  check=0|1  needs=...  recipe=SHA256|-  image=SHA256|-
 #         state=line|build|waiting  line=LINE|-
-# recipe is its recipe checksum once the images it builds with are known;
+# file is where its image is, or will be, under /sw (image_path), so that
+# no caller makes that path itself; recipe is its recipe checksum once the
+# images it builds with are known;
 # state is plan_resolve's (waiting: on a package to be built); line, for a
 # package whose line is its recipe's, that line as the fstab has it.
 cmd_status() {
@@ -2043,7 +2045,7 @@ cmd_status() {
             fstab_get "$pkg" "${pkg_img[$pkg]}"
             line="${stored[$fs_src]}"
         fi
-        printf '%s\tversion=%s\tcheck=%s\tneeds=%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_ver[$pkg]}" \
+        printf '%s\tfile=%s\tcheck=%s\tneeds=%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_img[$pkg]}" \
             "${pkg_has_check[$pkg]}" "${pkg_needs[$pkg]// /,}" \
             "${pkg_recipe_chk[$pkg]:--}" "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
     done
