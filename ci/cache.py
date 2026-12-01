@@ -33,10 +33,10 @@ CHECK runs on the published tree (swctl check), against the images PKG was
 built against, tested or not, and when it passes the image is tagged
 .checked.  A retried check fetches the tree again; nothing is ever rebuilt.
 
-Tags found are remembered for the agent's life in /sw/.build/cache-seen.bash
-of the root (FLUFFY), one line cache_seen_digest[TAG]=DIGEST each: a vetted
-or .built tag always names the same image, and every image fetched is
-checked against its digest anyway.  The file is read only if it is root's
+Tags found are remembered for the agent's life in /sw/.build/cache-seen of
+the root (FLUFFY), one line "TAG DIGEST" each: a vetted or .built tag
+always names the same image, and every image fetched is checked against
+its digest anyway.  The file is read only if it is root's
 and no one else can write it (a planted .checked tag would skip a
 package's tests), and a line that doesn't match is skipped.
 
@@ -56,8 +56,8 @@ from fluffyci import plan, registry  # noqa: E402
 ROOT = os.environ.get("FLUFFY", "")
 TREE = f"{ROOT}/sw/.build/tree.squashfs"
 FSTAB = f"{ROOT}/sw/.build/fstab"
-SEEN = f"{ROOT}/sw/.build/cache-seen.bash"
-LINE = re.compile(r"cache_seen_digest\[([A-Za-z0-9._-]+)\]=([0-9a-f]{64})")
+SEEN = f"{ROOT}/sw/.build/cache-seen"
+LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")
 
 
 class Cache:
@@ -89,7 +89,7 @@ class Cache:
                     os.fchmod(fd, 0o644)
                     os.close(fd)
                 with open(SEEN, "a") as f:
-                    f.write(f"cache_seen_digest[{tag}]={d}\n")
+                    f.write(f"{tag} {d}\n")
             except OSError:
                 pass
         return d
