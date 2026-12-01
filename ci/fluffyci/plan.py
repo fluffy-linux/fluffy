@@ -67,11 +67,3 @@ def write_fstab(path, lines):
     os.chmod(path + ".new", 0o644)
     os.replace(path + ".new", path)
 
-
-def line(p, image, recipe):
-    """p's fstab line (a plan package) with that image and recipe checksum,
-    as swctl writes it (fstab_row); swctl status checks it."""
-    needs = f',X-fluffy.needs="{",".join(p["needs"])}"' if p["needs"] else ""
-    base = p["name"][:p["name"].rfind("-pass")] if "-pass" in p["name"] else p["name"]
-    return (f"/sw/{p['name']}-{p['version']}.squashfs /sw/{base} squashfs "
-            f"X-fluffy.image-checksum={image}{needs},X-fluffy.recipe-checksum={recipe} 0 0")

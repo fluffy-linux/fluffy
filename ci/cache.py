@@ -22,8 +22,8 @@ agent left would count only if it were its recipe's anyway; the images
 stay, and one already here (its xattr checked) isn't downloaded again.
 
 build: unless the cache has PKG's image already (vetted or .built: any
-earlier CI build's, or a retried step's: its line is added to the
-fstab), swctl builds it with CHECK deferred; its tree and image are
+earlier CI build's, or a retried step's: swctl register writes its line
+into the fstab), swctl builds it with CHECK deferred; its tree and image are
 published.  DIR/out then has the rows given and the lines of PKG's whole
 plan, PKG's own too.
 
@@ -124,16 +124,14 @@ def target(rows, pkg):
     return status, p
 
 
-def write_out(rows, status, *more):
+def write_out(rows, status):
     """DIR/out: the rows the step was given and the lines of its whole
-    plan (status: swctl status, which checks each is its recipe's), and
-    MORE."""
-    lines = set(plan.rows(os.path.join(rows, "in"))) | set(more)
+    plan (status: swctl status, which checks each is its recipe's)."""
+    lines = set(plan.rows(os.path.join(rows, "in")))
     for s in status:
-        if s["line"]:
-            lines.add(s["line"])
-        elif s["line"] is None and not any(m.startswith(f"/sw/{s['name']}-{s['version']}.squashfs ") for m in more):
+        if not s["line"]:
             fatal(f"rows: {s['name']} has no line of its recipe")
+        lines.add(s["line"])
     with open(os.path.join(rows, "out"), "w", encoding="utf-8") as f:
         f.write("".join(line + "\n" for line in sorted(lines, key=lambda l: l.encode())))
 
@@ -147,9 +145,8 @@ def build(cache, rows, status, p):
     for t in (vetted, built):
         d = cache.digest(t)
         if d:
-            line = plan.line(p, d, p["recipe"])
-            plan.write_fstab(FSTAB, plan.rows(FSTAB) + [line])
-            write_out(rows, status, line)
+            swctl("register", p["name"], d)
+            write_out(rows, plan.status([p["name"]]))
             log(f"CACHED({t})")
             return
     swctl("build", "--defer-check", p["name"])

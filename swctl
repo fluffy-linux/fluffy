@@ -2187,6 +2187,21 @@ fstab_row() {
     printf -v __cr_out '%s %s squashfs %s 0 0' "${pkg_img[$1]}" "/sw/$__cr_name" "$__cr_opts"
 }
 
+# swctl register PKG IMAGE: PKG's line, of its recipe, naming the image
+# whose sha256 is IMAGE, whether it is here or not, written into the fstab
+# (fstab_register) as a build or a fetch writes it.  For a CI step that
+# finds PKG's image under one of CI's own tags, which swctl never reads
+# (ci/cache.py): the fstab's lines, their format and a pass's mount point
+# stay swctl's.  The images PKG builds with need lines of their recipes.
+cmd_register() {
+    [[ $# -eq 2 && "$2" =~ ^[0-9a-f]{64}$ ]] || fatal "Usage: $0 register <package> <image-sha256>"
+    local pkg="${1##*/}"
+    plan_pkgs build "$pkg"
+    plan_resolve
+    test -n "${pkg_recipe_chk[$pkg]:-}" || fatal "register $pkg: the fstab has no line of an image it builds with"
+    fstab_register "$pkg" "${pkg_img[$pkg]}" "$2" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}"
+}
+
 cmd_check() {
     ci_mode=check
     cmd_build "$@"
