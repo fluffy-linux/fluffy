@@ -78,61 +78,94 @@ static int mount_pseudo(const char *source, const char *target, const char *fsty
     return 0;
 }
 
-static int loop_mount_squashfs(const char *image_path, const char *target_dir)
+/* configure_loop: the loop device loop_fd backed by file_fd, read-only,
+ * cleared on its last close.  -1, errno set, if not. */
+static int configure_loop(int loop_fd, int file_fd, const char *image_path)
 {
-    int ctrl_fd = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
-    if (ctrl_fd < 0) {
-        fprintf(stderr, "init: open /dev/loop-control failed: %s\n", strerror(errno));
-        return -1;
-    }
-
-    int devnr = ioctl(ctrl_fd, LOOP_CTL_GET_FREE);
-    close(ctrl_fd);
-    if (devnr < 0) {
-        fprintf(stderr, "init: LOOP_CTL_GET_FREE failed: %s\n", strerror(errno));
-        return -1;
-    }
-
-    char loop_dev[64];
-    snprintf(loop_dev, sizeof(loop_dev), "/dev/loop%d", devnr);
-
-    int file_fd = open(image_path, O_RDONLY | O_CLOEXEC);
-    if (file_fd < 0) {
-        fprintf(stderr, "init: open %s failed: %s\n", image_path, strerror(errno));
-        return -1;
-    }
-
-    int loop_fd = open(loop_dev, O_RDWR | O_CLOEXEC);
-    if (loop_fd < 0)
-        loop_fd = open(loop_dev, O_RDONLY | O_CLOEXEC);
-
-    if (loop_fd < 0) {
-        fprintf(stderr, "init: open %s failed: %s\n", loop_dev, strerror(errno));
-        close(file_fd);
-        return -1;
-    }
-
 #ifdef LOOP_CONFIGURE
     struct loop_config config;
     memset(&config, 0, sizeof(config));
     config.fd = file_fd;
     config.info.lo_flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_READ_ONLY;
     snprintf((char *)config.info.lo_file_name, LO_NAME_SIZE, "%s", image_path);
-    if (ioctl(loop_fd, LOOP_CONFIGURE, &config) < 0)
+    if (ioctl(loop_fd, LOOP_CONFIGURE, &config) == 0)
+        return 0;
+    if (errno == EBUSY)
+        return -1;
 #endif
-    {
-        if (ioctl(loop_fd, LOOP_SET_FD, file_fd) < 0) {
-            fprintf(stderr, "init: LOOP_SET_FD on %s failed: %s\n", loop_dev, strerror(errno));
-            close(loop_fd);
-            close(file_fd);
+    if (ioctl(loop_fd, LOOP_SET_FD, file_fd) < 0)
+        return -1;
+
+    struct loop_info64 info;
+    memset(&info, 0, sizeof(info));
+    info.lo_flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_READ_ONLY;
+    snprintf((char *)info.lo_file_name, LO_NAME_SIZE, "%s", image_path);
+    ioctl(loop_fd, LOOP_SET_STATUS64, &info);
+    return 0;
+}
+
+/* attach_loop: a free loop device, its path in loop_dev, configured for
+ * file_fd; its fd, or -1.  Another process (not PID 1, init shares the
+ * loop devices with the host) can take the device LOOP_CTL_GET_FREE named
+ * before it is configured (EBUSY): then another, up to LOOP_TRIES times,
+ * after 1 to 4 ms (by its pid and the try, so that racers part). */
+#define LOOP_TRIES 100
+static int attach_loop(int file_fd, const char *image_path, char *loop_dev, size_t len)
+{
+    unsigned int seed = (unsigned int)getpid();
+    for (int try = 1; try <= LOOP_TRIES; try++) {
+        if (try > 1)
+            usleep(1000 + (unsigned int)rand_r(&seed) % 3000);
+        int ctrl_fd = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
+        if (ctrl_fd < 0) {
+            fprintf(stderr, "init: open /dev/loop-control failed: %s\n", strerror(errno));
             return -1;
         }
 
-        struct loop_info64 info;
-        memset(&info, 0, sizeof(info));
-        info.lo_flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_READ_ONLY;
-        snprintf((char *)info.lo_file_name, LO_NAME_SIZE, "%s", image_path);
-        ioctl(loop_fd, LOOP_SET_STATUS64, &info);
+        int devnr = ioctl(ctrl_fd, LOOP_CTL_GET_FREE);
+        close(ctrl_fd);
+        if (devnr < 0) {
+            fprintf(stderr, "init: LOOP_CTL_GET_FREE failed: %s\n", strerror(errno));
+            return -1;
+        }
+        snprintf(loop_dev, len, "/dev/loop%d", devnr);
+
+        int loop_fd = open(loop_dev, O_RDWR | O_CLOEXEC);
+        if (loop_fd < 0)
+            loop_fd = open(loop_dev, O_RDONLY | O_CLOEXEC);
+        if (loop_fd < 0) {
+            fprintf(stderr, "init: open %s failed: %s\n", loop_dev, strerror(errno));
+            return -1;
+        }
+
+        if (configure_loop(loop_fd, file_fd, image_path) == 0)
+            return loop_fd;
+        int err = errno;
+        close(loop_fd);
+        if (err != EBUSY) {
+            fprintf(stderr, "init: setting up %s for %s failed: %s\n", loop_dev, image_path, strerror(err));
+            return -1;
+        }
+        fprintf(stderr, "init: %s was taken before %s got it (try %d of %d)\n",
+                loop_dev, image_path, try, LOOP_TRIES);
+    }
+    fprintf(stderr, "init: no loop device for %s in %d tries\n", image_path, LOOP_TRIES);
+    return -1;
+}
+
+static int loop_mount_squashfs(const char *image_path, const char *target_dir)
+{
+    int file_fd = open(image_path, O_RDONLY | O_CLOEXEC);
+    if (file_fd < 0) {
+        fprintf(stderr, "init: open %s failed: %s\n", image_path, strerror(errno));
+        return -1;
+    }
+
+    char loop_dev[64];
+    int loop_fd = attach_loop(file_fd, image_path, loop_dev, sizeof(loop_dev));
+    if (loop_fd < 0) {
+        close(file_fd);
+        return -1;
     }
 
     close(file_fd);
