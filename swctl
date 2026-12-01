@@ -891,16 +891,13 @@ mount_image() {
     test "$rc" == "int:0"
 }
 
-install_targets() {
-    if test $# -eq 0
-    then
-        fatal "no targets specified to install"
-    fi
-
+# mount_pkgs PKG...: PKGs and all they NEED, by their lines (their
+# X-fluffy.needs), each image mounted read-only at its line's mount point.
+mount_pkgs() {
     local -a order=()
     local -A line=()
 
-    install_step() {
+    line_step() {
         local pkg_name="$1" fs src needs_str=""
         plain_name package "$pkg_name"
 
@@ -923,7 +920,7 @@ install_targets() {
         fi
     }
 
-    dfs order install_step "$@"
+    dfs order line_step "$@"
 
     # A package's final image takes its mount point from a -passN's, which
     # stands in for it until it is built (where both are needed, as
@@ -1054,7 +1051,7 @@ make_dirs() {
 #
 # sandbox_tools TOOL...: root again (the saved uid), in a new network and
 # mount namespace, lo up, / private, and an empty /sw with exactly TOOLs
-# mounted (install_targets; a host-build's /sw/bash/bin/bash is the
+# mounted (mount_pkgs; a host-build's /sw/bash/bin/bash is the
 # host's bash), bound onto itself.  Every sandbox starts from an empty /sw:
 # what it would inherit from the outer namespace can't be recognised
 # reliably (a loop device's backing file reads /<image> when it was set up
@@ -1072,7 +1069,7 @@ sandbox_tools() {
         touch /sw/bash/bin/bash
         call mount /bin/bash /sw/bash/bin/bash $NULL $MS_BIND $NULL
     fi
-    (( $# == 0 )) || install_targets "$@"
+    mount_pkgs "$@"
     call mount /sw /sw $NULL $(( MS_BIND | MS_REC )) $NULL
 }
 
@@ -1311,9 +1308,9 @@ build_in_root() (
     # and nothing leaves this private namespace.
     call mount "$FLUFFY" "$FLUFFY" $NULL $(( MS_BIND | MS_REC )) $NULL
     root_mounts
-    # In a subshell: install_targets fails by fatal, whose exit would
+    # In a subshell: mount_pkgs fails by fatal, whose exit would
     # otherwise end this one with its message still in the log.
-    if ! ( install_targets "$ON" ) > "$phase_log" 2>&1
+    if ! ( mount_pkgs "$ON" ) > "$phase_log" 2>&1
     then
         cat "$phase_log" >&2 || true
         rm -f "$phase_log"
