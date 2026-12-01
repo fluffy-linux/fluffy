@@ -149,9 +149,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 # The checkout, swctl's directory, where every command runs.
 root="$PWD"
 
-# swctl_root: what every command but plan needs, which reads only the
-# recipes: root, FLUFFY's /sw at /sw in a mount namespace of swctl's own,
-# libmount, and the fstab.
+# swctl_root: what every command needs but plan, which reads only the
+# recipes, and verify-world, which reads only a world manifest and keys:
+# root, FLUFFY's /sw at /sw in a mount namespace of swctl's own, libmount,
+# and the fstab.
 swctl_root() {
     if (( EUID != 0 ))
     then
@@ -2236,5 +2237,8 @@ cmd_run() {
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
-test "$1" == plan || swctl_root
+case "$1" in
+    plan|verify-world) ;;
+    *) swctl_root ;;
+esac
 "cmd_${1//-/_}" "${@:2}"
