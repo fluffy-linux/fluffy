@@ -47,7 +47,8 @@ get() {
 }
 
 # targets RECIPE...: the targets' build steps' rows, as the rows the step
-# takes.
+# takes.  meta-data get ends a value with a newline of its own, after the
+# rows' last one: the empty lines that makes aren't rows.
 targets() {
     local t
     for t
@@ -89,7 +90,7 @@ boot-test)
     rc=0
     targets "$@" &&
         bootstrap &&
-        { LC_ALL=C sort -u "$rows/in" | sudo tee "${FLUFFY:-}/sw/.build/fstab" > /dev/null; } &&
+        { grep -hv '^$' "$rows/in" | LC_ALL=C sort -u | sudo tee "${FLUFFY:-}/sw/.build/fstab" > /dev/null; } &&
         sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swctl build "$@" &&
         sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test ||
         rc=$?
