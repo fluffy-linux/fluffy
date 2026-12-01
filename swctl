@@ -114,7 +114,10 @@ recipe_eval() {
     # shellcheck disable=SC1090
     builtin source "./$1"
     cd "$back"
-    test -n "$VERSION" || fatal "no VERSION defined in $1"
+    # VERSION names the image, /sw/PKG-VERSION.squashfs, whose name is how
+    # a line is known as PKG's (src_matches_pkg): a digit first, and no -.
+    [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]] ||
+        fatal "invalid VERSION in $1: '$VERSION' (a digit, then letters, digits, ., _ or +)"
     case "$ON" in
         host-build|cross-build|fluffy-build) ;;
         "") fatal "no ON defined in $1 (host-build, cross-build or fluffy-build)" ;;
