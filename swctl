@@ -1989,12 +1989,12 @@ cmd_build() {
     # mounts: every other package of its plan comes from the fstab's lines
     # the step was given, its image not needed.
     local total="${#order[@]}" pkg target="${1##*/}"
-    local lookup=lookup
+    local here=here
     local -A at=() mounts=()
     local -a fetch=()
     if test -n "$ci_mode"
     then
-        lookup=""
+        here=""
         plan_mounts "$target"
         for pkg in ${pkg_mounts[$target]}
         do
@@ -2007,9 +2007,10 @@ cmd_build() {
     done
     while :
     do
-        plan_resolve "$lookup"
+        plan_resolve "$here"
         # The images needed (a CI step's: what the target's build mounts):
-        # here, a line's, its sha256 checked (by the xattr); else fetched.
+        # here, a line's, its sha256 checked (by the xattr); else fetched,
+        # which only a CI step's line can need (plan_resolve).
         fetch=()
         for pkg in "${order[@]}"
         do
@@ -2064,16 +2065,21 @@ cmd_build() {
     fi
 }
 
-# plan_resolve [lookup]: each package of the plan not resolved yet, in
+# plan_resolve [here]: each package of the plan not resolved yet, in
 # order, once the images it builds with are known (their pkg_img_chk), by
 # its recipe checksum (worked out here, never taken from a line), into
 # plan_state:
-#   line   the fstab's line for it is its recipe's: pkg_img_chk has the
-#          line's image (whether it is here is cmd_build's business, for the
-#          images it needs);
-#   cache  with lookup, no such line, but the cache's vetted tag names its
+#   line   the fstab's line for it is its recipe's, and, with here, its
+#          image is here: pkg_img_chk has the line's image (without here,
+#          whether the image is here is cmd_build's business, for a CI
+#          step's images);
+#   cache  with here, no such line, but the cache's vetted tag names its
 #          image (only looked up);
 #   build  neither: it is to be built.
+# here is a build's own (not status's, nor a CI step's, which is given
+# its lines): a line whose image is gone resolves as if there were none,
+# by the registry if one is set, else by a build; and what builds with it
+# waits for that image, whatever its sha256 turns out to be.
 # cmd_build then makes a package whose image is here (or fetched, or
 # built) here.
 # A line whose recipe checksum isn't the one worked out (stale, or not
@@ -2095,7 +2101,8 @@ plan_resolve() {
         chk="${chk%% *}"
         pkg_recipe_chk["$pkg"]="$chk"
         fstab_get "$pkg" "${pkg_img[$pkg]}" || true
-        if test -n "$fs_img" && test "$fs_chk" == "$chk"
+        if test -n "$fs_img" && test "$fs_chk" == "$chk" &&
+            { test -z "${1:-}" || check_sha256 "${pkg_img[$pkg]}" "$fs_img"; }
         then
             pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=line
             continue
