@@ -1055,15 +1055,13 @@ make_dirs() {
 # what it would inherit from the outer namespace can't be recognised
 # reliably (a loop device's backing file reads /<image> when it was set up
 # through a mount this namespace can't see), and mounting an image again
-# where it is already mounted fails with -EBUSY.  nproc is asked first: a
-# toolset may have none.
+# where it is already mounted fails with -EBUSY.
 sandbox_tools() {
     call setresuid 0 0 0
     call setresgid 0 0 0
     call unshare $(( CLONE_NEWNET | CLONE_NEWNS ))
     bring_up_lo
     call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
-    nproc_val="$(nproc)"
     clear_sw
     if test "$ON" == host-build
     then
@@ -1090,13 +1088,14 @@ sandbox_root() {
     fi
 }
 
-# sandbox_env: the environment, nothing of swctl's but TERM (and, for a
-# host-build, FLUFFY).  SOURCE_DATE_EPOCH is 1, the same for every build
-# of every recipe, so that a change that doesn't change the result (a
-# test, a comment) still gives the same image.  Not 0: texinfo's makeinfo
-# takes 0 as unset and prints today's date for @today, so a manual
-# differed from day to day.  (Not a commit's date either: every new commit
-# would change the image.)
+# sandbox_env JOBS: the environment, nothing of swctl's but TERM (and, for
+# a host-build, FLUFFY), with JOBS jobs for make and the test suites
+# (nproc's, asked before sandbox_tools: a toolset may have no nproc).
+# SOURCE_DATE_EPOCH is 1, the same for every build of every recipe, so
+# that a change that doesn't change the result (a test, a comment) still
+# gives the same image.  Not 0: texinfo's makeinfo takes 0 as unset and
+# prints today's date for @today, so a manual differed from day to day.
+# (Not a commit's date either: every new commit would change the image.)
 sandbox_env() {
     set +h
     umask 022
@@ -1108,7 +1107,7 @@ sandbox_env() {
             unset "$var"
         fi
     done
-    export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$nproc_val" TESTSUITEFLAGS="-j$nproc_val"
+    export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$1" TESTSUITEFLAGS="-j$1"
     if test "$ON" != host-build
     then
         export MAKEFLAGS="$MAKEFLAGS SHELL=/sw/bash/bin/bash"
@@ -1192,7 +1191,7 @@ phase_mounts() {
 # ARCHIVES[1..N], which recipes use as ../<file>), no network, and
 # nothing else of the system writable.
 lockdown_exec() (
-    local wd="$PWD" src_root="$work_dir/src" sub=""
+    local wd="$PWD" src_root="$work_dir/src" sub="" jobs
     case "$1" in
         MAKE|CHECK|INSTALL) ;;
         *) fatal "unknown phase: $1" ;;
@@ -1206,6 +1205,7 @@ lockdown_exec() (
         CHECK) mkdir -p "$work_dir/test-results" "$work_dir/test-work" ;;
         INSTALL) mkdir -p "$work_dir/installed" ;;
     esac
+    jobs="$(nproc)"
     sandbox_tools "${BUILD_NEEDS[@]}"
     phase_mounts "$1" "$wd" "$sub"
     sandbox_root "$wd"
@@ -1213,7 +1213,7 @@ lockdown_exec() (
     call setgroups 0 $NULL
     call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
     call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
-    sandbox_env
+    sandbox_env "$jobs"
     if test "$1" == INSTALL
     then
         export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir" PATH="/sw/.build/destdir/sw/$mount_pkg/bin:$PATH"
@@ -1228,12 +1228,13 @@ lockdown_exec() (
 # squashfs_exec: SQUASHFS, swctl's own work, as root, with its own tools
 # (ON's packages), /sw writable.
 squashfs_exec() (
-    local wd="$PWD" tools=()
+    local wd="$PWD" tools=() jobs
     test "$ON" == host-build || tools=("$ON")
+    jobs="$(nproc)"
     sandbox_tools "${tools[@]}"
     sandbox_root "$wd"
     call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT )) $NULL
-    sandbox_env
+    sandbox_env "$jobs"
     SQUASHFS
 )
 
