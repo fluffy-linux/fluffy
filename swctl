@@ -581,20 +581,17 @@ has_id() {
 }
 
 # mount_chroot_etc: at FLUFFY's /etc, a copy of it (on the root's /run,
-# a tmpfs) with, under sudo, the users and groups a build needs that it
-# lacks (root, nobody, the build user's ids as builder, tty, nogroup),
-# and the host's resolv.conf wherever the root's /etc/resolv.conf leads.
+# the tmpfs root_mounts has just mounted) with, under sudo, the users and
+# groups a build needs that it lacks (root, nobody, the build user's ids
+# as builder, tty, nogroup), and the host's resolv.conf wherever the
+# root's /etc/resolv.conf leads.
 # Bound there, not copied into /etc: on Fluffy, /etc/resolv.conf is a link
 # to resolved's stub, /run/systemd/resolve/stub-resolv.conf (sw/systemd),
 # a file resolved keeps; the root keeps that link, and sees the host's file.
 mount_chroot_etc() {
     local chroot_etc="$FLUFFY/run/.chroot-etc"
-    rm -rf "$chroot_etc"
-    mkdir -p "$chroot_etc"
-    if test -d "$FLUFFY/etc"
-    then
-        cp -a "$FLUFFY/etc/." "$chroot_etc/"
-    fi
+    mkdir "$chroot_etc"
+    cp -a "$FLUFFY/etc/." "$chroot_etc/"
 
     if test -n "${SUDO_UID:-}" && test -n "${SUDO_GID:-}"
     then
@@ -655,7 +652,7 @@ mount_chroot_etc() {
 # own path.  root_enter, once its packages are mounted at /sw: /sw in it,
 # chroot, and back to the checkout.
 root_mounts() {
-    mkdir -p "$FLUFFY"/{dev/pts,proc,sys,run,dev/shm,etc,tmp,var/tmp,"$root"}
+    mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$root"}
     call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
     call mount /dev/pts "$FLUFFY/dev/pts" $NULL $MS_BIND $NULL
     call mount proc "$FLUFFY/proc" proc 0 $NULL
