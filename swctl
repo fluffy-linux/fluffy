@@ -930,15 +930,14 @@ install_targets() {
     # A package's final image takes its mount point from a -passN's, which
     # stands in for it until it is built (where both are needed, as
     # libgcc-pass1 and libgcc are for most of world); of two passes, the
-    # later one.
+    # later one.  A final image is mounted under its own name (mount_name).
     local -A target_fs=() target_is_final=()
     local name fs tgt src mtab
     for name in "${order[@]}"
     do
         fs="${line[$name]}"
         fs_str "$fs" target tgt
-        fs_str "$fs" source src
-        if [[ "$src" != *-pass*.squashfs ]]
+        if test "$tgt" == "/sw/$name"
         then
             target_fs["$tgt"]="$fs"
             target_is_final["$tgt"]=1
