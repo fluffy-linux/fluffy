@@ -596,12 +596,7 @@ has_id() {
 # mount_chroot_etc: at FLUFFY's /etc, a copy of it (on the root's /run,
 # the tmpfs root_mounts has just mounted) with, under sudo, the users and
 # groups a build needs that it lacks (root, nobody, the build user's ids
-# as builder, tty, nogroup), and the host's resolv.conf wherever the
-# root's /etc/resolv.conf leads.
-# Bound there, not copied into /etc: on Fluffy, /etc/resolv.conf is a link
-# to resolved's stub, /run/systemd/resolve/stub-resolv.conf (the systemd
-# recipe's), a file resolved keeps; the root keeps that link, and sees the
-# host's file.
+# as builder, tty, nogroup).
 mount_chroot_etc() {
     local chroot_etc="$FLUFFY/run/.chroot-etc"
     mkdir "$chroot_etc"
@@ -624,47 +619,42 @@ mount_chroot_etc() {
         has_id "$chroot_etc/group" "$SUDO_GID" || printf 'builder:x:%s:\n' "$SUDO_GID" >> "$chroot_etc/group"
     fi
 
-    if test -f /etc/resolv.conf
-    then
-        mkdir -p "$FLUFFY/run/systemd/resolve"
-        touch "$FLUFFY/run/systemd/resolve/stub-resolv.conf"
-        call mount /etc/resolv.conf "$FLUFFY/run/systemd/resolve/stub-resolv.conf" $NULL $MS_BIND $NULL
-
-        if test ! -L "$chroot_etc/resolv.conf" && test ! -s "$chroot_etc/resolv.conf"
-        then
-            ln -snf ../run/systemd/resolve/stub-resolv.conf "$chroot_etc/resolv.conf"
-        fi
-    fi
-
     call mount "$chroot_etc" "$FLUFFY/etc" $NULL $(( MS_BIND | MS_REC )) $NULL
+}
 
-    if test -f /etc/resolv.conf
+# mount_chroot_resolv: the host's resolv.conf, if it has one, bound at
+# resolved's stub in the root, /run/systemd/resolve/stub-resolv.conf, and
+# wherever the root's /etc/resolv.conf (mount_chroot_etc's copy) leads; a
+# root without a resolv.conf gets a link to the stub.
+# Bound there, not copied into /etc: on Fluffy, /etc/resolv.conf is a link
+# to resolved's stub (the systemd recipe's), a file resolved keeps; the
+# root keeps that link, and sees the host's file.
+mount_chroot_resolv() {
+    local stub="$FLUFFY/run/systemd/resolve/stub-resolv.conf" dst="$FLUFFY/etc/resolv.conf"
+    test -f /etc/resolv.conf || return 0
+    mkdir -p "${stub%/*}"
+    touch "$stub"
+    call mount /etc/resolv.conf "$stub" $NULL $MS_BIND $NULL
+    if test ! -L "$dst" && test ! -s "$dst"
     then
-        if test -L "$FLUFFY/etc/resolv.conf"
-        then
-            local resolv_dst
-            resolv_dst="$(link_in_root /etc/resolv.conf)"
-            if test "$resolv_dst" != "$FLUFFY/run/systemd/resolve/stub-resolv.conf"
-            then
-                if test -L "$resolv_dst"
-                then
-                    fatal "refusing to follow nested symlink for resolv.conf target: $resolv_dst"
-                fi
-                mkdir -p "${resolv_dst%/*}"
-                touch "$resolv_dst"
-                call mount /etc/resolv.conf "$resolv_dst" $NULL $MS_BIND $NULL
-            fi
-        else
-            call mount /etc/resolv.conf "$FLUFFY/etc/resolv.conf" $NULL $MS_BIND $NULL
-        fi
+        ln -snf ../run/systemd/resolve/stub-resolv.conf "$dst"
     fi
+    if test -L "$dst"
+    then
+        dst="$(link_in_root /etc/resolv.conf)"
+        test "$dst" != "$stub" || return 0
+        test ! -L "$dst" || fatal "refusing to follow nested symlink for resolv.conf target: $dst"
+        mkdir -p "${dst%/*}"
+        touch "$dst"
+    fi
+    call mount /etc/resolv.conf "$dst" $NULL $MS_BIND $NULL
 }
 
 # root_mounts: FLUFFY's root made ready to chroot into, in this mount
-# namespace: its API file systems, /dev/shm, its own /etc with the host's
-# resolv.conf (mount_chroot_etc), and the checkout ($root) at its
-# own path.  root_enter, once its packages are mounted at /sw: /sw in it,
-# chroot, and back to the checkout.
+# namespace: its API file systems, /dev/shm, its own /etc
+# (mount_chroot_etc), the host's resolv.conf (mount_chroot_resolv), and
+# the checkout ($root) at its own path.  root_enter, once its packages are
+# mounted at /sw: /sw in it, chroot, and back to the checkout.
 root_mounts() {
     mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$root"}
     call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
@@ -676,6 +666,7 @@ root_mounts() {
     call mount tmpfs "$FLUFFY/var/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
     mount_chroot_shm
     mount_chroot_etc
+    mount_chroot_resolv
     call mount "$root" "$FLUFFY$root" $NULL $MS_BIND $NULL
 }
 root_enter() {
