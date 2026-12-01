@@ -1324,7 +1324,9 @@ build_in_root() (
     # and nothing leaves this private namespace.
     call mount "$FLUFFY" "$FLUFFY" $NULL $(( MS_BIND | MS_REC )) $NULL
     root_mounts
-    if ! install_targets "$ON" > "$phase_log" 2>&1
+    # In a subshell: install_targets fails by fatal, whose exit would
+    # otherwise end this one with its message still in the log.
+    if ! ( install_targets "$ON" ) > "$phase_log" 2>&1
     then
         cat "$phase_log" >&2 || true
         rm -f "$phase_log"
