@@ -2061,11 +2061,14 @@ cmd_status() {
 # tab-separated fields, the first the record's kind; lists are
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
-#   pkg   NAME  version=V  check=0|1  build-needs=...  needs=...  mounts=...
+#   pkg   NAME  version=V  file=PATH  check=0|1  build-needs=...  needs=...
+#         mounts=...
 #   step  ID  kind=build|check  pkg=NAME  after=ID,...
 # Packages, then steps, come in plan order, each package's build step
-# before its check step (a package with a CHECK).  build-needs are its
-# direct BUILD_NEEDS, ON first (what its recipe checksum is made from);
+# before its check step (a package with a CHECK).  file is where its image
+# is, or will be, under /sw (image_path): the source of its fstab line, by
+# which CI finds that line, never making the path itself.  build-needs are
+# its direct BUILD_NEEDS, ON first (what its recipe checksum is made from);
 # mounts, what its build mounts (those and all they NEED).  A step's after
 # are the steps it waits for: build:P waits for the build steps of what P's
 # build mounts, check:P for build:P.
@@ -2083,8 +2086,8 @@ cmd_plan() {
         plan_mounts "$pkg"
         b="${pkg_bneeds[$pkg]// /,}" n="${pkg_needs[$pkg]// /,}" m="${pkg_mounts[$pkg]// /,}"
         a="${m:+build:${m//,/,build:}}"
-        printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s\n' "$pkg" "${pkg_ver[$pkg]}" \
-            "${pkg_has_check[$pkg]}" "${b:--}" "${n:--}" "${m:--}"
+        printf 'pkg\t%s\tversion=%s\tfile=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s\n' "$pkg" \
+            "${pkg_ver[$pkg]}" "${pkg_img[$pkg]}" "${pkg_has_check[$pkg]}" "${b:--}" "${n:--}" "${m:--}"
         steps+=("step	build:$pkg	kind=build	pkg=$pkg	after=${a:--}")
         test "${pkg_has_check[$pkg]}" == 0 || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
     done
