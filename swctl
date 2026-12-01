@@ -1845,11 +1845,11 @@ cache_fetch() {
 }
 
 # cache_prefetch PKG...: the images of PKGs (pkg_img_chk) that aren't here
-# yet, fetched all at once: one curl --parallel (FLUFFY_CACHE_PARALLEL, 8,
-# at a time), then hashed several at a time, each given its xattr (see
-# sha256_of) and moved into place, so that cache_fetch finds it here.  A
-# download that fails, or isn't the image it should be, is dropped:
-# cache_fetch fetches it again on its own, and fails if it can't.
+# yet, fetched all at once: one curl --parallel (8 at a time), then
+# hashed several at a time, each given its xattr (see sha256_of) and
+# moved into place, so that cache_fetch finds it here.  A download that
+# fails, or isn't the image it should be, is dropped: cache_fetch fetches
+# it again on its own, and fails if it can't.
 cache_prefetch() {
     local pkg src digest
     local -A want=()
@@ -1876,7 +1876,7 @@ cache_prefetch() {
             printf 'url = "%s/blobs/sha256:%s"\noutput = "%s"\n' "$cache_v2" "${want[$file]}" "$file"
         done
     } | curl -sS -L --fail --retry 3 --retry-all-errors \
-        --parallel --parallel-max "${FLUFFY_CACHE_PARALLEL:-8}" -K - || true
+        --parallel --parallel-max 8 -K - || true
     local sum
     while read -r sum file
     do
