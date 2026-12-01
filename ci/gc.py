@@ -183,7 +183,8 @@ def delete(token, registry_name, ids, deadline, pipeline):
     return 1 if failed else 0
 
 
-def main():
+def options():
+    """The command line's options, checked; the numbers as ints."""
     usage = ("Usage: ci/gc.py [--apply] [--keep N] [--grace-days D] [--branch NAME] "
              "[--max-minutes M] [--pipeline ORG/SLUG]")
     ap = argparse.ArgumentParser(usage=usage)
@@ -204,84 +205,63 @@ def main():
         fatal("gc: --pipeline needs ORG/SLUG")
     if not a.branch:
         fatal("gc: --branch needs a name")
-    keep, grace_days, max_minutes = int(a.keep), int(a.grace_days), int(a.max_minutes)
-    name = os.environ.get("FLUFFY_CACHE_REGISTRY")
-    if not name:
-        fatal("gc: FLUFFY_CACHE_REGISTRY names no cache")
-    token_file = os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
-    token = None
-    if token_file:
-        if not os.access(token_file, os.R_OK):
-            fatal("gc: can't read FLUFFY_CACHE_TOKEN_FILE")
-        token = registry.read_token(token_file)
-    elif a.apply:
-        fatal("gc: --apply needs FLUFFY_CACHE_TOKEN_FILE, a token that can delete the package's versions")
+    a.keep, a.grace_days, a.max_minutes = int(a.keep), int(a.grace_days), int(a.max_minutes)
+    return a
 
-    section("BUILDS")
-    b = busy(a.pipeline)
-    if b == 10:
-        if a.apply:
-            log(f"gc: skipped: {a.pipeline} has a build running or scheduled")
-            return
-        log(f"gc: {a.pipeline} has a build running or scheduled: --apply would stop here")
-    elif b:
-        if a.apply:
-            fatal(f"gc: can't tell whether {a.pipeline} has a build running")
-        log(f"gc: can't tell whether {a.pipeline} has a build running: --apply would stop here")
 
-    reg = registry.Registry(name, token)
-    with tempfile.TemporaryDirectory() as tmp:
-        section("LIST")
-        rows, manifests = versions(reg, token)
+def roots_of(reg, rows, manifests, tmp, branch, keep):
+    """The roots, {digest: (mode, commit, fstab file)}: per mode, the
+    branch's keep newest worlds and the one its moving tag names."""
+    tags_of = {digest: ts for _, digest, _, ts in rows}
+    moving_tag = {world.branch_tag(branch, mode): mode for mode in ("cross", "native")}
+    moving = {}
+    for _, digest, _, ts in rows:
+        for t in ts:
+            if t in moving_tag:
+                moving[moving_tag[t]] = digest
+    roots, mode_n = {}, {}
+    for digest, created, mode, wbranch, rev, f in sorted(
+            worlds(reg, rows, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
+        if world.commit_tag(rev, mode) not in tags_of.get(digest, []):
+            continue
+        if wbranch == branch and mode_n.get(mode, 0) < keep or moving.get(mode) == digest:
+            roots[digest] = (mode, rev, f)
+            if wbranch == branch:
+                mode_n[mode] = mode_n.get(mode, 0) + 1
+    for mode in ("cross", "native"):
+        t = ", and the one its tag names" if moving.get(mode) else ""
+        log(f"gc: {branch}'s {mode} worlds kept: {mode_n.get(mode, 0)}{t}")
+    return roots
 
-        # The worlds: per mode, the branch's newest ones and its tag's.
-        tags_of = {digest: ts for _, digest, _, ts in rows}
-        moving_tag = {world.branch_tag(a.branch, mode): mode for mode in ("cross", "native")}
-        moving = {}
-        for _, digest, _, ts in rows:
-            for t in ts:
-                if t in moving_tag:
-                    moving[moving_tag[t]] = digest
-        roots, mode_n = {}, {}
-        for digest, created, mode, wbranch, rev, f in sorted(
-                worlds(reg, rows, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
-            if world.commit_tag(rev, mode) not in tags_of.get(digest, []):
-                continue
-            if wbranch == a.branch and mode_n.get(mode, 0) < keep or moving.get(mode) == digest:
-                roots[digest] = (mode, rev, f)
-                if wbranch == a.branch:
-                    mode_n[mode] = mode_n.get(mode, 0) + 1
-        for mode in ("cross", "native"):
-            t = ", and the one its tag names" if moving.get(mode) else ""
-            log(f"gc: {a.branch}'s {mode} worlds kept: {mode_n.get(mode, 0)}{t}")
-        if not roots:
-            if a.apply:
-                fatal(f"gc: no world manifest of {a.branch} in the cache: nothing deleted "
-                      f"(it would keep only the last {grace_days} days)")
-            log(f"gc: no world manifest of {a.branch} in the cache: --apply would refuse")
 
-        # The recipes the roots name.
-        keep_chk, keep_img = set(), set()
-        for digest, (mode, rev, f) in roots.items():
-            what, n = f"world.{rev} ({mode})", 0
-            with open(f, encoding="utf-8") as fh:
-                for line in fh.read().split("\n"):
-                    if not line or line.startswith("#"):
-                        continue
-                    chk = re.search(r"X-fluffy\.recipe-checksum=([0-9a-f]{64})", line)
-                    img = re.search(r"X-fluffy\.image-checksum=([0-9a-f]{64})", line)
-                    if not chk:
-                        fatal(f"gc: {what} has a row without a recipe checksum: {line}")
-                    if not img:
-                        fatal(f"gc: {what} has a row without an image checksum: {line}")
-                    keep_chk.add(chk.group(1))
-                    keep_img.add(img.group(1))
-                    n += 1
-            if not n:
-                fatal(f"gc: {what} has no rows")
-        log(f"gc: the kept worlds name {len(keep_chk)} recipes, {len(keep_img)} images")
+def recipes_of(roots):
+    """The recipe checksums the roots' rows name."""
+    keep_chk, keep_img = set(), set()
+    for digest, (mode, rev, f) in roots.items():
+        what, n = f"world.{rev} ({mode})", 0
+        with open(f, encoding="utf-8") as fh:
+            for line in fh.read().split("\n"):
+                if not line or line.startswith("#"):
+                    continue
+                chk = re.search(r"X-fluffy\.recipe-checksum=([0-9a-f]{64})", line)
+                img = re.search(r"X-fluffy\.image-checksum=([0-9a-f]{64})", line)
+                if not chk:
+                    fatal(f"gc: {what} has a row without a recipe checksum: {line}")
+                if not img:
+                    fatal(f"gc: {what} has a row without an image checksum: {line}")
+                keep_chk.add(chk.group(1))
+                keep_img.add(img.group(1))
+                n += 1
+        if not n:
+            fatal(f"gc: {what} has no rows")
+    log(f"gc: the kept worlds name {len(keep_chk)} recipes, {len(keep_img)} images")
+    return keep_chk
 
-    # Each version: kept by a root, kept as recent, or deleted.
+
+def doomed(rows, roots, keep_chk, grace_days, apply):
+    """The ids of the versions to delete: neither a root, nor tagged for a
+    recipe the roots name, nor of the last grace_days days; each printed,
+    and counted by its tags' kinds."""
     cutoff = int(time.time()) - grace_days * 86400
     n_tags = n_root = n_recent = n_del = n_del_untagged = n_del_tags = 0
     del_kind, vetted_chk, todo = {}, set(), []
@@ -327,11 +307,53 @@ def main():
                     ("vetted", "built", "checked", "tree", "b-build-id", "world", "other") if k in del_kind)
     log(f"gc: {len(rows)} versions, {n_tags} tags: kept {n_root + n_recent} "
         f"({n_root} by the worlds kept, {n_recent} of the last {grace_days} days)")
-    log(f"gc: {'deleting' if a.apply else 'would delete'} {n_del} versions ({n_del_untagged} untagged), {n_del_tags} tags{kinds}")
-    if not a.apply or not n_del:
+    log(f"gc: {'deleting' if apply else 'would delete'} {n_del} versions ({n_del_untagged} untagged), {n_del_tags} tags{kinds}")
+    return todo
+
+
+def main():
+    a = options()
+    name = os.environ.get("FLUFFY_CACHE_REGISTRY")
+    if not name:
+        fatal("gc: FLUFFY_CACHE_REGISTRY names no cache")
+    token_file = os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
+    token = None
+    if token_file:
+        if not os.access(token_file, os.R_OK):
+            fatal("gc: can't read FLUFFY_CACHE_TOKEN_FILE")
+        token = registry.read_token(token_file)
+    elif a.apply:
+        fatal("gc: --apply needs FLUFFY_CACHE_TOKEN_FILE, a token that can delete the package's versions")
+
+    section("BUILDS")
+    b = busy(a.pipeline)
+    if b == 10:
+        if a.apply:
+            log(f"gc: skipped: {a.pipeline} has a build running or scheduled")
+            return
+        log(f"gc: {a.pipeline} has a build running or scheduled: --apply would stop here")
+    elif b:
+        if a.apply:
+            fatal(f"gc: can't tell whether {a.pipeline} has a build running")
+        log(f"gc: can't tell whether {a.pipeline} has a build running: --apply would stop here")
+
+    reg = registry.Registry(name, token)
+    with tempfile.TemporaryDirectory() as tmp:
+        section("LIST")
+        rows, manifests = versions(reg, token)
+        roots = roots_of(reg, rows, manifests, tmp, a.branch, a.keep)
+        if not roots:
+            if a.apply:
+                fatal(f"gc: no world manifest of {a.branch} in the cache: nothing deleted "
+                      f"(it would keep only the last {a.grace_days} days)")
+            log(f"gc: no world manifest of {a.branch} in the cache: --apply would refuse")
+        keep_chk = recipes_of(roots)
+
+    todo = doomed(rows, roots, keep_chk, a.grace_days, a.apply)
+    if not a.apply or not todo:
         return
     section("DELETE")
-    deadline = int(time.time()) + max_minutes * 60 if max_minutes else 0
+    deadline = int(time.time()) + a.max_minutes * 60 if a.max_minutes else 0
     rc = delete(token, name, todo, deadline, a.pipeline)
     if rc == 10:
         log(f"gc: stopped: {a.pipeline} has a build running or scheduled")
