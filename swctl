@@ -2186,58 +2186,26 @@ cmd_check() {
 }
 
 # swctl run PKG COMMAND [ARG...]: COMMAND with PKG and bash mounted, in
-# FLUFFY's root when there is one, PKG brought up to date first.
+# FLUFFY's root when there is one (the checkout at its own path there, as
+# for a build), PKG brought up to date first.
 cmd_run() {
     if test $# -lt 2
     then
         fatal "Usage: $0 run <package> <command> [args...]"
     fi
-    local target="${1##*/}" d root_made rc
+    local target="${1##*/}"
     plain_name package "$target"
     shift
     (
         cmd_build --run bash "$target"
     ) < /dev/null
     reload_fstab
-    root_made=""
-    if test -n "${FLUFFY:-}"
-    then
-        # The checkout is bind-mounted at its own path in the root, for the
-        # command to run in.  The directories made in the root for that
-        # (root_made: the topmost; none when the root has the path) are
-        # removed after the command, so the root keeps no trace of where
-        # the checkout is.
-        d="$root"
-        while test "$d" != / && test ! -e "$FLUFFY$d"
-        do
-            root_made="$d"
-            d="${d%/*}"
-            d="${d:-/}"
-        done
-        root_mounts
-    fi
+    test -z "${FLUFFY:-}" || root_mounts
     install_targets bash "$target"
     test -z "${FLUFFY:-}" || root_enter
     unset FLUFFY
     export PATH='/sw/*/bin'
-    test -n "$root_made" || exec /sw/bash/bin/bash -c 'exec "$@"' bash "$@"
-    # Not exec, so as to clean up after it, with libc's calls (the chroot
-    # may have no rmdir).  The command's interrupt is its own: this waits
-    # for it, then cleans up.
-    trap : INT
-    rc=0
-    /sw/bash/bin/bash -c 'exec "$@"' bash "$@" || rc=$?
-    # Best effort: the command's status is what counts.
-    dlcall -r int chdir "string:/"
-    dlcall -r int umount2 "string:$root" "int:$MNT_DETACH"
-    d="$root"
-    while :
-    do
-        dlcall -r int rmdir "string:$d"
-        test "$d" != "$root_made" || break
-        d="${d%/*}"
-    done
-    exit "$rc"
+    exec /sw/bash/bin/bash -c 'exec "$@"' bash "$@"
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
