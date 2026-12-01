@@ -35,7 +35,9 @@ steps:
       plan="$$(mktemp)"
       # From swctl's plan: build-<pkg> and check-<pkg> per package, in
       # parallel on as many agents as there are, then boot-test and promote.
-      sudo --preserve-env=FLUFFY_CI_QUEUE,FLUFFY_CI_PROMOTE_QUEUE FLUFFY="$$FLUFFY" CROSS="$$CROSS" python3 -I ci/pipeline.py sw/world > "$$plan"
+      # As the agent's user (swctl plan reads only the recipes), with
+      # FLUFFY, CROSS and the queues from env: above.
+      python3 -I ci/pipeline.py sw/world > "$$plan"
       buildkite-agent pipeline upload "$$plan"
       rm -f "$$plan"
 
