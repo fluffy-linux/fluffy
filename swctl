@@ -932,7 +932,7 @@ install_targets() {
     # libgcc-pass1 and libgcc are for most of world); of two passes, the
     # later one.  A final image is mounted under its own name (mount_name).
     local -A target_fs=() target_is_final=()
-    local name fs tgt src mtab
+    local name fs tgt src mtab is_mnt mnt_src backing_file
     for name in "${order[@]}"
     do
         fs="${line[$name]}"
@@ -957,14 +957,14 @@ install_targets() {
         test "${target_fs[$tgt]}" == "$fs" || continue
         fs_str "$fs" source src
 
-        local is_mnt
-        dlcall -r pointer -n is_mnt mnt_table_find_target "$mtab" "string:$tgt" "int:0"
+        # Mounted there already: its loop device's file is src, as this
+        # namespace or the host names it.
+        dlcall -r pointer -n is_mnt mnt_table_find_target "$mtab" "string:$tgt" "int:$MNT_ITER_FORWARD"
         if test "$is_mnt" != "$NULL"
         then
-            local mnt_src
             fs_str "$is_mnt" source mnt_src
-            local backing_file="/sys/class/block/${mnt_src##*/}/loop/backing_file"
-            if test -r "$backing_file" && [[ "$(< "$backing_file")" == *"/sw/${src##*/}" || "$(< "$backing_file")" == "$src" ]]
+            backing_file="/sys/class/block/${mnt_src##*/}/loop/backing_file"
+            if test -r "$backing_file" && [[ "$(< "$backing_file")" == *"$src" ]]
             then
                 continue
             fi
