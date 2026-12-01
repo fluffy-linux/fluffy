@@ -733,12 +733,13 @@ get_fs_opt() {
     return 1
 }
 
+# src_matches_pkg SRC PKG: whether the image SRC is PKG's,
+# /sw/PKG-VERSION.squashfs, VERSION starting with a digit and holding no
+# - (/sw/PKG-2x-1.0.squashfs is a package PKG-2x's).
 src_matches_pkg() {
-    local __src="$1" __pkg="$2"
-    [[ "$__src" == "/sw/$__pkg-"[0-9]*.squashfs ]] || return 1
-    local __ver="${__src#"/sw/$__pkg-"}"
-    __ver="${__ver%.squashfs}"
-    [[ "$__ver" =~ ^[0-9][^-]*(-fluffy[0-9]+)?$ ]]
+    [[ "$1" == "/sw/$2-"[0-9]*.squashfs ]] || return 1
+    local ver="${1#"/sw/$2-"}"
+    [[ "${ver%.squashfs}" != *-* ]]
 }
 
 # fs_by_name VAR PKG: into VAR, the first line whose image is PKG's,
