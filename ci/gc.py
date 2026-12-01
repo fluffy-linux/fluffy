@@ -55,7 +55,7 @@ import urllib.parse
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
-from fluffyci import registry, world  # noqa: E402
+from fluffyci import fstab, registry, world  # noqa: E402
 
 WORLD_TAG = re.compile(r"world\.([0-9a-f]{40}|branch-[0-9a-f]+)(\.cross)?")
 
@@ -235,26 +235,18 @@ def roots_of(reg, rows, manifests, tmp, branch, keep):
 
 
 def recipes_of(roots):
-    """The recipe checksums the roots' rows name.  Reading them out of the
-    rows is interim, until the installer owns the lines (NOTES, "The
-    installer"): elsewhere ci/ treats a line as opaque."""
+    """The recipe checksums the roots' rows name (fluffyci.fstab)."""
     keep_chk, keep_img = set(), set()
     for digest, (mode, rev, f) in roots.items():
-        what, n = f"world.{rev} ({mode})", 0
-        with open(f, encoding="utf-8") as fh:
-            for line in fh.read().split("\n"):
-                if not line or line.startswith("#"):
-                    continue
-                chk = re.search(r"X-fluffy\.recipe-checksum=([0-9a-f]{64})", line)
-                img = re.search(r"X-fluffy\.image-checksum=([0-9a-f]{64})", line)
-                if not chk:
-                    fatal(f"gc: {what} has a row without a recipe checksum: {line}")
-                if not img:
-                    fatal(f"gc: {what} has a row without an image checksum: {line}")
-                keep_chk.add(chk.group(1))
-                keep_img.add(img.group(1))
-                n += 1
-        if not n:
+        what, rows = f"world.{rev} ({mode})", fstab.lines(f)
+        for row in rows:
+            if not row["recipe"]:
+                fatal(f"gc: {what} has a row without a recipe checksum: {row['line']}")
+            if not row["image"]:
+                fatal(f"gc: {what} has a row without an image checksum: {row['line']}")
+            keep_chk.add(row["recipe"])
+            keep_img.add(row["image"])
+        if not rows:
             fatal(f"gc: {what} has no rows")
     log(f"gc: the kept worlds name {len(keep_chk)} recipes, {len(keep_img)} images")
     return keep_chk
