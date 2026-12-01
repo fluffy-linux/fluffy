@@ -3,7 +3,7 @@
 # it under QEMU/KVM; it passes when a getty's "login:" prompt reaches the
 # serial console.
 #
-# Usage: sudo FLUFFY=/mnt/ci CROSS=1 ./boot-test.sh [options]
+# Usage: sudo FLUFFY=/mnt/ci ./boot-test.sh [options]
 #
 # Options (each also settable by the environment variable in capitals):
 #   --timeout N   hard limit, in seconds, from QEMU's start to "login:"
@@ -16,8 +16,6 @@
 #
 # Environment:
 #   FLUFFY        the Fluffy root that `swctl build world` built
-#   CROSS         as for that build: swctl's recipe checksums depend on
-#                 it, and `swctl run grub` must find grub up to date
 #   SIZE          the image's size (default 5G)
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
@@ -32,23 +30,26 @@
 # The image is what an install would make: GPT with a BIOS boot partition
 # and a btrfs root whose subvolume @ is the Fluffy root, holding the
 # packages' images; bootstrap.sh prepares the rest (/etc/fstab, /init,
-# /boot/grub/grub.cfg...), and Fluffy's grub is installed with `swctl run
-# grub grub-install`.  The test only adds a serial console to grub.cfg:
-# grub's terminal, and console=ttyS0 for the kernel, so systemd's getty
-# generator starts a getty there.  The firmware is QEMU's own (SeaBIOS).
+# /boot/grub/grub.cfg...), and Fluffy's grub is installed by the image's
+# own /init, which mounts the image's packages as at boot, in a mount
+# namespace of its own, and runs grub-install there (sw/init.c), so
+# /init's mounts are tried before the boot.  The test only adds a serial
+# console to grub.cfg: grub's terminal, and console=ttyS0 for the kernel,
+# so systemd's getty generator starts a getty there.  The firmware is
+# QEMU's own (SeaBIOS).
 #
 # Exit status: 0 when "login:" appeared in time; 1 otherwise (no login:
 # within the timeout, QEMU exited, a kernel panic, a dead /init, grub found
 # nothing to boot, or a step before the boot failed).  QEMU is killed, and
 # the loop device and the mounts are released, however it ends.
 #
-# Needs: root (through sudo, for swctl), /dev/kvm, qemu-system-x86_64,
+# Needs: root, /dev/kvm, chroot, qemu-system-x86_64,
 # timeout, sgdisk, losetup, mkfs.btrfs, btrfs, unsquashfs, unshare.
 set -euo pipefail
 
 die() { echo "boot-test: $*" >&2; exit 1; }
 say() { echo "boot-test: $*" >&2; }
-usage() { sed -n '6,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '6,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 while test $# -gt 0
 do
@@ -86,7 +87,7 @@ SMP="${SMP:-2}"
 SERIAL_TAIL="${SERIAL_TAIL:-30}"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "--timeout must be a whole number of seconds, not $TIMEOUT"
 
-test -x "$REPO/swctl" && test -x "$REPO/bootstrap.sh" || die "$REPO has no swctl and bootstrap.sh"
+test -x "$REPO/bootstrap.sh" || die "$REPO has no bootstrap.sh"
 test -s "$FLUFFY/sw/.build/fstab" || die "$FLUFFY has no built world ($FLUFFY/sw/.build/fstab)"
 test -c /dev/kvm || die "no /dev/kvm"
 
@@ -104,7 +105,7 @@ LOG="$OUT/serial.log"
 REPORT="$OUT/report.log"
 rm -f "$IMG" "$LOG" "$REPORT"
 
-LOOP="" MNT="" MADE_MNT="" QEMU_PID=""
+LOOP="" MNT="" QEMU_PID=""
 cleanup() {
     local rc=$?
     set +e
@@ -120,7 +121,6 @@ cleanup() {
         mountpoint -q "$MNT" && umount "$MNT"
         rmdir "$MNT"
     fi
-    test -z "$MADE_MNT" || rmdir "$FLUFFY/mnt"
     test -z "$LOOP" || losetup -d "$LOOP"
     # The output belongs to whoever ran sudo (on CI, the agent, which
     # uploads it and cleans the checkout).
@@ -168,14 +168,7 @@ done
 test -b "${LOOP}p2" || die "${LOOP}p2 did not appear"
 mkfs.btrfs -q -f -L fluffy -U "$fs_uuid" "${LOOP}p2"
 
-# The image's root is mounted inside the Fluffy root, where `swctl run`
-# (which chroots into $FLUFFY) can reach it.
-if test ! -d "$FLUFFY/mnt"
-then
-    mkdir "$FLUFFY/mnt"
-    MADE_MNT=1
-fi
-MNT="$(mktemp -d "$FLUFFY/mnt/boot-test.XXXXXX")"
+MNT="$(mktemp -d "$OUT/root.XXXXXX")"
 mount "${LOOP}p2" "$MNT"
 btrfs -q subvolume create "$MNT/@"
 umount "$MNT"
@@ -206,8 +199,7 @@ cp "$ci_cfg" "$cfg"
 cp "$cfg" "$OUT/grub.cfg"
 
 say "installing Fluffy's grub on $LOOP"
-(cd "$REPO" && env -u BUILDKITE FLUFFY="$FLUFFY" ./swctl run grub \
-    grub-install --target=i386-pc --boot-directory="${MNT#"$FLUFFY"}/boot" "$LOOP") \
+chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP" \
     > "$OUT/grub-install.log" 2>&1 \
     || { cat "$OUT/grub-install.log" >&2; die "grub-install failed"; }
 
@@ -258,11 +250,6 @@ ln -sf ../boot-test-analyze.service "$MNT/etc/systemd/system/multi-user.target.w
 umount "$MNT"
 rmdir "$MNT"
 MNT=""
-if test -n "$MADE_MNT"
-then
-    rmdir "$FLUFFY/mnt"
-    MADE_MNT=""
-fi
 losetup -d "$LOOP"
 LOOP=""
 
