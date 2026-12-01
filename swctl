@@ -100,16 +100,16 @@ source() {
 }
 
 # recipe_eval PKG: the recipe sw/PKG sourced in sw/, where its includes
-# are, over nothing of another recipe's: its VERSION, which it must give;
-# ARCHIVES, NEEDS and BUILD_NEEDS; MAKE, CHECK and INSTALL, if it has
-# them; and ON, the toolset it builds on (host-build, cross-build or
-# fluffy-build): unless it says otherwise, cross-build's -pass1 tools in a
-# cross build (CROSS), fluffy-build's natively.
+# are, over nothing of another recipe's: its VERSION and ON, the toolset
+# it builds on (host-build, cross-build or fluffy-build), which it must
+# give; ARCHIVES, NEEDS and BUILD_NEEDS; MAKE, CHECK and INSTALL, if it has
+# them.  ON has no default, on purpose: most recipes say the same "if
+# CROSS, cross-build, else fluffy-build", and that repetition is chosen,
+# as NEEDS apart for cross and native is, over an invisible default.
 recipe_eval() {
     local back="$PWD"
     unset -f MAKE CHECK INSTALL
-    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() ON=fluffy-build
-    test ! -v CROSS || ON=cross-build
+    VERSION="" ON="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
     cd sw
     # shellcheck disable=SC1090
     builtin source "./$1"
@@ -117,6 +117,7 @@ recipe_eval() {
     test -n "$VERSION" || fatal "no VERSION defined in $1"
     case "$ON" in
         host-build|cross-build|fluffy-build) ;;
+        "") fatal "no ON defined in $1 (host-build, cross-build or fluffy-build)" ;;
         *) fatal "Invalid ON target: $ON (in $1)" ;;
     esac
 }
