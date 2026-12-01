@@ -100,10 +100,11 @@ source() {
     builtin source "$1"
 }
 
-# recipe_arg PATH: PATH, a recipe file's path (a plain name, with no /,
-# is refused), as recipe_dir, its directory, and recipe_name, the
-# package's name: the file's.  The recipes a recipe names (NEEDS,
-# BUILD_NEEDS, ON) are its siblings, in recipe_dir.
+# recipe_arg PATH: PATH, a recipe file's path, from the caller's directory
+# (a plain name, with no /, is refused: ./bash, not bash), as recipe_dir,
+# its directory, and recipe_name, the package's name: the file's.  The
+# recipes a recipe names (NEEDS, BUILD_NEEDS, ON) are its siblings, in
+# recipe_dir.
 recipe_arg() {
     [[ "$1" == */* ]] || fatal "not a recipe's path: $1 (a path to the recipe file, with a /)"
     recipe_name="${1##*/}" recipe_dir="${1%/*}"
@@ -169,9 +170,11 @@ then
     fatal "no arguments provided"
 fi
 
-cd "$(dirname "${BASH_SOURCE[0]}")"
-# The checkout, swbuild's directory, where every command runs.
-root="$PWD"
+# The checkout, swbuild's directory, which holds work/ (sources, archives,
+# the git store; see build_single_pkg) and, bound into a build's root, the
+# swbuild that builds there.  swbuild runs where its caller is: a recipe's
+# path is the caller's, from its own directory (recipe_arg).
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # swbuild_root: what every command needs but plan, which reads only the
 # recipes: root, FLUFFY's /sw at /sw in a mount namespace of swbuild's own,
@@ -654,7 +657,7 @@ mount_chroot_resolv() {
 # namespace: its API file systems, /dev/shm, its own /etc
 # (mount_chroot_etc), the host's resolv.conf (mount_chroot_resolv), and
 # the checkout ($root) at its own path.  root_enter, once its packages are
-# mounted at /sw: /sw in it, chroot, and back to the checkout.
+# mounted at /sw: /sw in it, chroot, and to the root's /.
 root_mounts() {
     mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$root"}
     call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
@@ -672,7 +675,7 @@ root_mounts() {
 root_enter() {
     call mount /sw "$FLUFFY/sw" $NULL $(( MS_BIND | MS_REC )) $NULL
     call chroot "$FLUFFY"
-    call chdir "$root"
+    call chdir /
 }
 
 # mount_chroot_shm: a tmpfs of its own at the root's /dev/shm, wherever
@@ -1330,7 +1333,8 @@ check_tree() {
     run_phase TREE mount_tree
     cd "$src_dir"
     lockdown CHECK
-    cd "$root"
+    # Out of the tree, which is unmounted next.
+    cd "$work_dir"
     (
         as_root
         call umount2 "string:$work_dir/src" "int:$MNT_DETACH"
@@ -1426,7 +1430,8 @@ squash_tree() {
 # package_image (PACKAGE): the image made (squash_image) and registered.
 package_image() {
     local img_chk
-    cd "$root"
+    # Out of the sources, which clear_work removes.
+    cd "$work_dir"
     squashfs_exec squash_image
     (
         as_root
