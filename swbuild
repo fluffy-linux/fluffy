@@ -52,7 +52,7 @@ test "${BUILDKITE:-}" != true || bk_log=1
 
 # bk_section NAME: on Buildkite, start section NAME unless it is the
 # current one.  A step starts PREPARE before it looks its dependencies up
-# and fetches them, so their lines (CACHED, VETTED) are part of PREPARE.
+# and fetches them, so their lines (UP-TO-DATE, CACHED) are part of PREPARE.
 # The current section is exported, since swbuild runs itself again to build
 # a package, which must not start it a second time.
 bk_current="${FLUFFY_BK_SECTION:-}"
@@ -1706,31 +1706,33 @@ plan_mounts() {
 }
 
 # The binary cache: an OCI registry package (ghcr.io/fluffy-linux/sw)
-# holding each recipe's image under the tag <pkg>.<recipe-checksum>, its
-# manifest's one layer the squashfs, whose digest is the image checksum;
-# the rest of a package's fstab line comes from its recipe.
+# holding images under tags named by recipe checksums alone, no package's
+# name: <recipe-checksum>, its recipe's image vetted (CI's promote tags it
+# only once the image's checks and the boot test passed), and
+# <recipe-checksum><suffix>, CI's own tags (.built: a build step's image,
+# not vetted yet; see ci/cache.py).  A tag's manifest has one layer, the
+# squashfs, whose digest is the image checksum; the rest of a package's
+# fstab line comes from its recipe.
 #
 # FLUFFY_CACHE_REGISTRY (e.g. ghcr.io/fluffy-linux/sw) turns it on: swbuild
 # fetches the image of any recipe the registry has vetted instead of
-# building it, with plain curl, anonymously (a public package) unless
-# FLUFFY_CACHE_TOKEN_FILE names a readable file holding a token.  swbuild
-# only reads the cache: CI's steps publish (ci/cache.py).  Local builds
-# without these variables never touch it.  A miss (the registry has no
-# such tag) just means building; any other cache failure (network, HTTP
-# error, token, a manifest without a layer, an image that doesn't match its
-# digest) is fatal.
+# building it, and writes its line, with plain curl, anonymously (a public
+# package) unless FLUFFY_CACHE_TOKEN_FILE names a readable file holding a
+# token.  FLUFFY_CACHE_SUFFIXES (space-separated), CI's alone, names more
+# tags to try, in order, when the vetted one is missing: <recipe-checksum>
+# with each suffix (".built" in CI's build steps).  Without it, as in every
+# local build, only vetted images count.  swbuild only reads the cache:
+# CI's steps publish.  Local builds without these variables never touch it.
+# A miss (the registry has no such tag) just means building; any other
+# cache failure (network, HTTP error, token, a manifest without a layer, an
+# image that doesn't match its digest) is fatal.
 cache_enabled() {
     test -n "${FLUFFY_CACHE_REGISTRY:-}"
 }
 cache_host="${FLUFFY_CACHE_REGISTRY:-/}" cache_repo="${FLUFFY_CACHE_REGISTRY:-/}"
 cache_host="${cache_host%%/*}" cache_repo="${cache_repo#*/}"
 cache_v2="https://$cache_host/v2/$cache_repo"
-
-# cache_tag PKG RECIPE: the tag of PKG's vetted image, <pkg>.<recipe>, +
-# being no tag character (CI's other tags add a suffix: see ci/cache.py).
-cache_tag() {
-    printf '%s.%s' "${1//+/_}" "$2"
-}
+read -ra cache_suffixes <<< "${FLUFFY_CACHE_SUFFIXES:-}"
 
 cache_bearer=""
 cache_auth() {
@@ -1886,13 +1888,11 @@ cmd_build() {
     # nothing but the target, and fetches only what the target's build
     # mounts: every other package of its plan comes from the fstab's lines
     # the step was given, its image not needed.
-    local total="${#order[@]}" pkg target="${targets[0]}"
-    local here=here
+    local total="${#order[@]}" pkg next target="${targets[0]}"
     local -A at=() mounts=()
     local -a fetch=()
     if test -n "$ci_mode"
     then
-        here=""
         plan_mounts "$target"
         for pkg in ${pkg_mounts[$target]}
         do
@@ -1905,7 +1905,27 @@ cmd_build() {
     done
     while :
     do
-        plan_resolve "$here"
+        plan_resolve
+        # The first package to build, if any: a CI step's target, only in a
+        # build step.
+        for next in "${order[@]}"
+        do
+            test "${plan_state[$next]:-}" == build && break
+            next=""
+        done
+        if test -n "$ci_mode" && test -n "$next" && { test "$ci_mode" == check || test "$next" != "$target"; }
+        then
+            fatal "$ci_mode $target: the fstab has no line of $next's recipe, which CI's steps are given"
+        fi
+        # A build step whose target the cache has: its line, naming that
+        # image, which the step doesn't fetch, nor what it builds with:
+        # nothing is built here.
+        if test "$ci_mode" == defer && test "${plan_state[$target]:-}" == cache
+        then
+            fstab_register "$target" "${pkg_img[$target]}" "${pkg_img_chk[$target]}" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}"
+            log "$target ${at[$target]}: CACHED"
+            return 0
+        fi
         # The images needed (a CI step's: what the target's build mounts):
         # here, a line's, its sha256 checked (by the xattr); else fetched
         # from the registry by the sha256 its line names (plan_resolve).
@@ -1933,22 +1953,13 @@ cmd_build() {
             plan_state["$pkg"]=here
             log "$pkg ${at[$pkg]}: CACHED"
         done
-        for pkg in "${order[@]}"
-        do
-            test "${plan_state[$pkg]:-}" == build && break
-            pkg=""
-        done
-        test -n "$pkg" || break
-        if test -n "$ci_mode" && { test "$ci_mode" == check || test "$pkg" != "$target"; }
-        then
-            fatal "$ci_mode $target: the fstab has no line of $pkg's recipe, which CI's steps are given"
-        fi
+        test -n "$next" || break
         test "$ci_mode" != defer || rm -f "$tree_file"
-        build_single_pkg "${pkg_dir[$pkg]}/$pkg" "${at[$pkg]}" "${pkg_recipe_chk[$pkg]}"
+        build_single_pkg "${pkg_dir[$next]}/$next" "${at[$next]}" "${pkg_recipe_chk[$next]}"
         reload_fstab
-        fstab_get "$pkg" "${pkg_img[$pkg]}" || fatal "failed to locate registered fstab entry for $pkg after build"
-        test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $pkg after build"
-        pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=here
+        fstab_get "$next" "${pkg_img[$next]}" || fatal "failed to locate registered fstab entry for $next after build"
+        test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $next after build"
+        pkg_img_chk["$next"]="$fs_img" plan_state["$next"]=here
     done
     # check (CI): CHECK on the tree a deferred build left (fetched by
     # ci/cache.py), against the images the package was built against.
@@ -1960,19 +1971,18 @@ cmd_build() {
     fi
 }
 
-# plan_resolve [here]: each package of the plan not resolved yet, in
-# order, once the images it builds with are known (their pkg_img_chk), by
-# its recipe checksum (worked out here, never taken from a line), into
-# plan_state:
-#   line   the fstab's line for it is its recipe's, and, with here, its
-#          image is here: pkg_img_chk has the line's image (without here,
-#          whether the image is here is cmd_build's business, for a CI
-#          step's images);
-#   cache  with here, no such line, but the cache's vetted tag names its
-#          image (only looked up);
+# plan_resolve: each package of the plan not resolved yet, in order, once
+# the images it builds with are known (their pkg_img_chk), by its recipe
+# checksum (worked out here, never taken from a line), into plan_state:
+#   line   the fstab's line for it is its recipe's, and, in a local build,
+#          its image is here: pkg_img_chk has the line's image (in a CI
+#          step, whether the image is here is cmd_build's business);
+#   cache  no such line, but one of the cache's tags of its recipe names
+#          its image (only looked up): the vetted tag, else one with a
+#          suffix of FLUFFY_CACHE_SUFFIXES.  A CI step looks up only its
+#          target, and only in a build step: it is given the rest's lines;
 #   build  neither: it is to be built.
-# here is a build's own (not status's, nor a CI step's, which is given
-# its lines): a line whose image is gone counts when a registry is set
+# In a local build a line whose image is gone counts when a registry is set
 # (cmd_build fetches the image it names, by its sha256: a CI step's lines
 # name images its build steps published, not vetted yet), and otherwise
 # resolves as if there were none, by a build; what builds with it then
@@ -1984,7 +1994,7 @@ cmd_build() {
 # one still to be built stays unresolved: its recipe checksum needs that
 # image.
 plan_resolve() {
-    local pkg chk b ready rc img
+    local pkg chk b ready rc img tag
     for pkg in "${order[@]}"
     do
         test -z "${plan_state[$pkg]:-}" || continue
@@ -1999,20 +2009,24 @@ plan_resolve() {
         pkg_recipe_chk["$pkg"]="$chk"
         fstab_get "$pkg" "${pkg_img[$pkg]}" || true
         if test -n "$fs_img" && test "$fs_chk" == "$chk" &&
-            { test -z "${1:-}" || check_sha256 "${pkg_img[$pkg]}" "$fs_img" || cache_enabled; }
+            { test -n "$ci_mode" || check_sha256 "${pkg_img[$pkg]}" "$fs_img" || cache_enabled; }
         then
             pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=line
             continue
         fi
         plan_state["$pkg"]=build
-        test -n "${1:-}" && cache_enabled || continue
-        rc=0 img=""
-        cache_image_digest "$(cache_tag "$pkg" "$chk")" img || rc=$?
-        case "$rc" in
-            0) pkg_img_chk["$pkg"]="$img" plan_state["$pkg"]=cache ;;
-            1) ;;
-            *) fatal "cache: could not look up $(cache_tag "$pkg" "$chk") in $FLUFFY_CACHE_REGISTRY" ;;
-        esac
+        cache_enabled || continue
+        test -z "$ci_mode" || { test "$ci_mode" == defer && test "$pkg" == "${targets[0]}"; } || continue
+        for tag in "$chk" "${cache_suffixes[@]/#/$chk}"
+        do
+            rc=0 img=""
+            cache_image_digest "$tag" img || rc=$?
+            case "$rc" in
+                0) pkg_img_chk["$pkg"]="$img" plan_state["$pkg"]=cache; break ;;
+                1) ;;
+                *) fatal "cache: could not look up $tag in $FLUFFY_CACHE_REGISTRY" ;;
+            esac
+        done
     done
 }
 

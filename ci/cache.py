@@ -4,15 +4,16 @@ step's dealings with the binary cache for PKG, the package of RECIPE (a
 recipe file's path, as swbuild takes it), around swbuild, which builds and
 checks and only ever reads the cache.
 
-CI's tags (the user's design, 2026-11-28: a commit is all or nothing).  A
-build step publishes its image as <pkg>.<recipe-checksum>.built, which
-every later CI step, in any build, uses (the image is its recipe's output;
+The cache's tags are named by recipe checksums alone (the user,
+2026-12-01).  CI's own (the user's design, 2026-11-28: a commit is all or
+nothing): a build step publishes its image as <recipe>.built, which every
+later CI step, in any build, uses (the image is its recipe's output;
 whether it is tested is another tag), and its deferred check's tree as
-.tree; a check step whose tests pass tags the same image .checked, so a
-later build doesn't run them again; and only the build's promote step
-(ci/promote.py), after every check and the boot test passed, tags the
-whole plan vetted, <pkg>.<recipe-checksum>: the only tag local builds, and
-anyone else, ask for.  A tag, once there, never moves.
+<recipe>.tree; a check step whose tests pass tags the same image
+<recipe>.checked, so a later build doesn't run them again.  Only the
+build's promote step (ci/promote.py), after every check and the boot test
+passed, tags the whole plan vetted, <recipe>: the only tag local builds,
+and anyone else, ask for.  A tag, once there, never moves.
 
 The step's rows (DIR/in, the lines of every package of PKG's plan but
 PKG; see ci/step) become the root's fstab, whole: swbuild then finds each
@@ -21,12 +22,15 @@ build mounts.  The fstab is replaced, not merged: what the step was
 given is all it builds with, and a line an earlier step on the same
 agent left would count only if it were its recipe's anyway; the images
 stay, and one already here (its xattr checked) isn't downloaded again.
+PKG's own line is the one naming its image's file, as swbuild plan gives
+it, read through libmount (fluffyci.fstab): swbuild writes every line.
 
-build: unless the cache has PKG's image already (vetted or .built: any
-earlier CI build's, or a retried step's: swbuild register writes its line
-into the fstab), swbuild builds it with CHECK deferred; its tree and image are
-published.  DIR/out then has the rows given and the lines of PKG's whole
-plan, PKG's own too.
+build: swbuild build --defer-check, told to take a .built image too
+(FLUFFY_CACHE_SUFFIXES): when the cache has PKG's image, vetted or .built
+(any earlier CI build's, or a retried step's), swbuild writes its line
+without fetching it; otherwise it builds it with CHECK deferred, and the
+tree and image are published.  DIR/out is then the root's fstab: the rows
+given and PKG's line.
 
 check: once PKG's image is vetted or .checked, nothing.  Otherwise its
 CHECK runs on the published tree (swbuild check), against the images PKG was
@@ -51,7 +55,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
-from fluffyci import plan, registry  # noqa: E402
+from fluffyci import fstab, plan, registry  # noqa: E402
 
 ROOT = os.environ.get("FLUFFY", "")
 TREE = f"{ROOT}/sw/.build/tree.squashfs"
@@ -106,75 +110,75 @@ class Cache:
 
 
 def target(rows, recipe):
-    """Once the step's rows (DIR/in) are the root's fstab, the plan of
-    RECIPE's package as swbuild status gives it, and that package's entry of
-    it (its image's file, CHECK, NEEDS, recipe checksum, image, state and line),
-    and as path, RECIPE."""
+    """RECIPE's package as swbuild plan gives it (its name, file, ...),
+    once the step's rows (DIR/in) are the root's fstab."""
+    p = next(p for p in plan.load([recipe])["packages"] if p["name"] == os.path.basename(recipe))
     plan.write_fstab(FSTAB, plan.rows(os.path.join(rows, "in")))
-    status = plan.status([recipe])
-    p = {**next(s for s in status if s["name"] == os.path.basename(recipe)), "path": recipe}
-    if not p["recipe"]:
-        fatal(f"{p['name']}: the rows don't name every image it builds with")
-    return status, p
+    return p
 
 
-def write_out(rows, status):
-    """DIR/out: the rows the step was given and the lines of its whole
-    plan (status: swbuild status, which checks each is its recipe's)."""
-    lines = set(plan.rows(os.path.join(rows, "in")))
-    for s in status:
-        if not s["line"]:
-            fatal(f"rows: {s['name']} has no line of its recipe")
-        lines.add(s["line"])
-    with open(os.path.join(rows, "out"), "w", encoding="utf-8") as f:
-        f.write("".join(line + "\n" for line in sorted(lines, key=lambda l: l.encode())))
+def line(p):
+    """p's line in the root's fstab: the one naming its image's file."""
+    for l in fstab.lines(FSTAB):
+        if l["source"] == p["file"] and l["recipe"] and l["image"]:
+            return l
+    fatal(f"{p['name']}: the fstab has no line of {p['file']}")
 
 
-def build(cache, rows, status, p):
-    vetted, built = registry.tag(p), registry.tag(p, "built")
-    for t in (vetted, built):
-        d = cache.digest(t)
-        if d:
-            plan.run("register", p["path"], d)
-            write_out(rows, plan.status([p["path"]]))
-            log(f"CACHED({t})")
-            return
-    plan.run("build", "--defer-check", p["path"])
-    section("PUBLISH")
+def found(cache, l, tag):
+    """Whether the cache has tag, which must then be l's image."""
+    d = cache.digest(tag)
+    if d and d != l["image"]:
+        fatal(f"cache: {tag} is not the image of the line {l['line']}")
+    return bool(d)
+
+
+def build(cache, rows, recipe):
+    p = target(rows, recipe)
+    # Only a tree this step's build leaves is published.
     if os.path.exists(TREE):
-        tree = registry.tag(p, "tree")
-        if cache.digest(tree):
-            log(f"{tree} is published already")
-        elif cache.push(TREE, tree, "application/vnd.fluffy.tree.v1"):
-            log(f"published {tree}")
-        else:
-            fatal(f"cache: could not publish {tree}")
         os.remove(TREE)
-    image = ROOT + p["file"]
-    if not cache.digest(built) and not cache.push(image, built, "application/vnd.fluffy.image.v1"):
-        fatal(f"cache: could not publish {built}")
-    log(f"published {built}")
-    write_out(rows, plan.status([p["path"]]))
+    plan.run("build", "--defer-check", recipe, env={"FLUFFY_CACHE_SUFFIXES": ".built"})
+    l = line(p)
+    vetted, built, tree = (l["recipe"] + s for s in ("", ".built", ".tree"))
+    cached = next((t for t in (vetted, built) if found(cache, l, t)), None)
+    if cached:
+        log(f"CACHED({cached})")
+    else:
+        section("PUBLISH")
+        if os.path.exists(TREE):
+            if cache.digest(tree):
+                log(f"{tree} is published already")
+            elif cache.push(TREE, tree, "application/vnd.fluffy.tree.v1"):
+                log(f"published {tree}")
+            else:
+                fatal(f"cache: could not publish {tree}")
+        if not cache.push(ROOT + p["file"], built, "application/vnd.fluffy.image.v1"):
+            fatal(f"cache: could not publish {built}")
+        log(f"published {built}")
+    if os.path.exists(TREE):
+        os.remove(TREE)
+    with open(os.path.join(rows, "out"), "w", encoding="utf-8") as f:
+        f.write("".join(r + "\n" for r in sorted({l["line"] for l in fstab.lines(FSTAB)}, key=str.encode)))
 
 
-def check(cache, rows, status, p):
-    if not p["line"]:
-        fatal(f"check {p['name']}: the rows have no line of its recipe (build-{p['name']}'s rows do)")
-    vetted, built, checked, tree = (registry.tag(p, s) for s in (None, "built", "checked", "tree"))
-    if cache.digest(vetted):
+def check(cache, rows, recipe):
+    p = target(rows, recipe)
+    l = line(p)
+    vetted, built, checked, tree = (l["recipe"] + s for s in ("", ".built", ".checked", ".tree"))
+    if found(cache, l, vetted):
         log(f"VETTED({vetted})")
         return
-    if not cache.digest(built):
-        fatal(f"check {p['name']}: this build has no image of {vetted} (build-{p['name']} publishes it)")
-    if cache.digest(checked):
+    if found(cache, l, checked):
         log(f"CHECKED({checked}, earlier)")
         return
-    if p["check"]:
-        d = cache.digest(tree)
-        if not d:
-            fatal(f"check {p['name']}: the cache has no {tree}")
-        cache.reg.blob("sha256:" + d, TREE)
-        plan.run("check", p["path"])
+    if not found(cache, l, built):
+        fatal(f"check {p['name']}: the cache has no {built} (build-{p['name']} publishes it)")
+    d = cache.digest(tree)
+    if not d:
+        fatal(f"check {p['name']}: the cache has no {tree}")
+    cache.reg.blob("sha256:" + d, TREE)
+    plan.run("check", recipe)
     section("PUBLISH")
     if not cache.tag(built, checked):
         fatal(f"cache: could not tag {checked}")
@@ -190,7 +194,7 @@ def main(args):
         fatal(f"{kind} is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     section("PREPARE")
     cache = Cache(name, token_file)
-    (build if kind == "build" else check)(cache, rows, *target(rows, recipe))
+    (build if kind == "build" else check)(cache, rows, recipe)
 
 
 if __name__ == "__main__":

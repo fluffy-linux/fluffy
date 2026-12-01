@@ -6,16 +6,15 @@ vetted, all at once (a commit is all or nothing), then the world's
 manifest is published.
 
 The rows (DIR/in: the targets' build steps' rows, see ci/pipeline.py)
-name each image: written as an fstab of its own, swbuild status checks
-each line is its package's recipe's (its recipe checksum the one worked
-out).  Each image
-must be published as <pkg>.<recipe-checksum>.built and, when its recipe
-has a CHECK, .checked, with that very image; any that isn't stops the
-promotion before anything is vetted.  Vetting tags the .built version
-<pkg>.<recipe-checksum>, the tag local builds look up; images vetted
-already are left as they are (a vetted tag never moves, and must be the
-row's image).  --check: everything up to vetting, nothing vetted or
-published.
+name each image: each package of the plan (swbuild plan) has the row
+naming its image's file, read through libmount (fluffyci.fstab), whose
+recipe checksum its build step's swbuild worked out.  Each image must be
+published as <recipe-checksum>.built and, when its recipe has a CHECK,
+.checked, with that very image; any that isn't stops the promotion before
+anything is vetted.  Vetting tags the .built version <recipe-checksum>,
+the tag local builds look up; images vetted already are left as they are
+(a vetted tag never moves, and must be the row's image).  --check:
+everything up to vetting, nothing vetted or published.
 
 The world manifest is the plan's fstab, one row per package in plan order,
 after a header of "# KEY VALUE" lines:
@@ -64,7 +63,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fluffyci  # noqa: E402
 from fluffyci import fatal, log, section  # noqa: E402
-from fluffyci import plan, registry, world  # noqa: E402
+from fluffyci import fstab, plan, registry, world  # noqa: E402
 
 REPO = fluffyci.REPO
 
@@ -95,8 +94,9 @@ def publish_world(reg, token_file, packages, targets):
     if not os.access(key, os.R_OK):
         fatal(f"world: can't read the signing key {key}")
     commit = git("rev-parse", "--verify", "HEAD").stdout.strip()
-    # 40 digits: a 64-digit commit's world.<commit> would look like a
-    # package's tag.
+    # 40 digits: a 64-digit commit's world.<commit> would look like the
+    # package world's tag of the cache's first scheme, <pkg>.<recipe>,
+    # which ci/gc.py keeps reading until its worlds are gone.
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         fatal(f"world: {commit} is not a SHA-1 commit id")
     bc = os.environ.get("BUILDKITE_COMMIT", "")
@@ -154,16 +154,18 @@ def publish_world(reg, token_file, packages, targets):
 
 
 def plan_rows(rows, targets):
-    """The targets' plan, each package with its recipe and image checksums
-    and its line, from the rows, written as an fstab (FSTAB) for swbuild
-    status, which only counts a line that is its recipe's."""
-    with tempfile.TemporaryDirectory() as d:
-        fstab = os.path.join(d, "fstab")
-        plan.write_fstab(fstab, plan.rows(os.path.join(rows, "in")))
-        packages = plan.status(targets, fstab)
-    for p in packages:
-        if p["state"] != "line":
-            fatal(f"promote: no row for {p['name']}, of its recipe")
+    """The targets' plan, each package with its row's line, recipe and
+    image checksums: the row naming its image's file."""
+    by_file = {}
+    for row in fstab.lines(os.path.join(rows, "in")):
+        if by_file.setdefault(row["source"], row)["line"] != row["line"]:
+            fatal(f"promote: two rows of {row['source']}")
+    packages = []
+    for p in plan.load(targets)["packages"]:
+        row = by_file.get(p["file"])
+        if not row or not row["recipe"] or not row["image"]:
+            fatal(f"promote: no row for {p['name']}")
+        packages.append({"name": p["name"], "check": p["check"], **row})
     return packages
 
 
@@ -184,18 +186,18 @@ def main(args):
     packages = plan_rows(rows, targets)
     todo, n_vetted = [], 0
     for p in packages:
-        vetted = registry.image_digest(reg, registry.tag(p))
+        vetted = registry.image_digest(reg, p["recipe"])
         if vetted:
             if vetted != p["image"]:
-                fatal(f"promote: {registry.tag(p)} is vetted, but not as the image {p['name']}'s row names")
+                fatal(f"promote: {p['recipe']} ({p['name']}) is vetted, but not as the image its row names")
             n_vetted += 1
             continue
-        for suffix in ["built"] + (["checked"] if p["check"] else []):
-            d = registry.image_digest(reg, registry.tag(p, suffix))
+        for tag in [p["recipe"] + ".built"] + ([p["recipe"] + ".checked"] if p["check"] else []):
+            d = registry.image_digest(reg, tag)
             if not d:
-                fatal(f"promote: {p['name']} has no {registry.tag(p, suffix)}")
+                fatal(f"promote: {p['name']} has no {tag}")
             if d != p["image"]:
-                fatal(f"promote: {registry.tag(p, suffix)} is not the image {p['name']}'s row names")
+                fatal(f"promote: {tag} is not the image {p['name']}'s row names")
         todo.append(p)
     if check_only:
         log(f"promote --check: {len(todo)} images to vet, {n_vetted} vetted already, of {len(packages)}")
@@ -203,8 +205,8 @@ def main(args):
     section("PUBLISH")
     for p in todo:
         # Tag the .built version as vetted, unless that tag exists already.
-        if not registry.image_digest(reg, registry.tag(p)) and \
-                not registry.oras(["tag", f"{name}:{registry.tag(p, 'built')}", registry.tag(p)], token_file):
+        if not registry.image_digest(reg, p["recipe"]) and \
+                not registry.oras(["tag", f"{name}:{p['recipe']}.built", p["recipe"]], token_file):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
     # The manifest names its targets by their packages' names.

@@ -1,7 +1,7 @@
-"""ci/'s side of swbuild: its commands run (run), swbuild plan's and swbuild
-status's records, read into dicts, and the rows: the fstab lines CI's
-steps pass on (see ci/step), which a step writes into its root's fstab for
-swbuild to build or check with."""
+"""ci/'s side of swbuild: its commands run (run), swbuild plan's records,
+read into dicts, and the rows: the fstab lines CI's steps pass on (see
+ci/step), which a step writes into its root's fstab for swbuild to build
+or check with, and reads through libmount (fluffyci.fstab)."""
 import os
 import subprocess
 import sys
@@ -11,16 +11,16 @@ from . import REPO
 LISTS = {"targets", "build-needs", "needs", "mounts", "after"}
 
 
-def run(*args):
-    """swbuild ARGS, in the checkout; its failure, ci/'s."""
-    r = subprocess.run([os.path.join(REPO, "swbuild"), *args], cwd=REPO)
+def run(*args, env=None):
+    """swbuild ARGS, in the checkout, with env's variables too; its
+    failure, ci/'s."""
+    r = subprocess.run([os.path.join(REPO, "swbuild"), *args], cwd=REPO, env={**os.environ, **(env or {})})
     if r.returncode:
         sys.exit(r.returncode)
 
 
-def records(*args, env=None):
-    out = subprocess.run([os.path.join(REPO, "swbuild"), *args], cwd=REPO, stdout=subprocess.PIPE, text=True,
-                         env={**os.environ, **(env or {})})
+def records(*args):
+    out = subprocess.run([os.path.join(REPO, "swbuild"), *args], cwd=REPO, stdout=subprocess.PIPE, text=True)
     if out.returncode:
         sys.exit(out.returncode)
     for line in out.stdout.splitlines():
@@ -48,19 +48,6 @@ def load(targets):
         else:
             plan["steps"].append({"id": fs[0], **rec})
     return plan
-
-
-def status(targets, fstab=None):
-    """[{"name", "file", "check", "needs", "recipe", "image", "state",
-    "line"}] of `swbuild status TARGET...` (recipe files' paths; run as
-    root), in plan order, with FSTAB=fstab when given: check a bool, needs
-    a list, - as None."""
-    out = []
-    for name, fs in records("status", *targets, env={"FSTAB": fstab} if fstab else None):
-        rec = {k: None if v == "-" else v for k, v in fields(fs).items()}
-        rec.update(name=name, check=rec["check"] == "1", needs=rec["needs"].split(",") if rec["needs"] else [])
-        out.append(rec)
-    return out
 
 
 def rows(path):
