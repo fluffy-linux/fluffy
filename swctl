@@ -1264,8 +1264,8 @@ lockdown() {
 
 # A package's build runs in build_single_pkg's subshell, where its recipe
 # is sourced; the functions below work there, on its state: pkg,
-# mount_pkg, work_dir, phase_log, src_dir, squashfs_file, the archives
-# (parse_archives) and ci_mode.
+# progress, recipe_chk, mount_pkg, work_dir, phase_log, src_dir,
+# squashfs_file, the archives (parse_archives) and ci_mode.
 
 # clear_work: the build's work area under work_dir (the sources, what
 # INSTALL installed, CHECK's overlay) gone, as root: CHECK's overlay
@@ -1303,7 +1303,7 @@ squash_image() {
 }
 
 # build_in_root: the package built in FLUFFY's root, by swctl run again
-# there (FLUFFY_BUILD_ONE), in a mount namespace of its own.
+# there (swctl build-one), in a mount namespace of its own.
 build_in_root() (
     call setresuid 0 0 0
     call setresgid 0 0 0
@@ -1327,8 +1327,8 @@ build_in_root() (
     root_enter
 
     unset FLUFFY
-    export PATH='/sw/*/bin' FLUFFY_BUILD_ONE="${ci_mode:-build}"
-    /sw/bash/bin/bash "$root/swctl" build "$pkg"
+    export PATH='/sw/*/bin'
+    /sw/bash/bin/bash "$root/swctl" build-one "$ci_mode" "$pkg" "$progress" "$recipe_chk"
 )
 
 # check_tree (swctl check, CI): no sources and no build; the tree a
@@ -1459,14 +1459,17 @@ package_image() {
         else
             mv -f "$squashfs_file.new" "$squashfs_file"
         fi
-        fstab_register "$pkg" "$squashfs_file" "$img_chk" "${NEEDS[*]}" "$FLUFFY_RECIPE_CHECKSUM"
+        fstab_register "$pkg" "$squashfs_file" "$img_chk" "${NEEDS[*]}" "$recipe_chk"
         clear_work
     )
     rm -f "$phase_log"
 }
 
+# build_single_pkg PKG PROGRESS RECIPE: PKG built, its line saying
+# PROGRESS (its place in the plan, as [N/M]), and its image registered
+# with its recipe checksum RECIPE.
 build_single_pkg() {
-    local pkg="${1##*/}"
+    local pkg="${1##*/}" progress="$2" recipe_chk="$3"
     plain_name package "$pkg"
     test -f "sw/$pkg" || fatal "Package not found: $pkg"
     (
@@ -1508,7 +1511,7 @@ build_single_pkg() {
 
         # The package's line, which its phases continue; on Buildkite each
         # phase gets its own section instead (run_phase).
-        (( bk_log )) || log -n "$pkg${FLUFFY_PROGRESS:+ $FLUFFY_PROGRESS}:"
+        (( bk_log )) || log -n "$pkg${progress:+ $progress}:"
         if test "$ci_mode" == check
         then
             check_tree
@@ -1941,10 +1944,17 @@ cmd_verify_world() {
 }
 
 # A CI step's mode, set by build --defer-check (defer) and check (check):
-# what the step builds, and how (cmd_build, build_single_pkg).  A build in
-# FLUFFY's root runs swctl again there, to build that one package, with
-# FLUFFY_BUILD_ONE set to the mode, or build without one.
+# what the step builds, and how (cmd_build, build_single_pkg).
 ci_mode=""
+
+# swctl build-one MODE PKG PROGRESS RECIPE: build_in_root's swctl, run
+# again in FLUFFY's root: PKG built there (build_single_pkg), in the CI
+# step's MODE (ci_mode's: empty, defer or check).
+cmd_build_one() {
+    test $# -eq 4 || fatal "Usage: $0 build-one <mode> <package> <progress> <recipe-checksum>"
+    ci_mode="$1"
+    build_single_pkg "${@:2}"
+}
 
 cmd_build() {
     local plan_mode=build
@@ -1986,15 +1996,6 @@ cmd_build() {
         aarch64) ioprio_set=30 ;;
     esac
     test -z "$ioprio_set" || dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
-
-    local one="${FLUFFY_BUILD_ONE:-}"
-    if test -n "$one"
-    then
-        ci_mode="${one/#build/}"
-        unset FLUFFY_BUILD_ONE
-        build_single_pkg "$1"
-        return 0
-    fi
 
     bk_section PREPARE
     plan_pkgs "$plan_mode" "$@"
@@ -2062,8 +2063,7 @@ cmd_build() {
             fatal "$ci_mode $target: the fstab has no line of $pkg's recipe, which CI's steps are given"
         fi
         test "$ci_mode" != defer || rm -f "$tree_file"
-        export FLUFFY_PROGRESS="${at[$pkg]}" FLUFFY_RECIPE_CHECKSUM="${pkg_recipe_chk[$pkg]}"
-        build_single_pkg "$pkg"
+        build_single_pkg "$pkg" "${at[$pkg]}" "${pkg_recipe_chk[$pkg]}"
         at["$pkg"]=""
         reload_fstab
         fstab_get "$pkg" "${pkg_img[$pkg]}" || fatal "failed to locate registered fstab entry for $pkg after build"
@@ -2075,7 +2075,7 @@ cmd_build() {
     if test "$ci_mode" == check
     then
         test -f "$tree_file" || fatal "check $target: no tree ($tree_file)"
-        build_single_pkg "$target"
+        build_single_pkg "$target" "" ""
         rm -f "$tree_file"
     fi
 }
