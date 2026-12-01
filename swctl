@@ -1532,7 +1532,8 @@ build_single_pkg() {
 fluffy_image_format=3
 
 # format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's recipe
-# checksum: a MIME multipart of the recipe; sourced, the sha256 of each
+# checksum: a MIME multipart of the recipe (its part named PKG, not where
+# the recipe is); sourced, the sha256 of each
 # file it sources (sorted, each once); and manifest, the images of its
 # BUILD_NEEDS (one PKG:SHA256 line each, sorted).
 format_recipe_mime() {
@@ -1544,10 +1545,8 @@ format_recipe_mime() {
     printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
         "$fluffy_image_format" "$boundary"
     # (The recipe read by bash, and sort run only when there is something
-    # to sort: a plan works out every package's checksum.)  The recipe's
-    # part is named sw/PKG wherever the recipe is: every recipe checksum
-    # has that name.
-    mime_part text/x-shellscript "sw/$pkg"
+    # to sort: a plan works out every package's checksum.)
+    mime_part text/x-shellscript "$pkg"
     IFS= read -r -d '' body < "${pkg_dir[$pkg]}/$pkg" || true
     printf '%s\r\n' "$body"
     mime_part text/plain sourced
