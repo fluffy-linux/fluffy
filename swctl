@@ -140,6 +140,13 @@ call_ptr() {
     fi
 }
 
+# as_root: root again, for one of swctl's own steps in a subshell; a build
+# runs as the build user, with saved-uid 0 kept for these (build_single_pkg).
+as_root() {
+    call setresuid 0 0 0
+    call setresgid 0 0 0
+}
+
 if test $# -lt 1
 then
     fatal "no arguments provided"
@@ -989,8 +996,7 @@ report_phase_err() {
     if test -n "${work_dir:-}" && test -d "$work_dir/test-work"
     then
         (
-            call setresuid 0 0 0
-            call setresgid 0 0 0
+            as_root
             rm -rf "$work_dir/test-work"
         ) || true
     fi
@@ -1074,8 +1080,7 @@ make_dirs() {
 # through a mount this namespace can't see), and mounting an image again
 # where it is already mounted fails with -EBUSY.
 sandbox_tools() {
-    call setresuid 0 0 0
-    call setresgid 0 0 0
+    as_root
     call unshare $(( CLONE_NEWNET | CLONE_NEWNS ))
     bring_up_lo
     call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
@@ -1288,8 +1293,7 @@ lockdown() {
 # INSTALL installed, CHECK's overlay) gone, as root: CHECK's overlay
 # leaves directories only root may remove.
 clear_work() (
-    call setresuid 0 0 0
-    call setresgid 0 0 0
+    as_root
     rm -rf "$work_dir"/{src,installed,test-results,test-work}
 )
 
@@ -1322,8 +1326,7 @@ squash_image() {
 # build_in_root: the package built in FLUFFY's root, by swctl run again
 # there (swctl build-one), in a mount namespace of its own.
 build_in_root() (
-    call setresuid 0 0 0
-    call setresgid 0 0 0
+    as_root
 
     call unshare $CLONE_NEWNS
     call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
@@ -1354,8 +1357,7 @@ build_in_root() (
 # as its lower layer, read-only, and its upper layer starts empty.
 check_tree() {
     mount_tree() {
-        call setresuid 0 0 0
-        call setresgid 0 0 0
+        as_root
         clear_work
         mkdir -p "$work_dir/src"
         mount_image "$tree_file" "$work_dir/src" ro,nodev,nosuid ||
@@ -1366,8 +1368,7 @@ check_tree() {
     lockdown CHECK
     cd "$root"
     (
-        call setresuid 0 0 0
-        call setresgid 0 0 0
+        as_root
         call umount2 "string:$work_dir/src" "int:$MNT_DETACH"
         clear_work
     )
@@ -1464,8 +1465,7 @@ package_image() {
     cd "$root"
     squashfs_exec squash_image
     (
-        call setresuid 0 0 0
-        call setresgid 0 0 0
+        as_root
         sha256_hash "$squashfs_file.new" img_chk
         # An image the same as the one here keeps its file (and the links
         # to it).
