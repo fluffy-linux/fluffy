@@ -25,9 +25,10 @@
 #     toushun@hare.here: rebuild/*, local/*, ... which recipes may pin by
 #     hash, and which GitHub may collect once no ref reaches them): it is
 #     neither deleted nor moved, and is reported;
-#   - tags are only ever added: a tag upstream moved keeps our value (ours,
-#     such as v2.72.76-2f64, or one recreated because upstream's was
-#     malformed) and is reported, and a tag upstream deleted stays.
+#   - tags are only ever added: a tag upstream moved to another commit
+#     keeps our value (ours, such as v2.72.76-2f64) and is reported, and a
+#     tag upstream deleted stays.  Tags compare by the commit they name, so
+#     one we recreated because upstream's was malformed isn't reported.
 # The fork's rulesets refuse tag updates and deletions and any deletion or
 # force-push of fluffy/**, so a bug here cannot do those either.
 #
@@ -172,11 +173,12 @@ fgit() {
     git "${quiet[@]}" "${auth[@]}" -C "$tmp" "$@"
 }
 
-# refs URL GIT-OPTIONS...: the "sha ref" lines of URL's branches and tags.
+# refs URL GIT-OPTIONS...: the "sha ref" lines of URL's branches and tags,
+# and for each annotated tag a "sha ref^{}" line naming its commit.
 refs() {
     local u=$1
     shift
-    git "$@" ls-remote --refs --heads --tags "$u" | awk '$2 ~ /^refs\/(heads|tags)\//'
+    git "$@" ls-remote --heads --tags "$u" | awk '$2 ~ /^refs\/(heads|tags)\//'
 }
 
 # nolazy: forget that the fork (or upstream) is a promisor remote, so that
@@ -247,15 +249,24 @@ cmd_sync() {
     local uprefs forkrefs
     uprefs=$(retry 5 refs "$url" "${noauth[@]}") || fatal "$repo: listing $url failed"
     forkrefs=$(retry 3 refs "$fork" "${auth[@]}") || fatal "$repo: listing the fork failed"
-    local -A up=() fk=()
+    # up and fk: each ref's object; upc and fkc: an annotated tag's commit.
+    local -A up=() fk=() upc=() fkc=()
     local sha ref
     while read -r sha ref
     do
-        test -z "$ref" || up[$ref]=$sha
+        case $ref in
+            "") ;;
+            *'^{}') upc[${ref%'^{}'}]=$sha ;;
+            *) up[$ref]=$sha ;;
+        esac
     done <<< "$uprefs"
     while read -r sha ref
     do
-        test -z "$ref" || fk[$ref]=$sha
+        case $ref in
+            "") ;;
+            *'^{}') fkc[${ref%'^{}'}]=$sha ;;
+            *) fk[$ref]=$sha ;;
+        esac
     done <<< "$forkrefs"
 
     local creates=() updates=() deletes=() tags=() moved=()
@@ -280,9 +291,11 @@ cmd_sync() {
                 if test -z "${fk[$ref]:-}"
                 then
                     tags+=("$ref")
-                elif test "${fk[$ref]}" != "${up[$ref]}"
+                elif test "${fkc[$ref]:-${fk[$ref]}}" != "${upc[$ref]:-${up[$ref]}}"
                 then
-                    moved+=("${ref#refs/tags/}: ours ${fk[$ref]}, upstream's ${up[$ref]}")
+                    # A tag is the commit it names: one recreated because
+                    # upstream's was malformed names the same commit.
+                    moved+=("${ref#refs/tags/}: ours ${fkc[$ref]:-${fk[$ref]}}, upstream's ${upc[$ref]:-${up[$ref]}}")
                 fi
                 ;;
         esac
