@@ -25,10 +25,11 @@
 #     toushun@hare.here: rebuild/*, local/*, ... which recipes may pin by
 #     hash, and which GitHub may collect once no ref reaches them): it is
 #     neither deleted nor moved, and is reported;
-#   - tags are only ever added: a tag upstream moved to another commit
-#     keeps our value (ours, such as v2.72.76-2f64) and is reported, and a
-#     tag upstream deleted stays.  Tags compare by the commit they name, so
-#     one we recreated because upstream's was malformed isn't reported.
+#   - tags are only ever added, and a tag upstream deleted stays.  Tags
+#     compare by the commit they name, so one we recreated because
+#     upstream's was malformed isn't reported.  A tag of ours at another
+#     commit than upstream's is kept and reported, apart by who made ours:
+#     we did (our own, such as v2.72.76-2f64), or upstream moved its tag.
 # The fork's rulesets refuse tag updates and deletions and any deletion or
 # force-push of fluffy/**, so a bug here cannot do those either.
 #
@@ -69,6 +70,35 @@ log() {
 fatal() {
     log "mirror: $*"
     exit 1
+}
+
+# warn CONTEXT HEADER LINE...: a warning about repository $repo, in the log,
+# and in Buildkite as an annotation on the build page (one per CONTEXT),
+# without failing the build.
+warn() {
+    local context=$1 header=$2 l
+    shift 2
+    for l
+    do
+        printf 'mirror: %s: warning: %s: %s\n' "$repo" "$header" "$l" >&2
+    done
+    if test -n "${BUILDKITE:-}" && command -v buildkite-agent > /dev/null
+    then
+        {
+            printf '**%s**: %s\n\n```\n' "$repo" "$header"
+            printf '%s\n' "$@"
+            printf '```\n'
+        } | buildkite-agent annotate --style warning --context "$context-$repo" || true
+    fi
+}
+
+# tagged_by_us SHA: is the fork's annotated tag SHA one we made (its tagger
+# is us or the mirror's App)?  Unknown (the API failed) counts as no.
+tagged_by_us() {
+    local email
+    email=$(github "/repos/$org/$repo/git/tags/$1" |
+        python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tagger"]["email"].lower())') || return 1
+    test "$email" = "$ours" || test "$email" = "$bot"
 }
 
 # github PATH: GET from GitHub's API with the token, read from its file on
@@ -144,6 +174,8 @@ print("\n".join(r["name"] for r in json.load(sys.stdin)["repositories"]
 repo= url= fork= tmp=
 # Commits we made have this committer: a fork branch at one is ours.
 ours=toushun@hare.here
+# The mirror's App, which may also make tags (a malformed one replaced).
+bot='362846658+fluffy-linux-mirror[bot]@users.noreply.github.com'
 # The token reaches git through a credential helper reading its file, never
 # through the command line, the remote URL or the log.  Only fork commands
 # get it; upstream commands get no helper at all.
@@ -269,7 +301,7 @@ cmd_sync() {
         esac
     done <<< "$forkrefs"
 
-    local creates=() updates=() deletes=() tags=() moved=()
+    local creates=() updates=() deletes=() tags=() moved=() retagged=() line
     while read -r ref
     do
         case $ref in
@@ -294,8 +326,16 @@ cmd_sync() {
                 elif test "${fkc[$ref]:-${fk[$ref]}}" != "${upc[$ref]:-${up[$ref]}}"
                 then
                     # A tag is the commit it names: one recreated because
-                    # upstream's was malformed names the same commit.
-                    moved+=("${ref#refs/tags/}: ours ${fkc[$ref]:-${fk[$ref]}}, upstream's ${upc[$ref]:-${up[$ref]}}")
+                    # upstream's was malformed names the same commit.  Ours
+                    # names another either because we made it so or because
+                    # upstream moved its tag.
+                    line="${ref#refs/tags/}: ours ${fkc[$ref]:-${fk[$ref]}}, upstream's ${upc[$ref]:-${up[$ref]}}"
+                    if test -n "${fkc[$ref]:-}" && tagged_by_us "${fk[$ref]}"
+                    then
+                        retagged+=("$line")
+                    else
+                        moved+=("$line")
+                    fi
                 fi
                 ;;
         esac
@@ -311,21 +351,12 @@ cmd_sync() {
         esac
     done < <(printf '%s\n' "${!fk[@]}" | sort)
 
-    # Tags upstream moved: ours stay (tags never move), and the build says
-    # so where it is seen, as an annotation on the build page, without
-    # failing (one per repository; outside Buildkite, the log only).
-    if (( ${#moved[@]} ))
-    then
-        printf "mirror: $repo: warning: upstream changed tag, kept ours: %s\n" "${moved[@]}" >&2
-        if test -n "${BUILDKITE:-}" && command -v buildkite-agent > /dev/null
-        then
-            {
-                printf '**%s**: upstream moved these tags; ours were kept.\n\n```\n' "$repo"
-                printf '%s\n' "${moved[@]}"
-                printf '```\n'
-            } | buildkite-agent annotate --style warning --context "moved-tags-$repo" || true
-        fi
-    fi
+    # Tags that name another commit than upstream's: ours stay (tags never
+    # move), and the build says so.
+    (( ${#moved[@]} == 0 )) ||
+        warn moved-tags "upstream moved these tags; ours were kept" "${moved[@]}"
+    (( ${#retagged[@]} == 0 )) ||
+        warn our-tags "we made these tags, at other commits than upstream's" "${retagged[@]}"
 
     if (( ${#creates[@]} + ${#updates[@]} + ${#deletes[@]} + ${#tags[@]} == 0 ))
     then
@@ -379,15 +410,7 @@ cmd_sync() {
     done
     if (( ${#kept[@]} ))
     then
-        printf "mirror: $repo: warning: branch at a commit of ours, kept: %s\n" "${kept[@]}" >&2
-        if test -n "${BUILDKITE:-}" && command -v buildkite-agent > /dev/null
-        then
-            {
-                printf '**%s**: these branches are at commits of ours, so they were kept, not deleted or moved.\n\n```\n' "$repo"
-                printf '%s\n' "${kept[@]}"
-                printf '```\n'
-            } | buildkite-agent annotate --style warning --context "kept-branches-$repo" || true
-        fi
+        warn kept-branches "these branches are at commits of ours, so they were kept, not deleted or moved" "${kept[@]}"
         for ref in "${updates[@]}"
         do
             test -n "${mine[${fk[$ref]}]:-}" || keep+=("$ref")
