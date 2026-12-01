@@ -69,11 +69,6 @@ from fluffyci import plan, registry, world  # noqa: E402
 REPO = fluffyci.REPO
 
 
-def tag(p, suffix=None):
-    """A recipe's tag: <pkg>.<recipe-checksum>[.SUFFIX], + as _."""
-    return f"{p['name'].replace('+', '_')}.{p['recipe']}" + (f".{suffix}" if suffix else "")
-
-
 def git(*args):
     return subprocess.run(["git", "-c", f"safe.directory={REPO}", *args], cwd=REPO,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -90,7 +85,6 @@ def publish_world(reg, token_file, packages, targets):
     to it (see the module's doc)."""
     branch, pr = os.environ.get("BUILDKITE_BRANCH", ""), os.environ.get("BUILDKITE_PULL_REQUEST", "false")
     mode = "cross" if "CROSS" in os.environ else "native"
-    suffix = ".cross" if mode == "cross" else ""
     key = os.environ.get("FLUFFY_WORLD_KEY_FILE", "")
     if not branch or pr != "false":
         log("world: no manifest published: not a build of a branch")
@@ -108,7 +102,7 @@ def publish_world(reg, token_file, packages, targets):
     bc = os.environ.get("BUILDKITE_COMMIT", "")
     if re.fullmatch(r"[0-9a-f]{40,64}", bc) and bc != commit:
         fatal(f"world: the checkout is at {commit}, the build at {bc}")
-    name, btag = f"world.{commit}{suffix}", world.branch_tag(branch, mode)
+    name, btag = world.commit_tag(commit, mode), world.branch_tag(branch, mode)
     if len(btag) > 128:
         fatal(f"world: branch {branch}'s tag would be longer than 128 characters")
     section("WORLD")
@@ -192,18 +186,18 @@ def main(args):
     packages = plan_rows(rows, targets)
     todo, n_vetted = [], 0
     for p in packages:
-        vetted = registry.image_digest(reg, tag(p))
+        vetted = registry.image_digest(reg, registry.tag(p))
         if vetted:
             if vetted != p["image"]:
-                fatal(f"promote: {tag(p)} is vetted, but not as the image {p['name']}'s row names")
+                fatal(f"promote: {registry.tag(p)} is vetted, but not as the image {p['name']}'s row names")
             n_vetted += 1
             continue
         for suffix in ["built"] + (["checked"] if p["check"] else []):
-            d = registry.image_digest(reg, tag(p, suffix))
+            d = registry.image_digest(reg, registry.tag(p, suffix))
             if not d:
-                fatal(f"promote: {p['name']} has no {tag(p, suffix)}")
+                fatal(f"promote: {p['name']} has no {registry.tag(p, suffix)}")
             if d != p["image"]:
-                fatal(f"promote: {tag(p, suffix)} is not the image {p['name']}'s row names")
+                fatal(f"promote: {registry.tag(p, suffix)} is not the image {p['name']}'s row names")
         todo.append(p)
     if check_only:
         log(f"promote --check: {len(todo)} images to vet, {n_vetted} vetted already, of {len(packages)}")
@@ -211,8 +205,8 @@ def main(args):
     section("PUBLISH")
     for p in todo:
         # Tag the .built version as vetted, unless that tag exists already.
-        if not registry.image_digest(reg, tag(p)) and \
-                not registry.oras(["tag", f"{name}:{tag(p, 'built')}", tag(p)], token_file):
+        if not registry.image_digest(reg, registry.tag(p)) and \
+                not registry.oras(["tag", f"{name}:{registry.tag(p, 'built')}", registry.tag(p)], token_file):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
     # The manifest names its targets by their packages' names.

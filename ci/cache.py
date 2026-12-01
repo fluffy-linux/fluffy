@@ -130,12 +130,8 @@ def write_out(rows, status):
         f.write("".join(line + "\n" for line in sorted(lines, key=lambda l: l.encode())))
 
 
-def tag(p, suffix=None):
-    return f"{p['name'].replace('+', '_')}.{p['recipe']}" + (f".{suffix}" if suffix else "")
-
-
 def build(cache, rows, status, p):
-    vetted, built = tag(p), tag(p, "built")
+    vetted, built = registry.tag(p), registry.tag(p, "built")
     for t in (vetted, built):
         d = cache.digest(t)
         if d:
@@ -146,7 +142,7 @@ def build(cache, rows, status, p):
     plan.run("build", "--defer-check", p["path"])
     section("PUBLISH")
     if os.path.exists(TREE):
-        tree = tag(p, "tree")
+        tree = registry.tag(p, "tree")
         if cache.digest(tree):
             log(f"{tree} is published already")
         elif cache.push(TREE, tree, "application/vnd.fluffy.tree.v1"):
@@ -164,7 +160,7 @@ def build(cache, rows, status, p):
 def check(cache, rows, status, p):
     if not p["line"]:
         fatal(f"check {p['name']}: the rows have no line of its recipe (build-{p['name']}'s rows do)")
-    vetted, built, checked, tree = tag(p), tag(p, "built"), tag(p, "checked"), tag(p, "tree")
+    vetted, built, checked, tree = (registry.tag(p, s) for s in (None, "built", "checked", "tree"))
     if cache.digest(vetted):
         log(f"VETTED({vetted})")
         return

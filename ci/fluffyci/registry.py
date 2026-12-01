@@ -144,6 +144,14 @@ def github(token, path, method="GET"):
         "X-GitHub-Api-Version": "2022-11-28"}, method)
 
 
+def tag(p, suffix=None):
+    """The cache's tag of a package's recipe (p, a status record):
+    <pkg>.<recipe-checksum>, vetted, or with a SUFFIX (built, checked,
+    tree), + as _ (no tag character).  swctl looks up the vetted one
+    (cache_tag)."""
+    return f"{p['name'].replace('+', '_')}.{p['recipe']}" + (f".{suffix}" if suffix else "")
+
+
 def image_digest(reg, tag):
     """The image a tag names, the digest of its manifest's first layer
     (the squashfs; a world's fstab), or None when the registry has no such

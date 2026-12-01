@@ -245,7 +245,7 @@ def main():
         roots, mode_n = {}, {}
         for digest, created, mode, wbranch, rev, f in sorted(
                 worlds(reg, rows, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
-            if "world." + rev + (".cross" if mode == "cross" else "") not in tags_of.get(digest, []):
+            if world.commit_tag(rev, mode) not in tags_of.get(digest, []):
                 continue
             if wbranch == a.branch and mode_n.get(mode, 0) < keep or moving.get(mode) == digest:
                 roots[digest] = (mode, rev, f)

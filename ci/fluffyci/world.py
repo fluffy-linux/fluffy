@@ -10,10 +10,16 @@ import subprocess
 from . import REPO
 
 
+def commit_tag(commit, mode):
+    """A commit's world's tag: world.<commit>, with .cross for a cross
+    world."""
+    return "world." + commit + (".cross" if mode == "cross" else "")
+
+
 def branch_tag(branch, mode):
     """The branch's moving tag: world.branch-<hex of its UTF-8 bytes>, with
     .cross for a cross world (OCI tags can't hold every branch name)."""
-    return "world.branch-" + branch.encode().hex() + (".cross" if mode == "cross" else "")
+    return commit_tag("branch-" + branch.encode().hex(), mode)
 
 
 def signify():
