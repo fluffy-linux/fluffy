@@ -69,15 +69,15 @@ from fluffyci import plan, registry, world  # noqa: E402
 REPO = fluffyci.REPO
 
 
-def git(*args):
-    return subprocess.run(["git", "-c", f"safe.directory={REPO}", *args], cwd=REPO,
+def git(*args, env=None):
+    return subprocess.run(["git", "-c", f"safe.directory={REPO}", *args], cwd=REPO, env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 
 
 def world_manifest(packages, commit, created, branch, mode, targets):
     return "".join([
         "# fluffy-world 1\n", f"# commit {commit}\n", f"# created {created}\n", f"# branch {branch}\n",
-        f"# mode {mode}\n", f"# targets {' '.join(targets)}\n", *(p["row"] + "\n" for p in packages)])
+        f"# mode {mode}\n", f"# targets {' '.join(targets)}\n", *(p["line"] + "\n" for p in packages)])
 
 
 def publish_world(reg, token_file, packages, targets):
@@ -109,9 +109,8 @@ def publish_world(reg, token_file, packages, targets):
     if registry.image_digest(reg, name):
         log(f"world: {name} is published already")
     else:
-        created = subprocess.run(["git", "-c", f"safe.directory={REPO}", "show", "-s", "--format=%cd",
-                                  "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit], cwd=REPO,
-                                 env={**os.environ, "TZ": "UTC"}, stdout=subprocess.PIPE, text=True)
+        created = git("show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit,
+                      env={**os.environ, "TZ": "UTC"})
         if created.returncode:
             fatal(f"world: no committer date for {commit}")
         created = created.stdout.strip()
@@ -156,8 +155,8 @@ def publish_world(reg, token_file, packages, targets):
 
 def plan_rows(rows, targets):
     """The targets' plan, each package with its recipe and image checksums
-    and its line (row), from the rows, written as an fstab (FSTAB) for
-    swctl status, which only counts a line that is its recipe's."""
+    and its line, from the rows, written as an fstab (FSTAB) for swctl
+    status, which only counts a line that is its recipe's."""
     with tempfile.TemporaryDirectory() as d:
         fstab = os.path.join(d, "fstab")
         plan.write_fstab(fstab, plan.rows(os.path.join(rows, "in")))
@@ -165,7 +164,6 @@ def plan_rows(rows, targets):
     for p in packages:
         if p["state"] != "line":
             fatal(f"promote: no row for {p['name']}, of its recipe")
-        p["row"] = p["line"]
     return packages
 
 
