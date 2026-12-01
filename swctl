@@ -1011,7 +1011,7 @@ run_phase() {
 }
 
 # A build phase (MAKE, CHECK, INSTALL) sees only its BUILD_NEEDS under /sw,
-# not swctl's own tools (ON's packages, mounted for PREPARE and SQUASHFS and
+# not swctl's own tools (ON's packages, mounted for PREPARE and squashfs_exec and
 # by the chroot's setup).  clear_sw unmounts every package under /sw except
 # /sw/.build, deepest last-mounted first, lazily: swctl's own bash, ctypes.sh
 # and libffi stay mapped in this process.  Nothing after it may run an
@@ -1225,8 +1225,8 @@ lockdown_exec() (
     fi
 )
 
-# squashfs_exec: SQUASHFS, swctl's own work, as root, with its own tools
-# (ON's packages), /sw writable.
+# squashfs_exec STEP: STEP, swctl's own making of a squashfs, as root,
+# with its own tools (ON's packages), /sw writable.
 squashfs_exec() (
     local wd="$PWD" tools=() jobs
     test "$ON" == host-build || tools=("$ON")
@@ -1235,7 +1235,7 @@ squashfs_exec() (
     sandbox_root "$wd"
     call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT )) $NULL
     sandbox_env "$jobs"
-    SQUASHFS
+    "$1"
 )
 
 # install_notices SRC DEST: the source's top-level licence and notice files
@@ -1276,13 +1276,13 @@ clear_work() (
     rm -rf "$work_dir"/{src,installed,test-results,test-work}
 )
 
-# SQUASHFS: the image of what INSTALL installed.  No documentation (the
+# squash_image: the image of what INSTALL installed.  No documentation (the
 # user's decision, 2026-11-28: only --help): what a recipe still installs
 # of it is left out of the image (mksquashfs -e; the installed tree is
 # read-only here), and said, so that the recipe can stop making it.
 # Translations (share/locale) and licences (share/licenses) aren't
 # documentation.
-SQUASHFS() {
+squash_image() {
     local d
     local -a dropped=()
     for d in share/man share/info share/doc share/gtk-doc share/help share/html man info doc
@@ -1434,22 +1434,19 @@ fetch_sources() {
     )
 }
 
-# make_tree (TREE, build --defer-check): $work_dir/src as MAKE left it,
-# as tree_file, for CHECK in its own step.
-make_tree() {
-    SQUASHFS() {
-        unset SOURCE_DATE_EPOCH
-        rm -f "$tree_file"
-        mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
-    }
-    squashfs_exec
+# squash_tree (TREE, build --defer-check): $work_dir/src as MAKE left
+# it, as tree_file, for CHECK in its own step.
+squash_tree() {
+    unset SOURCE_DATE_EPOCH
+    rm -f "$tree_file"
+    mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
 }
 
-# package_image (PACKAGE): the image made (SQUASHFS) and registered.
+# package_image (PACKAGE): the image made (squash_image) and registered.
 package_image() {
     local img_chk
     cd "$root"
-    squashfs_exec
+    squashfs_exec squash_image
     (
         call setresuid 0 0 0
         call setresgid 0 0 0
@@ -1532,7 +1529,7 @@ build_single_pkg() {
             lockdown CHECK
         elif test "$(type -t CHECK)" == function
         then
-            run_phase TREE make_tree
+            run_phase TREE squashfs_exec squash_tree
         fi
         lockdown INSTALL
         run_phase PACKAGE package_image
@@ -1543,7 +1540,7 @@ build_single_pkg() {
 # The image format: what swctl itself puts into or leaves out of every
 # image, beyond the recipe.  It is part of every recipe checksum, so
 # raising it rebuilds every package once.  1: until 2026-11-28; 2: no
-# documentation (SQUASHFS drops share/man, share/info, share/doc, ...);
+# documentation (squash_image drops share/man, share/info, share/doc, ...);
 # 3: licence and notice files at the package's root (install_notices).
 fluffy_image_format=3
 
