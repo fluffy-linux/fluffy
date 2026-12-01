@@ -122,7 +122,7 @@
        - Because `/sw/*` late binding resolves matches in alphabetical (`alphasort`) package order, two packages accidentally shipping the same relative file path (binary, header, shared library, unit, or config default) would silently shadow the alphabetically later package rather than failing loudly.
        - Provide a standalone vetting script that enumerates all non-directory entries (files and symlinks, ignoring shared directory paths like `bin`, `lib`, `include`, `share/man/man1`) across built `.squashfs` images or mounted `/sw/*` packages as `<relpath>\t<pkg>`, loads them into a Bash associative array keyed by `<relpath>`, and reports collisions across packages so overlaps are caught deterministically in CI/local builds.
 
-5. **Hermetic, Unprivileged Builds & Unified Tooling (`swbuild build`, `swctl install`; the `install` command went 2026-11-30, its `install_targets` mounts for every phase; `run` went 2026-12-01: a root's own `/init` runs a command in it)**
+5. **Hermetic, Unprivileged Builds (`swbuild build`; the one-tool `swctl install` went 2026-11-30, its `install_targets` mounts for every phase; `run` went 2026-12-01: a root's own `/init` runs a command in it; installing is the future `swctl`'s, see "swctl and swbuild")**
    - **Developer Environment Convention (`direnv` & `sudo --preserve-env`)**:
      - Developer environments export `CROSS=1` and `FLUFFY` variables via `direnv`.
      - When invoking `swbuild` under `sudo`, commands should use `sudo --preserve-env=CROSS,FLUFFY ./swbuild build sw/<pkg>` to preserve the caller's environment rather than prefixing `CROSS=1` manually.
@@ -134,7 +134,7 @@
      - **In-Memory Direct Build Input Hash (`format_recipe_mime`)**: Without mutating git-tracked `sw/<pkg>` files on disk, `format_recipe_mime` streams the raw `sw/<pkg>` recipe file, any sourced helper files (`pkg_includes`), and sorted `<dep>:<X-fluffy.image-checksum>` pairs for **direct** `$ON` + `BUILD_NEEDS` dependencies (`pkg_bneeds`) through `sha256sum`.
      - **Early Cutoff & Image Checksum Reuse**: Rebuilding a byte-identical `.squashfs` preserves `X-fluffy.image-checksum`. `SQUASHFS()` writes to `<pkg>-<ver>.squashfs.new`, and `register_entry` compares its SHA-256 against the existing `X-fluffy.image-checksum` in `/sw/.build/fstab`. If the newly built `.squashfs` is identical, `register_entry` preserves `X-fluffy.image-checksum` and updates `X-fluffy.recipe-checksum`, stopping the downstream rebuild cascade immediately.
      - **TODO: Self-Hosting Build Cycles (`ON=fluffy-build`, `glibc` ↔ `gcc`) & Fixed-Point Convergence**:
-       - While runtime dependencies (`NEEDS` in `swctl install`) must form a strict DAG, a self-hosting native build system (`ON=fluffy-build`) inherently contains build-time cycles (Strongly Connected Components / SCCs): `glibc` needs `gcc` in `BUILD_NEEDS`, `gcc` needs `glibc` in `NEEDS`, and every `ON=fluffy-build` package depends on `fluffy-build` (including the packages that make up `fluffy-build`).
+       - While runtime dependencies (`NEEDS`, what an installed system mounts) must form a strict DAG, a self-hosting native build system (`ON=fluffy-build`) inherently contains build-time cycles (Strongly Connected Components / SCCs): `glibc` needs `gcc` in `BUILD_NEEDS`, `gcc` needs `glibc` in `NEEDS`, and every `ON=fluffy-build` package depends on `fluffy-build` (including the packages that make up `fluffy-build`).
        - Because Fluffy combines bitwise reproducible builds with image checksum preservation (`register_entry`), `swbuild build` can resolve cyclic build SCCs by iterating to a **cryptographic fixed point**:
          1. On Pass 1 of a cyclic SCC (e.g. `glibc` → `gcc`), `glibc` builds using the currently registered `gcc` ($G_0$), producing $C_1$, and `gcc` rebuilds against $C_1$.
          2. If `gcc` produces a byte-identical `.squashfs`, `register_entry` preserves $G_0$, so `glibc`'s `current_recipe_chk` immediately matches its `recorded_recipe_chk` (`X-fluffy.recipe-checksum`) and the cycle terminates in 1 pass.
@@ -294,7 +294,7 @@
      - **Clean Path Semantics**:
        - Environment path execution places the isolated builder tools on `PATH` alongside `/sw/*/bin` (e.g. `PATH='/sw/*/bin:/builder/*/bin'` or `PATH='/builder/*/bin:/sw/*/bin'`), while compilers, linkers, and preprocessors scan only `/sw/*/{include,lib}`—so `swbuild` and build scripts can run harness binaries without any package ever linking against harness libraries.
    - **Strict Circular Dependency Detection & Topological Mount Order**:
-     - Before performing any mount operations, `swctl install` executes a recursive depth-first search (DFS) tracking node states (0 = unvisited, 1 = visiting/active in-stack, 2 = visited/completed).
+     - Before performing any mount operations, swbuild's `dfs` (to be shared with the future swctl through `common.sh`) executes a recursive depth-first search tracking node states (0 = unvisited, 1 = visiting/active in-stack, 2 = visited/completed).
      - Any circular dependency (direct or transitive) is rejected immediately with a fatal diagnostic displaying the exact dependency cycle path before touching mounts or namespaces.
      - Dependencies are gathered in DFS post-order, producing a strictly topological mount order where every dependency is mounted prior to the packages that depend on it.
    - **Manifest-Driven Resolution via `/sw/.build/fstab`**:
@@ -303,17 +303,15 @@
      - After `SQUASHFS` completes, the newly created image is recorded into `/sw/.build/fstab` via `libmount`:
        - Newly built packages append a line.
        - Rebuilt packages report updates in-place for that exact package entry.
-   - **Unified Package Manager & Build Tool (`swctl`)**:
-     - All mount, unmount, loop device ioctl, namespace preparation, dependency resolution, build orchestration, and `fstab` manipulation logic is unified in `swctl`.
-     - `swctl` exposes two primary commands (`swctl build <pkg...>` and `swctl install <pkg...>`):
+   - **The build tool (`swbuild`)**: first planned as one `swctl` for building and installing (`swctl build`, `swctl install`); superseded 2026-12-01 by the split by audience (see "swctl and swbuild: one tool per audience"): `swbuild` builds, the future `swctl` installs, and what both need (fstab through libmount, `dfs`, loop and squashfs mounts, fetching) goes in a `common.sh` they source.
+     - `swbuild build <recipe...>`:
        - Resolving build and runtime dependency DAGs and detecting circular references.
        - Setting up the outer harness mounts for `$ON`.
        - Cleaning `/sw` inside `lockdown` and mounting strictly the phase dependency closure.
        - Upserting entries into `/sw/.build/fstab` on packaging completion (automatically calculating mount target `/sw/<pkg>`, sourcing recipe `sw/<pkg>` for `NEEDS`, hashing recipe for `X-fluffy.recipe-checksum`, computing image SHA-256 for `X-fluffy.image-checksum`, and signing the manifest with release keys).
      - **Potential Simplification: Eliding `free` / `mnt_free_*` / `mnt_unref_*` Calls**:
        - Because `( ... )` subshells and `$( ... )` command substitutions in Bash fork separate child processes whose virtual address spaces are torn down by the kernel on exit—and none of `libmount`'s `mnt_free_*` / `mnt_unref_*` functions have external side effects—explicit FFI deallocation (`cleanup` + `trap cleanup EXIT`, `free`, `mnt_free_table`, `mnt_free_iter`, `mnt_free_context`, `mnt_unref_fs`) can be dropped in `swbuild` (at least outside loops, or entirely given the small bounded iteration count), saving ~18–22 lines of code.
-     - **Runtime / System Package Operations**:
-       - Resolving installed packages from `/sw/.build/fstab` ("available") into `/etc/fluffy/fstab` ("installed") and mounting them for system boot and user sessions.
+     - **Runtime / System Package Operations**: the future `swctl`'s (see "The installer"): `/etc/sw/fstab` is what a system mounts, `/var/sw/fstab` the downloaded fstab; until then bootstrap.sh filters swbuild's `/sw/.build/fstab` into `/etc/fluffy/fstab` (interim).
       - **Adversarial Review & Hardening of `swbuild` (Completed)**:
         - Replaced all `eval` output-assignment sinks (`fs_str`, `get_fs_opt`, `find_fs_by_pkg`) with Bash namerefs (`local -n`), fixing both command-injection risks and backslash corruption (`\040` -> `040`) on multi-flag `HAS_CFLAGS` / `HAS_LDFLAGS`.
         - Enforced `signify` Ed25519 verification (`verify_fstab_signature`) in `reload_fstab` before `libmount` parses `$FSTAB`, and atomic same-directory temp replacement in `sign_and_save_fstab`. (Removed 2026-11-20 with all local signing; see "Signing removed".)
