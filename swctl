@@ -99,13 +99,26 @@ source() {
     builtin source "$1"
 }
 
-# recipe_eval PKG: the recipe sw/PKG sourced in sw/, where its includes are.
+# recipe_eval PKG: the recipe sw/PKG sourced in sw/, where its includes
+# are, over nothing of another recipe's: its VERSION, which it must give;
+# ARCHIVES, NEEDS and BUILD_NEEDS; MAKE, CHECK and INSTALL, if it has
+# them; and ON, the toolset it builds on (host-build, cross-build or
+# fluffy-build): unless it says otherwise, cross-build's -pass1 tools in a
+# cross build (CROSS), fluffy-build's natively.
 recipe_eval() {
     local back="$PWD"
+    unset -f MAKE CHECK INSTALL
+    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() ON=fluffy-build
+    test ! -v CROSS || ON=cross-build
     cd sw
     # shellcheck disable=SC1090
     builtin source "./$1"
     cd "$back"
+    test -n "$VERSION" || fatal "no VERSION defined in $1"
+    case "$ON" in
+        host-build|cross-build|fluffy-build) ;;
+        *) fatal "Invalid ON target: $ON (in $1)" ;;
+    esac
 }
 
 call() {
@@ -1487,23 +1500,12 @@ build_single_pkg() {
 
         mount_name mount_pkg "$pkg"
 
-        unset -f MAKE CHECK INSTALL
-        unset VERSION
-        declare -ga ARCHIVES=() NEEDS=() BUILD_NEEDS=()
-
-        default_on
         recipe_eval "$pkg"
-
-        test -n "${VERSION:-}" || fatal "no VERSION defined in $pkg"
         parse_archives "$pkg" "$VERSION"
         src_dir="$work_dir/src${arc_into[0]:+/${arc_into[0]}}"
         image_path squashfs_file "$pkg" "$VERSION"
 
-        case "$ON" in
-            host-build) test -n "${FLUFFY:-}" || fatal "cannot build ON=host-build natively (FLUFFY is not set)" ;;
-            cross-build|fluffy-build) ;;
-            *) fatal "Invalid ON target: $ON" ;;
-        esac
+        test "$ON" != host-build || test -n "${FLUFFY:-}" || fatal "cannot build ON=host-build natively (FLUFFY is not set)"
         mkdir -p "$work_dir/archives"
         if test "$ON" != host-build && test -n "${FLUFFY:-}"
         then
@@ -1578,17 +1580,6 @@ format_recipe_mime() {
     printf -- '--%s--\r\n' "$boundary"
 }
 
-# default_on: ON, the toolset a recipe builds ON unless it says otherwise:
-# cross-build's -pass1 tools in a cross build, fluffy-build's natively.
-default_on() {
-    if test -v CROSS
-    then
-        ON=cross-build
-    else
-        ON=fluffy-build
-    fi
-}
-
 # The plan (plan_pkgs), computed once and read by everything that walks
 # the build's graph: its packages in order, and per package its version,
 # its image's path (pkg_img), BUILD_NEEDS (ON first), NEEDS, its sourced files' sha256s and whether it
@@ -1625,11 +1616,6 @@ plan_load() {
             fatal "recipe file not found: $recipe_file"
         fi
 
-        default_on
-        VERSION=""
-        ARCHIVES=()
-        NEEDS=()
-        BUILD_NEEDS=()
         local -a recipe_sourced=()
         recipe_eval "$pkg_name"
         local has_check=""
@@ -1637,7 +1623,6 @@ plan_load() {
         then
             has_check=1
         fi
-        unset -f MAKE CHECK INSTALL
 
         local need kind
         for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
@@ -1656,13 +1641,10 @@ plan_load() {
         local -a direct_bneeds=()
         if test "$ON" != host-build && test "$ON" != "$pkg_name"
         then
-            plain_name package "$ON"
             direct_bneeds+=("$ON")
         fi
         direct_bneeds+=("${BUILD_NEEDS[@]}")
         pkg_bneeds["$pkg_name"]="${direct_bneeds[*]}"
-
-        unset ON VERSION ARCHIVES NEEDS BUILD_NEEDS
     }
 
     # A package's build needs its BUILD_NEEDS to run; to run, it needs
