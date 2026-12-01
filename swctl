@@ -176,6 +176,10 @@ tree_file=/sw/.build/tree.squashfs
 is_checksum() {
     [[ "$1" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
 }
+# is_tarball NAME: whether the archive NAME is a tar file, compressed or not.
+is_tarball() {
+    [[ "$1" == *.tar || "$1" == *.tar.* || "$1" == *.tgz ]]
+}
 #
 # parse_archives PKG VERSION: the recipe's ARCHIVES, one entry each in
 # arc_sum, arc_url and arc_name, a git repository's name being <repo>.tar,
@@ -218,7 +222,7 @@ parse_archives() {
         fi
         plain_name archive "$name"
         arc_name+=("$name")
-        if (( e == 1 )) && { is_git_url "$url" || [[ "$name" == *.tar.* ]]; }
+        if (( e == 1 )) && { is_git_url "$url" || is_tarball "$name"; }
         then
             dest="$pkg-$2"
         fi
@@ -1395,7 +1399,7 @@ place_archive() {
         if is_git_url "$url"
         then
             extract_git "${url%%#*}" "${arc_sum[$1]}" "$dest"
-        elif [[ "$name" == *.tar.* || "$name" == *.tar || "$name" == *.tgz ]]
+        elif is_tarball "$name"
         then
             tar --no-same-owner --no-same-permissions --strip-components=1 -C "$dest" -xf "$work_dir/archives/$name"
         else
