@@ -755,7 +755,7 @@ mount_name() {
 # fstab_get PKG IMAGE: PKG's line, the current line, by its image's path
 # IMAGE, else by its name (an earlier version's), into fs (NULL without
 # one), and its source, image and recipe checksums into fs_src, fs_img and
-# fs_chk (empty without one), which fstab_put then writes.
+# fs_chk (empty without one).
 fs="$NULL" fs_src="" fs_img="" fs_chk=""
 fstab_get() {
     fs="$NULL" fs_src="" fs_img="" fs_chk=""
@@ -767,18 +767,32 @@ fstab_get() {
     get_fs_opt "$fs" X-fluffy.recipe-checksum fs_chk || true
 }
 
-# fstab_options VAR IMAGE NEEDS RECIPE: a line's options, NEEDS (comma-
-# separated) left out when empty, in the order every line has them.
+# fstab_options VAR IMAGE NEEDS RECIPE: a line's options, NEEDS (space-
+# separated, comma-separated in the line) left out when empty, in the
+# order every line has them.
 fstab_options() {
     local -n __fo="$1"
-    __fo="X-fluffy.image-checksum=$2${3:+,X-fluffy.needs=\"$3\"},X-fluffy.recipe-checksum=$4"
+    local needs="${3// /,}"
+    __fo="X-fluffy.image-checksum=$2${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$4"
 }
 
-# fstab_put PKG SRC OPTIONS: PKG's line (fstab_get's fs, or a new one) set
-# to its image SRC, mounted at /sw/PKG less any -passN, with OPTIONS.
-fstab_put() {
-    local name
+save_fstab() {
+    mkdir -p "${FSTAB%/*}"
+    call mnt_table_replace_file "$mnt_table" "string:$FSTAB"
+    chmod 0644 "$FSTAB"
+}
+
+# fstab_register PKG SRC IMAGE NEEDS RECIPE: the fstab, read again, with
+# PKG's line (its current one, or a new one) set to its image SRC, mounted
+# at /sw/PKG less any -passN, with its image checksum IMAGE, NEEDS (space-
+# separated) and recipe checksum RECIPE, and saved; then the image the
+# line named before, if another file (an earlier version's), removed.
+fstab_register() {
+    local name options
+    reload_fstab
+    fstab_get "$1" "$2" || true
     mount_name name "$1"
+    fstab_options options "$3" "$4" "$5"
     if test "$fs" == "$NULL"
     then
         call_ptr fs mnt_new_fs
@@ -788,32 +802,9 @@ fstab_put() {
     call mnt_fs_set_source "$fs" "string:$2"
     call mnt_fs_set_target "$fs" "string:/sw/$name"
     call mnt_fs_set_fstype "$fs" "string:squashfs"
-    call mnt_fs_set_options "$fs" "string:$3"
-}
-
-# register_entry PKG IMAGE NEEDS RECIPE: after a build, IMAGE.new is PKG's
-# image IMAGE, its line made with NEEDS (comma-separated) and the recipe
-# checksum RECIPE.  An image the same as the line's keeps its file (and
-# the links to it).
-register_entry() {
-    local pkg="$1" squashfs="$2" img_chk options
-    fstab_get "$pkg" "$squashfs" || true
-    sha256_hash "$squashfs.new" img_chk
-    if test "$fs_src" == "$squashfs" && test -f "$fs_src" && test "$img_chk" == "$fs_img"
-    then
-        rm -f "$squashfs.new"
-    else
-        mv -f "$squashfs.new" "$squashfs"
-        test -z "$fs_src" || test "$fs_src" == "$squashfs" || rm -f "$fs_src"
-    fi
-    fstab_options options "$img_chk" "$3" "$4"
-    fstab_put "$pkg" "$squashfs" "$options"
-}
-
-save_fstab() {
-    mkdir -p "${FSTAB%/*}"
-    call mnt_table_replace_file "$mnt_table" "string:$FSTAB"
-    chmod 0644 "$FSTAB"
+    call mnt_fs_set_options "$fs" "string:$options"
+    save_fstab
+    test -z "$fs_src" || test "$fs_src" == "$2" || rm -f "$fs_src"
 }
 
 # dfs VAR STEP NODE...: into the array VAR, NODEs and all they lead to,
@@ -1455,14 +1446,22 @@ make_tree() {
 
 # package_image (PACKAGE): the image made (SQUASHFS) and registered.
 package_image() {
+    local img_chk
     cd "$root"
     squashfs_exec
     (
         call setresuid 0 0 0
         call setresgid 0 0 0
-        reload_fstab
-        register_entry "$pkg" "$squashfs_file" "$(IFS=,; printf '%s' "${NEEDS[*]}")" "$FLUFFY_RECIPE_CHECKSUM"
-        save_fstab
+        sha256_hash "$squashfs_file.new" img_chk
+        # An image the same as the one here keeps its file (and the links
+        # to it).
+        if check_sha256 "$squashfs_file" "$img_chk"
+        then
+            rm -f "$squashfs_file.new"
+        else
+            mv -f "$squashfs_file.new" "$squashfs_file"
+        fi
+        fstab_register "$pkg" "$squashfs_file" "$img_chk" "${NEEDS[*]}" "$FLUFFY_RECIPE_CHECKSUM"
         clear_work
     )
     rm -f "$phase_log"
@@ -1837,15 +1836,8 @@ cache_blob() {
 # cache_fetch PKG RECIPE_CHECKSUM IMAGE_CHECKSUM: register the image
 # IMAGE_CHECKSUM as PKG's, downloading it unless it is already here.
 cache_fetch() {
-    local pkg="$1" src="${pkg_img[$1]}" options old
-    cache_blob "$3" "$src" "image for $pkg"
-    fstab_options options "$3" "${pkg_needs[$pkg]// /,}" "$2"
-    reload_fstab
-    fstab_get "$pkg" "$src" || true
-    old="$fs_src"
-    fstab_put "$pkg" "$src" "$options"
-    save_fstab
-    test -z "$old" || test "$old" == "$src" || rm -f "$old"
+    cache_blob "$3" "${pkg_img[$1]}" "image for $1"
+    fstab_register "$1" "${pkg_img[$1]}" "$3" "${pkg_needs[$1]}" "$2"
 }
 
 # cache_prefetch PKG...: the images of PKGs (pkg_img_chk) that aren't here
@@ -2201,7 +2193,7 @@ cmd_plan() {
 fstab_row() {
     local -n __cr_out="$2"
     local __cr_opts __cr_name
-    fstab_options __cr_opts "${pkg_img_chk[$1]}" "${pkg_needs[$1]// /,}" "${pkg_recipe_chk[$1]}"
+    fstab_options __cr_opts "${pkg_img_chk[$1]}" "${pkg_needs[$1]}" "${pkg_recipe_chk[$1]}"
     mount_name __cr_name "$1"
     printf -v __cr_out '%s %s squashfs %s 0 0' "${pkg_img[$1]}" "/sw/$__cr_name" "$__cr_opts"
 }
