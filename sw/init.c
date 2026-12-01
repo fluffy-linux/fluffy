@@ -64,25 +64,19 @@ static void setup_console(void)
     }
 }
 
-static int mount_pseudo(const char *source, const char *target, const char *fstype,
-                        unsigned long flags, const char *data)
+static void mount_pseudo(const char *source, const char *target, const char *fstype,
+                         unsigned long flags, const char *data)
 {
     mkdir_p(target, 0755);
-    if (mount(source, target, fstype, flags, data) < 0) {
-        if (errno != EBUSY) {
-            fprintf(stderr, "init: failed to mount %s on %s (%s): %s\n",
-                   source, target, fstype, strerror(errno));
-            return -1;
-        }
-    }
-    return 0;
+    if (mount(source, target, fstype, flags, data) < 0 && errno != EBUSY)
+        fprintf(stderr, "init: failed to mount %s on %s (%s): %s\n",
+               source, target, fstype, strerror(errno));
 }
 
 /* configure_loop: the loop device loop_fd backed by file_fd, read-only,
  * cleared on its last close.  -1, errno set, if not. */
 static int configure_loop(int loop_fd, int file_fd, const char *image_path)
 {
-#ifdef LOOP_CONFIGURE
     struct loop_config config;
     memset(&config, 0, sizeof(config));
     config.fd = file_fd;
@@ -92,7 +86,6 @@ static int configure_loop(int loop_fd, int file_fd, const char *image_path)
         return 0;
     if (errno == EBUSY)
         return -1;
-#endif
     if (ioctl(loop_fd, LOOP_SET_FD, file_fd) < 0)
         return -1;
 
@@ -251,22 +244,8 @@ static void mount_etc_fstab(const char *fstab_path)
 
     struct mntent *ent;
     while ((ent = getmntent(fp)) != NULL) {
-        if (!ent->mnt_fsname || ent->mnt_fsname[0] == '#' || !ent->mnt_dir)
-            continue;
-
         if (strcmp(ent->mnt_type, "swap") == 0 || strcmp(ent->mnt_dir, "none") == 0)
             continue;
-
-        if (strcmp(ent->mnt_dir, "/") == 0) {
-            unsigned long flags = MS_REMOUNT;
-            char extra[1024];
-            parse_mount_options(ent->mnt_opts, &flags, extra, sizeof(extra));
-            flags |= MS_REMOUNT;
-            if (mount(NULL, "/", NULL, flags, extra[0] ? extra : NULL) < 0) {
-                fprintf(stderr, "init: warning: remount / failed: %s\n", strerror(errno));
-            }
-            continue;
-        }
 
         /* Skip pseudo filesystems already mounted */
         if (strcmp(ent->mnt_dir, "/dev") == 0 ||
@@ -275,9 +254,15 @@ static void mount_etc_fstab(const char *fstab_path)
             strcmp(ent->mnt_dir, "/run") == 0)
             continue;
 
-        unsigned long flags = 0;
+        unsigned long flags;
         char extra[1024];
         parse_mount_options(ent->mnt_opts, &flags, extra, sizeof(extra));
+
+        if (strcmp(ent->mnt_dir, "/") == 0) {
+            if (mount(NULL, "/", NULL, flags | MS_REMOUNT, extra[0] ? extra : NULL) < 0)
+                fprintf(stderr, "init: warning: remount / failed: %s\n", strerror(errno));
+            continue;
+        }
 
         mkdir_p(ent->mnt_dir, 0755);
         if (mount(ent->mnt_fsname, ent->mnt_dir, ent->mnt_type, flags, extra[0] ? extra : NULL) < 0) {
@@ -303,9 +288,6 @@ static int mount_fluffy_packages(const char *fluffy_fstab_path)
     struct mntent *ent;
     int count = 0, failed = 0;
     while ((ent = getmntent(fp)) != NULL) {
-        if (!ent->mnt_fsname || ent->mnt_fsname[0] == '#' || !ent->mnt_dir)
-            continue;
-
         if (loop_mount_squashfs(ent->mnt_fsname, ent->mnt_dir) == 0) {
             count++;
         } else {
