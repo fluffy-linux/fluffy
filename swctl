@@ -1763,11 +1763,12 @@ cache_auth() {
     cache_bearer="${BASH_REMATCH[1]}"
 }
 
-# cache_curl ARG...: curl with the registry's bearer token, which it reads
-# from a config on stdin, so the token never appears in a command line
-# (where other users could read it in /proc).
+# cache_curl CONFIG ARG...: curl with ARGs and, read from a config on
+# stdin, the registry's bearer token and CONFIG (more of curl's config, or
+# none), so the token never appears in a command line (where other users
+# could read it in /proc).
 cache_curl() {
-    printf 'header = "Authorization: Bearer %s"\n' "$cache_bearer" | curl -K - "$@"
+    printf 'header = "Authorization: Bearer %s"\n%s' "$cache_bearer" "$1" | curl -K - "${@:2}"
 }
 
 # cache_image_digest TAG DIGEST_VAR: 0 with the checksum of the tag's
@@ -1777,7 +1778,7 @@ cache_image_digest() {
     local tag="$1" out code
     local -n __digest_out="$2"
     cache_auth || { log "cache: no registry token"; return 2; }
-    out="$(cache_curl -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
+    out="$(cache_curl "" -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
         -H "Accept: application/vnd.oci.image.manifest.v1+json" "$cache_v2/manifests/$tag")" || out=$'\n000'
     code="${out##*$'\n'}"
     case "$code" in
@@ -1808,20 +1809,14 @@ cache_fetch() {
     done
     (( ${#want[@]} > 0 )) || return 0
     cache_auth || fatal "cache: no registry token"
-    local file
+    local file get config=""
     for file in "${!want[@]}"
     do
         rm -f "$file"
+        printf -v get 'url = "%s/blobs/sha256:%s"\noutput = "%s"\n' "$cache_v2" "${want[$file]}" "$file"
+        config+="$get"
     done
-    # The bearer on stdin, as cache_curl gives it.
-    {
-        printf 'header = "Authorization: Bearer %s"\n' "$cache_bearer"
-        for file in "${!want[@]}"
-        do
-            printf 'url = "%s/blobs/sha256:%s"\noutput = "%s"\n' "$cache_v2" "${want[$file]}" "$file"
-        done
-    } | curl -sS -L --fail --retry 3 --retry-all-errors \
-        --parallel --parallel-max 8 -K - || true
+    cache_curl "$config" -sS -L --fail --retry 3 --retry-all-errors --parallel --parallel-max 8 || true
     local sum
     while read -r sum file
     do
