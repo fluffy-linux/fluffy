@@ -1147,23 +1147,15 @@ sandbox_env() {
 # in MAKE, so there /work stays writable.
 phase_mounts() {
     local phase="$1" wd="$2" sub="$3" src_root="$work_dir/src"
-    if test -d /sw/.build
-    then
-        if test "$phase" == INSTALL
-        then
-            call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
-        else
-            call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV | MS_RDONLY )) "mode=0555"
-        fi
-    fi
+    make_dirs /sw/.build
     if test "$phase" == INSTALL
     then
+        call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
         make_dirs "/sw/.build/destdir/sw/$mount_pkg"
         call mount "$work_dir/installed" "/sw/.build/destdir/sw/$mount_pkg" $NULL $(( MS_BIND | MS_REC )) $NULL
-        if test -d /sw/.build
-        then
-            call mount none /sw/.build $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
-        fi
+        call mount none /sw/.build $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+    else
+        call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV | MS_RDONLY )) "mode=0555"
     fi
     local dir=/work
     if test -n "$sub"
