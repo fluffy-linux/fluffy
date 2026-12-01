@@ -178,64 +178,60 @@ is_checksum() {
 }
 #
 # parse_archives PKG VERSION: the recipe's ARCHIVES, one entry each in
-# arc_sum, arc_url and arc_dir, and where each goes, beside the source
-# directory under $work_dir/src: ARCHIVES[0], if a tarball or a git
-# repository, is unpacked as the source directory, PKG-VERSION (arc_src);
-# an entry with a DIRECTORY, into that directory (arc_into); anything
-# else is placed as is, as arc_name, a git repository as <repo>.tar, from
-# its URL's last part.  Two entries placed under one name would overwrite
-# each other.
-arc_sum=() arc_url=() arc_dir=() arc_name=() arc_into=() arc_src=""
+# arc_sum, arc_url and arc_name, a git repository's name being <repo>.tar,
+# from its URL's last part, and in arc_into where it goes, beside the
+# source directory under $work_dir/src: ARCHIVES[0], if a tarball or a git
+# repository, is unpacked as the source directory, PKG-VERSION; an entry
+# with a DIRECTORY, into that directory; anything else (arc_into empty) is
+# placed as is, as arc_name.  Two entries placed under one name would
+# overwrite each other.
+arc_sum=() arc_url=() arc_name=() arc_into=()
 parse_archives() {
-    local pkg="$1" i=0 n="${#ARCHIVES[@]}" e url dest
+    local pkg="$1" i=0 n="${#ARCHIVES[@]}" e url name dest
     local -A placed=()
-    arc_sum=() arc_url=() arc_dir=() arc_name=() arc_into=() arc_src=""
+    arc_sum=() arc_url=() arc_name=() arc_into=()
     while (( i < n ))
     do
         e=$(( ${#arc_sum[@]} + 1 ))
         is_checksum "${ARCHIVES[i]}" || fatal "ARCHIVES of $pkg: entry $e starts with '${ARCHIVES[i]}', not a checksum"
         (( i + 1 < n )) && ! is_checksum "${ARCHIVES[i+1]}" || fatal "ARCHIVES of $pkg: entry $e has no URL"
+        url="${ARCHIVES[i+1]}"
         arc_sum+=("${ARCHIVES[i]}")
-        arc_url+=("${ARCHIVES[i+1]}")
+        arc_url+=("$url")
         i=$(( i + 2 ))
+        dest=""
         if (( i < n )) && ! is_checksum "${ARCHIVES[i]}"
         then
             (( e > 1 )) || fatal "ARCHIVES of $pkg: the first entry is the source; it takes no DIRECTORY"
             is_plain_name "${ARCHIVES[i]}" ||
                 fatal "ARCHIVES of $pkg: entry $e's DIRECTORY '${ARCHIVES[i]}' is not a plain name"
-            arc_dir+=("${ARCHIVES[i]}")
+            dest="${ARCHIVES[i]}"
             i=$(( i + 1 ))
-        else
-            arc_dir+=("")
         fi
-    done
-    for i in "${!arc_url[@]}"
-    do
-        url="${arc_url[i]}"
         if is_git_url "$url"
         then
-            url="${url%%#*}"
-            url="${url##*/}"
-            arc_name+=("${url%.git}.tar")
+            name="${url%%#*}"
+            name="${name##*/}"
+            name="${name%.git}.tar"
         else
-            arc_name+=("${url##*/}")
+            name="${url##*/}"
         fi
-        plain_name archive "${arc_name[i]}"
-        dest="${arc_dir[i]}"
-        if (( i == 0 )) && { is_git_url "${arc_url[0]}" || [[ "${arc_name[0]}" == *.tar.* ]]; }
+        plain_name archive "$name"
+        arc_name+=("$name")
+        if (( e == 1 )) && { is_git_url "$url" || [[ "$name" == *.tar.* ]]; }
         then
             dest="$pkg-$2"
-            arc_src="$dest"
         fi
         arc_into+=("$dest")
-        dest="${dest:-${arc_name[i]}}"
+        dest="${dest:-$name}"
         test -z "${placed[$dest]:-}" || fatal "ARCHIVES of $pkg: two entries are placed as $dest; give one a DIRECTORY"
         placed["$dest"]=1
     done
 }
+# arc_has_dirs: whether an entry beside the source has a DIRECTORY.
 arc_has_dirs() {
     local d
-    for d in "${arc_dir[@]}"
+    for d in "${arc_into[@]:1}"
     do
         test -z "$d" || return 0
     done
@@ -1496,7 +1492,7 @@ build_single_pkg() {
 
         test -n "${VERSION:-}" || fatal "no VERSION defined in $pkg"
         parse_archives "$pkg" "$VERSION"
-        src_dir="$work_dir/src${arc_src:+/$arc_src}"
+        src_dir="$work_dir/src${arc_into[0]:+/${arc_into[0]}}"
         image_path squashfs_file "$pkg" "$VERSION"
 
         case "$ON" in
