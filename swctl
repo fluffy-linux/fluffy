@@ -788,15 +788,6 @@ fstab_get() {
     get_fs_opt "$fs" X-fluffy.recipe-checksum fs_chk || true
 }
 
-# fstab_options VAR IMAGE NEEDS RECIPE: a line's options, NEEDS (space-
-# separated, comma-separated in the line) left out when empty, in the
-# order every line has them.
-fstab_options() {
-    local -n __fo="$1"
-    local needs="${3// /,}"
-    __fo="X-fluffy.image-checksum=$2${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$4"
-}
-
 save_fstab() {
     mkdir -p "${FSTAB%/*}"
     call mnt_table_replace_file "$mnt_table" "string:$FSTAB"
@@ -805,15 +796,17 @@ save_fstab() {
 
 # fstab_register PKG SRC IMAGE NEEDS RECIPE: the fstab, read again, with
 # PKG's line (its current one, or a new one) set to its image SRC, mounted
-# at /sw/PKG less any -passN, with its image checksum IMAGE, NEEDS (space-
-# separated) and recipe checksum RECIPE, and saved; then the image the
-# line named before, if another file (an earlier version's), removed.
+# at /sw/PKG less any -passN, with its options in the order every line
+# has them: its image checksum IMAGE, NEEDS (space-separated, comma-
+# separated in the line; left out when empty) and recipe checksum RECIPE,
+# and saved; then the image the line named before, if another file (an
+# earlier version's), removed.  This is the one place a line is made.
 fstab_register() {
-    local name options
+    local name needs="${4// /,}" options
     reload_fstab
     fstab_get "$1" "$2" || true
     mount_name name "$1"
-    fstab_options options "$3" "$4" "$5"
+    options="X-fluffy.image-checksum=$3${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$5"
     if test "$fs" == "$NULL"
     then
         call_ptr fs mnt_new_fs
@@ -2039,16 +2032,31 @@ plan_resolve() {
 #         state=line|build|waiting  line=LINE|-
 # recipe is its recipe checksum once the images it builds with are known;
 # state is plan_resolve's (waiting: on a package to be built); line, for a
-# package whose line is its recipe's, that line as swctl writes it.
+# package whose line is its recipe's, that line as the fstab has it.
 cmd_status() {
     test $# -ge 1 || fatal "Usage: $0 status <package...>"
-    local pkg line
+    local pkg line src
+    local -A stored=()
     plan_pkgs build "$@"
     plan_resolve
+    # The fstab's lines as the file has them, by their image (the first
+    # field; the first line of an image, as libmount finds it).
+    if test -f "$FSTAB"
+    then
+        while IFS= read -r line
+        do
+            read -r src _ <<< "$line"
+            [[ -z "$src" || "$src" == \#* || -n "${stored[$src]+x}" ]] || stored["$src"]="$line"
+        done < "$FSTAB"
+    fi
     for pkg in "${order[@]}"
     do
         line="-"
-        test "${plan_state[$pkg]:-}" != line || fstab_row "$pkg" line
+        if test "${plan_state[$pkg]:-}" == line
+        then
+            fstab_get "$pkg" "${pkg_img[$pkg]}"
+            line="${stored[$fs_src]}"
+        fi
         printf '%s\tversion=%s\tcheck=%s\tneeds=%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_ver[$pkg]}" \
             "${pkg_has_check[$pkg]}" "${pkg_needs[$pkg]// /,}" \
             "${pkg_recipe_chk[$pkg]:--}" "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
@@ -2088,16 +2096,6 @@ cmd_plan() {
         test "${pkg_has_check[$pkg]}" == 0 || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
     done
     printf '%s\n' "${steps[@]}"
-}
-
-# fstab_row PKG VAR: PKG's fstab line, from pkg_img_chk, pkg_recipe_chk and
-# the plan, as fstab_register writes it.
-fstab_row() {
-    local -n __cr_out="$2"
-    local __cr_opts __cr_name
-    fstab_options __cr_opts "${pkg_img_chk[$1]}" "${pkg_needs[$1]}" "${pkg_recipe_chk[$1]}"
-    mount_name __cr_name "$1"
-    printf -v __cr_out '%s %s squashfs %s 0 0' "${pkg_img[$1]}" "/sw/$__cr_name" "$__cr_opts"
 }
 
 # swctl register PKG IMAGE: PKG's line, of its recipe, naming the image
