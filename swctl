@@ -1582,8 +1582,9 @@ format_recipe_mime() {
 
 # The plan (plan_pkgs), computed once and read by everything that walks
 # the build's graph: its packages in order, and per package its version,
-# its image's path (pkg_img), BUILD_NEEDS (ON first), NEEDS, its sourced files' sha256s and whether it
-# has a CHECK; what its build mounts (pkg_mounts: its BUILD_NEEDS and all
+# its image's path (pkg_img), BUILD_NEEDS (ON first), NEEDS, its sourced
+# files' sha256s and whether it has a CHECK (1 or 0, as plan and status
+# print it); what its build mounts (pkg_mounts: its BUILD_NEEDS and all
 # they NEED, in plan order), worked out by plan_mounts for the packages
 # that need it; and, once plan_resolve has worked them out, its recipe
 # checksum, its image's and its state.  A package's record is its entry in
@@ -1618,11 +1619,6 @@ plan_load() {
 
         local -a recipe_sourced=()
         recipe_eval "$pkg_name"
-        local has_check=""
-        if test "$(type -t CHECK)" == function
-        then
-            has_check=1
-        fi
 
         local need kind
         for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
@@ -1636,7 +1632,8 @@ plan_load() {
         pkg_ver["$pkg_name"]="$VERSION"
         image_path "pkg_img[$pkg_name]" "$pkg_name" "$VERSION"
         pkg_needs["$pkg_name"]="${NEEDS[*]}"
-        pkg_has_check["$pkg_name"]="$has_check"
+        pkg_has_check["$pkg_name"]=0
+        test "$(type -t CHECK)" != function || pkg_has_check["$pkg_name"]=1
 
         local -a direct_bneeds=()
         if test "$ON" != host-build && test "$ON" != "$pkg_name"
@@ -2128,7 +2125,7 @@ cmd_status() {
         line="-"
         test "${plan_state[$pkg]:-}" != line || fstab_row "$pkg" line
         printf '%s\tversion=%s\tcheck=%s\tneeds=%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_ver[$pkg]}" \
-            "$(( ${#pkg_has_check[$pkg]} > 0 ))" "${pkg_needs[$pkg]// /,}" \
+            "${pkg_has_check[$pkg]}" "${pkg_needs[$pkg]// /,}" \
             "${pkg_recipe_chk[$pkg]:--}" "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
     done
 }
@@ -2161,9 +2158,9 @@ cmd_plan() {
         b="${pkg_bneeds[$pkg]// /,}" n="${pkg_needs[$pkg]// /,}" m="${pkg_mounts[$pkg]// /,}"
         a="${m:+build:${m//,/,build:}}"
         printf 'pkg\t%s\tversion=%s\tcheck=%s\tbuild-needs=%s\tneeds=%s\tmounts=%s\n' "$pkg" "${pkg_ver[$pkg]}" \
-            "$(( ${#pkg_has_check[$pkg]} > 0 ))" "${b:--}" "${n:--}" "${m:--}"
+            "${pkg_has_check[$pkg]}" "${b:--}" "${n:--}" "${m:--}"
         steps+=("step	build:$pkg	kind=build	pkg=$pkg	after=${a:--}")
-        test -z "${pkg_has_check[$pkg]}" || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
+        test "${pkg_has_check[$pkg]}" == 0 || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
     done
     printf '%s\n' "${steps[@]}"
 }
