@@ -8,7 +8,7 @@ shopt -s extglob
 
 # shellcheck disable=SC1091,SC2218
 builtin source ctypes.sh
-# A recipe's source X.common reads sw/X.common, never a file of PATH's.
+# A recipe's source X.common reads X.common beside it, never a file of PATH's.
 shopt -u sourcepath
 
 MNT_ITER_FORWARD=0
@@ -92,36 +92,49 @@ link_in_root() {
     printf '%s' "$path"
 }
 
-# source FILE (a recipe's include, in sw/): its sha256 into recipe_sourced.
+# source FILE (a recipe's include, beside it): its sha256 into
+# recipe_sourced.
 source() {
     local sum; read -r sum _ < <(sha256sum "$1")
     recipe_sourced+=("$sum")
     builtin source "$1"
 }
 
-# recipe_eval PKG: the recipe sw/PKG sourced in sw/, where its includes
-# are, over nothing of another recipe's: its VERSION and ON, the toolset
-# it builds on (host-build, cross-build or fluffy-build), which it must
-# give; ARCHIVES, NEEDS and BUILD_NEEDS; MAKE, CHECK and INSTALL, if it has
-# them.  ON has no default, on purpose: most recipes say the same "if
+# recipe_arg PATH: PATH, a recipe file's path (a plain name, with no /,
+# is refused), as recipe_dir, its directory, and recipe_name, the
+# package's name: the file's.  The recipes a recipe names (NEEDS,
+# BUILD_NEEDS, ON) are its siblings, in recipe_dir.
+recipe_arg() {
+    [[ "$1" == */* ]] || fatal "not a recipe's path: $1 (a path to the recipe file, with a /)"
+    recipe_name="${1##*/}" recipe_dir="${1%/*}"
+    recipe_dir="${recipe_dir:-/}"
+    plain_name package "$recipe_name"
+    test -f "$1" || fatal "recipe file not found: $1"
+}
+
+# recipe_eval DIR PKG: the recipe DIR/PKG sourced in DIR, where its
+# includes are, over nothing of another recipe's: its VERSION and ON, the
+# toolset it builds on (host-build, cross-build or fluffy-build), which it
+# must give; ARCHIVES, NEEDS and BUILD_NEEDS; MAKE, CHECK and INSTALL, if
+# it has them.  ON has no default, on purpose: most recipes say the same "if
 # CROSS, cross-build, else fluffy-build", and that repetition is chosen,
 # as NEEDS apart for cross and native is, over an invisible default.
 recipe_eval() {
     local back="$PWD"
     unset -f MAKE CHECK INSTALL
     VERSION="" ON="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
-    cd sw
+    cd "$1"
     # shellcheck disable=SC1090
-    builtin source "./$1"
+    builtin source "./$2"
     cd "$back"
     # VERSION names the image, /sw/PKG-VERSION.squashfs, whose name is how
     # a line is known as PKG's (src_matches_pkg): a digit first, and no -.
     [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]] ||
-        fatal "invalid VERSION in $1: '$VERSION' (a digit, then letters, digits, ., _ or +)"
+        fatal "invalid VERSION in $2: '$VERSION' (a digit, then letters, digits, ., _ or +)"
     case "$ON" in
         host-build|cross-build|fluffy-build) ;;
-        "") fatal "no ON defined in $1 (host-build, cross-build or fluffy-build)" ;;
-        *) fatal "Invalid ON target: $ON (in $1)" ;;
+        "") fatal "no ON defined in $2 (host-build, cross-build or fluffy-build)" ;;
+        *) fatal "Invalid ON target: $ON (in $2)" ;;
     esac
 }
 
@@ -586,8 +599,9 @@ has_id() {
 # as builder, tty, nogroup), and the host's resolv.conf wherever the
 # root's /etc/resolv.conf leads.
 # Bound there, not copied into /etc: on Fluffy, /etc/resolv.conf is a link
-# to resolved's stub, /run/systemd/resolve/stub-resolv.conf (sw/systemd),
-# a file resolved keeps; the root keeps that link, and sees the host's file.
+# to resolved's stub, /run/systemd/resolve/stub-resolv.conf (the systemd
+# recipe's), a file resolved keeps; the root keeps that link, and sees the
+# host's file.
 mount_chroot_etc() {
     local chroot_etc="$FLUFFY/run/.chroot-etc"
     mkdir "$chroot_etc"
@@ -1309,7 +1323,7 @@ build_in_root() (
 
     unset FLUFFY
     export PATH='/sw/*/bin'
-    /sw/bash/bin/bash "$root/swctl" build-one "$ci_mode" "$pkg" "$progress" "$recipe_chk"
+    /sw/bash/bin/bash "$root/swctl" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk"
 )
 
 # check_tree (swctl check, CI): no sources and no build; the tree a
@@ -1348,7 +1362,7 @@ fetch_archive() {
     fi
     check_sha256 "$file" "$sum" && return 0
     rm -f "$file.part.$$"
-    [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$PWD/sw/${url#file://}"
+    [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$recipe_dir/${url#file://}"
     # Retried as the cache's requests are: a release download's 504
     # failed a CI step (build #74, grub).
     curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
@@ -1442,13 +1456,17 @@ package_image() {
     rm -f "$phase_log"
 }
 
-# build_single_pkg PKG PROGRESS RECIPE: PKG built, its line saying
-# PROGRESS (its place in the plan, as [N/M]), and its image registered
-# with its recipe checksum RECIPE.
+# build_single_pkg RECIPE PROGRESS CHECKSUM: the package of the recipe
+# file RECIPE built, its line saying PROGRESS (its place in the plan, as
+# [N/M]), and its image registered with its recipe checksum CHECKSUM.
+# recipe_dir is absolute: a file:// archive is fetched from it, and
+# build_in_root's swctl finds the recipe in the root, where the checkout
+# is at its own path (a recipe outside the checkout isn't there).
 build_single_pkg() {
-    local pkg="$1" progress="$2" recipe_chk="$3"
-    plain_name package "$pkg"
-    test -f "sw/$pkg" || fatal "Package not found: $pkg"
+    local recipe_dir recipe_name progress="$2" recipe_chk="$3"
+    recipe_arg "$1"
+    local pkg="$recipe_name"
+    [[ "$recipe_dir" == /* ]] || recipe_dir="$PWD/$recipe_dir"
     (
         work_dir="$root/work"
         phase_log="$work_dir/phase.log"
@@ -1462,7 +1480,7 @@ build_single_pkg() {
 
         mount_name mount_pkg "$pkg"
 
-        recipe_eval "$pkg"
+        recipe_eval "$recipe_dir" "$pkg"
         parse_archives "$pkg" "$VERSION"
         src_dir="$work_dir/src${arc_into[0]:+/${arc_into[0]}}"
         image_path squashfs_file "$pkg" "$VERSION"
@@ -1526,9 +1544,11 @@ format_recipe_mime() {
     printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
         "$fluffy_image_format" "$boundary"
     # (The recipe read by bash, and sort run only when there is something
-    # to sort: a plan works out every package's checksum.)
+    # to sort: a plan works out every package's checksum.)  The recipe's
+    # part is named sw/PKG wherever the recipe is: every recipe checksum
+    # has that name.
     mime_part text/x-shellscript "sw/$pkg"
-    IFS= read -r -d '' body < "sw/$pkg" || true
+    IFS= read -r -d '' body < "${pkg_dir[$pkg]}/$pkg" || true
     printf '%s\r\n' "$body"
     mime_part text/plain sourced
     test -z "${pkg_sourced[$pkg]:-}" || printf '%s\r\n' ${pkg_sourced[$pkg]} | LC_ALL=C sort -u
@@ -1543,48 +1563,50 @@ format_recipe_mime() {
 }
 
 # The plan (plan_pkgs), computed once and read by everything that walks
-# the build's graph: its packages in order, and per package its version,
-# its image's path (pkg_img), BUILD_NEEDS (ON first), NEEDS, its sourced
-# files' sha256s and whether it has a CHECK (1 or 0, as plan and status
-# print it); what its build mounts (pkg_mounts: its BUILD_NEEDS and all
-# they NEED, in plan order), worked out by plan_mounts for the packages
-# that need it; and, once plan_resolve has worked them out, its recipe
-# checksum, its image's and its state.  A package's record is its entry in
-# each array, by its name.  One command per swctl process: these are
-# global.
-declare -a order=()
-declare -A pkg_ver=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
+# the build's graph: its targets' names, its packages in order, and per
+# package its recipe's
+# directory (pkg_dir), its version, its image's path (pkg_img),
+# BUILD_NEEDS (ON first), NEEDS, its sourced files' sha256s and whether it
+# has a CHECK (1 or 0, as plan and status print it); what its build
+# mounts (pkg_mounts: its BUILD_NEEDS and all they NEED, in plan order),
+# worked out by plan_mounts for the packages that need it; and, once
+# plan_resolve has worked them out, its recipe checksum, its image's and
+# its state.  A package's record is its entry in each array, by its name.
+# One command per swctl process: these are global.
+declare -a targets=() order=()
+declare -A pkg_dir=() pkg_ver=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 
-# plan_load PKG...: the plan of building PKGs, sourcing each recipe once,
-# printed as the declarations of its arrays.  plan_pkgs runs it in a subshell, so that what recipes define
-# stays there.
+# plan_load RECIPE...: the plan of building the packages of the recipe
+# files RECIPEs, sourcing each recipe once, printed as the declarations of
+# its arrays.  plan_pkgs runs it in a subshell, so that what recipes
+# define stays there.
 plan_load() {
-    local -a order=() root_nodes=()
-    local -A pkg_ver=() pkg_img=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
+    local -a targets=() order=() root_nodes=()
+    local -A pkg_dir=() pkg_ver=() pkg_img=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
+
+    # in_dir PKG DIR: PKG's recipe is DIR/PKG; fatal if it was another's.
+    in_dir() {
+        test "${pkg_dir[$1]-$2}" == "$2" || fatal "two recipes of $1: ${pkg_dir[$1]}/$1 and $2/$1"
+        pkg_dir["$1"]="$2"
+    }
 
     load_pkg_meta() {
-        local pkg_name="$1"
-        plain_name package "$pkg_name"
-        local recipe_file="sw/$pkg_name"
-
+        local pkg_name="$1" dir="${pkg_dir[$1]}"
         test -z "${pkg_ver[$pkg_name]+x}" || return 0
-
-        if test ! -f "$recipe_file"
-        then
-            fatal "recipe file not found: $recipe_file"
-        fi
+        test -f "$dir/$pkg_name" || fatal "recipe file not found: $dir/$pkg_name"
 
         local -a recipe_sourced=()
-        recipe_eval "$pkg_name"
+        recipe_eval "$dir" "$pkg_name"
 
         local need kind
         for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
         do
             kind="${need%%:*}" need="${need#*:}"
             is_plain_name "$need" || fatal "invalid package name: $need (in $kind of $pkg_name)"
-            test -f "sw/$need" || fatal "recipe file not found: sw/$need (in $kind of $pkg_name)"
+            test -f "$dir/$need" || fatal "recipe file not found: $dir/$need (in $kind of $pkg_name)"
+            in_dir "$need" "$dir"
         done
 
         pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
@@ -1598,6 +1620,7 @@ plan_load() {
         if test "$ON" != host-build && test "$ON" != "$pkg_name"
         then
             direct_bneeds+=("$ON")
+            in_dir "$ON" "$dir"
         fi
         direct_bneeds+=("${BUILD_NEEDS[@]}")
         pkg_bneeds["$pkg_name"]="${direct_bneeds[*]}"
@@ -1618,10 +1641,13 @@ plan_load() {
         esac
     }
 
-    local arg
+    local arg recipe_dir recipe_name
     for arg in "$@"
     do
-        root_nodes+=("build:${arg##*/}")
+        recipe_arg "$arg"
+        in_dir "$recipe_name" "$recipe_dir"
+        targets+=("$recipe_name")
+        root_nodes+=("build:$recipe_name")
     done
 
     dfs order build_step "${root_nodes[@]}"
@@ -1634,10 +1660,10 @@ plan_load() {
         [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
     done
     order=("${pkgs[@]}")
-    declare -p order pkg_ver pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_has_check
+    declare -p targets order pkg_dir pkg_ver pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_has_check
 }
 
-# plan_pkgs PKG...: the plan (plan_load) as the global arrays above.
+# plan_pkgs RECIPE...: the plan (plan_load) as the global arrays above.
 plan_pkgs() {
     local plan
     plan="$(plan_load "$@")" || exit 1
@@ -1806,11 +1832,12 @@ cache_fetch() {
 # what the step builds, and how (cmd_build, build_single_pkg).
 ci_mode=""
 
-# swctl build-one MODE PKG PROGRESS RECIPE: build_in_root's swctl, run
-# again in FLUFFY's root: PKG built there (build_single_pkg), in the CI
-# step's MODE (ci_mode's: empty, defer or check).
+# swctl build-one MODE RECIPE PROGRESS CHECKSUM: build_in_root's swctl,
+# run again in FLUFFY's root: RECIPE's package built there
+# (build_single_pkg), in the CI step's MODE (ci_mode's: empty, defer or
+# check).
 cmd_build_one() {
-    test $# -eq 4 || fatal "Usage: $0 build-one <mode> <package> <progress> <recipe-checksum>"
+    test $# -eq 4 || fatal "Usage: $0 build-one <mode> <recipe> <progress> <recipe-checksum>"
     ci_mode="$1"
     build_single_pkg "${@:2}"
 }
@@ -1832,10 +1859,11 @@ lower_priority() {
     test -z "$ioprio_set" || dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
 }
 
-# swctl build PKG...: the images of PKGs and all they build with here, in
-# plan order, each by its line if its image is here, else fetched from the
-# cache if one is set, else built (plan_resolve).  swctl build --defer-check PKG and swctl
-# check PKG are a CI step's (ci_mode).
+# swctl build RECIPE...: the images of the packages of the recipe files
+# RECIPEs and all they build with here, in plan order, each by its line if
+# its image is here, else fetched from the cache if one is set, else built
+# (plan_resolve).  swctl build --defer-check RECIPE and swctl check RECIPE
+# are a CI step's (ci_mode).
 cmd_build() {
     if test "${1:-}" == --defer-check
     then
@@ -1843,9 +1871,9 @@ cmd_build() {
         shift
     fi
     case "$ci_mode" in
-        defer) test $# -eq 1 || fatal "Usage: $0 build --defer-check <package>" ;;
-        check) test $# -eq 1 || fatal "Usage: $0 check <package>" ;;
-        *) test $# -ge 1 || fatal "Usage: $0 build <package...>" ;;
+        defer) test $# -eq 1 || fatal "Usage: $0 build --defer-check <recipe>" ;;
+        check) test $# -eq 1 || fatal "Usage: $0 check <recipe>" ;;
+        *) test $# -ge 1 || fatal "Usage: $0 build <recipe...>" ;;
     esac
 
     if test -z "${SUDO_UID:-}" || test -z "${SUDO_GID:-}"
@@ -1865,7 +1893,7 @@ cmd_build() {
     # nothing but the target, and fetches only what the target's build
     # mounts: every other package of its plan comes from the fstab's lines
     # the step was given, its image not needed.
-    local total="${#order[@]}" pkg target="${1##*/}"
+    local total="${#order[@]}" pkg target="${targets[0]}"
     local here=here
     local -A at=() mounts=()
     local -a fetch=()
@@ -1923,7 +1951,7 @@ cmd_build() {
             fatal "$ci_mode $target: the fstab has no line of $pkg's recipe, which CI's steps are given"
         fi
         test "$ci_mode" != defer || rm -f "$tree_file"
-        build_single_pkg "$pkg" "${at[$pkg]}" "${pkg_recipe_chk[$pkg]}"
+        build_single_pkg "${pkg_dir[$pkg]}/$pkg" "${at[$pkg]}" "${pkg_recipe_chk[$pkg]}"
         reload_fstab
         fstab_get "$pkg" "${pkg_img[$pkg]}" || fatal "failed to locate registered fstab entry for $pkg after build"
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $pkg after build"
@@ -1934,7 +1962,7 @@ cmd_build() {
     if test "$ci_mode" == check
     then
         test -f "$tree_file" || fatal "check $target: no tree ($tree_file)"
-        build_single_pkg "$target" "" ""
+        build_single_pkg "$1" "" ""
         rm -f "$tree_file"
     fi
 }
@@ -1993,16 +2021,16 @@ plan_resolve() {
     done
 }
 
-# swctl status PKG...: what swctl build would make of each package of PKGs'
-# plan, from the fstab alone (no cache asked, no image looked at), one
-# line each, in plan order:
+# swctl status RECIPE...: what swctl build would make of each package of
+# RECIPEs' plan, from the fstab alone (no cache asked, no image looked
+# at), one line each, in plan order:
 #   NAME  version=V  check=0|1  needs=...  recipe=SHA256|-  image=SHA256|-
 #         state=line|build|waiting  line=LINE|-
 # recipe is its recipe checksum once the images it builds with are known;
 # state is plan_resolve's (waiting: on a package to be built); line, for a
 # package whose line is its recipe's, that line as the fstab has it.
 cmd_status() {
-    test $# -ge 1 || fatal "Usage: $0 status <package...>"
+    test $# -ge 1 || fatal "Usage: $0 status <recipe...>"
     local pkg line src
     local -A stored=()
     plan_pkgs "$@"
@@ -2031,8 +2059,8 @@ cmd_status() {
     done
 }
 
-# swctl plan PKG...: the build of PKGs as a graph any CI can
-# run, from the recipes alone (no root, no fstab).  One record per line,
+# swctl plan RECIPE...: the build of RECIPEs' packages as a graph any CI
+# can run, from the recipes alone (no root, no fstab).  One record per line,
 # tab-separated fields, the first the record's kind; lists are
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
@@ -2045,14 +2073,14 @@ cmd_status() {
 # are the steps it waits for: build:P waits for the build steps of what P's
 # build mounts, check:P for build:P.
 cmd_plan() {
-    test $# -ge 1 || fatal "Usage: $0 plan <package...>"
+    test $# -ge 1 || fatal "Usage: $0 plan <recipe...>"
     plan_pkgs "$@"
 
     # The plan's lists are space-separated: commas for spaces, - for none.
-    local mode=native pkg b n m a targets="${*##*/}"
+    local mode=native pkg b n m a t="${targets[*]}"
     local -a steps=()
     test ! -v CROSS || mode=cross
-    printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "${targets// /,}"
+    printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "${t// /,}"
     for pkg in "${order[@]}"
     do
         plan_mounts "$pkg"
@@ -2066,16 +2094,17 @@ cmd_plan() {
     printf '%s\n' "${steps[@]}"
 }
 
-# swctl register PKG IMAGE: PKG's line, of its recipe, naming the image
-# whose sha256 is IMAGE, whether it is here or not, written into the fstab
-# (fstab_register) as a build or a fetch writes it.  For a CI step that
-# finds PKG's image under one of CI's own tags, which swctl never reads
-# (ci/cache.py): the fstab's lines, their format and a pass's mount point
-# stay swctl's.  The images PKG builds with need lines of their recipes.
+# swctl register RECIPE IMAGE: the line of RECIPE's package, PKG, naming
+# the image whose sha256 is IMAGE, whether it is here or not, written into
+# the fstab (fstab_register) as a build or a fetch writes it.  For a CI
+# step that finds PKG's image under one of CI's own tags, which swctl
+# never reads (ci/cache.py): the fstab's lines, their format and a pass's
+# mount point stay swctl's.  The images PKG builds with need lines of
+# their recipes.
 cmd_register() {
-    [[ $# -eq 2 && "$2" =~ ^[0-9a-f]{64}$ ]] || fatal "Usage: $0 register <package> <image-sha256>"
-    local pkg="${1##*/}"
-    plan_pkgs "$pkg"
+    [[ $# -eq 2 && "$2" =~ ^[0-9a-f]{64}$ ]] || fatal "Usage: $0 register <recipe> <image-sha256>"
+    plan_pkgs "$1"
+    local pkg="${targets[0]}"
     plan_resolve
     test -n "${pkg_recipe_chk[$pkg]:-}" || fatal "register $pkg: the fstab has no line of an image it builds with"
     fstab_register "$pkg" "${pkg_img[$pkg]}" "$2" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}"

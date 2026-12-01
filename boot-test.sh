@@ -15,7 +15,7 @@
 #                 after a failure)
 #
 # Environment:
-#   FLUFFY        the Fluffy root that `swctl build world` built
+#   FLUFFY        the Fluffy root that `swctl build sw/world` built
 #   SIZE          the image's size (default 5G)
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
