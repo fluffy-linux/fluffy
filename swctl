@@ -171,10 +171,6 @@ swctl_root() {
         call unshare $CLONE_NEWNS
         call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
         call mount "$FLUFFY/sw" /sw $NULL $(( MS_BIND | MS_REC )) $NULL
-        if test -d /dev/shm
-        then
-            call mount tmpfs /dev/shm tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-        fi
     fi
     if test -f /sw/util-linux/lib/libmount.so.1
     then
@@ -677,16 +673,13 @@ root_enter() {
     call chdir "$root"
 }
 
+# mount_chroot_shm: a tmpfs of its own at the root's /dev/shm, wherever
+# that leads.
 mount_chroot_shm() {
     local chroot_shm="$FLUFFY/dev/shm"
     test ! -L "$chroot_shm" || chroot_shm="$(link_in_root /dev/shm)"
     mkdir -p "$chroot_shm"
-    if test -d /dev/shm
-    then
-        call mount /dev/shm "$chroot_shm" $NULL $MS_BIND $NULL
-    else
-        call mount tmpfs "$chroot_shm" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-    fi
+    call mount tmpfs "$chroot_shm" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
 }
 
 mnt_table="$NULL"
@@ -1097,18 +1090,19 @@ sandbox_tools() {
 }
 
 # sandbox_root DIR: / read-only, entered again so that the mounts below it
-# are in place, with DIR the working directory, and /tmp and /var/tmp
-# tmpfs.
+# are in place, with DIR the working directory, and /tmp, /var/tmp and
+# /dev/shm tmpfs of its own.
 sandbox_root() {
+    local d
     call mount / / $NULL $(( MS_BIND | MS_REC )) $NULL
     call chroot /..
     call chdir "$1"
     call mount none / $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
     call mount tmpfs /tmp tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-    if test -d /var/tmp
-    then
-        call mount tmpfs /var/tmp tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-    fi
+    for d in /var/tmp /dev/shm
+    do
+        test ! -d "$d" || call mount tmpfs "$d" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+    done
 }
 
 # sandbox_env JOBS: the environment, nothing of swctl's but TERM (and, for
