@@ -1560,7 +1560,7 @@ format_recipe_mime() {
 # package its recipe's
 # directory (pkg_dir), its version, its image's path (pkg_img),
 # BUILD_NEEDS (ON first), NEEDS, its sourced files' sha256s and whether it
-# has a CHECK (1 or 0, as plan and status print it); what its build
+# has a CHECK (1 or 0, as plan prints it); what its build
 # mounts (pkg_mounts: its BUILD_NEEDS and all they NEED, in plan order),
 # worked out by plan_mounts for the packages that need it; and, once
 # plan_resolve has worked them out, its recipe checksum, its image's and
@@ -2030,46 +2030,6 @@ plan_resolve() {
     done
 }
 
-# swbuild status RECIPE...: what swbuild build would make of each package of
-# RECIPEs' plan, from the fstab alone (no cache asked, no image looked
-# at), one line each, in plan order:
-#   NAME  file=PATH  check=0|1  needs=...  recipe=SHA256|-  image=SHA256|-
-#         state=line|build|waiting  line=LINE|-
-# file is where its image is, or will be, under /sw (image_path), so that
-# no caller makes that path itself; recipe is its recipe checksum once the
-# images it builds with are known;
-# state is plan_resolve's (waiting: on a package to be built); line, for a
-# package whose line is its recipe's, that line as the fstab has it.
-cmd_status() {
-    test $# -ge 1 || fatal "Usage: $0 status <recipe...>"
-    local pkg line src
-    local -A stored=()
-    plan_pkgs "$@"
-    plan_resolve
-    # The fstab's lines as the file has them, by their image (the first
-    # field; the first line of an image, as libmount finds it).
-    if test -f "$FSTAB"
-    then
-        while IFS= read -r line
-        do
-            read -r src _ <<< "$line"
-            [[ -z "$src" || "$src" == \#* || -n "${stored[$src]+x}" ]] || stored["$src"]="$line"
-        done < "$FSTAB"
-    fi
-    for pkg in "${order[@]}"
-    do
-        line="-"
-        if test "${plan_state[$pkg]:-}" == line
-        then
-            fstab_get "$pkg" "${pkg_img[$pkg]}"
-            line="${stored[$fs_src]}"
-        fi
-        printf '%s\tfile=%s\tcheck=%s\tneeds=%s\trecipe=%s\timage=%s\tstate=%s\tline=%s\n' "$pkg" "${pkg_img[$pkg]}" \
-            "${pkg_has_check[$pkg]}" "${pkg_needs[$pkg]// /,}" \
-            "${pkg_recipe_chk[$pkg]:--}" "${pkg_img_chk[$pkg]:--}" "${plan_state[$pkg]:-waiting}" "$line"
-    done
-}
-
 # swbuild plan RECIPE...: the build of RECIPEs' packages as a graph any CI
 # can run, from the recipes alone (no root, no fstab).  One record per line,
 # tab-separated fields, the first the record's kind; lists are
@@ -2106,22 +2066,6 @@ cmd_plan() {
         test "${pkg_has_check[$pkg]}" == 0 || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
     done
     printf '%s\n' "${steps[@]}"
-}
-
-# swbuild register RECIPE IMAGE: the line of RECIPE's package, PKG, naming
-# the image whose sha256 is IMAGE, whether it is here or not, written into
-# the fstab (fstab_register) as a build or a fetch writes it.  For a CI
-# step that finds PKG's image under one of CI's own tags, which swbuild
-# never reads (ci/cache.py): the fstab's lines, their format and a pass's
-# mount point stay swbuild's.  The images PKG builds with need lines of
-# their recipes.
-cmd_register() {
-    [[ $# -eq 2 && "$2" =~ ^[0-9a-f]{64}$ ]] || fatal "Usage: $0 register <recipe> <image-sha256>"
-    plan_pkgs "$1"
-    local pkg="${targets[0]}"
-    plan_resolve
-    test -n "${pkg_recipe_chk[$pkg]:-}" || fatal "register $pkg: the fstab has no line of an image it builds with"
-    fstab_register "$pkg" "${pkg_img[$pkg]}" "$2" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}"
 }
 
 cmd_check() {
