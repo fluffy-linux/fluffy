@@ -78,22 +78,22 @@ def busy(pipeline):
     return 10 if running or scheduled else 0
 
 
-def versions(reg, token):
+def versions(reg):
     """[(id, digest, time, [tag...])] of every version, and the manifests
     read on the way ({digest: manifest}).  The time is the newest of its
     created and updated times (without a token, the manifest's own
     creation time, or now)."""
     rows, manifests = [], {}
-    if token:
+    if reg.token:
         org, package = reg.repo.split("/", 1)
         base = f"/orgs/{org}/packages/container/{urllib.parse.quote(package, safe='')}"
-        status, _, body = registry.github(token, base, what="gc")
+        status, _, body = reg.github(base)
         if status != 200:
             fatal(f"gc: GET {base}: HTTP {status}")
         count = json.loads(body).get("version_count")
         page = 1
         while True:
-            status, _, body = registry.github(token, f"{base}/versions?per_page=100&page={page}", what="gc")
+            status, _, body = reg.github(f"{base}/versions?per_page=100&page={page}")
             if status != 200:
                 fatal(f"gc: GET {base}/versions page {page}: HTTP {status}")
             got = json.loads(body)
@@ -152,10 +152,10 @@ def worlds(reg, rows, manifests, tmp):
     return out
 
 
-def delete(token, registry_name, ids, deadline, pipeline):
+def delete(reg, ids, deadline, pipeline):
     """Delete the versions ids: 0, or 10 when the pipeline starts a build,
     2 when that can't be told, 1 when a delete failed."""
-    org, package = registry_name.split("/", 1)[1].split("/", 1)
+    org, package = reg.repo.split("/", 1)
     base = f"/orgs/{org}/packages/container/{urllib.parse.quote(package, safe='')}/versions"
     done = gone = failed = 0
     checked = 0
@@ -170,7 +170,7 @@ def delete(token, registry_name, ids, deadline, pipeline):
                 return b
             checked = time.time()
         started = time.time()
-        status, _, body = registry.github(token, f"{base}/{vid}", "DELETE", what="gc")
+        status, _, body = reg.github(f"{base}/{vid}", "DELETE")
         if status == 204:
             done += 1
         elif status == 404:
@@ -313,11 +313,9 @@ def main():
     if not name:
         fatal("gc: FLUFFY_CACHE_REGISTRY names no cache")
     token_file = os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
-    token = None
     if token_file:
         if not os.access(token_file, os.R_OK):
             fatal("gc: can't read FLUFFY_CACHE_TOKEN_FILE")
-        token = registry.read_token(token_file)
     elif a.apply:
         fatal("gc: --apply needs FLUFFY_CACHE_TOKEN_FILE, a token that can delete the package's versions")
 
@@ -333,10 +331,10 @@ def main():
             fatal(f"gc: can't tell whether {a.pipeline} has a build running")
         log(f"gc: can't tell whether {a.pipeline} has a build running: --apply would stop here")
 
-    reg = registry.Registry(name, token, what="gc")
+    reg = registry.Registry(name, token_file, what="gc")
     with tempfile.TemporaryDirectory() as tmp:
         section("LIST")
-        rows, manifests = versions(reg, token)
+        rows, manifests = versions(reg)
         roots = roots_of(reg, rows, manifests, tmp, a.branch, a.keep)
         if not roots:
             if a.apply:
@@ -350,7 +348,7 @@ def main():
         return
     section("DELETE")
     deadline = int(time.time()) + a.max_minutes * 60 if a.max_minutes else 0
-    rc = delete(token, name, todo, deadline, a.pipeline)
+    rc = delete(reg, todo, deadline, a.pipeline)
     if rc == 10:
         log(f"gc: stopped: {a.pipeline} has a build running or scheduled")
     elif rc == 2:

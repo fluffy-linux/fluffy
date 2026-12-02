@@ -72,18 +72,18 @@ def request(url, headers, method="GET", tries=6, *, what):
         return status, h, body
 
 
-def read_token(path):
-    """The token in the file path names, or None for "-"."""
-    return None if path in (None, "-") else open(path).read().strip()
-
-
 class Registry:
-    """A repository of the registry, e.g. ghcr.io/fluffy-linux/sw: pulled
-    with a token (fluffy:TOKEN), or anonymously without one."""
+    """A repository of the registry, e.g. ghcr.io/fluffy-linux/sw, for
+    what (its caller, named in the log): read with the token in the file
+    token_file (fluffy:TOKEN), or anonymously without one; pushed and
+    tagged with oras, and its versions listed and deleted through GitHub's
+    API, with that token."""
 
-    def __init__(self, registry, token=None, *, what):
-        self.host, self.repo = registry.split("/", 1)
-        self.token, self.bearer, self.what = token, None, what
+    def __init__(self, name, token_file, *, what):
+        self.name, self.token_file, self.what = name, token_file, what
+        self.host, self.repo = name.split("/", 1)
+        self.token = open(token_file).read().strip() if token_file else None
+        self.bearer = None
 
     def auth(self):
         h = {}
@@ -135,43 +135,50 @@ class Registry:
         with open(path, "wb") as f:
             f.write(body)
 
+    def digest(self, tag):
+        """The image a tag names, the digest of its manifest's first layer
+        (the squashfs; a world's fstab), or None when the registry has no
+        such tag; fatal on any other answer."""
+        status, _, body = self.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+        if status == 404:
+            return None
+        if status != 200:
+            fatal(f"{self.what}: GET manifest {tag}: HTTP {status}")
+        layers = json.loads(body).get("layers") or []
+        digest = layers[0].get("digest", "") if layers else ""
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            fatal(f"{self.what}: {tag} has no layer")
+        return digest.removeprefix("sha256:")
 
-def github(token, path, method="GET", *, what):
-    return request(GITHUB + path, {
-        "Authorization": "Bearer " + token,
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28"}, method, what=what)
+    def there(self, tag, want):
+        """Whether tag is there already, as the image want (sha256 hex):
+        then nothing is to be pushed.  A tag never moves: tag naming
+        another image is fatal, unless want is None (a tree, which isn't
+        reproducible: any is kept)."""
+        d = self.digest(tag)
+        if d and want and d != want:
+            fatal(f"{self.what}: {tag} is there already as {d}, not {want}: a tag never moves")
+        return bool(d)
 
+    def tag(self, src, dst, want):
+        """The version src names, the image want, tagged dst too, unless
+        dst is there already (there: as that image, or fatal); whether dst
+        is that image now."""
+        if self.there(dst, want):
+            log(f"{dst} is there already")
+            return True
+        return self.oras(["tag", f"{self.name}:{src}", dst])
 
-def image_digest(reg, tag):
-    """The image a tag names, the digest of its manifest's first layer
-    (the squashfs; a world's fstab), or None when the registry has no such
-    tag; fatal on any other answer."""
-    status, _, body = reg.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
-    if status == 404:
-        return None
-    if status != 200:
-        fatal(f"{reg.what}: GET manifest {tag}: HTTP {status}")
-    layers = json.loads(body).get("layers") or []
-    digest = layers[0].get("digest", "") if layers else ""
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        fatal(f"{reg.what}: {tag} has no layer")
-    return digest.removeprefix("sha256:")
+    def oras(self, args, cwd=None):
+        """oras ARGS as fluffy, the token on its stdin; True when it
+        worked."""
+        with open(self.token_file) as tok:
+            return subprocess.run(["oras", *args[:1], "--password-stdin", "-u", "fluffy", *args[1:]],
+                                  stdin=tok, stdout=subprocess.DEVNULL, cwd=cwd).returncode == 0
 
-
-def there(digest_of, tag, want):
-    """Whether tag is there already, as the image want (sha256 hex): then
-    nothing is to be pushed.  digest_of(tag) is the image a tag names, or
-    None.  A tag never moves: tag naming another image is fatal, unless
-    want is None (a tree, which isn't reproducible: any is kept)."""
-    d = digest_of(tag)
-    if d and want and d != want:
-        fatal(f"cache: {tag} is there already as {d}, not {want}: a tag never moves")
-    return bool(d)
-
-
-def oras(args, token_file, cwd=None):
-    """oras ARGS as fluffy, the token on its stdin; True when it worked."""
-    with open(token_file) as tok:
-        return subprocess.run(["oras", *args[:1], "--password-stdin", "-u", "fluffy", *args[1:]],
-                              stdin=tok, stdout=subprocess.DEVNULL, cwd=cwd).returncode == 0
+    def github(self, path, method="GET"):
+        """GitHub's API at path, with the token."""
+        return request(GITHUB + path, {
+            "Authorization": "Bearer " + self.token,
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28"}, method, what=self.what)

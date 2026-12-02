@@ -80,7 +80,7 @@ def world_manifest(packages, commit, created, branch, mode, targets):
         f"# mode {mode}\n", f"# targets {' '.join(targets)}\n", *(p["line"] + "\n" for p in packages)])
 
 
-def publish_world(reg, token_file, packages, the_plan):
+def publish_world(reg, packages, the_plan):
     """Publish the vetted plan's world manifest, and move the branch's tag
     to it (see the module's doc)."""
     mode, targets = the_plan["mode"], the_plan["targets"]
@@ -107,7 +107,7 @@ def publish_world(reg, token_file, packages, the_plan):
     if len(btag) > 128:
         fatal(f"world: branch {branch}'s tag would be longer than 128 characters")
     section("WORLD")
-    if registry.image_digest(reg, name):
+    if reg.digest(name):
         log(f"world: {name} is published already")
     else:
         created = git("show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit,
@@ -124,20 +124,20 @@ def publish_world(reg, token_file, packages, the_plan):
             if world.verify(f, f + ".sig") is None:
                 fatal(f"world: {name} is not signed by a trusted key ({' '.join(world.keys())})")
             log(f"world: {name} of {created}, {mode}, signed")
-            if not registry.oras(["push", "--no-tty", "--artifact-type", "application/vnd.fluffy.world.v1",
-                                  "--annotation", f"org.opencontainers.image.revision={commit}",
-                                  "--annotation", f"org.opencontainers.image.created={created}",
-                                  "--annotation", f"vnd.fluffy.world.mode={mode}",
-                                  "--annotation", f"vnd.fluffy.world.branch={branch}",
-                                  "--annotation", f"vnd.fluffy.world.targets={' '.join(targets)}",
-                                  f"{reg.host}/{reg.repo}:{name}",
-                                  "world.fstab:application/vnd.fluffy.fstab",
-                                  "world.fstab.sig:application/vnd.fluffy.signify"], token_file, cwd=d):
+            if not reg.oras(["push", "--no-tty", "--artifact-type", "application/vnd.fluffy.world.v1",
+                             "--annotation", f"org.opencontainers.image.revision={commit}",
+                             "--annotation", f"org.opencontainers.image.created={created}",
+                             "--annotation", f"vnd.fluffy.world.mode={mode}",
+                             "--annotation", f"vnd.fluffy.world.branch={branch}",
+                             "--annotation", f"vnd.fluffy.world.targets={' '.join(targets)}",
+                             f"{reg.name}:{name}",
+                             "world.fstab:application/vnd.fluffy.fstab",
+                             "world.fstab.sig:application/vnd.fluffy.signify"], cwd=d):
                 fatal(f"cache: could not publish {name}")
         log(f"world: published {name}, {len(packages)} images")
     status, _, body = reg.get(f"manifests/{btag}", "application/vnd.oci.image.manifest.v1+json")
     if status not in (200, 404):
-        fatal(f"cache: could not look up {btag} in {reg.host}/{reg.repo}")
+        fatal(f"cache: could not look up {btag} in {reg.name}")
     cur = ""
     if status == 200:
         rev = (json.loads(body).get("annotations") or {}).get("org.opencontainers.image.revision")
@@ -149,7 +149,7 @@ def publish_world(reg, token_file, packages, the_plan):
             git("merge-base", "--is-ancestor", cur, commit).returncode != 0:
         log(f"world: {btag} stays at {cur[:12]}, which {commit} doesn't descend from")
         return
-    if not registry.oras(["tag", f"{reg.host}/{reg.repo}:{name}", btag], token_file):
+    if not reg.oras(["tag", f"{reg.name}:{name}", btag]):
         fatal(f"cache: could not tag {btag}")
     log(f"world: {btag} is now {name}" + (f" (was {cur[:12]})" if cur else ""))
 
@@ -182,20 +182,20 @@ def main(args):
     token_file = os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not check_only and not (token_file and os.access(token_file, os.R_OK)):
         fatal("promote is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
-    reg = registry.Registry(name, registry.read_token(token_file) if token_file else None, what="cache")
+    reg = registry.Registry(name, token_file, what="cache")
     section("PREPARE")
     the_plan = plan.load(targets)
     packages = plan_rows(rows, the_plan)
     todo, n_vetted = [], 0
     for p in packages:
-        vetted = registry.image_digest(reg, p["recipe"])
+        vetted = reg.digest(p["recipe"])
         if vetted:
             if vetted != p["image"]:
                 fatal(f"promote: {p['recipe']} ({p['name']}) is vetted, but not as the image its row names")
             n_vetted += 1
             continue
         for tag in [p["recipe"] + ".built"] + ([p["recipe"] + ".checked"] if p["check"] else []):
-            d = registry.image_digest(reg, tag)
+            d = reg.digest(tag)
             if not d:
                 fatal(f"promote: {p['name']} has no {tag}")
             if d != p["image"]:
@@ -206,13 +206,11 @@ def main(args):
         return
     section("PUBLISH")
     for p in todo:
-        # Tag the .built version as vetted, unless that tag is there
-        # already (as the same image; as another, fatal: a tag never moves).
-        if not registry.there(lambda t: registry.image_digest(reg, t), p["recipe"], p["image"]) and \
-                not registry.oras(["tag", f"{name}:{p['recipe']}.built", p["recipe"]], token_file):
+        # The .built version tagged as vetted (a tag never moves).
+        if not reg.tag(p["recipe"] + ".built", p["recipe"], p["image"]):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
-    publish_world(reg, token_file, packages, the_plan)
+    publish_world(reg, packages, the_plan)
 
 
 if __name__ == "__main__":
