@@ -103,8 +103,8 @@ source() {
 # recipe_arg PATH: PATH, a recipe file's path, from the caller's directory
 # (a plain name, with no /, is refused: ./bash, not bash), as recipe_dir,
 # its directory, and recipe_name, the package's name: the file's.  The
-# recipes a recipe names (NEEDS, BUILD_NEEDS, ON) are its siblings, in
-# recipe_dir.
+# recipes a recipe names (NEEDS, BUILD_NEEDS, SWBUILD_NEEDS) are its
+# siblings, in recipe_dir.
 recipe_arg() {
     [[ "$1" == */* ]] || fatal "not a recipe's path: $1 (a path to the recipe file, with a /)"
     recipe_name="${1##*/}" recipe_dir="${1%/*}"
@@ -114,16 +114,19 @@ recipe_arg() {
 }
 
 # recipe_eval DIR PKG: the recipe DIR/PKG sourced in DIR, where its
-# includes are, over nothing of another recipe's: its VERSION and ON, the
-# toolset it builds on (host-build, cross-build or fluffy-build), which it
-# must give; ARCHIVES, NEEDS and BUILD_NEEDS; MAKE, CHECK and INSTALL, if
-# it has them.  ON has no default, on purpose: most recipes say the same "if
-# CROSS, cross-build, else fluffy-build", and that repetition is chosen,
-# as NEEDS apart for cross and native is, over an invisible default.
+# includes are, over nothing of another recipe's: its VERSION; its build
+# environment, a file beside it that it sources, which it must: the
+# packages swbuild's own steps run with (SWBUILD_NEEDS, and all they NEED;
+# none: the host's tools); ARCHIVES, NEEDS and BUILD_NEEDS; MAKE,
+# CHECK and INSTALL, if it has them.  There is no default environment, on
+# purpose: most recipes say the same "if CROSS, cross-build, else
+# fluffy-build", and that repetition is chosen, as NEEDS apart for cross
+# and native is, over an invisible default.
 recipe_eval() {
     local back="$PWD"
     unset -f MAKE CHECK INSTALL
-    VERSION="" ON="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
+    unset SWBUILD_NEEDS
+    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
     cd "$1"
     # shellcheck disable=SC1090
     builtin source "./$2"
@@ -132,11 +135,10 @@ recipe_eval() {
     # a line is known as PKG's (src_matches_pkg): a digit first, and no -.
     [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]] ||
         fatal "invalid VERSION in $2: '$VERSION' (a digit, then letters, digits, ., _ or +)"
-    case "$ON" in
-        host-build|cross-build|fluffy-build) ;;
-        "") fatal "no ON defined in $2 (host-build, cross-build or fluffy-build)" ;;
-        *) fatal "Invalid ON target: $ON (in $2)" ;;
-    esac
+    # (SWBUILD_NEEDS is set by what the recipe sources.)
+    # shellcheck disable=SC2153
+    [[ "$(declare -p SWBUILD_NEEDS 2> /dev/null)" == "declare -a"* ]] ||
+        fatal "$2 sources no build environment (a file that sets SWBUILD_NEEDS)"
 }
 
 call() {
@@ -434,7 +436,7 @@ git_submodules() {
         name="${key#submodule.}"
         name="${name%.path}"
         # A path naming no gitlink in the tree is skipped, as git skips it.
-        # (Parsed with read, not awk: PREPARE has only cross-build's tools.)
+        # (Parsed with read, not awk: PREPARE has only SWBUILD_NEEDS' tools.)
         type="" sub=""
         read -r mode type sub _ < <(store_git ls-tree "$commit" -- "$path") || true
         test "$type" == commit || continue
@@ -1006,8 +1008,8 @@ run_phase() {
 }
 
 # A build phase (MAKE, CHECK, INSTALL) sees only its BUILD_NEEDS under /sw,
-# not swbuild's own tools (ON's packages, mounted for PREPARE and squashfs_exec and
-# by the chroot's setup).  clear_sw unmounts every package under /sw except
+# not swbuild's own tools (SWBUILD_NEEDS' packages, mounted for PREPARE and
+# squashfs_exec and by the chroot's setup).  clear_sw unmounts every package under /sw except
 # /sw/.build, deepest last-mounted first, lazily: swbuild's own bash, ctypes.sh
 # and libffi stay mapped in this process.  Nothing after it may run an
 # external command the phase's BUILD_NEEDS might not provide.
@@ -1045,8 +1047,8 @@ make_dirs() {
 #
 # sandbox_tools TOOL...: root again (the saved uid), in a new network and
 # mount namespace, lo up, / private, and an empty /sw with exactly TOOLs
-# mounted (mount_pkgs; a host-build's /sw/bash/bin/bash is the
-# host's bash), bound onto itself.  Every sandbox starts from an empty /sw:
+# mounted (mount_pkgs; on the host's tools, no SWBUILD_NEEDS,
+# /sw/bash/bin/bash is the host's bash), bound onto itself.  Every sandbox starts from an empty /sw:
 # what it would inherit from the outer namespace can't be recognised
 # reliably (a loop device's backing file reads /<image> when it was set up
 # through a mount this namespace can't see), and mounting an image again
@@ -1057,7 +1059,7 @@ sandbox_tools() {
     bring_up_lo
     call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
     clear_sw
-    if test "$ON" == host-build
+    if (( ${#SWBUILD_NEEDS[@]} == 0 ))
     then
         mkdir -p /sw/bash/bin
         touch /sw/bash/bin/bash
@@ -1083,8 +1085,8 @@ sandbox_root() {
     done
 }
 
-# sandbox_env JOBS: the environment, nothing of swbuild's but TERM (and, for
-# a host-build, FLUFFY), with JOBS jobs for make and the test suites
+# sandbox_env JOBS: the environment, nothing of swbuild's but TERM (and, on
+# the host's tools, FLUFFY), with JOBS jobs for make and the test suites
 # (nproc's, asked before sandbox_tools: a toolset may have no nproc).
 # SOURCE_DATE_EPOCH is 1, the same for every build of every recipe, so
 # that a change that doesn't change the result (a test, a comment) still
@@ -1103,7 +1105,7 @@ sandbox_env() {
         fi
     done
     export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$1" TESTSUITEFLAGS="-j$1"
-    if test "$ON" != host-build
+    if (( ${#SWBUILD_NEEDS[@]} > 0 ))
     then
         export MAKEFLAGS="$MAKEFLAGS SHELL=/sw/bash/bin/bash"
         export PATH='/sw/*/bin' SHELL=/sw/bash/bin/bash CONFIG_SHELL=/sw/bash/bin/bash
@@ -1213,12 +1215,11 @@ lockdown_exec() (
 )
 
 # squashfs_exec STEP: STEP, swbuild's own making of a squashfs, as root,
-# with its own tools (ON's packages), /sw writable.
+# with its own tools (SWBUILD_NEEDS' packages), /sw writable.
 squashfs_exec() (
-    local wd="$PWD" tools=() jobs
-    test "$ON" == host-build || tools=("$ON")
+    local wd="$PWD" jobs
     jobs="$(nproc)"
-    sandbox_tools "${tools[@]}"
+    sandbox_tools "${SWBUILD_NEEDS[@]}"
     sandbox_root "$wd"
     call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT )) $NULL
     sandbox_env "$jobs"
@@ -1304,7 +1305,7 @@ build_in_root() (
     root_mounts
     # In a subshell: mount_pkgs fails by fatal, whose exit would
     # otherwise end this one with its message still in the log.
-    if ! ( mount_pkgs "$ON" ) > "$phase_log" 2>&1
+    if ! ( mount_pkgs "${SWBUILD_NEEDS[@]}" ) > "$phase_log" 2>&1
     then
         cat "$phase_log" >&2 || true
         rm -f "$phase_log"
@@ -1479,9 +1480,11 @@ build_single_pkg() {
         src_dir="$work_dir/src${arc_into[0]:+/${arc_into[0]}}"
         image_path squashfs_file "$pkg" "$VERSION"
 
-        test "$ON" != host-build || test -n "${FLUFFY:-}" || fatal "cannot build ON=host-build natively (FLUFFY is not set)"
+        # On the host's tools (no SWBUILD_NEEDS), only into a root.
+        (( ${#SWBUILD_NEEDS[@]} > 0 )) || test -n "${FLUFFY:-}" ||
+            fatal "$pkg builds with the host's tools (no SWBUILD_NEEDS): only into a root (FLUFFY is not set)"
         mkdir -p "$work_dir/archives"
-        if test "$ON" != host-build && test -n "${FLUFFY:-}"
+        if (( ${#SWBUILD_NEEDS[@]} > 0 )) && test -n "${FLUFFY:-}"
         then
             build_in_root
             exit 0
@@ -1528,12 +1531,13 @@ fluffy_image_format=3
 # format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's recipe
 # checksum: a MIME multipart of the recipe (its part named PKG, not where
 # the recipe is); sourced, the sha256 of each
-# file it sources (sorted, each once); and manifest, the image of every
-# package its build mounts (pkg_mounts: its ON and BUILD_NEEDS and all
-# they NEED; one PKG:SHA256 line each, sorted).  Not its own NEEDS, which
+# file it sources (sorted, each once: its build environment's too); and
+# manifest, the image of every package its build mounts (pkg_mounts: its
+# SWBUILD_NEEDS and BUILD_NEEDS and all they NEED; one PKG:SHA256 line
+# each, sorted).  Not its own NEEDS, which
 # its build doesn't mount: a package's NEEDS may be built after it.
 format_recipe_mime() {
-    local pkg="$1" boundary="===============fluffy-build-recipe-boundary===============" dep body deps=""
+    local pkg="$1" boundary="===============fluffy-recipe-boundary===============" dep body deps=""
     plan_mounts "$pkg"
     mime_part() {
         printf -- '--%s\r\nContent-Type: %s; charset="utf-8"\r\nContent-Disposition: inline; filename="%s"\r\n\r\n' \
@@ -1562,7 +1566,7 @@ format_recipe_mime() {
 # the build's graph: its targets' names, its packages in order, and per
 # package its recipe's
 # directory (pkg_dir), its version, its image's path (pkg_img),
-# BUILD_NEEDS (ON first), NEEDS, its sourced files' sha256s and whether it
+# SWBUILD_NEEDS and BUILD_NEEDS (pkg_bneeds), NEEDS, its sourced files' sha256s and whether it
 # has a CHECK (1 or 0, as plan prints it); what its build
 # mounts (pkg_mounts: its BUILD_NEEDS and all they NEED, in plan order),
 # worked out by plan_mounts for the packages that need it; and, once
@@ -1597,7 +1601,7 @@ plan_load() {
         recipe_eval "$dir" "$pkg_name"
 
         local need kind
-        for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}"
+        for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}" "${SWBUILD_NEEDS[@]/#/SWBUILD_NEEDS:}"
         do
             kind="${need%%:*}" need="${need#*:}"
             is_plain_name "$need" || fatal "invalid package name: $need (in $kind of $pkg_name)"
@@ -1612,14 +1616,8 @@ plan_load() {
         pkg_has_check["$pkg_name"]=0
         test "$(type -t CHECK)" != function || pkg_has_check["$pkg_name"]=1
 
-        local -a direct_bneeds=()
-        if test "$ON" != host-build && test "$ON" != "$pkg_name"
-        then
-            direct_bneeds+=("$ON")
-            in_dir "$ON" "$dir"
-        fi
-        direct_bneeds+=("${BUILD_NEEDS[@]}")
-        pkg_bneeds["$pkg_name"]="${direct_bneeds[*]}"
+        local -a bneeds=("${SWBUILD_NEEDS[@]}" "${BUILD_NEEDS[@]}")
+        pkg_bneeds["$pkg_name"]="${bneeds[*]}"
     }
 
     # A package's build needs its BUILD_NEEDS to run; to run, it needs
@@ -2048,7 +2046,7 @@ plan_resolve() {
 # before its check step (a package with a CHECK).  file is where its image
 # is, or will be, under /sw (image_path): the source of its fstab line, by
 # which CI finds that line, never making the path itself.  build-needs are
-# its direct BUILD_NEEDS, ON first; mounts, what its build mounts (those
+# its SWBUILD_NEEDS, then its BUILD_NEEDS; mounts, what its build mounts (those
 # and all they NEED: the images its recipe checksum is made from).  A step's after
 # are the steps it waits for: build:P waits for the build steps of what P's
 # build mounts, check:P for build:P.

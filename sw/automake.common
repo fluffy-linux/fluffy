@@ -16,21 +16,25 @@
 # example tarball are not built.
 # It installs into the build's own prefix, never into a package's DESTDIR.
 
-case "$ON" in
-    cross-build)
+# What it builds with besides: nothing more on the host's tools (no
+# SWBUILD_NEEDS), the pass1 builds in a cross build, the final packages
+# natively.
+if (( ${#SWBUILD_NEEDS[@]} > 0 ))
+then
+    if test -v CROSS
+    then
         BUILD_NEEDS+=(
             perl-pass1
             # The helper unpacks its sources with tar.
             tar-pass1
         )
-        ;;
-    fluffy-build)
+    else
         BUILD_NEEDS+=(
             perl
             tar
         )
-        ;;
-esac
+    fi
+fi
 
 # With DIR and PREFIX, automake_build builds the tree in DIR, in place, into
 # PREFIX: for a recipe that regenerates several trees, each with its own

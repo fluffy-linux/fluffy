@@ -13,8 +13,13 @@
 # built.
 # It installs into the build's own prefix, never into a package's DESTDIR.
 
-case "$ON" in
-    cross-build)
+# What it builds with besides: nothing more on the host's tools (no
+# SWBUILD_NEEDS), the pass1 builds in a cross build, the final packages
+# natively.
+if (( ${#SWBUILD_NEEDS[@]} > 0 ))
+then
+    if test -v CROSS
+    then
         # The helper unpacks its sources with tar, and libtool's bootstrap
         # applies its gnulib diffs with patch and checks that xz is there
         # (its buildreq): the pass1 tools here, so that packages patch,
@@ -24,15 +29,14 @@ case "$ON" in
             tar-pass1
             xz-pass1
         )
-        ;;
-    fluffy-build)
+    else
         BUILD_NEEDS+=(
             patch
             tar
             xz
         )
-        ;;
-esac
+    fi
+fi
 
 # With DIR and PREFIX, libtool_build builds the tree in DIR, in place, into
 # PREFIX: for a recipe that regenerates several trees, each with its own
