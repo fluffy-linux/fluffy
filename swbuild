@@ -1086,10 +1086,9 @@ sandbox_root() {
     done
 }
 
-# sandbox_env JOBS: the environment, nothing of swbuild's but TERM and
-# FLUFFY (set only where the build runs outside the root, on the host's
-# tools), with JOBS jobs for make and the test suites (nproc's, asked
-# before sandbox_tools: a toolset may have no nproc); then the build
+# sandbox_env JOBS: the environment, nothing of swbuild's but TERM, with
+# JOBS jobs for make and the test suites (nproc's, asked before
+# sandbox_tools: a toolset may have no nproc); then the build
 # environment's own (SWBUILD_ENV: its PATH, shells, ...).
 # SOURCE_DATE_EPOCH is 1, the same for every build of every recipe, so
 # that a change that doesn't change the result (a test, a comment) still
@@ -1099,7 +1098,7 @@ sandbox_root() {
 sandbox_env() {
     set +h
     umask 022
-    local saved_term="${TERM:-dumb}" saved_fluffy="${FLUFFY:-}" var
+    local saved_term="${TERM:-dumb}" var
     for var in $(compgen -e)
     do
         if [[ "$var" != @(PWD|SHLVL|_) ]]
@@ -1108,7 +1107,6 @@ sandbox_env() {
         fi
     done
     export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$1" TESTSUITEFLAGS="-j$1"
-    test -z "$saved_fluffy" || export FLUFFY="$saved_fluffy"
     SWBUILD_ENV
 }
 
