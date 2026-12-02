@@ -31,23 +31,17 @@ steps:
     depends_on: "lock"
     command: |
       set -euo pipefail
-      sudo --preserve-env=BUILDKITE FLUFFY="$$FLUFFY" ./bootstrap.sh
       plan="$$(mktemp)"
       # From swbuild's plan: build-<pkg> and check-<pkg> per package, in
       # parallel on as many agents as there are, then boot-test and promote.
-      # As the agent's user (swbuild plan reads only the recipes), with
-      # FLUFFY, CROSS and the queues from env: above.
+      # As the agent's user, with no root (swbuild plan reads only the
+      # recipes), with FLUFFY, CROSS and the queues from env: above.
       python3 -I ci/pipeline.py sw/world > "$$plan"
       buildkite-agent pipeline upload "$$plan"
       rm -f "$$plan"
 
-  # The uploaded steps go before this wait, so what follows it waits for
-  # all of them, promote too: only a vetted world gets past it.
-  - wait
-
-  - label: "bootstrap"
-    command: sudo --preserve-env=BUILDKITE FLUFFY="$$FLUFFY" ./bootstrap.sh
-
+  # The uploaded steps go before this wait, so unlock waits for all of
+  # them, promote too, whether they passed or not.
   - wait:
     continue_on_failure: true
 
