@@ -244,28 +244,14 @@ then
         then
             echo "bootstrap: root has no password; run $0 --root-password to set one" >&2
         fi
-    elif test -s "$FLUFFY/etc/fluffy/fstab" && grep -q '^/sw/shadow-[0-9]' "$FLUFFY/etc/fluffy/fstab"
+    elif test -x "$FLUFFY/init" && grep -qs '^/sw/shadow-[0-9]' "$FLUFFY/etc/fluffy/fstab"
     then
-        FLUFFY="$FLUFFY" unshare -m bash -euo pipefail -c '
-            mount --make-rprivate /
-            mkdir -p "$FLUFFY/dev" "$FLUFFY/dev/pts" "$FLUFFY/proc" "$FLUFFY/sys"
-            mount --bind /dev "$FLUFFY/dev"
-            mount --bind /dev/pts "$FLUFFY/dev/pts"
-            mount -t proc proc "$FLUFFY/proc"
-            mount -t sysfs sysfs "$FLUFFY/sys"
-            while read -r src tgt _
-            do
-                test -n "$src" || continue
-                mkdir -p "$FLUFFY$tgt"
-                mount -t squashfs -o ro "$FLUFFY$src" "$FLUFFY$tgt"
-            done < "$FLUFFY/etc/fluffy/fstab"
-            if test -x "$FLUFFY/sw/shadow/bin/passwd"
-            then
-                chroot "$FLUFFY" /sw/shadow/bin/passwd root
-            fi
-        '
+        # passwd in the root, its packages mounted by the root's own /init,
+        # as for grub-install in boot-test.sh (sw/init.c).  unshare too: an
+        # /init older than its own mount namespace would mount in the host's.
+        unshare -m chroot "$FLUFFY" /init passwd root
     else
-        echo "bootstrap: cannot set root's password yet: shadow is not built" >&2
+        echo "bootstrap: cannot set root's password yet: shadow or /init is not built" >&2
     fi
 fi
 
