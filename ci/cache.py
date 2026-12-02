@@ -125,9 +125,10 @@ class Cache(registry.Registry):
         log(f"published {tag}")
 
 
-def target(recipe):
-    """RECIPE's package as swbuild plan gives it (its name, file, ...)."""
-    return next(p for p in plan.load([recipe])["packages"] if p["name"] == os.path.basename(recipe))
+def target(recipe, proc=None):
+    """RECIPE's package as swbuild plan gives it (its name, file, ...);
+    proc, its plan started already (plan.start)."""
+    return next(p for p in plan.load([recipe], proc)["packages"] if p["name"] == os.path.basename(recipe))
 
 
 def line(p):
@@ -147,9 +148,11 @@ def found(cache, l, tag):
 
 
 def build(cache, recipe):
-    p = target(recipe)
+    # Its plan, worked out while it builds: the build doesn't wait for it.
+    planned = plan.start([recipe])
     # The suffix .built: an empty checksum's tag of that kind.
     plan.run("build", "--defer-check", recipe, env={"FLUFFY_CACHE_SUFFIXES": registry.recipe_tag("", "built")})
+    p = target(recipe, planned)
     l = line(p)
     vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
     cached = next((t for t in (vetted, built) if found(cache, l, t)), None)
