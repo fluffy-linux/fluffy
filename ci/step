@@ -10,10 +10,10 @@
 # buildkite-agent, as the agent's user: the job's token never reaches a
 # command run as root, which only reads and writes the rows' files.
 #
-#   build RECIPE [KEY...]  ci/cache.py build RECIPE, with the rows of the
-#                       meta-data KEYs (fstab:<pkg> of the steps that cover
-#                       what it mounts); its own rows, the root's fstab
-#                       then, stored as fstab:PKG
+#   build RECIPE [PKG...]  ci/cache.py build RECIPE, with the rows of the
+#                       build steps of PKGs (those that cover what it
+#                       mounts); its own rows, the root's fstab then,
+#                       stored as fstab:PKG
 #   check RECIPE        ci/cache.py check RECIPE, with build-PKG's rows
 #   boot-test RECIPE... swbuild build of the targets, with their rows
 #                       (fetching their images), then boot-test.sh, its
@@ -22,7 +22,7 @@
 #                       the fstab: promote builds nothing)
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
-# name (the file's), names the meta-data.
+# name (the file's), names the meta-data: build-PKG's rows are fstab:PKG.
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
@@ -40,13 +40,13 @@ fstab="${FLUFFY:-}/sw/.build/fstab"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# rows KEY...: the meta-data KEYs, each into a file of its own, at once,
-# then all of them as $tmp/in, the rows the step takes.  Its own returns,
-# not errexit: boot-test calls it in front of ||.
+# rows PKG...: the rows of the build steps of PKGs, each into a file of
+# its own, at once, then all of them as $tmp/in, the rows the step takes.
+# Its own returns, not errexit: boot-test calls it in front of ||.
 rows() {
     touch "$tmp/in"
     (( $# > 0 )) || return 0
-    printf '%s\n' "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
+    printf 'fstab:%s\n' "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
     cat "$tmp"/fstab:* > "$tmp/in"
 }
 
@@ -66,7 +66,7 @@ bootstrap() {
 
 case "$kind" in
 build)
-    recipe="${1:?Usage: ci/step build RECIPE [KEY...]}"
+    recipe="${1:?Usage: ci/step build RECIPE [PKG...]}"
     shift
     rows "$@"
     bootstrap
@@ -78,7 +78,7 @@ build)
     ;;
 check)
     recipe="${1:?Usage: ci/step check RECIPE}"
-    rows "fstab:${recipe##*/}"
+    rows "${recipe##*/}"
     bootstrap
     as_fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check "$recipe"
@@ -94,7 +94,7 @@ boot-test)
     # (One && chain: errexit doesn't hold in front of ||.)
     pkgs=("${@##*/}")
     rc=0
-    rows "${pkgs[@]/#/fstab:}" &&
+    rows "${pkgs[@]}" &&
         bootstrap &&
         as_fstab &&
         sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild build "$@" &&
@@ -109,7 +109,7 @@ boot-test)
 promote)
     (( $# > 0 )) || { echo "Usage: ci/step promote RECIPE..." >&2; exit 2; }
     pkgs=("${@##*/}")
-    rows "${pkgs[@]/#/fstab:}"
+    rows "${pkgs[@]}"
     bootstrap
     sudo --preserve-env="$cache,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
         python3 -I ci/promote.py --rows "$tmp/in" "$@"

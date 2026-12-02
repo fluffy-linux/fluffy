@@ -7,7 +7,7 @@ upload`, from `swbuild plan RECIPE...`.
 Each plan step becomes a Buildkite step, which ci/step runs, given the
 recipe of its package (in the targets' directory, as swbuild finds it):
   build-<pkg>   with the rows of the build steps that cover what it mounts
-                (their meta-data fstab:<pkg>; see cover)
+                (see cover), named by their packages
   check-<pkg>   after build-<pkg>
 then CI's own policy, which the plan doesn't carry:
   boot-test     when the plan holds what a system boots (BOOT_PKGS), once
@@ -113,7 +113,7 @@ def main(recipes):
     for s in plan["steps"]:
         p = shq(recipe(s["pkg"]))
         if s["kind"] == "build":
-            cmd = f"{step_cmd} build {p}" + "".join(" " + shq("fstab:" + r) for r in rows_from[s["pkg"]])
+            cmd = f"{step_cmd} build {p}" + "".join(" " + shq(r) for r in rows_from[s["pkg"]])
         elif s["kind"] == "check":
             cmd = f"{step_cmd} check {p}"
             checks.append(key(s["id"]))
