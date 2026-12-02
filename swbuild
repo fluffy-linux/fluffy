@@ -1407,7 +1407,6 @@ fetch_sources() {
 # it, as tree_file, for CHECK in its own step.
 squash_tree() {
     unset SOURCE_DATE_EPOCH
-    rm -f "$tree_file"
     mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
 }
 
@@ -1887,6 +1886,8 @@ cmd_build() {
     do
         at["$pkg"]="[$(( ${#at[@]} + 1 ))/$total]"
     done
+    # The tree a deferred build leaves is this run's alone, or none.
+    test "$ci_mode" != defer || rm -f "$tree_file"
     while :
     do
         plan_resolve
@@ -1938,7 +1939,6 @@ cmd_build() {
             log "$pkg ${at[$pkg]}: CACHED"
         done
         test -n "$next" || break
-        test "$ci_mode" != defer || rm -f "$tree_file"
         build_single_pkg "${pkg_dir[$next]}/$next" "${at[$next]}" "${pkg_recipe_chk[$next]}"
         reload_fstab
         fstab_get "$next" "${pkg_img[$next]}" || fatal "failed to locate registered fstab entry for $next after build"

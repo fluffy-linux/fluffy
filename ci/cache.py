@@ -150,9 +150,6 @@ def found(cache, l, tag):
 
 def build(cache, rows, recipe):
     p = target(rows, recipe)
-    # Only a tree this step's build leaves is published.
-    if os.path.exists(TREE):
-        os.remove(TREE)
     plan.run("build", "--defer-check", recipe, env={"FLUFFY_CACHE_SUFFIXES": ".built"})
     l = line(p)
     vetted, built, tree = (l["recipe"] + s for s in ("", ".built", ".tree"))
@@ -161,9 +158,10 @@ def build(cache, rows, recipe):
         log(f"CACHED({cached})")
     else:
         section("PUBLISH")
-        # A tree isn't reproducible (it keeps its files' times), and one
-        # there already is of a build of the same recipe, whose image is:
-        # it is kept, whatever its digest (a retried step's, say).
+        # The tree is this build's: swbuild removes an old one before it
+        # builds.  A tree isn't reproducible (it keeps its files' times),
+        # and one there already is of a build of the same recipe, whose
+        # image is: it is kept, whatever its digest (a retried step's, say).
         if os.path.exists(TREE):
             cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", None)
         cache.push(ROOT + p["file"], built, "application/vnd.fluffy.image.v1", l["image"])
