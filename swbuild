@@ -715,27 +715,37 @@ fs_str() {
     __fs_out="${__s#string:}"
 }
 
+# get_fs_opt FS KEY VAR: into VAR, the value of the line FS's option KEY,
+# unquoted, as libmount finds it (mnt_fs_get_option, which
+# ci/fluffyci/fstab.py calls too); 1, VAR empty, without the option.
+# libmount gives the value as two words: where in the line's options it
+# starts, and its length.
 get_fs_opt() {
-    local __fs="$1" __key="$2"
     local -n __opt_out="$3"
+    local __p __p_len __rc
+    local -a __v=(pointer ulong) __s=(string)
     __opt_out=""
-    local __opts="" __val=""
-    fs_str "$__fs" options __opts
-    __opts=",$__opts,"
-    if [[ "$__opts" == *,"$__key=\""* ]]
+    call_ptr __p malloc "ulong:16"
+    printf -v __p_len 'pointer:0x%x' $(( ${__p#pointer:} + 8 ))
+    dlcall -r int -n __rc mnt_fs_get_option "$1" "string:$2" "$__p" "$__p_len"
+    if test "$__rc" == int:0
     then
-        __val="${__opts#*,"$__key=\""}"
-        __val="${__val%%\"*}"
-        __opt_out="$__val"
-        return 0
-    elif [[ "$__opts" == *,"$__key="* ]]
-    then
-        __val="${__opts#*,"$__key="}"
-        __val="${__val%%,*}"
-        __opt_out="$__val"
-        return 0
+        unpack "$__p" __v
+        # (A value of no length may have no pointer: it isn't read.)
+        if test "${__v[1]}" != ulong:0
+        then
+            unpack "$__p" __s
+            __opt_out="${__s[0]#string:}"
+            __opt_out="${__opt_out:0:${__v[1]#ulong:}}"
+        fi
+        [[ "$__opt_out" != \"*\" ]] || __opt_out="${__opt_out:1:-1}"
     fi
-    return 1
+    dlcall free "$__p"
+    case "$__rc" in
+        int:0) return 0 ;;
+        int:1) return 1 ;;
+        *) fatal "libmount could not read the option $2 of a line (${__rc#int:})" ;;
+    esac
 }
 
 # src_matches_pkg SRC PKG: whether the image SRC is PKG's,
