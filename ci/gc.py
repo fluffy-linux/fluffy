@@ -78,15 +78,20 @@ def busy(pipeline):
     return 10 if running or scheduled else 0
 
 
+def package_path(reg):
+    """The registry's package in GitHub's API (/orgs/ORG/packages/...)."""
+    org, package = reg.repo.split("/", 1)
+    return f"/orgs/{org}/packages/container/{urllib.parse.quote(package, safe='')}"
+
+
 def versions(reg):
     """[(id, digest, time, [tag...])] of every version, and the manifests
     read on the way ({digest: manifest}).  The time is the newest of its
     created and updated times (without a token, the manifest's own
     creation time, or now)."""
-    rows, manifests = [], {}
+    vers, manifests = [], {}
     if reg.token:
-        org, package = reg.repo.split("/", 1)
-        base = f"/orgs/{org}/packages/container/{urllib.parse.quote(package, safe='')}"
+        base = package_path(reg)
         status, _, body = reg.github(base)
         if status != 200:
             fatal(f"gc: GET {base}: HTTP {status}")
@@ -102,11 +107,11 @@ def versions(reg):
             for v in got:
                 t = max(registry.epoch(v.get("created_at")) or 0, registry.epoch(v.get("updated_at")) or 0)
                 tags = ((v.get("metadata") or {}).get("container") or {}).get("tags") or []
-                rows.append((str(v["id"]), v["name"], t, tags))
+                vers.append((str(v["id"]), v["name"], t, tags))
             page += 1
-        if count is not None and count != len(rows):
-            fatal(f"gc: the package has {count} versions, but {len(rows)} were listed")
-        log(f"gc: {len(rows)} versions, from GitHub's API")
+        if count is not None and count != len(vers):
+            fatal(f"gc: the package has {count} versions, but {len(vers)} were listed")
+        log(f"gc: {len(vers)} versions, from GitHub's API")
     else:
         tags = reg.tags()
         with concurrent.futures.ThreadPoolExecutor(16) as pool:
@@ -119,20 +124,20 @@ def versions(reg):
         for digest, ts in by.items():
             # A manifest without a creation time counts as new: kept.
             t = registry.epoch((manifests[digest].get("annotations") or {}).get("org.opencontainers.image.created")) or now
-            rows.append(("-", digest, t, ts))
-        log(f"gc: {len(tags)} tags of {len(rows)} versions, from the registry (versions without a tag can't be seen)")
-    for _, _, _, ts in rows:
+            vers.append(("-", digest, t, ts))
+        log(f"gc: {len(tags)} tags of {len(vers)} versions, from the registry (versions without a tag can't be seen)")
+    for _, _, _, ts in vers:
         for t in ts:
             if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", t):
                 fatal(f"gc: a tag that isn't one: {t!r}")
-    return rows, manifests
+    return vers, manifests
 
 
-def worlds(reg, rows, manifests, tmp):
+def worlds(reg, vers, manifests, tmp):
     """[(digest, created, mode, branch, commit, fstab file)] of every
     version with a world tag whose manifest is a signed world manifest."""
     out = []
-    for vid, digest, t, ts in rows:
+    for vid, digest, t, ts in vers:
         if not any(WORLD_TAG.fullmatch(x) for x in ts):
             continue
         m = manifests.get(digest) or reg.manifest(digest)[1]
@@ -155,8 +160,7 @@ def worlds(reg, rows, manifests, tmp):
 def delete(reg, ids, deadline, pipeline):
     """Delete the versions ids: 0, or 10 when the pipeline starts a build,
     2 when that can't be told, 1 when a delete failed."""
-    org, package = reg.repo.split("/", 1)
-    base = f"/orgs/{org}/packages/container/{urllib.parse.quote(package, safe='')}/versions"
+    base = package_path(reg) + "/versions"
     done = gone = failed = 0
     checked = 0
     for i, vid in enumerate(ids):
@@ -213,19 +217,19 @@ def options():
     return a
 
 
-def roots_of(reg, rows, manifests, tmp, branch, keep):
+def roots_of(reg, vers, manifests, tmp, branch, keep):
     """The roots, {digest: (mode, commit, fstab file)}: per mode, the
     branch's keep newest worlds and the one its moving tag names."""
-    tags_of = {digest: ts for _, digest, _, ts in rows}
+    tags_of = {digest: ts for _, digest, _, ts in vers}
     moving_tag = {world.branch_tag(branch, mode): mode for mode in ("cross", "native")}
     moving = {}
-    for _, digest, _, ts in rows:
+    for _, digest, _, ts in vers:
         for t in ts:
             if t in moving_tag:
                 moving[moving_tag[t]] = digest
     roots, mode_n = {}, {}
     for digest, created, mode, wbranch, rev, f in sorted(
-            worlds(reg, rows, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
+            worlds(reg, vers, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
         if world.commit_tag(rev, mode) not in tags_of.get(digest, []):
             continue
         if wbranch == branch and mode_n.get(mode, 0) < keep or moving.get(mode) == digest:
@@ -256,14 +260,14 @@ def recipes_of(roots):
     return keep_chk
 
 
-def doomed(rows, roots, keep_chk, grace_days, apply):
+def doomed(vers, roots, keep_chk, grace_days, apply):
     """The ids of the versions to delete: neither a root, nor tagged for a
     recipe the roots name, nor of the last grace_days days; each printed,
     and counted by its tags' kinds."""
     cutoff = int(time.time()) - grace_days * 86400
     n_tags = n_root = n_recent = n_del = n_del_untagged = n_del_tags = 0
     del_kind, vetted_chk, todo = {}, set(), []
-    for vid, digest, t, ts in rows:
+    for vid, digest, t, ts in vers:
         kept = "root" if digest in roots else ""
         for tag in ts:
             n_tags += 1
@@ -301,7 +305,7 @@ def doomed(rows, roots, keep_chk, grace_days, apply):
         log(f"gc: {missing} of the kept recipes have no vetted image in the cache")
     kinds = "".join(f", {k} {del_kind[k]}" for k in
                     ("vetted", "built", "checked", "tree", "b-build-id", "world", "other") if k in del_kind)
-    log(f"gc: {len(rows)} versions, {n_tags} tags: kept {n_root + n_recent} "
+    log(f"gc: {len(vers)} versions, {n_tags} tags: kept {n_root + n_recent} "
         f"({n_root} by the worlds kept, {n_recent} of the last {grace_days} days)")
     log(f"gc: {'deleting' if apply else 'would delete'} {n_del} versions ({n_del_untagged} untagged), {n_del_tags} tags{kinds}")
     return todo
@@ -334,8 +338,8 @@ def main():
     reg = registry.Registry(name, token_file, what="gc")
     with tempfile.TemporaryDirectory() as tmp:
         section("LIST")
-        rows, manifests = versions(reg)
-        roots = roots_of(reg, rows, manifests, tmp, a.branch, a.keep)
+        vers, manifests = versions(reg)
+        roots = roots_of(reg, vers, manifests, tmp, a.branch, a.keep)
         if not roots:
             if a.apply:
                 fatal(f"gc: no world manifest of {a.branch} in the cache: nothing deleted "
@@ -343,7 +347,7 @@ def main():
             log(f"gc: no world manifest of {a.branch} in the cache: --apply would refuse")
         keep_chk = recipes_of(roots)
 
-    todo = doomed(rows, roots, keep_chk, a.grace_days, a.apply)
+    todo = doomed(vers, roots, keep_chk, a.grace_days, a.apply)
     if not a.apply or not todo:
         return
     section("DELETE")
