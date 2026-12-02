@@ -88,11 +88,16 @@ def main(recipes):
     if "CROSS" in os.environ:
         env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
     step_cmd = env + "ci/step"
+    # A step builds or checks one package: the slowest, check-gcc, takes
+    # 51-57 minutes on gha's runners (builds 141, 143), so a step at twice
+    # that is wedged (build 143's check-tcl hung in socket.test for hours).
+    # A job that times out ends with exit status -1, as one whose agent was
+    # lost does, and both are retried.
     retry = {"automatic": [{"exit_status": -1, "limit": 2}]}
     steps = []
 
     def step(key, command, deps, **more):
-        s = {"label": key, "key": step_key(key), "command": literal(command), "timeout_in_minutes": 720,
+        s = {"label": key, "key": step_key(key), "command": literal(command), "timeout_in_minutes": 120,
              **more, "retry": retry}
         if deps:
             s["depends_on"] = [step_key(d) for d in deps]
