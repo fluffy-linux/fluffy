@@ -188,13 +188,13 @@ def main(args):
     packages = plan_rows(rows, the_plan)
     todo, n_vetted = [], 0
     for p in packages:
-        vetted = reg.digest(p["recipe"])
+        vetted = reg.digest(registry.recipe_tag(p["recipe"]))
         if vetted:
             if vetted != p["image"]:
                 fatal(f"promote: {p['recipe']} ({p['name']}) is vetted, but not as the image its row names")
             n_vetted += 1
             continue
-        for tag in [p["recipe"] + ".built"] + ([p["recipe"] + ".checked"] if p["check"] else []):
+        for tag in (registry.recipe_tag(p["recipe"], k) for k in ["built"] + (["checked"] if p["check"] else [])):
             d = reg.digest(tag)
             if not d:
                 fatal(f"promote: {p['name']} has no {tag}")
@@ -207,7 +207,7 @@ def main(args):
     section("PUBLISH")
     for p in todo:
         # The .built version tagged as vetted (a tag never moves).
-        if not reg.tag(p["recipe"] + ".built", p["recipe"], p["image"]):
+        if not reg.tag(registry.recipe_tag(p["recipe"], "built"), registry.recipe_tag(p["recipe"]), p["image"]):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
     publish_world(reg, packages, the_plan)

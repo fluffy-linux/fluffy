@@ -61,7 +61,7 @@ from fluffyci import fstab, registry, world  # noqa: E402
 
 WORLD_TAG = re.compile(r"world\.([0-9a-f]{40}|branch-[0-9a-f]+)(\.cross)?")
 # A recipe's tag (vetted, or CI's own), <pkg>. before it in the first scheme.
-RECIPE_TAG = re.compile(r"(?:.+\.)?([0-9a-f]{64})(?:\.(built|checked|tree))?")
+RECIPE_TAG = re.compile(r"(?:.+\.)?([0-9a-f]{64})(?:\.(" + "|".join(registry.TAG_KINDS) + "))?")
 
 
 def busy(pipeline):

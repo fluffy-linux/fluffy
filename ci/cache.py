@@ -140,9 +140,10 @@ def found(cache, l, tag):
 
 def build(cache, recipe):
     p = target(recipe)
-    plan.run("build", "--defer-check", recipe, env={"FLUFFY_CACHE_SUFFIXES": ".built"})
+    # The suffix .built: an empty checksum's tag of that kind.
+    plan.run("build", "--defer-check", recipe, env={"FLUFFY_CACHE_SUFFIXES": registry.recipe_tag("", "built")})
     l = line(p)
-    vetted, built, tree = (l["recipe"] + s for s in ("", ".built", ".tree"))
+    vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
     cached = next((t for t in (vetted, built) if found(cache, l, t)), None)
     if cached:
         log(f"CACHED({cached})")
@@ -162,7 +163,7 @@ def build(cache, recipe):
 def check(cache, recipe):
     p = target(recipe)
     l = line(p)
-    vetted, built, checked, tree = (l["recipe"] + s for s in ("", ".built", ".checked", ".tree"))
+    vetted, built, checked, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "checked", "tree"))
     if found(cache, l, vetted):
         log(f"VETTED({vetted})")
         return

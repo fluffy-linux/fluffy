@@ -18,11 +18,21 @@ import urllib.request
 from . import fatal, log
 
 GITHUB = "https://api.github.com"
+# A recipe's tags in the cache, all named by its recipe checksum: the
+# checksum alone, its image vetted, and CI's own, the checksum with the
+# suffix of a kind (see ci/cache.py).
+TAG_KINDS = ("built", "checked", "tree")
 MANIFEST_TYPES = ", ".join([
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json",
     "application/vnd.docker.distribution.manifest.list.v2+json"])
+
+
+def recipe_tag(recipe, kind=None):
+    """The tag of the recipe checksum recipe: vetted, or of kind."""
+    assert kind is None or kind in TAG_KINDS, kind
+    return recipe if kind is None else f"{recipe}.{kind}"
 
 
 def epoch(s):
