@@ -8,7 +8,6 @@ import hashlib
 import json
 import re
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.parse
@@ -33,8 +32,8 @@ def epoch(s):
         return None
 
 
-def request(url, headers, method="GET", tries=6, what="gc"):
-    """(status, headers, body).  Network errors and 5xx are retried with a
+def request(url, headers, method="GET", tries=6, *, what):
+    """(status, headers, body); what, the caller, names it in the log.  Network errors and 5xx are retried with a
     growing delay; rate limits (403 or 429 with Retry-After, or with no
     requests left) are waited out, however often; a request with few left
     waits for the window's reset before the next."""
@@ -82,7 +81,7 @@ class Registry:
     """A repository of the registry, e.g. ghcr.io/fluffy-linux/sw: pulled
     with a token (fluffy:TOKEN), or anonymously without one."""
 
-    def __init__(self, registry, token=None, what="gc"):
+    def __init__(self, registry, token=None, *, what):
         self.host, self.repo = registry.split("/", 1)
         self.token, self.bearer, self.what = token, None, what
 
@@ -93,7 +92,7 @@ class Registry:
         status, _, body = request(f"https://{self.host}/token?scope=repository:{self.repo}:pull&service={self.host}",
                                   h, what=self.what)
         if status != 200:
-            sys.exit(f"{self.what}: no registry token (HTTP {status})")
+            fatal(f"{self.what}: no registry token (HTTP {status})")
         self.bearer = json.loads(body)["token"]
 
     def get(self, path, accept=None):
@@ -114,7 +113,7 @@ class Registry:
         while path:
             status, h, body = self.get(path)
             if status != 200:
-                sys.exit(f"{self.what}: GET tags/list: HTTP {status}")
+                fatal(f"{self.what}: GET tags/list: HTTP {status}")
             out += json.loads(body).get("tags") or []
             m = re.search(r'<[^>]*/tags/(list\?[^>]*)>;\s*rel="next"', h.get("link") or "")
             path = m and "tags/" + m.group(1)
@@ -124,7 +123,7 @@ class Registry:
         """(digest, manifest) of a tag or digest; fatal unless found."""
         status, h, body = self.get(f"manifests/{ref}", MANIFEST_TYPES)
         if status != 200:
-            sys.exit(f"{self.what}: GET manifest {ref}: HTTP {status}")
+            fatal(f"{self.what}: GET manifest {ref}: HTTP {status}")
         return "sha256:" + hashlib.sha256(body).hexdigest(), json.loads(body)
 
     def blob(self, digest, path):
@@ -132,16 +131,16 @@ class Registry:
         is that blob."""
         status, _, body = self.get(f"blobs/{digest}")
         if status != 200 or "sha256:" + hashlib.sha256(body).hexdigest() != digest:
-            sys.exit(f"{self.what}: could not fetch a good blob {digest} (HTTP {status})")
+            fatal(f"{self.what}: could not fetch a good blob {digest} (HTTP {status})")
         with open(path, "wb") as f:
             f.write(body)
 
 
-def github(token, path, method="GET"):
+def github(token, path, method="GET", *, what):
     return request(GITHUB + path, {
         "Authorization": "Bearer " + token,
         "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28"}, method)
+        "X-GitHub-Api-Version": "2022-11-28"}, method, what=what)
 
 
 def image_digest(reg, tag):
@@ -152,11 +151,11 @@ def image_digest(reg, tag):
     if status == 404:
         return None
     if status != 200:
-        sys.exit(f"cache: GET manifest {tag}: HTTP {status}")
+        fatal(f"{reg.what}: GET manifest {tag}: HTTP {status}")
     layers = json.loads(body).get("layers") or []
     digest = layers[0].get("digest", "") if layers else ""
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        sys.exit(f"cache: {tag} has no layer")
+        fatal(f"{reg.what}: {tag} has no layer")
     return digest.removeprefix("sha256:")
 
 

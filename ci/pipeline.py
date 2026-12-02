@@ -30,6 +30,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fluffyci.plan  # noqa: E402
+from fluffyci import fatal  # noqa: E402
 
 BOOT_PKGS = ["linux", "grub", "init", "systemd", "util-linux"]
 
@@ -77,9 +78,9 @@ def cover(plan):
 
 def main(recipes):
     if not recipes:
-        sys.exit(f"Usage: {sys.argv[0]} <recipe...>")
+        fatal(f"Usage: {sys.argv[0]} <recipe...>")
     if len({os.path.dirname(r) for r in recipes}) != 1:
-        sys.exit(f"{sys.argv[0]}: the recipes are not all in one directory")
+        fatal(f"{sys.argv[0]}: the recipes are not all in one directory")
     plan = fluffyci.plan.load(recipes)
     targets = plan["targets"]
 
@@ -117,7 +118,7 @@ def main(recipes):
             cmd = f"{step_cmd} check {p}"
             checks.append(key(s["id"]))
         else:
-            sys.exit(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")
+            fatal(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")
         step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
     tq = "".join(" " + shq(r) for r in recipes)

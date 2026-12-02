@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 
-from . import REPO
+from . import REPO, fatal
 
 
 def commit_tag(commit, mode):
@@ -26,13 +26,13 @@ def signify():
     for c in ("signify-openbsd", "signify"):
         if shutil.which(c):
             return c
-    raise SystemExit("world: no signify (Debian and Ubuntu: apt-get install signify-openbsd)")
+    fatal("world: no signify (Debian and Ubuntu: apt-get install signify-openbsd)")
 
 
 def keys():
     k = sorted(glob.glob("/etc/sw/*.fstab.pub")) or sorted(glob.glob(os.path.join(REPO, "etc/sw/*.fstab.pub")))
     if not k:
-        raise SystemExit("world: no trusted keys (/etc/sw/*.fstab.pub)")
+        fatal("world: no trusted keys (/etc/sw/*.fstab.pub)")
     return k
 
 

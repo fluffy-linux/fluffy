@@ -67,7 +67,7 @@ RECIPE_TAG = re.compile(r"(?:.+\.)?([0-9a-f]{64})(?:\.(built|checked|tree))?")
 def busy(pipeline):
     """0 when the pipeline has no build running or scheduled, 10 when it
     has, 2 when its page doesn't say."""
-    status, _, body = registry.request(f"https://buildkite.com/{pipeline}.json", {"Accept": "application/json"})
+    status, _, body = registry.request(f"https://buildkite.com/{pipeline}.json", {"Accept": "application/json"}, what="gc")
     try:
         d = json.loads(body) if status == 200 else {}
         running, scheduled = int(d["running_builds_count"]), int(d["scheduled_builds_count"])
@@ -87,15 +87,15 @@ def versions(reg, token):
     if token:
         org, package = reg.repo.split("/", 1)
         base = f"/orgs/{org}/packages/container/{urllib.parse.quote(package, safe='')}"
-        status, _, body = registry.github(token, base)
+        status, _, body = registry.github(token, base, what="gc")
         if status != 200:
-            sys.exit(f"gc: GET {base}: HTTP {status}")
+            fatal(f"gc: GET {base}: HTTP {status}")
         count = json.loads(body).get("version_count")
         page = 1
         while True:
-            status, _, body = registry.github(token, f"{base}/versions?per_page=100&page={page}")
+            status, _, body = registry.github(token, f"{base}/versions?per_page=100&page={page}", what="gc")
             if status != 200:
-                sys.exit(f"gc: GET {base}/versions page {page}: HTTP {status}")
+                fatal(f"gc: GET {base}/versions page {page}: HTTP {status}")
             got = json.loads(body)
             if not got:
                 break
@@ -105,7 +105,7 @@ def versions(reg, token):
                 rows.append((str(v["id"]), v["name"], t, tags))
             page += 1
         if count is not None and count != len(rows):
-            sys.exit(f"gc: the package has {count} versions, but {len(rows)} were listed")
+            fatal(f"gc: the package has {count} versions, but {len(rows)} were listed")
         log(f"gc: {len(rows)} versions, from GitHub's API")
     else:
         tags = reg.tags()
@@ -124,7 +124,7 @@ def versions(reg, token):
     for _, _, _, ts in rows:
         for t in ts:
             if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", t):
-                sys.exit(f"gc: a tag that isn't one: {t!r}")
+                fatal(f"gc: a tag that isn't one: {t!r}")
     return rows, manifests
 
 
@@ -170,13 +170,13 @@ def delete(token, registry_name, ids, deadline, pipeline):
                 return b
             checked = time.time()
         started = time.time()
-        status, _, body = registry.github(token, f"{base}/{vid}", "DELETE")
+        status, _, body = registry.github(token, f"{base}/{vid}", "DELETE", what="gc")
         if status == 204:
             done += 1
         elif status == 404:
             gone += 1
         elif status == 401:
-            sys.exit("gc: DELETE: the token was refused (HTTP 401)")
+            fatal("gc: DELETE: the token was refused (HTTP 401)")
         else:
             failed += 1
             log(f"gc: DELETE version {vid}: HTTP {status}: {body[:200].decode(errors='replace')}")
@@ -333,7 +333,7 @@ def main():
             fatal(f"gc: can't tell whether {a.pipeline} has a build running")
         log(f"gc: can't tell whether {a.pipeline} has a build running: --apply would stop here")
 
-    reg = registry.Registry(name, token)
+    reg = registry.Registry(name, token, what="gc")
     with tempfile.TemporaryDirectory() as tmp:
         section("LIST")
         rows, manifests = versions(reg, token)
