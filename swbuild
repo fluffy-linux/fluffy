@@ -177,12 +177,12 @@ fi
 # the git store; see build_single_pkg) and, bound into a build's root, the
 # swbuild that builds there.  swbuild runs where its caller is: a recipe's
 # path is the caller's, from its own directory (recipe_arg).
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+checkout="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# swbuild_root: what every command needs but plan, which reads only the
-# recipes: root, FLUFFY's /sw at /sw in a mount namespace of swbuild's own,
+# setup: what every command needs but plan, which reads only the recipes:
+# uid 0, FLUFFY's /sw at /sw in a mount namespace of swbuild's own,
 # libmount, and the fstab.
-swbuild_root() {
+setup() {
     if (( EUID != 0 ))
     then
         fatal "must be run as root"
@@ -659,10 +659,10 @@ mount_chroot_resolv() {
 # root_mounts: FLUFFY's root made ready to chroot into, in this mount
 # namespace: its API file systems, /dev/shm, its own /etc
 # (mount_chroot_etc), the host's resolv.conf (mount_chroot_resolv), and
-# the checkout ($root) at its own path.  root_enter, once its packages are
+# the checkout at its own path.  root_enter, once its packages are
 # mounted at /sw: /sw in it, chroot, and to the root's /.
 root_mounts() {
-    mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$root"}
+    mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$checkout"}
     call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
     call mount /dev/pts "$FLUFFY/dev/pts" $NULL $MS_BIND $NULL
     call mount proc "$FLUFFY/proc" proc 0 $NULL
@@ -673,7 +673,7 @@ root_mounts() {
     mount_chroot_shm
     mount_chroot_etc
     mount_chroot_resolv
-    call mount "$root" "$FLUFFY$root" $NULL $MS_BIND $NULL
+    call mount "$checkout" "$FLUFFY$checkout" $NULL $MS_BIND $NULL
 }
 root_enter() {
     call mount /sw "$FLUFFY/sw" $NULL $(( MS_BIND | MS_REC )) $NULL
@@ -1309,7 +1309,7 @@ build_in_root() (
 
     unset FLUFFY
     export PATH='/sw/*/bin'
-    /sw/bash/bin/bash "$root/swbuild" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk"
+    /sw/bash/bin/bash "$checkout/swbuild" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk"
 )
 
 # check_tree (swbuild check, CI): no sources and no build; the tree a
@@ -1455,7 +1455,7 @@ build_single_pkg() {
     local pkg="$recipe_name"
     [[ "$recipe_dir" == /* ]] || recipe_dir="$PWD/$recipe_dir"
     (
-        work_dir="$root/work"
+        work_dir="$checkout/work"
         phase_log="$work_dir/phase.log"
         rm -f "$phase_log"
 
@@ -2074,5 +2074,5 @@ cmd_check() {
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
-test "$1" == plan || swbuild_root
+test "$1" == plan || setup
 "cmd_${1//-/_}" "${@:2}"
