@@ -1528,10 +1528,13 @@ fluffy_image_format=3
 # format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's recipe
 # checksum: a MIME multipart of the recipe (its part named PKG, not where
 # the recipe is); sourced, the sha256 of each
-# file it sources (sorted, each once); and manifest, the images of its
-# BUILD_NEEDS (one PKG:SHA256 line each, sorted).
+# file it sources (sorted, each once); and manifest, the image of every
+# package its build mounts (pkg_mounts: its ON and BUILD_NEEDS and all
+# they NEED; one PKG:SHA256 line each, sorted).  Not its own NEEDS, which
+# its build doesn't mount: a package's NEEDS may be built after it.
 format_recipe_mime() {
     local pkg="$1" boundary="===============fluffy-build-recipe-boundary===============" dep body deps=""
+    plan_mounts "$pkg"
     mime_part() {
         printf -- '--%s\r\nContent-Type: %s; charset="utf-8"\r\nContent-Disposition: inline; filename="%s"\r\n\r\n' \
             "$boundary" "$1" "$2"
@@ -1546,7 +1549,7 @@ format_recipe_mime() {
     mime_part text/plain sourced
     test -z "${pkg_sourced[$pkg]:-}" || printf '%s\r\n' ${pkg_sourced[$pkg]} | LC_ALL=C sort -u
     mime_part text/plain manifest
-    for dep in ${pkg_bneeds[$pkg]:-}
+    for dep in ${pkg_mounts[$pkg]}
     do
         test -n "${pkg_img_chk[$dep]:-}" || fatal "missing image checksum for build dependency: $dep (required by $pkg)"
         deps+="${deps:+$'\n'}$dep:${pkg_img_chk[$dep]}"$'\r'
@@ -1972,7 +1975,8 @@ cmd_build() {
 }
 
 # plan_resolve: each package of the plan not resolved yet, in order, once
-# the images it builds with are known (their pkg_img_chk), by its recipe
+# the images its build mounts are known (their pkg_img_chk; the plan's
+# order puts their builds first), by its recipe
 # checksum (worked out here, never taken from a line), into plan_state:
 #   line   the fstab's line for it is its recipe's, and, in a local build,
 #          its image is here: pkg_img_chk has the line's image (in a CI
@@ -1990,16 +1994,18 @@ cmd_build() {
 # cmd_build then makes a package whose image is here (or fetched, or
 # built) here.
 # A line whose recipe checksum isn't the one worked out (stale, or not
-# made for this recipe) counts for nothing.  A package that builds with
+# made for this recipe) counts for nothing.  A package whose build mounts
 # one still to be built stays unresolved: its recipe checksum needs that
-# image.
+# image.  So a rebuild that makes the same image changes no checksum
+# after it (early cutoff, by image).
 plan_resolve() {
     local pkg chk b ready rc img tag
     for pkg in "${order[@]}"
     do
         test -z "${plan_state[$pkg]:-}" || continue
         ready=1
-        for b in ${pkg_bneeds[$pkg]:-}
+        plan_mounts "$pkg"
+        for b in ${pkg_mounts[$pkg]}
         do
             test -n "${pkg_img_chk[$b]:-}" || ready=""
         done
@@ -2042,8 +2048,8 @@ plan_resolve() {
 # before its check step (a package with a CHECK).  file is where its image
 # is, or will be, under /sw (image_path): the source of its fstab line, by
 # which CI finds that line, never making the path itself.  build-needs are
-# its direct BUILD_NEEDS, ON first (what its recipe checksum is made from);
-# mounts, what its build mounts (those and all they NEED).  A step's after
+# its direct BUILD_NEEDS, ON first; mounts, what its build mounts (those
+# and all they NEED: the images its recipe checksum is made from).  A step's after
 # are the steps it waits for: build:P waits for the build steps of what P's
 # build mounts, check:P for build:P.
 cmd_plan() {
