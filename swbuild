@@ -1639,28 +1639,32 @@ plan_load() {
     declare -p targets order pkg_dir pkg_ver pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_has_check
 }
 
-# plan_pkgs RECIPE...: the plan (plan_load) as the global arrays above.
+# plan_pkgs RECIPE...: the plan (plan_load) as the global arrays above,
+# and each package's place in order (plan_at, from 0).
 plan_pkgs() {
-    local plan
+    local plan p
     plan="$(plan_load "$@")" || exit 1
     # Each "declare -" starts a line: as globals.
     plan="${plan//$'\n'declare -/$'\n'declare -g}"
     eval "${plan/#declare -/declare -g}"
+    plan_at=()
+    for p in "${order[@]}"
+    do
+        plan_at["$p"]="${#plan_at[@]}"
+    done
+}
+
+# plan_label PKG: PKG's place in the plan as a log shows it, [N/TOTAL].
+plan_label() {
+    printf '[%d/%d]' "$(( plan_at[$1] + 1 ))" "${#order[@]}"
 }
 
 # plan_mounts PKG: pkg_mounts[PKG], what PKG's build mounts (its
 # BUILD_NEEDS and all they NEED, in plan order), worked out when first
 # asked for: plan_run[P] is P and all it NEEDS.
 plan_mounts() {
-    local p n b
+    local n b
     test -z "${pkg_mounts[$1]+x}" || return 0
-    if (( ${#plan_at[@]} == 0 ))
-    then
-        for p in "${order[@]}"
-        do
-            plan_at["$p"]="${#plan_at[@]}"
-        done
-    fi
     run_set() {
         local p="$1" n x
         test -z "${plan_run[$p]+x}" || return 0
@@ -1872,18 +1876,13 @@ cmd_build() {
     # target, only what the target's build mounts: every other package of
     # its plan comes from the fstab's lines the step was given, its image
     # not needed.
-    local total="${#order[@]}" pkg next target="${targets[0]}"
-    local -A at=()
+    local next target="${targets[0]}"
     local -a need=("${order[@]}")
     if test -n "$ci_mode"
     then
         plan_mounts "$target"
         read -ra need <<< "${pkg_mounts[$target]}"
     fi
-    for pkg in "${order[@]}"
-    do
-        at["$pkg"]="[$(( ${#at[@]} + 1 ))/$total]"
-    done
     # The tree a deferred build leaves is this run's alone, or none.
     test "$ci_mode" != defer || rm -f "$tree_file"
     while :
@@ -1906,12 +1905,12 @@ cmd_build() {
         if test "$ci_mode" == defer && test "${plan_state[$target]:-}" == cache
         then
             fstab_register "$target" "${pkg_img[$target]}" "${pkg_img_chk[$target]}" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}"
-            log "$target ${at[$target]}: CACHED"
+            log "$target $(plan_label "$target"): CACHED"
             return 0
         fi
         plan_fetch "${need[@]}"
         test -n "$next" || break
-        build_single_pkg "${pkg_dir[$next]}/$next" "${at[$next]}" "${pkg_recipe_chk[$next]}"
+        build_single_pkg "${pkg_dir[$next]}/$next" "$(plan_label "$next")" "${pkg_recipe_chk[$next]}"
         reload_fstab
         fstab_get "$next" "${pkg_img[$next]}" || fatal "failed to locate registered fstab entry for $next after build"
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $next after build"
@@ -1931,7 +1930,7 @@ cmd_build() {
 # or cache; any other is left), in order, here: a line's, its sha256
 # checked (by the xattr); else fetched from the registry by the sha256
 # its line or tag names, all at once (cache_fetch), and registered.  Each
-# is then here (plan_state; at, cmd_build's progress labels).
+# is then here (plan_state).
 plan_fetch() {
     local pkg
     local -a fetch=()
@@ -1944,10 +1943,10 @@ plan_fetch() {
         if test "${plan_state[$pkg]}" == line && check_sha256 "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}"
         then
             plan_state["$pkg"]=here
-            log "$pkg ${at[$pkg]}: UP-TO-DATE"
+            log "$pkg $(plan_label "$pkg"): UP-TO-DATE"
         else
             cache_enabled ||
-                fatal "$pkg ${at[$pkg]}: the image its line names, ${pkg_img[$pkg]}, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+                fatal "$pkg $(plan_label "$pkg"): the image its line names, ${pkg_img[$pkg]}, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
             fetch+=("$pkg")
         fi
     done
@@ -1956,7 +1955,7 @@ plan_fetch() {
     do
         fstab_register "$pkg" "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}"
         plan_state["$pkg"]=here
-        log "$pkg ${at[$pkg]}: CACHED"
+        log "$pkg $(plan_label "$pkg"): CACHED"
     done
 }
 
