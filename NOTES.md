@@ -508,6 +508,20 @@ The question Fluffy asks is "how far can I push squashfs packages using glob() a
   3. package swctl and swbuild;
   4. build `swctl add`, `remove` and `upgrade` on top.
 
+### swctl and swbuild as packages: the tool as a build need (sketch, 2026-12-01, the user)
+
+- **Packages:** `swctl-pass1` and `swbuild-pass1`, built with the cross tools; then `swctl` and `swbuild` natively, as part of the native world's fixed point. swbuild's NEEDS are the build harness (what SWBUILD_NEEDS lists today); swctl's stay small: bash, ctypes.sh, libmount, curl, signify.
+- **Builds never use swctl** (the user: "we won't be using swctl for builds at all, only for actual system package management"). swctl is for system package management alone: add, remove, upgrade.
+- **The tool is a special build need.** Recipes don't list it; the sourced build environment names it (cross-build names `swbuild-pass1`, fluffy-build `swbuild`). SWBUILD_NEEDS then collapses into the tool package and its NEEDS.
+- **A build, roughly** (the user: "mount the package, call its swctl, have it make the empty sw mount, populate build needs. Hand waving here."; since corrected: swbuild, not swctl):
+  - the outer swbuild (the checkout's, at first) mounts the tool package and its closure in a fresh mount namespace and runs the packaged swbuild;
+  - it makes an empty /sw and mounts the BUILD_NEEDS and their NEEDS from an fstab of the mount set (the fstab as the interchange format), with the mount code it shares with swctl (`common.sh`);
+  - a build root is then "a temporary system with the BUILD_NEEDS installed", put together the way an install is;
+  - the checkout's swbuild only bootstraps; the tool that builds is a vetted, content-addressed package.
+- **Decided (user, 2026-12-01):** swbuild's package is in the mount set, so its image is in every recipe checksum and every swbuild change rebuilds the world. Accepted: swbuild "may change the built images".
+- **Open: where `common.sh` lives.** Shipped in the swctl package, with swbuild NEEDing swctl, swctl's image enters every build's mount set and every swctl change rebuilds the world. The alternatives: a copy in swbuild's own package, or a small package of its own that both NEED.
+- **Order:** after swctl v0 (`common.sh`, `/var/sw`, add and remove). Then package the tools, cross first, then native. Then the packaged swbuild builds.
+
 ### swbuild and ci/: CI out of swbuild (2026-11-30, the user's direction)
 
 - **Why (user, 2026-11-30):** "We should not inline giant python blobs" (gc's ~240 lines of Python in a heredoc made Python a swctl dependency); "I would really like to dramatically simplify swctl, if we can get it down to half the size that would be nice"; "Splitting out all CI functionality makes sense. If needed logic for Buildkite and elsewhere we can output the dag in a way buildkite and other tools can use." **No Python in swctl, ever**: its final home is an installed Fluffy system with minimal dependencies. **Python is fine in `ci/`.** The native-world branch's CI parts (seed, fixed point, cycle steps) are to be rewritten straight into `ci/` once this lands.
