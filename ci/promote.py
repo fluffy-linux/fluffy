@@ -53,6 +53,7 @@ Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE (not for
 --check); CROSS, as for the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT,
 BUILDKITE_PULL_REQUEST; FLUFFY_WORLD_KEY_FILE.
 """
+import json
 import os
 import re
 import subprocess
@@ -139,8 +140,8 @@ def publish_world(reg, token_file, packages, the_plan):
         fatal(f"cache: could not look up {btag} in {reg.host}/{reg.repo}")
     cur = ""
     if status == 200:
-        m = re.search(r'"org\.opencontainers\.image\.revision":"([0-9a-f]{40,64})"', body.decode())
-        cur = m.group(1) if m else ""
+        rev = (json.loads(body).get("annotations") or {}).get("org.opencontainers.image.revision")
+        cur = rev if isinstance(rev, str) and re.fullmatch(r"[0-9a-f]{40,64}", rev) else ""
     if cur == commit:
         log(f"world: {btag} is {name} already")
         return
