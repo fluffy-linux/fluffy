@@ -4,21 +4,7 @@ set -euo pipefail
 DIR="$(dirname "$(realpath "$0")")"
 FLUFFY="${FLUFFY:-/mnt/fluffy}"
 
-# Never interactive unless asked: a terminal on stdin does not mean a person
-# is there (Buildkite runs commands in a pseudo-terminal).
-set_root_password=0
-for arg in "$@"
-do
-    case "$arg" in
-        --root-password)
-            set_root_password=1
-            ;;
-        *)
-            echo "Usage: $0 [--root-password]" >&2
-            exit 2
-            ;;
-    esac
-done
+test $# -eq 0 || { echo "Usage: $0" >&2; exit 2; }
 
 # On Buildkite (every CI step runs this first), its output goes in a
 # collapsed section of its own, and only when there is any: run again, the
@@ -230,29 +216,19 @@ else
     chmod 0600 "$FLUFFY/etc/shadow"
 fi
 
+# root is locked until a person sets its password; bootstrap never asks
+# (a terminal on stdin does not mean a person is there: Buildkite runs
+# commands in a pseudo-terminal), it only says how.  Run through the
+# root's own /init, which mounts its packages (sw/init.c), under unshare:
+# an /init older than its own mount namespace would mount in the host's.
 if ! grep -q '^root:' "$FLUFFY/etc/shadow"
 then
     echo "root:!:20000:0:99999:7:::" >> "$FLUFFY/etc/shadow"
 fi
-
-if ! awk -F: '$1 == "root" && $2 != "" && $2 != "!" && $2 != "*" { found=1 } END { exit !found }' "$FLUFFY/etc/shadow"
+if test "${BUILDKITE:-}" != true &&
+    ! awk -F: '$1 == "root" && $2 != "" && $2 != "!" && $2 != "*" { found=1 } END { exit !found }' "$FLUFFY/etc/shadow"
 then
-    if test "$set_root_password" = 0
-    then
-        # A note for a person; a CI root never gets a password.
-        if test "${BUILDKITE:-}" != true
-        then
-            echo "bootstrap: root has no password; run $0 --root-password to set one" >&2
-        fi
-    elif test -x "$FLUFFY/init" && grep -qs '^/sw/shadow-[0-9]' "$FLUFFY/etc/fluffy/fstab"
-    then
-        # passwd in the root, its packages mounted by the root's own /init,
-        # as for grub-install in boot-test.sh (sw/init.c).  unshare too: an
-        # /init older than its own mount namespace would mount in the host's.
-        unshare -m chroot "$FLUFFY" /init passwd root
-    else
-        echo "bootstrap: cannot set root's password yet: shadow or /init is not built" >&2
-    fi
+    echo "bootstrap: root has no password; once shadow is built, set one with: sudo unshare -m chroot $FLUFFY /init passwd root" >&2
 fi
 
 # /boot/grub/grub.cfg: the repository's, for the user's machine (its own
