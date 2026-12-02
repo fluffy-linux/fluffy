@@ -1,5 +1,26 @@
 # The build environment of a recipe built with the host's tools (a cross
 # build's first passes, in FLUFFY's root from outside it): a recipe
 # sources it as `source host-build`.  swbuild's own steps (PREPARE's
-# fetching and unpacking, making the image) run with the host's tools.
+# fetching and unpacking, making the image) run with the host's tools,
+# and so do the phases, the packages they mount first on their PATH.
 SWBUILD_NEEDS=()
+
+# SWBUILD_ENV: a phase's environment, after swbuild has cleared it
+# (sandbox_env): the host's PATH, the packages mounted first; the target
+# the cross toolchain builds for; no site defaults.
+SWBUILD_ENV() {
+    local d fluffy_tgt
+    export PATH=/usr/bin
+    if test ! -L /bin
+    then
+        export PATH="/bin:$PATH"
+    fi
+    shopt -s nullglob
+    for d in /sw/*/bin
+    do
+        export PATH="$d:$PATH"
+    done
+    shopt -u nullglob
+    fluffy_tgt="$(uname -m)-fluffy-linux-gnu"
+    export FLUFFY_TGT="$fluffy_tgt" CONFIG_SITE=/dev/null
+}

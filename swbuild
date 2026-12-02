@@ -117,14 +117,15 @@ recipe_arg() {
 # includes are, over nothing of another recipe's: its VERSION; its build
 # environment, a file beside it that it sources, which it must: the
 # packages swbuild's own steps run with (SWBUILD_NEEDS, and all they NEED;
-# none: the host's tools); ARCHIVES, NEEDS and BUILD_NEEDS; MAKE,
+# none: the host's tools) and a phase's environment (SWBUILD_ENV, a
+# function sandbox_env calls); ARCHIVES, NEEDS and BUILD_NEEDS; MAKE,
 # CHECK and INSTALL, if it has them.  There is no default environment, on
 # purpose: most recipes say the same "if CROSS, cross-build, else
 # fluffy-build", and that repetition is chosen, as NEEDS apart for cross
 # and native is, over an invisible default.
 recipe_eval() {
     local back="$PWD"
-    unset -f MAKE CHECK INSTALL
+    unset -f MAKE CHECK INSTALL SWBUILD_ENV
     unset SWBUILD_NEEDS
     VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
     cd "$1"
@@ -137,8 +138,8 @@ recipe_eval() {
         fatal "invalid VERSION in $2: '$VERSION' (a digit, then letters, digits, ., _ or +)"
     # (SWBUILD_NEEDS is set by what the recipe sources.)
     # shellcheck disable=SC2153
-    [[ "$(declare -p SWBUILD_NEEDS 2> /dev/null)" == "declare -a"* ]] ||
-        fatal "$2 sources no build environment (a file that sets SWBUILD_NEEDS)"
+    [[ "$(type -t SWBUILD_ENV)" == function && "$(declare -p SWBUILD_NEEDS 2> /dev/null)" == "declare -a"* ]] ||
+        fatal "$2 sources no build environment (a file that sets SWBUILD_NEEDS and defines SWBUILD_ENV)"
 }
 
 call() {
@@ -1085,9 +1086,11 @@ sandbox_root() {
     done
 }
 
-# sandbox_env JOBS: the environment, nothing of swbuild's but TERM (and, on
-# the host's tools, FLUFFY), with JOBS jobs for make and the test suites
-# (nproc's, asked before sandbox_tools: a toolset may have no nproc).
+# sandbox_env JOBS: the environment, nothing of swbuild's but TERM and
+# FLUFFY (set only where the build runs outside the root, on the host's
+# tools), with JOBS jobs for make and the test suites (nproc's, asked
+# before sandbox_tools: a toolset may have no nproc); then the build
+# environment's own (SWBUILD_ENV: its PATH, shells, ...).
 # SOURCE_DATE_EPOCH is 1, the same for every build of every recipe, so
 # that a change that doesn't change the result (a test, a comment) still
 # gives the same image.  Not 0: texinfo's makeinfo takes 0 as unset and
@@ -1096,7 +1099,7 @@ sandbox_root() {
 sandbox_env() {
     set +h
     umask 022
-    local saved_term="${TERM:-dumb}" saved_fluffy="${FLUFFY:-}" var d
+    local saved_term="${TERM:-dumb}" saved_fluffy="${FLUFFY:-}" var
     for var in $(compgen -e)
     do
         if [[ "$var" != @(PWD|SHLVL|_) ]]
@@ -1105,26 +1108,8 @@ sandbox_env() {
         fi
     done
     export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$1" TESTSUITEFLAGS="-j$1"
-    if (( ${#SWBUILD_NEEDS[@]} > 0 ))
-    then
-        export MAKEFLAGS="$MAKEFLAGS SHELL=/sw/bash/bin/bash"
-        export PATH='/sw/*/bin' SHELL=/sw/bash/bin/bash CONFIG_SHELL=/sw/bash/bin/bash
-    else
-        export PATH=/usr/bin
-        if test ! -L /bin
-        then
-            export PATH="/bin:$PATH"
-        fi
-        shopt -s nullglob
-        for d in /sw/*/bin
-        do
-            export PATH="$d:$PATH"
-        done
-        shopt -u nullglob
-        local fluffy_tgt
-        fluffy_tgt="$(uname -m)-fluffy-linux-gnu"
-        export FLUFFY="$saved_fluffy" FLUFFY_TGT="$fluffy_tgt" CONFIG_SITE=/dev/null
-    fi
+    test -z "$saved_fluffy" || export FLUFFY="$saved_fluffy"
+    SWBUILD_ENV
 }
 
 # phase_mounts PHASE DIR SUB: what a build phase sees under /sw and at
