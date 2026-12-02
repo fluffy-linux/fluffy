@@ -6,7 +6,9 @@ import base64
 import datetime
 import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.error
@@ -32,17 +34,26 @@ def epoch(s):
         return None
 
 
-def request(url, headers, method="GET", tries=6, *, what):
-    """(status, headers, body); what, the caller, names it in the log.  Network errors and 5xx are retried with a
-    growing delay; rate limits (403 or 429 with Retry-After, or with no
-    requests left) are waited out, however often; a request with few left
-    waits for the window's reset before the next."""
+def request(url, headers, method="GET", tries=6, *, what, into=None):
+    """(status, headers, body); what, the caller, names it in the log;
+    into, a file open for writing: a 200's body is written there in
+    chunks, not held (body is then empty).  Network errors and 5xx are
+    retried with a growing delay; rate limits (403 or 429 with
+    Retry-After, or with no requests left) are waited out, however often;
+    a request with few left waits for the window's reset before the
+    next."""
     delay, failures = 5, 0
     while True:
         req = urllib.request.Request(url, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
-                status, h, body = r.status, r.headers, r.read()
+                status, h, body = r.status, r.headers, b""
+                if into is None or status != 200:
+                    body = r.read()
+                else:
+                    into.seek(0)
+                    into.truncate()
+                    shutil.copyfileobj(r, into, 1 << 20)
         except urllib.error.HTTPError as e:
             status, h, body = e.code, e.headers, e.read()
         except (urllib.error.URLError, OSError) as e:
@@ -95,14 +106,14 @@ class Registry:
             fatal(f"{self.what}: no registry token (HTTP {status})")
         self.bearer = json.loads(body)["token"]
 
-    def get(self, path, accept=None):
+    def get(self, path, accept=None, into=None):
         for again in (True, False):
             if self.bearer is None:
                 self.auth()
             h = {"Authorization": "Bearer " + self.bearer}
             if accept:
                 h["Accept"] = accept
-            status, hd, body = request(f"https://{self.host}/v2/{self.repo}/{path}", h, what=self.what)
+            status, hd, body = request(f"https://{self.host}/v2/{self.repo}/{path}", h, what=self.what, into=into)
             if status == 401 and again:
                 self.bearer = None
                 continue
@@ -127,13 +138,18 @@ class Registry:
         return "sha256:" + hashlib.sha256(body).hexdigest(), json.loads(body)
 
     def blob(self, digest, path):
-        """The blob digest (sha256:...) into the file path; fatal unless it
-        is that blob."""
-        status, _, body = self.get(f"blobs/{digest}")
-        if status != 200 or "sha256:" + hashlib.sha256(body).hexdigest() != digest:
+        """The blob digest (sha256:...) into the file path, through
+        path.part, never held whole (a tree can be gigabytes); fatal unless
+        it is that blob."""
+        part = path + ".part"
+        with open(part, "wb") as f:
+            status, _, _ = self.get(f"blobs/{digest}", into=f)
+        with open(part, "rb") as f:
+            got = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+        if status != 200 or got != digest:
+            os.remove(part)
             fatal(f"{self.what}: could not fetch a good blob {digest} (HTTP {status})")
-        with open(path, "wb") as f:
-            f.write(body)
+        os.replace(part, path)
 
     def digest(self, tag):
         """The image a tag names, the digest of its manifest's first layer
