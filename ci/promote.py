@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""ci/promote.py [--check] --rows DIR RECIPE...: the last step of a CI
+"""ci/promote.py [--check] --rows FILE RECIPE...: the last step of a CI
 build, after every check step and the boot test passed: every image of
 the plan of RECIPEs (recipe files' paths, as swbuild takes them) is
 vetted, all at once (a commit is all or nothing), then the world's
 manifest is published.
 
-The rows (DIR/in: the targets' build steps' rows, see ci/pipeline.py)
+The rows (FILE: the targets' build steps' rows, see ci/step)
 name each image: each package of the plan (swbuild plan) has the row
 naming its image's file, read through libmount (fluffyci.fstab), whose
 recipe checksum its build step's swbuild worked out.  Each image must be
@@ -158,7 +158,7 @@ def plan_rows(rows, the_plan):
     """The plan's packages, each with its row's line, recipe and image
     checksums: the row naming its image's file."""
     by_file = {}
-    for row in fstab.lines(os.path.join(rows, "in")):
+    for row in fstab.lines(rows):
         if by_file.setdefault(row["source"], row)["line"] != row["line"]:
             fatal(f"promote: two rows of {row['source']}")
     packages = []
@@ -174,10 +174,10 @@ def main(args):
     check_only = args[:1] == ["--check"]
     args = args[1:] if check_only else args
     if len(args) < 3 or args[0] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} [--check] --rows DIR <recipe...>")
+        fatal(f"Usage: {sys.argv[0]} [--check] --rows FILE <recipe...>")
     rows, targets = args[1], args[2:]
-    if not os.path.isdir(rows):
-        fatal(f"promote: no directory {rows}")
+    if not os.path.isfile(rows):
+        fatal(f"promote: no file {rows}")
     name = os.environ.get("FLUFFY_CACHE_REGISTRY")
     token_file = os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not check_only and not (token_file and os.access(token_file, os.R_OK)):

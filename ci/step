@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
 # ci/step KIND ARG...: one step of CI's pipeline (ci/pipeline.py), run by
 # the agent.  It gets the rows the step takes from the build's meta-data
-# into a directory of its own, bootstraps the agent's root, runs the step
-# as root, and stores what the step leaves for the steps after it.  Rows
-# are fstab lines: build-<pkg>'s, the lines of its whole plan, are the
-# build's meta-data fstab:<pkg>; a step writes those it gets as its root's
-# fstab (/sw/.build/fstab), and swbuild builds or checks with them.  swbuild
+# into a directory of its own, bootstraps the agent's root, writes the
+# rows as the root's fstab (/sw/.build/fstab), runs the step as root, and
+# stores what the step leaves for the steps after it.  Rows are fstab
+# lines: build-<pkg>'s, the lines of its whole plan, are the build's
+# meta-data fstab:<pkg>, and swbuild builds or checks with them.  swbuild
 # knows no rows: only its fstab.  Only this script talks to
 # buildkite-agent, as the agent's user: the job's token never reaches a
 # command run as root, which only reads and writes the rows' files.
 #
 #   build RECIPE [KEY...]  ci/cache.py build RECIPE, with the rows of the
 #                       meta-data KEYs (fstab:<pkg> of the steps that cover
-#                       what it mounts); its own rows stored as fstab:PKG
+#                       what it mounts); its own rows, the root's fstab
+#                       then, stored as fstab:PKG
 #   check RECIPE        ci/cache.py check RECIPE, with build-PKG's rows
-#   boot-test RECIPE... the targets' rows as the root's fstab, swbuild build
-#                       of the targets (fetching their images), then
-#                       boot-test.sh, its annotation posted pass or fail
-#   promote RECIPE...   ci/promote.py, with the targets' rows
+#   boot-test RECIPE... swbuild build of the targets, with their rows
+#                       (fetching their images), then boot-test.sh, its
+#                       annotation posted pass or fail
+#   promote RECIPE...   ci/promote.py, with the targets' rows (a file, not
+#                       the fstab: promote builds nothing)
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
 # name (the file's), names the meta-data.
@@ -34,27 +36,26 @@ env=()
 test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
 test ! -v CROSS || env+=("CROSS=$CROSS")
 cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE
-rows="$(mktemp -d)"
-trap 'rm -rf "$rows"' EXIT
+fstab="${FLUFFY:-}/sw/.build/fstab"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
 
-# get KEY...: the meta-data KEYs, each its own file, at once, then all of
-# them as the rows the step takes (xargs fails if one get does).
-get() {
-    touch "$rows/in"
+# rows KEY...: the meta-data KEYs, each into a file of its own, at once,
+# then all of them as $tmp/in, the rows the step takes.  Its own returns,
+# not errexit: boot-test calls it in front of ||.
+rows() {
+    touch "$tmp/in"
     (( $# > 0 )) || return 0
-    printf '%s\n' "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$rows"
-    cat "$rows"/fstab:* > "$rows/in"
+    printf '%s\n' "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
+    cat "$tmp"/fstab:* > "$tmp/in"
 }
 
-# targets RECIPE...: the targets' build steps' rows, as the rows the step
-# takes.  meta-data get ends a value with a newline of its own, after the
-# rows' last one: the empty lines that makes aren't rows.
-targets() {
-    local t
-    for t
-    do
-        buildkite-agent meta-data get "fstab:${t##*/}" >> "$rows/in" || return
-    done
+# as_fstab: the rows the step takes as its root's fstab, replaced whole,
+# sorted, each once, as swbuild compares its lines.  meta-data get ends a
+# value with a newline of its own, after the rows' last one: the empty
+# lines that makes aren't rows.
+as_fstab() {
+    sed '/^[[:space:]]*$/d' "$tmp/in" | LC_ALL=C sort -u | sudo tee "$fstab" > /dev/null
 }
 
 # A step can land on a fresh agent: bootstrap its root first
@@ -67,30 +68,35 @@ case "$kind" in
 build)
     recipe="${1:?Usage: ci/step build RECIPE [KEY...]}"
     shift
-    get "$@"
+    rows "$@"
     bootstrap
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build --rows "$rows" "$recipe"
-    buildkite-agent meta-data set "fstab:${recipe##*/}" < "$rows/out"
+    as_fstab
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "$recipe"
+    # Its own rows: the root's fstab, the rows it was given and its line.
+    sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$fstab" | LC_ALL=C sort -u |
+        buildkite-agent meta-data set "fstab:${recipe##*/}"
     ;;
 check)
     recipe="${1:?Usage: ci/step check RECIPE}"
-    buildkite-agent meta-data get "fstab:${recipe##*/}" > "$rows/in"
+    rows "fstab:${recipe##*/}"
     bootstrap
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check --rows "$rows" "$recipe"
+    as_fstab
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check "$recipe"
     ;;
 boot-test)
     (( $# > 0 )) || { echo "Usage: ci/step boot-test RECIPE..." >&2; exit 2; }
     # The targets' rows, the lines of their whole plan, are the root's
-    # fstab (replaced whole, as ci/cache.py does): swbuild build finds every
-    # package by its line and fetches the images, all at once, as swctl
-    # add will install a signed manifest's lines.  (Those of this build's
-    # steps aren't vetted yet: promote comes after this.)  The annotation (the result, systemd-analyze's
+    # fstab: swbuild build finds every package by its line and fetches the
+    # images, all at once, as swctl add will install a signed manifest's
+    # lines.  (Those of this build's steps aren't vetted yet: promote
+    # comes after this.)  The annotation (the result, systemd-analyze's
     # times and plot) is posted whether the boot passed or not.
     # (One && chain: errexit doesn't hold in front of ||.)
+    pkgs=("${@##*/}")
     rc=0
-    targets "$@" &&
+    rows "${pkgs[@]/#/fstab:}" &&
         bootstrap &&
-        { grep -hv '^$' "$rows/in" | LC_ALL=C sort -u | sudo tee "${FLUFFY:-}/sw/.build/fstab" > /dev/null; } &&
+        as_fstab &&
         sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild build "$@" &&
         sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test ||
         rc=$?
@@ -102,11 +108,11 @@ boot-test)
     ;;
 promote)
     (( $# > 0 )) || { echo "Usage: ci/step promote RECIPE..." >&2; exit 2; }
-    touch "$rows/in"
-    targets "$@"
+    pkgs=("${@##*/}")
+    rows "${pkgs[@]/#/fstab:}"
     bootstrap
     sudo --preserve-env="$cache,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
-        python3 -I ci/promote.py --rows "$rows" "$@"
+        python3 -I ci/promote.py --rows "$tmp/in" "$@"
     ;;
 *)
     echo "ci/step: no such step: $kind" >&2

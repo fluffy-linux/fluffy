@@ -1,7 +1,5 @@
-"""ci/'s side of swbuild: its commands run (run), swbuild plan's records,
-read into dicts, and the rows: the fstab lines CI's steps pass on (see
-ci/step), which a step writes into its root's fstab for swbuild to build
-or check with, and reads through libmount (fluffyci.fstab)."""
+"""ci/'s side of swbuild: its commands run (run), and swbuild plan's
+records, read into dicts."""
 import os
 import subprocess
 import sys
@@ -48,20 +46,4 @@ def load(targets):
         else:
             plan["steps"].append({"id": fs[0], **rec})
     return plan
-
-
-def rows(path):
-    """The rows in the file path, sorted, each once, as swbuild's lines are
-    compared (LC_ALL=C sort -u)."""
-    with open(path, encoding="utf-8") as f:
-        return sorted({line for line in f.read().split("\n") if line.strip()}, key=lambda l: l.encode())
-
-
-def write_fstab(path, lines):
-    """lines as the fstab path, replacing it whole (see ci/step)."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".new", "w", encoding="utf-8") as f:
-        f.write("".join(line + "\n" for line in lines))
-    os.chmod(path + ".new", 0o644)
-    os.replace(path + ".new", path)
 

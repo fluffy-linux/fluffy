@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci/cache.py build|check --rows DIR RECIPE: a CI build step's or check
+"""ci/cache.py build|check RECIPE: a CI build step's or check
 step's dealings with the binary cache for PKG, the package of RECIPE (a
 recipe file's path, as swbuild takes it), around swbuild, which builds and
 checks and only ever reads the cache.
@@ -19,8 +19,8 @@ as the same image, and stops when it is there as another
 (registry.there); but a .tree there already is kept whatever it holds,
 since a tree isn't reproducible.
 
-The step's rows (DIR/in, the lines of every package of PKG's plan but
-PKG; see ci/step) become the root's fstab, whole: swbuild then finds each
+The root's fstab is the step's rows (the lines of every package of PKG's
+plan but PKG), whole, as ci/step wrote them: swbuild then finds each
 package by its line (one that is its recipe's), and fetches what PKG's
 build mounts.  The fstab is replaced, not merged: what the step was
 given is all it builds with, and a line an earlier step on the same
@@ -33,8 +33,8 @@ build: swbuild build --defer-check, told to take a .built image too
 (FLUFFY_CACHE_SUFFIXES): when the cache has PKG's image, vetted or .built
 (any earlier CI build's, or a retried step's), swbuild writes its line
 without fetching it; otherwise it builds it with CHECK deferred, and the
-tree and image are published.  DIR/out is then the root's fstab: the rows
-given and PKG's line.
+tree and image are published.  The root's fstab then holds the rows
+given and PKG's line, which ci/step passes on as the step's rows.
 
 check: once PKG's image is vetted or .checked, nothing.  Otherwise its
 CHECK runs on the published tree (swbuild check), against the images PKG was
@@ -124,12 +124,9 @@ class Cache:
         return registry.oras(["tag", f"{self.name}:{src}", dst], self.token_file)
 
 
-def target(rows, recipe):
-    """RECIPE's package as swbuild plan gives it (its name, file, ...),
-    once the step's rows (DIR/in) are the root's fstab."""
-    p = next(p for p in plan.load([recipe])["packages"] if p["name"] == os.path.basename(recipe))
-    plan.write_fstab(FSTAB, plan.rows(os.path.join(rows, "in")))
-    return p
+def target(recipe):
+    """RECIPE's package as swbuild plan gives it (its name, file, ...)."""
+    return next(p for p in plan.load([recipe])["packages"] if p["name"] == os.path.basename(recipe))
 
 
 def line(p):
@@ -148,8 +145,8 @@ def found(cache, l, tag):
     return bool(d)
 
 
-def build(cache, rows, recipe):
-    p = target(rows, recipe)
+def build(cache, recipe):
+    p = target(recipe)
     plan.run("build", "--defer-check", recipe, env={"FLUFFY_CACHE_SUFFIXES": ".built"})
     l = line(p)
     vetted, built, tree = (l["recipe"] + s for s in ("", ".built", ".tree"))
@@ -167,12 +164,10 @@ def build(cache, rows, recipe):
         cache.push(ROOT + p["file"], built, "application/vnd.fluffy.image.v1", l["image"])
     if os.path.exists(TREE):
         os.remove(TREE)
-    with open(os.path.join(rows, "out"), "w", encoding="utf-8") as f:
-        f.write("".join(r + "\n" for r in sorted({l["line"] for l in fstab.lines(FSTAB)}, key=str.encode)))
 
 
-def check(cache, rows, recipe):
-    p = target(rows, recipe)
+def check(cache, recipe):
+    p = target(recipe)
     l = line(p)
     vetted, built, checked, tree = (l["recipe"] + s for s in ("", ".built", ".checked", ".tree"))
     if found(cache, l, vetted):
@@ -195,15 +190,15 @@ def check(cache, rows, recipe):
 
 
 def main(args):
-    if len(args) != 4 or args[0] not in ("build", "check") or args[1] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} build|check --rows DIR <recipe>")
-    kind, rows, recipe = args[0], args[2], args[3]
+    if len(args) != 2 or args[0] not in ("build", "check"):
+        fatal(f"Usage: {sys.argv[0]} build|check <recipe>")
+    kind, recipe = args
     name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not token_file or not os.access(token_file, os.R_OK):
         fatal(f"{kind} is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     section("PREPARE")
     cache = Cache(name, token_file)
-    (build if kind == "build" else check)(cache, rows, recipe)
+    (build if kind == "build" else check)(cache, recipe)
 
 
 if __name__ == "__main__":
