@@ -163,16 +163,12 @@ def image_digest(reg, tag):
 def there(digest_of, tag, want):
     """Whether tag is there already, as the image want (sha256 hex): then
     nothing is to be pushed.  digest_of(tag) is the image a tag names, or
-    None.  A tag never moves: tag naming another image is fatal."""
+    None.  A tag never moves: tag naming another image is fatal, unless
+    want is None (a tree, which isn't reproducible: any is kept)."""
     d = digest_of(tag)
-    if d and d != want:
+    if d and want and d != want:
         fatal(f"cache: {tag} is there already as {d}, not {want}: a tag never moves")
     return bool(d)
-
-
-def file_sha256(path):
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def oras(args, token_file, cwd=None):

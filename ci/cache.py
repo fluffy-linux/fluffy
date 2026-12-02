@@ -16,7 +16,8 @@ passed, tags the whole plan vetted, <recipe>: the only tag local builds,
 and anyone else, ask for.  A tag, once there, never moves: right before a
 push or a tag, ci/ looks the tag up, and pushes nothing when it is there
 as the same image, and stops when it is there as another
-(registry.there).
+(registry.there); but a .tree there already is kept whatever it holds,
+since a tree isn't reproducible.
 
 The step's rows (DIR/in, the lines of every package of PKG's plan but
 PKG; see ci/step) become the root's fstab, whole: swbuild then finds each
@@ -103,9 +104,10 @@ class Cache:
 
     def push(self, path, tag, artifact_type, sha256):
         """path, whose sha256 is sha256, as the tag's single layer, unless
-        the tag is there already (registry.there: as that image, or fatal)."""
+        the tag is there already (registry.there: as that image, or fatal;
+        with sha256 None, as any, which is kept)."""
         if registry.there(self.digest, tag, sha256):
-            log(f"{tag} is there already")
+            log(f"{tag} is there already" + ("" if sha256 else ": kept as it is"))
             return
         d, f = os.path.split(path)
         if not registry.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}",
@@ -159,8 +161,11 @@ def build(cache, rows, recipe):
         log(f"CACHED({cached})")
     else:
         section("PUBLISH")
+        # A tree isn't reproducible (it keeps its files' times), and one
+        # there already is of a build of the same recipe, whose image is:
+        # it is kept, whatever its digest (a retried step's, say).
         if os.path.exists(TREE):
-            cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", registry.file_sha256(TREE))
+            cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", None)
         cache.push(ROOT + p["file"], built, "application/vnd.fluffy.image.v1", l["image"])
     if os.path.exists(TREE):
         os.remove(TREE)
