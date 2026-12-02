@@ -1839,8 +1839,8 @@ lower_priority() {
 
 # swbuild build RECIPE...: the images of the packages of the recipe files
 # RECIPEs and all they build with here, in plan order, each by its line if
-# its image is here, else fetched from the cache if one is set, else built
-# (plan_resolve).  swbuild build --defer-check RECIPE and swbuild check RECIPE
+# its image is here, else fetched from the cache if one is set, else built:
+# resolved (plan_resolve), fetched (plan_fetch), built, until all are here.  swbuild build --defer-check RECIPE and swbuild check RECIPE
 # are a CI step's (ci_mode).
 cmd_build() {
     if test "${1:-}" == --defer-check
@@ -1867,20 +1867,18 @@ cmd_build() {
     bk_section PREPARE
     plan_pkgs "$@"
 
-    # A CI step (--defer-check, check: one package, the target) builds
-    # nothing but the target, and fetches only what the target's build
-    # mounts: every other package of its plan comes from the fstab's lines
-    # the step was given, its image not needed.
+    # The images needed: every package's, or a CI step's (--defer-check,
+    # check: one package, the target), which builds nothing but the
+    # target, only what the target's build mounts: every other package of
+    # its plan comes from the fstab's lines the step was given, its image
+    # not needed.
     local total="${#order[@]}" pkg next target="${targets[0]}"
-    local -A at=() mounts=()
-    local -a fetch=()
+    local -A at=()
+    local -a need=("${order[@]}")
     if test -n "$ci_mode"
     then
         plan_mounts "$target"
-        for pkg in ${pkg_mounts[$target]}
-        do
-            mounts["$pkg"]=1
-        done
+        read -ra need <<< "${pkg_mounts[$target]}"
     fi
     for pkg in "${order[@]}"
     do
@@ -1911,33 +1909,7 @@ cmd_build() {
             log "$target ${at[$target]}: CACHED"
             return 0
         fi
-        # The images needed (a CI step's: what the target's build mounts):
-        # here, a line's, its sha256 checked (by the xattr); else fetched
-        # from the registry by the sha256 its line names (plan_resolve).
-        fetch=()
-        for pkg in "${order[@]}"
-        do
-            case "${plan_state[$pkg]:-}" in
-                line|cache) test -z "$ci_mode" || test -n "${mounts[$pkg]:-}" || continue ;;
-                *) continue ;;
-            esac
-            if test "${plan_state[$pkg]}" == line && check_sha256 "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}"
-            then
-                plan_state["$pkg"]=here
-                log "$pkg ${at[$pkg]}: UP-TO-DATE"
-            else
-                cache_enabled ||
-                    fatal "$pkg ${at[$pkg]}: the image its line names, ${pkg_img[$pkg]}, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
-                fetch+=("$pkg")
-            fi
-        done
-        cache_fetch "${fetch[@]}"
-        for pkg in "${fetch[@]}"
-        do
-            fstab_register "$pkg" "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}"
-            plan_state["$pkg"]=here
-            log "$pkg ${at[$pkg]}: CACHED"
-        done
+        plan_fetch "${need[@]}"
         test -n "$next" || break
         build_single_pkg "${pkg_dir[$next]}/$next" "${at[$next]}" "${pkg_recipe_chk[$next]}"
         reload_fstab
@@ -1953,6 +1925,39 @@ cmd_build() {
         build_single_pkg "$1" "" ""
         rm -f "$tree_file"
     fi
+}
+
+# plan_fetch PKG...: the images of PKGs that plan_resolve resolved (line
+# or cache; any other is left), in order, here: a line's, its sha256
+# checked (by the xattr); else fetched from the registry by the sha256
+# its line or tag names, all at once (cache_fetch), and registered.  Each
+# is then here (plan_state; at, cmd_build's progress labels).
+plan_fetch() {
+    local pkg
+    local -a fetch=()
+    for pkg
+    do
+        case "${plan_state[$pkg]:-}" in
+            line|cache) ;;
+            *) continue ;;
+        esac
+        if test "${plan_state[$pkg]}" == line && check_sha256 "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}"
+        then
+            plan_state["$pkg"]=here
+            log "$pkg ${at[$pkg]}: UP-TO-DATE"
+        else
+            cache_enabled ||
+                fatal "$pkg ${at[$pkg]}: the image its line names, ${pkg_img[$pkg]}, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+            fetch+=("$pkg")
+        fi
+    done
+    cache_fetch "${fetch[@]}"
+    for pkg in "${fetch[@]}"
+    do
+        fstab_register "$pkg" "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}"
+        plan_state["$pkg"]=here
+        log "$pkg ${at[$pkg]}: CACHED"
+    done
 }
 
 # plan_resolve: each package of the plan not resolved yet, in order, once
