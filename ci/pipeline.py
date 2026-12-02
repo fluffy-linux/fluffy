@@ -25,6 +25,7 @@ import functools
 import json
 import os
 import re
+import shlex
 import sys
 
 sys.dont_write_bytecode = True
@@ -33,13 +34,6 @@ import fluffyci.plan  # noqa: E402
 from fluffyci import fatal  # noqa: E402
 
 BOOT_PKGS = ["linux", "grub", "init", "systemd", "util-linux"]
-
-
-def shq(s):
-    """s quoted for the shell, as bash's printf %q quotes a plain word."""
-    if re.fullmatch(r"[A-Za-z0-9_./:=@%+,-]+", s):
-        return s
-    return "'" + s.replace("'", "'\\''") + "'"
 
 
 def literal(s):
@@ -90,9 +84,9 @@ def main(recipes):
     # The build's FLUFFY and CROSS, for ci/step to pass on.
     env = ""
     if os.environ.get("FLUFFY"):
-        env += "FLUFFY=" + shq(os.environ["FLUFFY"]) + " "
+        env += "FLUFFY=" + shlex.quote(os.environ["FLUFFY"]) + " "
     if "CROSS" in os.environ:
-        env += "CROSS=" + shq(os.environ["CROSS"]) + " "
+        env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
     step_cmd = env + "ci/step"
     retry = {"automatic": [{"exit_status": -1, "limit": 2}]}
     steps = []
@@ -111,9 +105,9 @@ def main(recipes):
 
     checks, rows_from = [], cover(plan)
     for s in plan["steps"]:
-        p = shq(recipe(s["pkg"]))
+        p = shlex.quote(recipe(s["pkg"]))
         if s["kind"] == "build":
-            cmd = f"{step_cmd} build {p}" + "".join(" " + shq(r) for r in rows_from[s["pkg"]])
+            cmd = f"{step_cmd} build {p}" + "".join(" " + shlex.quote(r) for r in rows_from[s["pkg"]])
         elif s["kind"] == "check":
             cmd = f"{step_cmd} check {p}"
             checks.append(key(s["id"]))
@@ -121,7 +115,7 @@ def main(recipes):
             fatal(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")
         step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
-    tq = "".join(" " + shq(r) for r in recipes)
+    tq = "".join(" " + shlex.quote(r) for r in recipes)
     have = {p["name"] for p in plan["packages"]}
     boots = all(p in have for p in BOOT_PKGS)
     if boots:
