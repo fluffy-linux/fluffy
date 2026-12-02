@@ -59,8 +59,7 @@ fi
 
 mkdir -pv /sw
 mkdir -pv /work
-mkdir -pv "$FLUFFY/sw/.build/keys"
-chmod 0700 "$FLUFFY/sw/.build/keys"
+mkdir -pv "$FLUFFY/sw/.build"
 mkdir -pv "$FLUFFY/work"
 mkdir -pv "$FLUFFY/etc"
 mkdir -pv "$FLUFFY/root"
