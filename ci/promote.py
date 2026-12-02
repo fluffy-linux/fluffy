@@ -79,11 +79,11 @@ def world_manifest(packages, commit, created, branch, mode, targets):
         f"# mode {mode}\n", f"# targets {' '.join(targets)}\n", *(p["line"] + "\n" for p in packages)])
 
 
-def publish_world(reg, token_file, packages, targets):
+def publish_world(reg, token_file, packages, the_plan):
     """Publish the vetted plan's world manifest, and move the branch's tag
     to it (see the module's doc)."""
+    mode, targets = the_plan["mode"], the_plan["targets"]
     branch, pr = os.environ.get("BUILDKITE_BRANCH", ""), os.environ.get("BUILDKITE_PULL_REQUEST", "false")
-    mode = "cross" if "CROSS" in os.environ else "native"
     key = os.environ.get("FLUFFY_WORLD_KEY_FILE", "")
     if not branch or pr != "false":
         log("world: no manifest published: not a build of a branch")
@@ -153,15 +153,15 @@ def publish_world(reg, token_file, packages, targets):
     log(f"world: {btag} is now {name}" + (f" (was {cur[:12]})" if cur else ""))
 
 
-def plan_rows(rows, targets):
-    """The targets' plan, each package with its row's line, recipe and
-    image checksums: the row naming its image's file."""
+def plan_rows(rows, the_plan):
+    """The plan's packages, each with its row's line, recipe and image
+    checksums: the row naming its image's file."""
     by_file = {}
     for row in fstab.lines(os.path.join(rows, "in")):
         if by_file.setdefault(row["source"], row)["line"] != row["line"]:
             fatal(f"promote: two rows of {row['source']}")
     packages = []
-    for p in plan.load(targets)["packages"]:
+    for p in the_plan["packages"]:
         row = by_file.get(p["file"])
         if not row or not row["recipe"] or not row["image"]:
             fatal(f"promote: no row for {p['name']}")
@@ -183,7 +183,8 @@ def main(args):
         fatal("promote is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     reg = registry.Registry(name, registry.read_token(token_file) if token_file else None, what="cache")
     section("PREPARE")
-    packages = plan_rows(rows, targets)
+    the_plan = plan.load(targets)
+    packages = plan_rows(rows, the_plan)
     todo, n_vetted = [], 0
     for p in packages:
         vetted = registry.image_digest(reg, p["recipe"])
@@ -210,8 +211,7 @@ def main(args):
                 not registry.oras(["tag", f"{name}:{p['recipe']}.built", p["recipe"]], token_file):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
-    # The manifest names its targets by their packages' names.
-    publish_world(reg, token_file, packages, [os.path.basename(t) for t in targets])
+    publish_world(reg, token_file, packages, the_plan)
 
 
 if __name__ == "__main__":

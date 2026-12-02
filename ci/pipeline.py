@@ -81,7 +81,7 @@ def main(recipes):
     if len({os.path.dirname(r) for r in recipes}) != 1:
         sys.exit(f"{sys.argv[0]}: the recipes are not all in one directory")
     plan = fluffyci.plan.load(recipes)
-    targets = [os.path.basename(r) for r in recipes]
+    targets = plan["targets"]
 
     def recipe(pkg):
         return os.path.join(os.path.dirname(recipes[0]), pkg)
