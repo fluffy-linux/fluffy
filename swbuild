@@ -1539,7 +1539,9 @@ fluffy_image_format=3
 # each, sorted).  Not its own NEEDS, which
 # its build doesn't mount: a package's NEEDS may be built after it.
 format_recipe_mime() {
-    local pkg="$1" boundary="===============fluffy-recipe-boundary===============" dep body deps=""
+    local pkg="$1" boundary="===============fluffy-recipe-boundary===============" dep body sum i
+    local -a deps=() sums=()
+    local -A seen=()
     plan_mounts "$pkg"
     mime_part() {
         printf -- '--%s\r\nContent-Type: %s; charset="utf-8"\r\nContent-Disposition: inline; filename="%s"\r\n\r\n' \
@@ -1547,20 +1549,33 @@ format_recipe_mime() {
     }
     printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
         "$fluffy_image_format" "$boundary"
-    # (The recipe read by bash, and sort run only when there is something
-    # to sort: a plan works out every package's checksum.)
+    # (The recipe read by bash, and the lists sorted by it: a plan works
+    # out every package's checksum.)
     mime_part text/x-shellscript "$pkg"
     IFS= read -r -d '' body < "${pkg_dir[$pkg]}/$pkg" || true
     printf '%s\r\n' "$body"
     mime_part text/plain sourced
-    test -z "${pkg_sourced[$pkg]:-}" || printf '%s\r\n' ${pkg_sourced[$pkg]} | LC_ALL=C sort -u
+    # sha256s: lowercase hex, all as long, so bash's order is sort's in
+    # any locale; each once.
+    for sum in ${pkg_sourced[$pkg]:-}
+    do
+        test -z "${seen[$sum]:-}" || continue
+        seen["$sum"]=1
+        for (( i = ${#sums[@]}; i > 0; i-- ))
+        do
+            [[ "${sums[i-1]}" > "$sum" ]] || break
+            sums[i]="${sums[i-1]}"
+        done
+        sums[i]="$sum"
+    done
+    (( ${#sums[@]} == 0 )) || printf '%s\r\n' "${sums[@]}"
     mime_part text/plain manifest
     for dep in ${pkg_mounts[$pkg]}
     do
         test -n "${pkg_img_chk[$dep]:-}" || fatal "missing image checksum for build dependency: $dep (required by $pkg)"
-        deps+="${deps:+$'\n'}$dep:${pkg_img_chk[$dep]}"$'\r'
+        deps[${mount_rank[$dep]}]="$dep:${pkg_img_chk[$dep]}"$'\r'
     done
-    test -z "$deps" || LC_ALL=C sort -u <<< "$deps"
+    (( ${#deps[@]} == 0 )) || printf '%s\n' "${deps[@]}"
     printf -- '--%s--\r\n' "$boundary"
 }
 
@@ -1577,7 +1592,7 @@ format_recipe_mime() {
 # One command per swbuild process: these are global.
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
-declare -A pkg_mounts=() plan_run=() plan_at=()
+declare -A pkg_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 
 # plan_load RECIPE...: the plan of building the packages of the recipe
@@ -1659,18 +1674,25 @@ plan_load() {
 }
 
 # plan_pkgs RECIPE...: the plan (plan_load) as the global arrays above,
-# and each package's place in order (plan_at, from 0).
+# each package's place in order (plan_at, from 0), and its place among
+# "PKG:" sorted as sort sorts them (mount_rank; LC_ALL=C: gcc-pass1:
+# before gcc:), by one sort, so that a recipe manifest's lines are put in
+# order by bash (format_recipe_mime), not by a sort each.
 plan_pkgs() {
     local plan p
     plan="$(plan_load "$@")" || exit 1
     # Each "declare -" starts a line: as globals.
     plan="${plan//$'\n'declare -/$'\n'declare -g}"
     eval "${plan/#declare -/declare -g}"
-    plan_at=()
+    plan_at=() mount_rank=()
     for p in "${order[@]}"
     do
         plan_at["$p"]="${#plan_at[@]}"
     done
+    while IFS=: read -r p _
+    do
+        mount_rank["$p"]="${#mount_rank[@]}"
+    done < <(printf '%s:\n' "${order[@]}" | LC_ALL=C sort)
 }
 
 # plan_label PKG: PKG's place in the plan as a log shows it, [N/TOTAL].
