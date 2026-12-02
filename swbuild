@@ -1546,17 +1546,17 @@ format_recipe_mime() {
 
 # The plan (plan_pkgs), computed once and read by everything that walks
 # the build's graph: its targets' names, its packages in order, and per
-# package its recipe's
-# directory (pkg_dir), its version, its image's path (pkg_img),
-# SWBUILD_NEEDS and BUILD_NEEDS (pkg_bneeds), NEEDS, its sourced files' sha256s and whether it
-# has a CHECK (1 or 0, as plan prints it); what its build
-# mounts (pkg_mounts: its BUILD_NEEDS and all they NEED, in plan order),
-# worked out by plan_mounts for the packages that need it; and, once
-# plan_resolve has worked them out, its recipe checksum, its image's and
-# its state.  A package's record is its entry in each array, by its name.
+# package its recipe's directory (pkg_dir), its image's path (pkg_img, its
+# name holding the version), SWBUILD_NEEDS and BUILD_NEEDS (pkg_bneeds),
+# NEEDS, its sourced files' sha256s and whether it has a CHECK (1 or 0, as
+# plan prints it); what its build mounts (pkg_mounts: its BUILD_NEEDS and
+# all they NEED, in plan order), worked out by plan_mounts for the
+# packages that need it; and, once plan_resolve has worked them out, its
+# recipe checksum, its image's and its state.  A package's record is its
+# entry in each array, by its name.
 # One command per swbuild process: these are global.
 declare -a targets=() order=()
-declare -A pkg_dir=() pkg_ver=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
+declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 
@@ -1566,7 +1566,7 @@ declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 # define stays there.
 plan_load() {
     local -a targets=() order=() root_nodes=()
-    local -A pkg_dir=() pkg_ver=() pkg_img=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
+    local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
 
     # in_dir PKG DIR: PKG's recipe is DIR/PKG; fatal if it was another's.
     in_dir() {
@@ -1576,7 +1576,7 @@ plan_load() {
 
     load_pkg_meta() {
         local pkg_name="$1" dir="${pkg_dir[$1]}"
-        test -z "${pkg_ver[$pkg_name]+x}" || return 0
+        test -z "${pkg_img[$pkg_name]+x}" || return 0
         test -f "$dir/$pkg_name" || fatal "recipe file not found: $dir/$pkg_name"
 
         local -a recipe_sourced=()
@@ -1592,7 +1592,6 @@ plan_load() {
         done
 
         pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
-        pkg_ver["$pkg_name"]="$VERSION"
         image_path "pkg_img[$pkg_name]" "$pkg_name" "$VERSION"
         pkg_needs["$pkg_name"]="${NEEDS[*]}"
         pkg_has_check["$pkg_name"]=0
@@ -1636,7 +1635,7 @@ plan_load() {
         [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
     done
     order=("${pkgs[@]}")
-    declare -p targets order pkg_dir pkg_ver pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_has_check
+    declare -p targets order pkg_dir pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_has_check
 }
 
 # plan_pkgs RECIPE...: the plan (plan_load) as the global arrays above,
