@@ -1828,8 +1828,9 @@ cache_fetch() {
     fi
 }
 
-# A CI step's mode, set by build --defer-check (defer) and check (check):
-# what the step builds, and how (cmd_build, build_single_pkg).
+# A CI step's mode, set by build --defer-check (defer), check (check) and
+# fetch (fetch): what the step builds, and how (cmd_build,
+# build_single_pkg).
 ci_mode=""
 
 # swbuild build-one MODE RECIPE PROGRESS CHECKSUM: build_in_root's swbuild,
@@ -1862,8 +1863,9 @@ lower_priority() {
 # swbuild build RECIPE...: the images of the packages of the recipe files
 # RECIPEs and all they build with here, in plan order, each by its line if
 # its image is here, else fetched from the cache if one is set, else built:
-# resolved (plan_resolve), fetched (plan_fetch), built, until all are here.  swbuild build --defer-check RECIPE and swbuild check RECIPE
-# are a CI step's (ci_mode).
+# resolved (plan_resolve), fetched (plan_fetch), built, until all are here.
+# swbuild build --defer-check RECIPE, swbuild check RECIPE and swbuild
+# fetch RECIPE... are a CI step's (ci_mode).
 cmd_build() {
     if test "${1:-}" == --defer-check
     then
@@ -1873,6 +1875,7 @@ cmd_build() {
     case "$ci_mode" in
         defer) test $# -eq 1 || fatal "Usage: $0 build --defer-check <recipe>" ;;
         check) test $# -eq 1 || fatal "Usage: $0 check <recipe>" ;;
+        fetch) test $# -ge 1 || fatal "Usage: $0 fetch <recipe...>" ;;
         *) test $# -ge 1 || fatal "Usage: $0 build <recipe...>" ;;
     esac
 
@@ -1894,9 +1897,22 @@ cmd_build() {
     # target, only what the target's build mounts: every other package of
     # its plan comes from the fstab's lines the step was given, its image
     # not needed.
-    local next target="${targets[0]}"
+    # fetch: the packages a running system mounts, every package of the
+    # plan but the -passN builds.  That is bootstrap.sh's filter of the
+    # lines, and boot-test.sh's: interim, as theirs, until the installer
+    # writes /etc/sw/fstab (NOTES, "The installer").  (The targets' NEEDS
+    # don't say it: libgcc NEEDS glibc-pass1, whose /sw/glibc a running
+    # system mounts glibc at.)
+    local next target="${targets[0]}" pkg
     local -a need=("${order[@]}")
-    if test -n "$ci_mode"
+    if test "$ci_mode" == fetch
+    then
+        need=()
+        for pkg in "${order[@]}"
+        do
+            [[ "$pkg" =~ -pass[0-9]+$ ]] || need+=("$pkg")
+        done
+    elif test -n "$ci_mode"
     then
         plan_mounts "$target"
         read -ra need <<< "${pkg_mounts[$target]}"
@@ -1913,7 +1929,7 @@ cmd_build() {
             test "${plan_state[$next]:-}" == build && break
             next=""
         done
-        if test -n "$ci_mode" && test -n "$next" && { test "$ci_mode" == check || test "$next" != "$target"; }
+        if test -n "$ci_mode" && test -n "$next" && { test "$ci_mode" != defer || test "$next" != "$target"; }
         then
             fatal "$ci_mode $target: the fstab has no line of $next's recipe, which CI's steps are given"
         fi
@@ -2079,6 +2095,16 @@ cmd_plan() {
 
 cmd_check() {
     ci_mode=check
+    cmd_build "$@"
+}
+
+# swbuild fetch RECIPE...: the images of RECIPEs' plan that a running
+# system mounts (all but the -passN builds; see cmd_build), by their
+# lines, fetched from the cache if not here; the -passN builds only
+# resolved by their lines, their images not fetched.  Nothing is built: a
+# package without a line is fatal.  CI's boot test (ci/step).
+cmd_fetch() {
+    ci_mode=fetch
     cmd_build "$@"
 }
 

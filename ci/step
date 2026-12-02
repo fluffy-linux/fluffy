@@ -15,9 +15,9 @@
 #                       mounts); its own rows, the root's fstab then,
 #                       stored as fstab:PKG
 #   check RECIPE        ci/cache.py check RECIPE, with build-PKG's rows
-#   boot-test RECIPE... swbuild build of the targets, with their rows
-#                       (fetching their images), then boot-test.sh, its
-#                       annotation posted pass or fail
+#   boot-test RECIPE... swbuild fetch of the targets, with their rows
+#                       (the images they need to run), then boot-test.sh,
+#                       its annotation posted pass or fail
 #   promote RECIPE...   ci/promote.py, with the targets' rows (a file, not
 #                       the fstab: promote builds nothing)
 #
@@ -106,9 +106,10 @@ check)
 boot-test)
     (( $# > 0 )) || { echo "Usage: ci/step boot-test RECIPE..." >&2; exit 2; }
     # The targets' rows, the lines of their whole plan, are the root's
-    # fstab: swbuild build finds every package by its line and fetches the
-    # images, all at once, as swctl add will install a signed manifest's
-    # lines.  (Those of this build's steps aren't vetted yet: promote
+    # fstab: swbuild fetch finds every package by its line and fetches the
+    # images the targets need to run, all at once, as swctl add will
+    # install a signed manifest's lines (not the -passN builds, which
+    # boot-test.sh leaves out of the image).  (Those of this build's steps aren't vetted yet: promote
     # comes after this.)  The annotation (the result, systemd-analyze's
     # times and plot) is posted whether the boot passed or not.
     # (One && chain: errexit doesn't hold in front of ||.)
@@ -117,7 +118,7 @@ boot-test)
     rows "${pkgs[@]}" &&
         bootstrap &&
         as_fstab &&
-        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild build "$@" &&
+        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "$@" &&
         sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test ||
         rc=$?
     if test -s boot-test/annotation.md
