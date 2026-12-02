@@ -1774,6 +1774,15 @@ cache_image_digest() {
     __digest_out="${BASH_REMATCH[1]}"
 }
 
+# cache_seen TAG DIGEST: in a CI step, a tag found, remembered in
+# ci/cache.py's memo of tags found (/sw/.build/cache-seen, root's, 0644;
+# see cache.py), which then asks the registry for it no second time.
+cache_seen() {
+    test -n "$ci_mode" || return 0
+    test -e /sw/.build/cache-seen || install -m 0644 /dev/null /sw/.build/cache-seen
+    printf '%s %s\n' "$1" "$2" >> /sw/.build/cache-seen
+}
+
 # cache_fetch PKG...: the images of PKGs (pkg_img_chk) that aren't here
 # yet, fetched all at once: one curl --parallel (8 at a time), then
 # hashed several at a time, each given its xattr (see sha256_of) and
@@ -2022,7 +2031,7 @@ plan_resolve() {
             rc=0 img=""
             cache_image_digest "$tag" img || rc=$?
             case "$rc" in
-                0) pkg_img_chk["$pkg"]="$img" plan_state["$pkg"]=cache; break ;;
+                0) pkg_img_chk["$pkg"]="$img" plan_state["$pkg"]=cache; cache_seen "$tag" "$img"; break ;;
                 1) ;;
                 *) fatal "cache: could not look up $tag in $FLUFFY_CACHE_REGISTRY" ;;
             esac

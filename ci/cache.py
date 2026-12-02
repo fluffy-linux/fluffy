@@ -42,7 +42,8 @@ built against, tested or not, and when it passes the image is tagged
 .checked.  A retried check fetches the tree again; nothing is ever rebuilt.
 
 Tags found are remembered for the agent's life in /sw/.build/cache-seen of
-the root (FLUFFY), one line "TAG DIGEST" each: a vetted or .built tag
+the root (FLUFFY), one line "TAG DIGEST" each, swbuild's too (the build
+step's target found in the cache is not asked for again): a vetted or .built tag
 always names the same image, and every image fetched is checked against
 its digest anyway.  The file is read only if it is root's
 and no one else can write it (a planted .checked tag would skip a
@@ -73,6 +74,11 @@ class Cache(registry.Registry):
 
     def __init__(self, name, token_file):
         super().__init__(name, token_file, what="cache")
+        self.seen = None
+
+    def read_seen(self):
+        """SEEN's tags, read at the first lookup: after swbuild build,
+        which adds those it finds."""
         self.seen = {}
         try:
             st = os.stat(SEEN)
@@ -87,6 +93,8 @@ class Cache(registry.Registry):
 
     def digest(self, tag):
         """The image tag names, or None; remembered once found."""
+        if self.seen is None:
+            self.read_seen()
         if tag in self.seen:
             return self.seen[tag]
         d = super().digest(tag)
