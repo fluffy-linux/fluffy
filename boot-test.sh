@@ -49,7 +49,7 @@ set -euo pipefail
 
 die() { echo "boot-test: $*" >&2; exit 1; }
 say() { echo "boot-test: $*" >&2; }
-usage() { sed -n '6,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '/^# Usage:/,/^# Outputs/{/^# Outputs/q; s/^# \{0,1\}//; p}' "$0" >&2; exit 2; }
 
 while test $# -gt 0
 do
