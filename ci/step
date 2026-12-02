@@ -40,6 +40,15 @@ fstab="${FLUFFY:-}/sw/.build/fstab"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# took PART: how long PART took since the last part (or the start),
+# printed after the last part as one line: where a step's time goes.
+last="${EPOCHREALTIME/./}" spent=""
+took() {
+    local now="${EPOCHREALTIME/./}"
+    spent+="${spent:+, }$1 $(( (now - last) / 1000 ))ms"
+    last="$now"
+}
+
 # rows PKG...: the rows of the build steps of PKGs, each into a file of
 # its own, at once, then all of them as $tmp/in, the rows the step takes.
 # Its own returns, not errexit: boot-test calls it in front of ||.
@@ -69,19 +78,30 @@ build)
     recipe="${1:?Usage: ci/step build RECIPE [PKG...]}"
     shift
     rows "$@"
+    took rows
     bootstrap
+    took bootstrap
     as_fstab
+    took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "$recipe"
+    took cache.py
     # Its own rows: the root's fstab, the rows it was given and its line.
     sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$fstab" | LC_ALL=C sort -u |
         buildkite-agent meta-data set "fstab:${recipe##*/}"
+    took "meta-data set"
+    echo "ci/step: $spent"
     ;;
 check)
     recipe="${1:?Usage: ci/step check RECIPE}"
     rows "${recipe##*/}"
+    took rows
     bootstrap
+    took bootstrap
     as_fstab
+    took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check "$recipe"
+    took cache.py
+    echo "ci/step: $spent"
     ;;
 boot-test)
     (( $# > 0 )) || { echo "Usage: ci/step boot-test RECIPE..." >&2; exit 2; }
