@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import log
+from . import fatal, log
 
 GITHUB = "https://api.github.com"
 MANIFEST_TYPES = ", ".join([
@@ -158,6 +158,21 @@ def image_digest(reg, tag):
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         sys.exit(f"cache: {tag} has no layer")
     return digest.removeprefix("sha256:")
+
+
+def there(digest_of, tag, want):
+    """Whether tag is there already, as the image want (sha256 hex): then
+    nothing is to be pushed.  digest_of(tag) is the image a tag names, or
+    None.  A tag never moves: tag naming another image is fatal."""
+    d = digest_of(tag)
+    if d and d != want:
+        fatal(f"cache: {tag} is there already as {d}, not {want}: a tag never moves")
+    return bool(d)
+
+
+def file_sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def oras(args, token_file, cwd=None):

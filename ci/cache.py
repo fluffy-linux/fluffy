@@ -13,7 +13,10 @@ whether it is tested is another tag), and its deferred check's tree as
 <recipe>.checked, so a later build doesn't run them again.  Only the
 build's promote step (ci/promote.py), after every check and the boot test
 passed, tags the whole plan vetted, <recipe>: the only tag local builds,
-and anyone else, ask for.  A tag, once there, never moves.
+and anyone else, ask for.  A tag, once there, never moves: right before a
+push or a tag, ci/ looks the tag up, and pushes nothing when it is there
+as the same image, and stops when it is there as another
+(registry.there).
 
 The step's rows (DIR/in, the lines of every package of PKG's plan but
 PKG; see ci/step) become the root's fstab, whole: swbuild then finds each
@@ -98,15 +101,25 @@ class Cache:
                 pass
         return d
 
-    def push(self, path, tag, artifact_type):
-        """path as the tag's single layer."""
+    def push(self, path, tag, artifact_type, sha256):
+        """path, whose sha256 is sha256, as the tag's single layer, unless
+        the tag is there already (registry.there: as that image, or fatal)."""
+        if registry.there(self.digest, tag, sha256):
+            log(f"{tag} is there already")
+            return
         d, f = os.path.split(path)
-        return registry.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}",
-                              f"{f}:application/vnd.fluffy.squashfs"], self.token_file, cwd=d)
+        if not registry.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}",
+                              f"{f}:application/vnd.fluffy.squashfs"], self.token_file, cwd=d):
+            fatal(f"cache: could not publish {tag}")
+        log(f"published {tag}")
 
-    def tag(self, src, dst):
-        """The version src names, tagged dst too, unless dst exists."""
-        return bool(self.digest(dst)) or registry.oras(["tag", f"{self.name}:{src}", dst], self.token_file)
+    def tag(self, src, dst, sha256):
+        """The version src names, the image sha256, tagged dst too, unless
+        dst is there already (registry.there: as that image, or fatal)."""
+        if registry.there(self.digest, dst, sha256):
+            log(f"{dst} is there already")
+            return True
+        return registry.oras(["tag", f"{self.name}:{src}", dst], self.token_file)
 
 
 def target(rows, recipe):
@@ -147,15 +160,8 @@ def build(cache, rows, recipe):
     else:
         section("PUBLISH")
         if os.path.exists(TREE):
-            if cache.digest(tree):
-                log(f"{tree} is published already")
-            elif cache.push(TREE, tree, "application/vnd.fluffy.tree.v1"):
-                log(f"published {tree}")
-            else:
-                fatal(f"cache: could not publish {tree}")
-        if not cache.push(ROOT + p["file"], built, "application/vnd.fluffy.image.v1"):
-            fatal(f"cache: could not publish {built}")
-        log(f"published {built}")
+            cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", registry.file_sha256(TREE))
+        cache.push(ROOT + p["file"], built, "application/vnd.fluffy.image.v1", l["image"])
     if os.path.exists(TREE):
         os.remove(TREE)
     with open(os.path.join(rows, "out"), "w", encoding="utf-8") as f:
@@ -180,7 +186,7 @@ def check(cache, rows, recipe):
     cache.reg.blob("sha256:" + d, TREE)
     plan.run("check", recipe)
     section("PUBLISH")
-    if not cache.tag(built, checked):
+    if not cache.tag(built, checked, l["image"]):
         fatal(f"cache: could not tag {checked}")
     log(f"CHECKED({checked})")
 

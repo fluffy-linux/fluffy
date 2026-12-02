@@ -204,8 +204,9 @@ def main(args):
         return
     section("PUBLISH")
     for p in todo:
-        # Tag the .built version as vetted, unless that tag exists already.
-        if not registry.image_digest(reg, p["recipe"]) and \
+        # Tag the .built version as vetted, unless that tag is there
+        # already (as the same image; as another, fatal: a tag never moves).
+        if not registry.there(lambda t: registry.image_digest(reg, t), p["recipe"], p["image"]) and \
                 not registry.oras(["tag", f"{name}:{p['recipe']}.built", p["recipe"]], token_file):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
