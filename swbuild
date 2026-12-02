@@ -93,9 +93,19 @@ link_in_root() {
 }
 
 # source FILE (a recipe's include, beside it): its sha256 into
-# recipe_sourced.
+# recipe_sourced.  Each file is hashed once a process (sourced_sum, by
+# its path): every recipe sources its build environment, and a plan of
+# the world sourced the same few files 315 times.
+declare -A sourced_sum=()
 source() {
-    local sum; read -r sum _ < <(sha256sum "$1")
+    local path="$1" sum
+    [[ "$path" == /* ]] || path="$PWD/$path"
+    sum="${sourced_sum[$path]:-}"
+    if test -z "$sum"
+    then
+        read -r sum _ < <(sha256sum "$1")
+        sourced_sum["$path"]="$sum"
+    fi
     recipe_sourced+=("$sum")
     builtin source "$1"
 }
