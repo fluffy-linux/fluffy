@@ -111,7 +111,9 @@ CHECK() {
 
 INSTALL() {
     cd build
-    make install
+    # Serially: in parallel, two makes can install libc.so.6 at once, and
+    # the second's mv of libc.so.6.new finds it gone (build 142, pass1).
+    make -j1 install
     # Serially: in parallel, the locales go into locale-archive in a
     # different order each time, and so does its layout, so glibc's image
     # never came out the same twice (the same 886 locales, ~78 MB of

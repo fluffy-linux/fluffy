@@ -40,7 +40,9 @@ EOF
 
 INSTALL() {
     cd build
-    make install
+    # Serially: in parallel, two makes can install libc.so.6 at once, and
+    # the second's mv of libc.so.6.new finds it gone (build 142).
+    make -j1 install
 
     mkdir -p $DESTDIR/sw/glibc/etc
     install -m 644 ../../glibc.passwd $DESTDIR/sw/glibc/etc/passwd
