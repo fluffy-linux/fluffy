@@ -80,10 +80,10 @@ def world_manifest(packages, commit, created, branch, mode, targets):
         f"# mode {mode}\n", f"# targets {' '.join(targets)}\n", *(p["line"] + "\n" for p in packages)])
 
 
-def publish_world(reg, packages, the_plan):
-    """Publish the vetted plan's world manifest, and move the branch's tag
-    to it (see the module's doc)."""
-    mode, targets = the_plan["mode"], the_plan["targets"]
+def publish(reg, packages, the_plan):
+    """The publish policy (see the module's doc): the vetted plan's world
+    manifest published, and the branch's tag moved to it, only for a build
+    of a branch, with a signing key, of the commit checked out."""
     branch, pr = os.environ.get("BUILDKITE_BRANCH", ""), os.environ.get("BUILDKITE_PULL_REQUEST", "false")
     key = os.environ.get("FLUFFY_WORLD_KEY_FILE", "")
     if not branch or pr != "false":
@@ -103,38 +103,54 @@ def publish_world(reg, packages, the_plan):
     bc = os.environ.get("BUILDKITE_COMMIT", "")
     if re.fullmatch(r"[0-9a-f]{40,64}", bc) and bc != commit:
         fatal(f"world: the checkout is at {commit}, the build at {bc}")
+    mode = the_plan["mode"]
     name, btag = world.commit_tag(commit, mode), world.branch_tag(branch, mode)
     if len(btag) > 128:
         fatal(f"world: branch {branch}'s tag would be longer than 128 characters")
     section("WORLD")
+    publish_world(reg, name, key, packages, the_plan, commit, branch)
+    advance_branch(reg, btag, name, commit)
+
+
+def publish_world(reg, name, key, packages, the_plan, commit, branch):
+    """The world manifest of the plan's packages at commit, on branch,
+    signed with key, checked against the trusted keys and pushed as name,
+    unless name is published already."""
+    mode, targets = the_plan["mode"], the_plan["targets"]
     if reg.digest(name):
         log(f"world: {name} is published already")
-    else:
-        created = git("show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit,
-                      env={**os.environ, "TZ": "UTC"})
-        if created.returncode:
-            fatal(f"world: no committer date for {commit}")
-        created = created.stdout.strip()
-        with tempfile.TemporaryDirectory() as d:
-            f = os.path.join(d, "world.fstab")
-            with open(f, "w", encoding="utf-8") as fh:
-                fh.write(world_manifest(packages, commit, created, branch, mode, targets))
-            if subprocess.run([world.signify(), "-S", "-s", key, "-m", f, "-x", f + ".sig"]).returncode:
-                fatal(f"world: could not sign {name}")
-            if world.verify(f, f + ".sig") is None:
-                fatal(f"world: {name} is not signed by a trusted key ({' '.join(world.keys())})")
-            log(f"world: {name} of {created}, {mode}, signed")
-            if not reg.oras(["push", "--no-tty", "--artifact-type", "application/vnd.fluffy.world.v1",
-                             "--annotation", f"org.opencontainers.image.revision={commit}",
-                             "--annotation", f"org.opencontainers.image.created={created}",
-                             "--annotation", f"vnd.fluffy.world.mode={mode}",
-                             "--annotation", f"vnd.fluffy.world.branch={branch}",
-                             "--annotation", f"vnd.fluffy.world.targets={' '.join(targets)}",
-                             f"{reg.name}:{name}",
-                             "world.fstab:application/vnd.fluffy.fstab",
-                             "world.fstab.sig:application/vnd.fluffy.signify"], cwd=d):
-                fatal(f"cache: could not publish {name}")
-        log(f"world: published {name}, {len(packages)} images")
+        return
+    created = git("show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit,
+                  env={**os.environ, "TZ": "UTC"})
+    if created.returncode:
+        fatal(f"world: no committer date for {commit}")
+    created = created.stdout.strip()
+    with tempfile.TemporaryDirectory() as d:
+        f = os.path.join(d, "world.fstab")
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write(world_manifest(packages, commit, created, branch, mode, targets))
+        if subprocess.run([world.signify(), "-S", "-s", key, "-m", f, "-x", f + ".sig"]).returncode:
+            fatal(f"world: could not sign {name}")
+        if world.verify(f, f + ".sig") is None:
+            fatal(f"world: {name} is not signed by a trusted key ({' '.join(world.keys())})")
+        log(f"world: {name} of {created}, {mode}, signed")
+        if not reg.oras(["push", "--no-tty", "--artifact-type", "application/vnd.fluffy.world.v1",
+                         "--annotation", f"org.opencontainers.image.revision={commit}",
+                         "--annotation", f"org.opencontainers.image.created={created}",
+                         "--annotation", f"vnd.fluffy.world.mode={mode}",
+                         "--annotation", f"vnd.fluffy.world.branch={branch}",
+                         "--annotation", f"vnd.fluffy.world.targets={' '.join(targets)}",
+                         f"{reg.name}:{name}",
+                         "world.fstab:application/vnd.fluffy.fstab",
+                         "world.fstab.sig:application/vnd.fluffy.signify"], cwd=d):
+            fatal(f"cache: could not publish {name}")
+    log(f"world: published {name}, {len(packages)} images")
+
+
+def advance_branch(reg, btag, name, commit):
+    """The branch's tag btag moved to name, commit's world, unless btag's
+    world is of commit already, or of a commit that commit doesn't descend
+    from (one unknown here doesn't count: history rewritten)."""
     status, _, body = reg.get(f"manifests/{btag}", "application/vnd.oci.image.manifest.v1+json")
     if status not in (200, 404):
         fatal(f"cache: could not look up {btag} in {reg.name}")
@@ -210,7 +226,7 @@ def main(args):
         if not reg.tag(registry.recipe_tag(p["recipe"], "built"), registry.recipe_tag(p["recipe"]), p["image"]):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
-    publish_world(reg, packages, the_plan)
+    publish(reg, packages, the_plan)
 
 
 if __name__ == "__main__":
