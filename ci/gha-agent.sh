@@ -179,16 +179,14 @@ printf '%s' "$GHCR_TOKEN" | sudo tee /run/fluffy-ci/ghcr-token > /dev/null
 sudo chmod 600 /run/fluffy-ci/ghcr-token
 # The world's signing key, as the token: root's only, in memory, named
 # .sec so that signify's signatures say "verify with toushun.fstab.pub".
-# Only promote steps sign, with signify (Ubuntu's signify-openbsd).
+# Only promote steps sign, with signify (Ubuntu's signify-openbsd, which
+# provisioning installs on every agent).
 agent_env=() agent_flags=(--disconnect-after-idle-timeout 120)
 if test "$AGENT_QUEUE" = gha-promote
 then
     sudo install -m 600 /dev/null /run/fluffy-ci/toushun.fstab.sec
     printf '%s\n' "$FLUFFY_WORLD_SIGNING_KEY" | sudo tee /run/fluffy-ci/toushun.fstab.sec > /dev/null
     unset FLUFFY_WORLD_SIGNING_KEY
-    # Provisioning ends with apt-get clean and empty lists, so update first.
-    sudo apt-get update -q > /dev/null
-    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends signify-openbsd > /dev/null
     agent_env=(FLUFFY_WORLD_KEY_FILE=/run/fluffy-ci/toushun.fstab.sec)
     agent_flags=(--disconnect-after-job --disconnect-after-idle-timeout 600)
 fi
