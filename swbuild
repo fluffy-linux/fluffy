@@ -423,11 +423,15 @@ git_submodules() {
 
 # sparse_paths COMMIT PATTERN...: the paths a sparse checkout of COMMIT with
 # PATTERNs keeps, one per line, as git decides in a scratch checkout; fatal
-# if it keeps none.
+# if it keeps none, or if git fails (checked here: a command substitution,
+# its caller's, doesn't inherit errexit; its scratch directory goes when it
+# exits).
 sparse_paths() {
     local commit="$1" tmp tag path n=0
     shift
     tmp="$(mktemp -d)"
+    # shellcheck disable=SC2064
+    trap "rm -rf -- '$tmp'" EXIT
     iso_git init --quiet --bare "$tmp/git"
     printf '%s\n' "$work_dir/git/objects" > "$tmp/git/objects/info/alternates"
     mkdir -p "$tmp/git/info" "$tmp/wt"
@@ -436,7 +440,8 @@ sparse_paths() {
         GIT_INDEX_FILE="$tmp/index" iso_git -c core.sparseCheckout=true -c core.sparseCheckoutCone=false \
             --git-dir="$tmp/git" --work-tree="$tmp/wt" "$@"
     }
-    sparse_git read-tree -m -u "$commit" > /dev/null
+    sparse_git read-tree -m -u "$commit" > /dev/null || fatal "sparse checkout of $commit: git read-tree failed"
+    sparse_git ls-files -t -z > "$tmp/ls" || fatal "sparse checkout of $commit: git ls-files failed"
     while IFS= read -r -d '' tag
     do
         path="${tag#? }"
@@ -445,8 +450,7 @@ sparse_paths() {
             printf '%s\n' "$path"
             n=$(( n + 1 ))
         fi
-    done < <(sparse_git ls-files -t -z)
-    rm -rf "$tmp"
+    done < "$tmp/ls"
     (( n > 0 )) || fatal "sparse checkout of $commit keeps nothing (patterns: $*)"
 }
 
@@ -475,9 +479,10 @@ submodule_paths() {
     __sp_patterns="$(store_git config --blob "$1:.gitmodules" --get-all "submodule.$2.fluffy-sparse" || true)"
     test -n "$__sp_patterns" || return 0
     local -a __sp_pat=()
+    local __sp_list
     mapfile -t __sp_pat <<< "$__sp_patterns"
-    mapfile -t __sp_out < <(sparse_paths "$3" "${__sp_pat[@]}")
-    (( ${#__sp_out[@]} > 0 )) || fatal "submodule $2: its fluffy-sparse patterns keep nothing"
+    __sp_list="$(sparse_paths "$3" "${__sp_pat[@]}")" || exit
+    mapfile -t __sp_out <<< "$__sp_list"
 }
 
 # git_parts REPO COMMIT STEP: STEP COMMIT PATH [PATHSPEC...] for REPO's COMMIT
