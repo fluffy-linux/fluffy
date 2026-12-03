@@ -2072,7 +2072,7 @@ cmd_plan() {
 cmd_deploy() {
     test $# -ge 2 || fatal "Usage: $0 deploy <target> <recipe...>"
     local target="$1" arg recipe_dir recipe_name name src img line
-    local -a order=() roots=()
+    local -a deployed=() todo=()
     local -A line_of=() pass_of=()
     shift
     test -d "$target" || fatal "deploy: no directory $target"
@@ -2080,31 +2080,31 @@ cmd_deploy() {
     do
         recipe_arg "$arg"
         [[ "$recipe_name" != *-pass+([0-9]) ]] || fatal "deploy: $recipe_name is a -passN build, which no system mounts"
-        roots+=("$recipe_name")
+        todo+=("$recipe_name")
     done
     # The closure, by a worklist: with each -passN read as its final, the
     # NEEDS can loop (glibc NEEDS libgcc, which NEEDS glibc-pass1).
-    local fs needs i=0
-    local -a step_deps=()
-    while (( i < ${#roots[@]} ))
+    local fs needs need i=0
+    local -a deps=()
+    while (( i < ${#todo[@]} ))
     do
-        name="${roots[i]}"
+        name="${todo[i]}"
         i=$(( i + 1 ))
         test -z "${line_of[$name]:-}" || continue
         fs_by_name fs "$name"
         test "$fs" != "$NULL" ||
             fatal "deploy: $FSTAB has no line of $name${pass_of[$name]:+, the final ${pass_of[$name]} (a NEED) stands in for}"
         line_of["$name"]="$fs"
-        order+=("$name")
+        deployed+=("$name")
         needs=""
         get_fs_opt "$fs" X-fluffy.needs needs || true
         test -n "$needs" || continue
-        IFS=, read -ra step_deps <<< "$needs"
-        for needs in "${step_deps[@]}"
+        IFS=, read -ra deps <<< "$needs"
+        for need in "${deps[@]}"
         do
-            mount_name name "$needs"
-            test "$name" == "$needs" || pass_of["$name"]="$needs"
-            roots+=("$name")
+            mount_name name "$need"
+            test "$name" == "$need" || pass_of["$name"]="$need"
+            todo+=("$name")
         done
     done
     # Each image under its own name, unless TARGET has another image of
@@ -2114,7 +2114,7 @@ cmd_deploy() {
     mkdir -p "$target/sw" "$target/etc/swbuild"
     local -A as=()
     local dst
-    for name in "${order[@]}"
+    for name in "${deployed[@]}"
     do
         fs_str "${line_of[$name]}" source src
         get_fs_opt "${line_of[$name]}" X-fluffy.image-checksum img || fatal "deploy: $name's line names no image checksum"
@@ -2135,7 +2135,7 @@ cmd_deploy() {
         test -z "${as[$src]:-}" || printf '%s %s\n' "${as[$src]}" "$line"
     done < "$FSTAB" > "$target/etc/swbuild/fstab.new"
     mv -f -- "$target/etc/swbuild/fstab.new" "$target/etc/swbuild/fstab"
-    log "deploy: ${#order[@]} images in $target/sw, their lines in $target/etc/swbuild/fstab; FLUFFY=$target ./bootstrap.sh merges them"
+    log "deploy: ${#deployed[@]} images in $target/sw, their lines in $target/etc/swbuild/fstab; FLUFFY=$target ./bootstrap.sh merges them"
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
