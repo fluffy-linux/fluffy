@@ -6,11 +6,11 @@ FLUFFY="${FLUFFY:-/mnt/fluffy}"
 
 test $# -eq 0 || { echo "Usage: $0" >&2; exit 2; }
 
-# On Buildkite (every CI step runs this first), its output goes in a
-# collapsed section of its own, and only when there is any: run again, the
-# section's header printed before its first line, and each line as it
-# comes (a fresh runner's first bootstrap has taken 18 to 44 s); the
-# section is opened if this failed.
+# On Buildkite (every CI step that uses the root runs this first), its
+# output goes in a collapsed section of its own, and only when there is
+# any: run again, the section's header printed before its first line, and
+# each line as it comes (a fresh runner's first bootstrap has taken 18 to
+# 44 s); the section is opened if this failed.
 if test "${BUILDKITE:-}" = true && test -z "${FLUFFY_BOOTSTRAP_SECTION:-}"
 then
     rc=0
@@ -176,7 +176,7 @@ then
 fi
 
 # /init, from the init package: only when it changed, like the rest (CI
-# runs this before every step).
+# runs this before every step that uses the root).
 if test -f "$FLUFFY/sw/init/bin/init"
 then
     if ! cmp -s "$FLUFFY/sw/init/bin/init" "$FLUFFY/init"
