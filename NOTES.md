@@ -561,17 +561,20 @@ The question Fluffy asks is "how far can I push squashfs packages using glob() a
 - **Effect:** one package less on the bootstrap path, no signing key on CI or spot machines, and the parallel world's fstab merge needs no key.
 - **Later (user):** swctl will probably need its own package, like any other tool Fluffy installs, rather than living only in the repo; signing and download checks would come with it.
 
-### Native builds and dependency cycles (2026-11-25, plan, not started)
+### Native builds and dependency cycles (2026-11-25; plan decided 2026-12-03, not started)
 
 - **Native mode (no `CROSS`: Fluffy building Fluffy) has rotted:** CI only builds cross, and a native plan (`swbuild plan sw/world` without `CROSS`) stops before any cycle at `recipe file not found: sw/ctypes-sh (in NEEDS of fluffy-build)`. Only `ctypes-sh-pass1` exists.
 - **Cycles are expected once that's fixed.** Cross mode breaks every build cycle with a `-pass1` package built from host tools. Native mode has no host to borrow from: its build tools are the finals, so the cycles come back. Ones already seen:
   - autoconf → help2man → autoconf;
   - gettext → help2man → coreutils → gettext;
   - python with the gettext group, through NEEDS mounting (`spit`, below).
-- **The plan, as real distributions do it:** a native world starts from the previous world, not from nothing.
-  - When a dependency is part of a cycle, native mode may use an image already in the root or cache, any version, said so in the log, rather than insisting it be built first.
-  - A second pass then rebuilds everything with the new tools, and should give identical images. That's also a reproducibility check: same inputs, same outputs, whatever tools built them.
-  - Cross mode stays as it is, for building from scratch.
+- **The plan (decided 2026-12-03, the user): native is a world of its own, one pass per build, after cross.**
+  - **Inputs:** a native build mounts, for each mount point its packages build with, the image of the branch's last promoted native world (native-1). A mount point native-1 has no image for falls back to the latest promoted cross world (by mount point: `/sw/glibc` there is the final glibc, never `glibc-pass1`). Missing from both is fatal, naming the mount point and the recipe that needs it. The user: "native builds on native-1, unless a package is missing, then pull from cross-latest, if absent there too, error."
+  - **Bootstrap is the first run:** with no native world yet, every mount point comes from cross. After that, cross only seeds packages new to native. The fallback is said in the log and recorded in the native world's signed manifest, so a native world that still leans on cross shows it.
+  - **One pass per build:** every native package builds once, from native-1's images, with no package in the build waiting on another, so cycles don't matter. Convergence happens across builds: a recipe checksum covers the images its build mounts, so a tool whose image changed in build N rebuilds what builds with it in build N+1, and where images come out the same, early cutoff makes it cache hits. A quiet commit converges; a native build that keeps rebuilding without source changes is a reproducibility bug.
+  - **Order and promotion:** native runs after the commit's cross world is promoted, not in parallel with it. It is promoted as cross is (checks, the boot test, then the world published under the native tags). gc already keeps each mode's ten newest worlds.
+  - **The cost, accepted:** packages compile twice or more on the way to a fixed point. The user: "it guarantees our native world is self maintaining after bootstrap, and if we ever find it's not, we have bootstrap as a comparison point."
+  - **First step:** a dry run of the rule, no builds: the native plan's mount points against the latest native and cross worlds, listing what each would come from and what is missing (today the native plan stops first, at `fluffy-build`'s final `ctypes-sh` and `squashfs-tools`, which only exist as `-pass1`).
 - **NEEDS and cycles.** NEEDS means "needed at run time", and two packages may each need the other at run time. swbuild, though, also mounts a package's NEEDS whenever something builds against it (gettext's tools need their libraries while building), so a NEEDS becomes a build-order edge. That's why gettext can't NEED python for `spit`: everything that builds with gettext would mount python, and python (indirectly) builds with gettext.
   - **For now:** split such a program into its own package. `spit` is moving to `gettext-spit`, which NEEDS python and which nothing builds against (user, 2026-11-25).
   - **If a run-time cycle can't be split one day:** a lighter kind of need, "mounted at run time, not when building against it". Only when there's a real case.
