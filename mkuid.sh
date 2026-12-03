@@ -7,7 +7,7 @@ MAX_ID=2147483647 # 2^31 - 1 (0x7fffffff)
 # [MIN_ID, MAX_ID]; nss-systemd and uid_is_foreign() own it, so never allocate there.
 FOREIGN_MIN=2147352576 # 0x7ffe0000
 FOREIGN_MAX=2147418111 # 0x7ffeffff
-SW_DIR="${SW_DIR:-$(dirname "$(realpath "$0")")/sw}"
+SW_DIR="$(dirname "$(realpath "$0")")/sw"
 
 usage() {
     echo "Usage: $0 [--check|-c]" >&2

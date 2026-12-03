@@ -44,11 +44,11 @@ def epoch(s):
         return None
 
 
-def request(url, headers, method="GET", tries=6, *, what, into=None):
+def request(url, headers, method="GET", *, what, into=None):
     """(status, headers, body); what, the caller, names it in the log;
     into, a file open for writing: a 200's body is written there in
     chunks, not held (body is then empty).  Network errors and 5xx are
-    retried with a growing delay; rate limits (403 or 429 with
+    retried with a growing delay, 6 tries in all; rate limits (403 or 429 with
     Retry-After, or with no requests left) are waited out, however often;
     a request with few left waits for the window's reset before the
     next."""
@@ -80,7 +80,7 @@ def request(url, headers, method="GET", tries=6, *, what, into=None):
             continue
         if status is None or status >= 500:
             failures += 1
-            if failures >= tries:
+            if failures >= 6:
                 return status or 0, h, body
             log(f"{what}: {method} {urllib.parse.urlsplit(url).path}: {status or body.decode(errors='replace')}; again in {delay} s")
             time.sleep(delay)

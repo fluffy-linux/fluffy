@@ -1,4 +1,7 @@
-"""CI's shared code: the binary cache's registry, and world manifests."""
+"""CI's shared code: the log (log, section, fatal) and the checkout
+(REPO) here; the binary cache's registry (registry), world manifests
+(world), fstab lines read through libmount (fstab), and swbuild plan's
+records (plan)."""
 import os
 import sys
 
