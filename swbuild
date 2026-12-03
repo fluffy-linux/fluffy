@@ -1394,7 +1394,8 @@ package_image() {
 # build_single_pkg RECIPE PROGRESS CHECKSUM: RECIPE's package built, its
 # line saying PROGRESS ([N/M]), its image registered with CHECKSUM.
 # recipe_dir is absolute: a file:// archive is fetched from it, and the
-# root's swbuild finds the recipe where the checkout is bound.
+# root's swbuild finds the recipe where the checkout is bound (into a
+# root, recipes are the checkout's: root_recipes).
 build_single_pkg() {
     local recipe_dir recipe_name progress="$2" recipe_chk="$3"
     recipe_arg "$1"
@@ -1796,6 +1797,22 @@ build_start() {
     plan_pkgs "$@"
 }
 
+# root_recipes: fatal, when the build is into a root (FLUFFY), unless every
+# recipe of the plan is in the checkout: the one directory bound into the
+# root, where the root's swbuild (build-one) reads the recipe, its
+# includes and its file:// archives.
+root_recipes() {
+    test -n "${FLUFFY:-}" || return 0
+    local top pkg dir
+    top="$(cd "$checkout" && pwd -P)"
+    for pkg in "${order[@]}"
+    do
+        dir="$(cd "${pkg_dir[$pkg]}" && pwd -P)"
+        [[ "$dir/" == "$top/"* ]] ||
+            fatal "$pkg's recipe, ${pkg_dir[$pkg]}/$pkg, is outside the checkout ($top): a build into a root (FLUFFY) finds its recipes only in the checkout"
+    done
+}
+
 # swbuild build [--resolve-unvetted] RECIPE...: the images of RECIPEs'
 # packages and all they build with, in plan order, each by its line, else
 # from the cache, else built, until all are here.  --resolve-unvetted: the
@@ -1818,6 +1835,7 @@ cmd_build() {
     fi
     test $# -ge 1 || fatal "Usage: $0 build [--resolve-unvetted] <recipe...>"
     build_start "$@"
+    root_recipes
 
     local next
     while :
@@ -1844,6 +1862,7 @@ cmd_build() {
 # the cache has only gets its line, nothing fetched.
 build_deferred() {
     build_start "$1"
+    root_recipes
     local target="${targets[0]}" pkg
     local -a need=()
     plan_mounts "$target"
@@ -1884,6 +1903,7 @@ cmd_check() {
     test $# -eq 1 || fatal "Usage: $0 check <recipe>"
     ci_mode=check
     build_start "$@"
+    root_recipes
     local target="${targets[0]}"
     local -a need=()
     plan_lines
