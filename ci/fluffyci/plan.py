@@ -9,9 +9,10 @@ LISTS = {"targets", "mounts", "after"}
 
 
 def start(targets):
-    """`swbuild plan TARGET...` started, for load to read: it reads only
-    the recipes, so it can run beside another swbuild."""
-    return subprocess.Popen([os.path.join(REPO, "swbuild"), "plan", *targets], cwd=REPO,
+    """The checkout's `swbuild plan TARGET...` started, from the caller's
+    directory, as swbuild reads a recipe's path, for load to read: it reads
+    only the recipes, so it can run beside another swbuild."""
+    return subprocess.Popen([os.path.join(REPO, "swbuild"), "plan", *targets],
                             stdout=subprocess.PIPE, text=True)
 
 
