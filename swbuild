@@ -188,13 +188,18 @@ setup() {
         call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
         call mount "$FLUFFY/sw" /sw $NULL $(( MS_BIND | MS_REC )) $NULL
     fi
+    load_libmount
+    reload_fstab
+}
+
+# load_libmount: /sw's libmount, else the host's.
+load_libmount() {
     if test -f /sw/util-linux/lib/libmount.so.1
     then
         dlopen /sw/util-linux/lib/libmount.so.1
     else
         dlopen libmount.so.1
     fi
-    reload_fstab
 }
 
 FSTAB=/sw/.build/fstab
@@ -836,9 +841,12 @@ fstab_register() {
     test -z "$fs_src" || test "$fs_src" == "$2" || rm -f "$fs_src"
 }
 
-# dfs VAR STEP NODE...: into VAR, NODEs and all they lead to, depth first,
-# each after what it leads to; STEP NODE sets step_deps.  A cycle is fatal.
+# dfs [-s] VAR STEP NODE...: into VAR, NODEs and all they lead to, depth
+# first, each after what it leads to; STEP NODE sets step_deps.  A cycle is
+# fatal; with -s, its edge back is skipped.
 dfs() {
+    local skip=""
+    test "$1" != -s || { skip=1; shift; }
     local -n __dfs_out="$1"
     local step_fn="$2"
     shift 2
@@ -850,7 +858,7 @@ dfs() {
         local node="$1" dep
         case "${state[$node]:-0}" in
             2) return 0 ;;
-            1) fatal "circular dependency detected: ${call_stack[*]} -> $node" ;;
+            1) test -n "$skip" || fatal "circular dependency detected: ${call_stack[*]} -> $node"; return 0 ;;
         esac
         local -a step_deps=()
         "$step_fn" "$node"
@@ -1528,7 +1536,9 @@ format_recipe_mime() {
 # targets and order; pkg_dir, pkg_img, pkg_bneeds (SWBUILD_NEEDS and
 # BUILD_NEEDS), pkg_needs, pkg_sourced and pkg_has_check; pkg_mounts
 # (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk and
-# plan_state.
+# plan_state.  plan_native: set by a native swbuild plan, whose order
+# skips cycles (no build there waits on what it mounts but by rule 2).
+plan_native=""
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=() mount_rank=()
@@ -1598,7 +1608,7 @@ plan_load() {
         root_nodes+=("build:$recipe_name")
     done
 
-    dfs order build_step "${root_nodes[@]}"
+    dfs ${plan_native:+-s} order build_step "${root_nodes[@]}"
 
     local node
     local -a pkgs=()
@@ -1639,20 +1649,20 @@ plan_label() {
 plan_mounts() {
     local n b
     test -z "${pkg_mounts[$1]+x}" || return 0
+    # run_set P: plan_run[P], P and all it NEEDS (which may loop natively).
     run_set() {
-        local p="$1" n x
-        test -z "${plan_run[$p]+x}" || return 0
-        plan_run["$p"]="$p"
-        local -A u=(["$p"]=1)
-        for n in ${pkg_needs[$p]:-}
+        test -z "${plan_run[$1]+x}" || return 0
+        local -a todo=("$1")
+        local -A u=(["$1"]=1)
+        local i n
+        for (( i = 0; i < ${#todo[@]}; i++ ))
         do
-            run_set "$n"
-            for x in ${plan_run[$n]}
+            for n in ${pkg_needs[${todo[i]}]:-}
             do
-                u["$x"]=1
+                test -n "${u[$n]:-}" || { u["$n"]=1; todo+=("$n"); }
             done
         done
-        plan_run["$p"]="${!u[*]}"
+        plan_run["$1"]="${!u[*]}"
     }
     local -a m=()
     for b in ${pkg_bneeds[$1]:-}
@@ -2035,27 +2045,136 @@ plan_resolve() {
     done
 }
 
+# world_finals VAR FSTAB: into VAR, by mount point's name, whether FSTAB
+# has the final of each package of the plan (fs_by_name: at /sw/glibc,
+# glibc-2.44's, never glibc-pass1's).
+world_finals() {
+    local -n __wf="$1"
+    local FSTAB="$2" pkg name fs
+    reload_fstab
+    for pkg in "${order[@]}"
+    do
+        mount_name name "$pkg"
+        fs_by_name fs "$name"
+        test "$fs" == "$NULL" || __wf["$name"]=1
+    done
+}
+
 # swbuild plan RECIPE...: the build as a graph any CI can run, from the
 # recipes alone (see NOTES, "swbuild plan").  Tab-separated records, lists
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
-#   pkg   NAME  file=PATH  check=0|1  mounts=...
+#   pkg   NAME  file=PATH  check=0|1  mounts=...  [from=...]
 #   step  ID  kind=build|check  pkg=NAME  after=ID,...
 # file is the image's path, by which CI finds its line.
+#
+# Natively, swbuild plan [--native-1 FSTAB] --cross FSTAB RECIPE...: every
+# package builds once, its build's mounts taken, by mount point (rule A,
+# NOTES "Native builds and dependency cycles"), from (1) native-1, the last
+# native world's fstab (none, or empty: bootstrap), (2) else this build, if
+# the package builds natively (every mount point its build mounts is in
+# native-1 or so built itself: the least such set), (3) else the cross
+# world's fstab; else fatal.  from= says which, per mount point MOUNT:
+# MOUNT:native-1, MOUNT:build:PKG or MOUNT:cross; only (2) orders steps.
 cmd_plan() {
-    test $# -ge 1 || fatal "Usage: $0 plan <recipe...>"
+    local native_1="" cross=""
+    test -v CROSS || while [[ "${1:-}" == --* ]]
+    do
+        test $# -ge 2 || fatal "plan: $1 takes a file"
+        case "$1" in
+            --native-1) native_1="$2" ;;
+            --cross) cross="$2" ;;
+            *) fatal "plan: unknown option $1" ;;
+        esac
+        test -f "$2" || fatal "plan: $1 $2: no such file"
+        shift 2
+    done
+    test $# -ge 1 || fatal "Usage: $0 plan [--native-1 FSTAB] --cross FSTAB <recipe...> (CROSS: $0 plan <recipe...>)"
+    test -v CROSS || test -n "$cross" || fatal "plan: a native plan takes the cross world's fstab (--cross FSTAB)"
+    test -v CROSS || plan_native=1
     plan_pkgs "$@"
 
-    local mode=native pkg m a t="${targets[*]}"
+    local mode=native pkg m a f x name grew=1 t="${targets[*]}"
     local -a steps=()
+    local -A from=() n1=() cx=() built=()
     test ! -v CROSS || mode=cross
+    if test -n "$plan_native"
+    then
+        load_libmount
+        test -z "$native_1" || world_finals n1 "$native_1"
+        world_finals cx "$cross"
+        # Rule 2's packages: none at first, then those whose every mount
+        # point is in native-1 or theirs, until no more join.
+        while test -n "$grew"
+        do
+            grew=""
+            for pkg in "${order[@]}"
+            do
+                test -z "${built[$pkg]:-}" || continue
+                plan_mounts "$pkg"
+                for m in ${pkg_mounts[$pkg]}
+                do
+                    mount_name name "$m"
+                    test -n "${n1[$name]:-}${built[$m]:-}" || continue 2
+                done
+                built["$pkg"]=1 grew=1
+            done
+        done
+        # Each mount point's source, the same for every build mounting it.
+        for pkg in "${order[@]}"
+        do
+            for m in ${pkg_mounts[$pkg]}
+            do
+                test -z "${from[$m]:-}" || continue
+                mount_name name "$m"
+                if test -n "${n1[$name]:-}"
+                then
+                    from["$m"]="$name:native-1"
+                elif test -n "${built[$m]:-}"
+                then
+                    from["$m"]="$name:build:$m"
+                elif test -n "${cx[$name]:-}"
+                then
+                    from["$m"]="$name:cross"
+                else
+                    fatal "plan: no image for /sw/$name, which ${pkg_dir[$pkg]}/$pkg builds with: not in native-1${native_1:+ ($native_1)}, not built natively here, not in the cross world ($cross)"
+                fi
+            done
+        done
+        # Each package after what it mounts from this build.
+        nat_step() {
+            local m
+            for m in ${pkg_mounts[$1]}
+            do
+                [[ "${from[$m]}" != *:build:* ]] || step_deps+=("$m")
+            done
+        }
+        dfs order nat_step "${order[@]}"
+        plan_at=() pkg_mounts=()
+        for pkg in "${order[@]}"
+        do
+            plan_at["$pkg"]="${#plan_at[@]}"
+        done
+    fi
     printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "${t// /,}"
     for pkg in "${order[@]}"
     do
         plan_mounts "$pkg"
         m="${pkg_mounts[$pkg]// /,}"
         a="${m:+build:${m//,/,build:}}"
-        printf 'pkg\t%s\tfile=%s\tcheck=%s\tmounts=%s\n' "$pkg" "${pkg_img[$pkg]}" "${pkg_has_check[$pkg]}" "${m:--}"
+        f=""
+        if test -n "$plan_native"
+        then
+            a=""
+            for x in ${pkg_mounts[$pkg]}
+            do
+                f+=",${from[$x]}"
+                [[ "${from[$x]}" != *:build:* ]] || a+=",build:$x"
+            done
+            f="${f#,}" a="${a#,}"
+            f="	from=${f:--}"
+        fi
+        printf 'pkg\t%s\tfile=%s\tcheck=%s\tmounts=%s%s\n' "$pkg" "${pkg_img[$pkg]}" "${pkg_has_check[$pkg]}" "${m:--}" "$f"
         steps+=("step	build:$pkg	kind=build	pkg=$pkg	after=${a:--}")
         test "${pkg_has_check[$pkg]}" == 0 || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
     done
