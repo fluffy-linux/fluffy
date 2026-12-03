@@ -1793,7 +1793,7 @@ plan_mounts() {
 # holding images under tags named by recipe checksums alone, no package's
 # name: <recipe-checksum>, its recipe's image vetted (CI's promote tags it
 # only once the image's checks and the boot test passed), and
-# <recipe-checksum><suffix>, CI's own tags (.built: a build step's image,
+# <recipe-checksum>.<kind>, CI's own tags (.built: a build step's image,
 # not vetted yet; see ci/cache.py).  A tag's manifest has one layer, the
 # squashfs, whose digest is the image checksum; the rest of a package's
 # fstab line comes from its recipe.
@@ -1802,11 +1802,11 @@ plan_mounts() {
 # fetches the image of any recipe the registry has vetted instead of
 # building it, and writes its line, with plain curl, anonymously (a public
 # package) unless FLUFFY_CACHE_TOKEN_FILE names a readable file holding a
-# token.  FLUFFY_CACHE_SUFFIXES (space-separated), CI's alone, names more
-# tags to try, in order, when the vetted one is missing: <recipe-checksum>
-# with each suffix (".built" in CI's build steps).  Without it, as in every
-# local build, only vetted images count.  swbuild only reads the cache:
-# CI's steps publish.  Local builds without these variables never touch it.
+# token.  build --resolve-unvetted (CI's build steps; by hand, to do
+# locally what a CI step does) takes the .built tag too when the vetted
+# one is missing (cache_unvetted).  Without it, only vetted images count.
+# swbuild only reads the cache: CI's steps publish.  Local builds without
+# FLUFFY_CACHE_REGISTRY never touch it.
 # A miss (the registry has no such tag) just means building; any other
 # cache failure (network, HTTP error, token, a manifest without a layer, an
 # image that doesn't match its digest) is fatal.
@@ -1816,7 +1816,7 @@ cache_enabled() {
 cache_host="${FLUFFY_CACHE_REGISTRY:-/}" cache_repo="${FLUFFY_CACHE_REGISTRY:-/}"
 cache_host="${cache_host%%/*}" cache_repo="${cache_repo#*/}"
 cache_v2="https://$cache_host/v2/$cache_repo"
-read -ra cache_suffixes <<< "${FLUFFY_CACHE_SUFFIXES:-}"
+cache_unvetted=""
 
 cache_bearer=""
 cache_auth() {
@@ -1865,6 +1865,8 @@ cache_image_digest() {
 # cache_seen TAG DIGEST: in a CI step, a tag found, remembered in
 # ci/cache.py's memo of tags found (/sw/.build/cache-seen, root's, 0644;
 # see cache.py), which then asks the registry for it no second time.
+# swbuild's one CI-only behaviour beside --resolve-unvetted: it saves a
+# cached build step 0.2 to 0.4 s of its 1.3 (657614c).
 cache_seen() {
     test -n "$ci_mode" || return 0
     test -e /sw/.build/cache-seen || install -m 0644 /dev/null /sw/.build/cache-seen
@@ -1979,15 +1981,23 @@ build_start() {
 # swbuild build --defer-check RECIPE (CI's build step): only the target
 # built, CHECK deferred, and only the images its build mounts fetched;
 # every other package of its plan comes from the fstab's lines the step was
-# given, its image not needed.
+# given, its image not needed.  --resolve-unvetted: an image CI built but
+# hasn't vetted (the .built tag) counts too (cache_unvetted).
 cmd_build() {
-    if test "${1:-}" == --defer-check
-    then
-        ci_mode=defer
+    while :
+    do
+        case "${1:-}" in
+            --defer-check) ci_mode=defer ;;
+            --resolve-unvetted) cache_unvetted=1 ;;
+            *) break ;;
+        esac
         shift
-        test $# -eq 1 || fatal "Usage: $0 build --defer-check <recipe>"
+    done
+    if test "$ci_mode" == defer
+    then
+        test $# -eq 1 || fatal "Usage: $0 build --defer-check [--resolve-unvetted] <recipe>"
     else
-        test $# -ge 1 || fatal "Usage: $0 build <recipe...>"
+        test $# -ge 1 || fatal "Usage: $0 build [--resolve-unvetted] <recipe...>"
     fi
     build_start "$@"
 
@@ -2126,8 +2136,8 @@ plan_fetch() {
 #          its image is here: pkg_img_chk has the line's image (in a CI
 #          step, whether the image is here is plan_fetch's business);
 #   cache  no such line, but one of the cache's tags of its recipe names
-#          its image (only looked up): the vetted tag, else one with a
-#          suffix of FLUFFY_CACHE_SUFFIXES.  A CI step looks up only its
+#          its image (only looked up): the vetted tag, else, with
+#          --resolve-unvetted, the .built one.  A CI step looks up only its
 #          target, and only in a build step: it is given the rest's lines;
 #   build  neither: it is to be built.
 # In a local build a line whose image is gone counts when a registry is set
@@ -2167,7 +2177,7 @@ plan_resolve() {
         plan_state["$pkg"]=build
         cache_enabled || continue
         test -z "$ci_mode" || { test "$ci_mode" == defer && test "$pkg" == "${targets[0]}"; } || continue
-        for tag in "$chk" "${cache_suffixes[@]/#/$chk}"
+        for tag in "$chk" ${cache_unvetted:+"$chk.built"}
         do
             rc=0 img=""
             cache_image_digest "$tag" img || rc=$?

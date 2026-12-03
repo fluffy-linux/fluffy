@@ -29,8 +29,8 @@ stay, and one already here (its xattr checked) isn't downloaded again.
 PKG's own line is the one naming its image's file, as swbuild plan gives
 it, read through libmount (fluffyci.fstab): swbuild writes every line.
 
-build: swbuild build --defer-check, told to take a .built image too
-(FLUFFY_CACHE_SUFFIXES): when the cache has PKG's image, vetted or .built
+build: swbuild build --defer-check --resolve-unvetted, which takes a
+.built image too: when the cache has PKG's image, vetted or .built
 (any earlier CI build's, or a retried step's), swbuild writes its line
 without fetching it; otherwise it builds it with CHECK deferred, and the
 tree and image are published.  The root's fstab then holds the rows
@@ -150,8 +150,7 @@ def found(cache, l, tag):
 def build(cache, recipe):
     # Its plan, worked out while it builds: the build doesn't wait for it.
     planned = plan.start([recipe])
-    # The suffix .built: an empty checksum's tag of that kind.
-    plan.run("build", "--defer-check", recipe, env={"FLUFFY_CACHE_SUFFIXES": registry.recipe_tag("", "built")})
+    plan.run("build", "--defer-check", "--resolve-unvetted", recipe)
     p = target(recipe, planned)
     l = line(p)
     vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
