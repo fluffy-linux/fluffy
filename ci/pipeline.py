@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""ci/pipeline.py RECIPE...: CI's build of the packages of RECIPEs (recipe
-files' paths, as swbuild takes them, all in one directory) as a Buildkite
-pipeline, in JSON (which YAML includes), for `buildkite-agent pipeline
-upload`, from `swbuild plan RECIPE...`.
+"""ci/pipeline.py --cover FILE RECIPE...: CI's build of the packages of
+RECIPEs (recipe files' paths, as swbuild takes them, all in one
+directory) as a Buildkite pipeline, in JSON (which YAML includes), for
+`buildkite-agent pipeline upload`, from `swbuild plan RECIPE...`; and
+into FILE the build's cover, which the plan step stores as the build's
+meta-data cover: a line per package, "PKG [DEP...]", the build steps
+whose rows cover what build-PKG mounts (see cover).
 
 Each plan step becomes a Buildkite step, which ci/step runs, given the
 recipe of its package (in the targets' directory, as swbuild finds it):
-  build-<pkg>   with the rows of the build steps that cover what it mounts
-                (see cover), named by their packages
+  build-<pkg>   with the rows of the build steps its line of the cover
+                names
   check-<pkg>   after build-<pkg>
 then CI's own policy, which the plan doesn't carry:
   boot-test     when the plan holds what a system boots (BOOT_PKGS), once
@@ -66,9 +69,10 @@ def cover(plan):
     return out
 
 
-def main(recipes):
-    if not recipes:
-        fatal(f"Usage: {sys.argv[0]} <recipe...>")
+def main(args):
+    if len(args) < 3 or args[0] != "--cover":
+        fatal(f"Usage: {sys.argv[0]} --cover FILE <recipe...>")
+    cover_file, recipes = args[1], args[2:]
     if len({os.path.dirname(r) for r in recipes}) != 1:
         fatal(f"{sys.argv[0]}: the recipes are not all in one directory")
     plan = fluffyci.plan.load(recipes)
@@ -105,10 +109,12 @@ def main(recipes):
         return f"{kind}-{pkg}"
 
     checks, rows_from = [], cover(plan)
+    with open(cover_file, "w") as f:
+        f.writelines(" ".join([p["name"], *rows_from[p["name"]]]) + "\n" for p in plan["packages"])
     for s in plan["steps"]:
         p = shlex.quote(recipe(s["pkg"]))
         if s["kind"] == "build":
-            cmd = f"{step_cmd} build {p}" + "".join(" " + shlex.quote(r) for r in rows_from[s["pkg"]])
+            cmd = f"{step_cmd} build {p}"
         elif s["kind"] == "check":
             cmd = f"{step_cmd} check {p}"
             checks.append(key(s["id"]))

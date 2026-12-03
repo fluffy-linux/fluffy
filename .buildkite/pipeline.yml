@@ -31,14 +31,17 @@ steps:
     depends_on: "lock"
     command: |
       set -euo pipefail
-      plan="$$(mktemp)"
+      plan="$$(mktemp)" cover="$$(mktemp)"
       # From swbuild's plan: build-<pkg> and check-<pkg> per package, in
       # parallel on as many agents as there are, then boot-test and promote.
       # As the agent's user, with no root (swbuild plan reads only the
-      # recipes), with FLUFFY, CROSS and the queues from env: above.
-      python3 -I ci/pipeline.py sw/world > "$$plan"
+      # recipes), with FLUFFY, CROSS and the queues from env: above.  The
+      # build's cover (whose rows each build step reads) is its meta-data
+      # cover, set before the steps are uploaded, so before any can run.
+      python3 -I ci/pipeline.py --cover "$$cover" sw/world > "$$plan"
+      buildkite-agent meta-data set cover < "$$cover"
       buildkite-agent pipeline upload "$$plan"
-      rm -f "$$plan"
+      rm -f "$$plan" "$$cover"
 
   # The uploaded steps go before this wait, so unlock waits for all of
   # them, promote too, whether they passed or not.

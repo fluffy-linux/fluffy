@@ -11,10 +11,10 @@
 # job's token never reaches a command run as root, which only reads and
 # writes the rows' files.
 #
-#   build RECIPE [PKG...]  ci/cache.py build RECIPE, with the rows of the
-#                       build steps of PKGs (those that cover what it
-#                       mounts); its own rows, the root's fstab then,
-#                       stored as fstab:PKG
+#   build RECIPE        ci/cache.py build RECIPE, with the rows of the
+#                       build steps that cover what it mounts (its line
+#                       of the build's cover); its own rows, the root's
+#                       fstab then, stored as fstab:PKG
 #   check RECIPE        ci/cache.py check RECIPE, with build-PKG's rows
 #   boot-test RECIPE... swbuild fetch of the targets, with their rows
 #                       (the images they need to run), then boot-test.sh,
@@ -25,6 +25,17 @@
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
 # name (the file's), names the meta-data: build-PKG's rows are fstab:PKG.
+#
+# The build's cover, which the plan step stores as the meta-data cover
+# (ci/pipeline.py --cover), has a line per package, "PKG [DEP...]": the
+# build steps whose rows cover what build-PKG mounts.  A build step reads
+# its line from the agent's copy, fetched once a build, named by its
+# number (BUILDKITE_BUILD_NUMBER), in
+# ${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci/cover: the agent's user's own,
+# not the checkout, which the agent cleans before every job, nor FLUFFY's
+# root, which is root's.  Each step removes the copies of other builds,
+# and a step that fails removes its build's (a retried step fetches it
+# again).
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
@@ -39,8 +50,16 @@ test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
 test ! -v CROSS || env+=("CROSS=$CROSS")
 cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE
 fstab="${FLUFFY:-}/sw/.build/fstab"
+build="${BUILDKITE_BUILD_NUMBER:?ci/step runs in a Buildkite job, which has a BUILDKITE_BUILD_NUMBER}"
+[[ "$build" =~ ^[0-9]+$ ]] || { echo "ci/step: not a build number: $build" >&2; exit 2; }
+covers="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci/cover"
+cover_file="$covers/$build"
+for f in "$covers"/*
+do
+    test ! -e "$f" || test "${f##*/}" == "$build" || rm -f -- "$f"
+done
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rc=$?; rm -rf "$tmp"; test "$rc" == 0 || rm -f -- "$cover_file"' EXIT
 
 # took PART: how long PART took since the last part (or the start),
 # printed after the last part as one line: where a step's time goes.
@@ -51,11 +70,36 @@ took() {
     last="$now"
 }
 
+deps=()
+# cover PKG: into deps, the packages whose build steps' rows cover what
+# build-PKG mounts, by PKG's line of the build's cover (the agent's copy,
+# fetched if it has none).
+cover() {
+    local line
+    if test ! -e "$cover_file"
+    then
+        mkdir -p "$covers"
+        buildkite-agent meta-data get cover > "$cover_file.$$"
+        mv -f "$cover_file.$$" "$cover_file"
+    fi
+    while read -ra line
+    do
+        if test "${line[0]:-}" == "$1"
+        then
+            deps=("${line[@]:1}")
+            return 0
+        fi
+    done < "$cover_file"
+    echo "ci/step: build-$1 has no line in the build's cover (the meta-data cover)" >&2
+    exit 1
+}
+
 # rows PKG...: the rows of the build steps of PKGs, each into a file of
 # its own, at once, then all of them as $tmp/in, the rows the step takes.
 # Its own returns, not errexit: boot-test calls it in front of ||.
 rows() {
     touch "$tmp/in"
+    echo "ci/step: rows from: ${*/#/fstab:}"
     (( $# > 0 )) || return 0
     printf 'fstab:%s\n' "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
     cat "$tmp"/fstab:* > "$tmp/in"
@@ -78,9 +122,10 @@ bootstrap() {
 
 case "$kind" in
 build)
-    recipe="${1:?Usage: ci/step build RECIPE [PKG...]}"
-    shift
-    rows "$@"
+    test $# -eq 1 || { echo "Usage: ci/step build RECIPE" >&2; exit 2; }
+    recipe="$1"
+    cover "${recipe##*/}"
+    rows "${deps[@]}"
     took rows
     bootstrap
     took bootstrap
