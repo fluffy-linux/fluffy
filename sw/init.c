@@ -74,7 +74,8 @@ static void mount_pseudo(const char *source, const char *target, const char *fst
 }
 
 /* configure_loop: the loop device loop_fd backed by file_fd, read-only,
- * cleared on its last close.  -1, errno set, if not. */
+ * cleared on its last close, in one LOOP_CONFIGURE (Linux 5.8; every
+ * kernel that runs /init has it).  -1, errno set, if not. */
 static int configure_loop(int loop_fd, int file_fd, const char *image_path)
 {
     struct loop_config config;
@@ -82,19 +83,7 @@ static int configure_loop(int loop_fd, int file_fd, const char *image_path)
     config.fd = file_fd;
     config.info.lo_flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_READ_ONLY;
     snprintf((char *)config.info.lo_file_name, LO_NAME_SIZE, "%s", image_path);
-    if (ioctl(loop_fd, LOOP_CONFIGURE, &config) == 0)
-        return 0;
-    if (errno == EBUSY)
-        return -1;
-    if (ioctl(loop_fd, LOOP_SET_FD, file_fd) < 0)
-        return -1;
-
-    struct loop_info64 info;
-    memset(&info, 0, sizeof(info));
-    info.lo_flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_READ_ONLY;
-    snprintf((char *)info.lo_file_name, LO_NAME_SIZE, "%s", image_path);
-    ioctl(loop_fd, LOOP_SET_STATUS64, &info);
-    return 0;
+    return ioctl(loop_fd, LOOP_CONFIGURE, &config);
 }
 
 /* attach_loop: a free loop device, its path in loop_dev, configured for
