@@ -1867,9 +1867,9 @@ cache_fetch() {
     fi
 }
 
-# A CI step's mode, set by build --defer-check (defer), check (check) and
-# fetch (fetch): what the step builds, and how (cmd_build,
-# build_single_pkg).
+# A CI step's mode: build --defer-check's (defer), check's (check) or
+# fetch's (fetch); empty in a local build.  plan_resolve, cache_seen,
+# phase_mounts and build_single_pkg read it.
 ci_mode=""
 
 # swbuild build-one MODE RECIPE PROGRESS CHECKSUM: build_in_root's swbuild,
@@ -1899,25 +1899,10 @@ lower_priority() {
     test -z "$ioprio_set" || dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
 }
 
-# swbuild build RECIPE...: the images of the packages of the recipe files
-# RECIPEs and all they build with here, in plan order, each by its line if
-# its image is here, else fetched from the cache if one is set, else built:
-# resolved (plan_resolve), fetched (plan_fetch), built, until all are here.
-# swbuild build --defer-check RECIPE, swbuild check RECIPE and swbuild
-# fetch RECIPE... are a CI step's (ci_mode).
-cmd_build() {
-    if test "${1:-}" == --defer-check
-    then
-        ci_mode=defer
-        shift
-    fi
-    case "$ci_mode" in
-        defer) test $# -eq 1 || fatal "Usage: $0 build --defer-check <recipe>" ;;
-        check) test $# -eq 1 || fatal "Usage: $0 check <recipe>" ;;
-        fetch) test $# -ge 1 || fatal "Usage: $0 fetch <recipe...>" ;;
-        *) test $# -ge 1 || fatal "Usage: $0 build <recipe...>" ;;
-    esac
-
+# build_start RECIPE...: what build, check and fetch do first: refused
+# unless sudo's caller is unprivileged, at low priority, the plan of
+# RECIPEs (plan_pkgs).
+build_start() {
     if test -z "${SUDO_UID:-}" || test -z "${SUDO_GID:-}"
     then
         fatal "must be run via sudo"
@@ -1926,51 +1911,51 @@ cmd_build() {
     then
         fatal "SUDO_UID and SUDO_GID must be unprivileged (non-zero)"
     fi
-
     lower_priority
     bk_section PREPARE
     plan_pkgs "$@"
+}
 
-    # The images needed: every package's, or a CI step's (--defer-check,
-    # check: one package, the target), which builds nothing but the
-    # target, only what the target's build mounts: every other package of
-    # its plan comes from the fstab's lines the step was given, its image
-    # not needed.
-    # fetch: the packages a running system mounts, every package of the
-    # plan but the -passN builds.  That is bootstrap.sh's filter of the
-    # lines, and boot-test.sh's: interim, as theirs, until the installer
-    # writes /etc/sw/fstab (NOTES, "The installer").  (The targets' NEEDS
-    # don't say it: libgcc NEEDS glibc-pass1, whose /sw/glibc a running
-    # system mounts glibc at.)
-    local next target="${targets[0]}" pkg
-    local -a need=("${order[@]}")
-    if test "$ci_mode" == fetch
+# swbuild build RECIPE...: the images of the packages of the recipe files
+# RECIPEs and all they build with here, in plan order, each by its line if
+# its image is here, else fetched from the cache if one is set, else built:
+# resolved (plan_resolve), fetched (plan_fetch), built, until all are here.
+# swbuild build --defer-check RECIPE (CI's build step): only the target
+# built, CHECK deferred, and only the images its build mounts fetched;
+# every other package of its plan comes from the fstab's lines the step was
+# given, its image not needed.
+cmd_build() {
+    if test "${1:-}" == --defer-check
     then
-        need=()
-        for pkg in "${order[@]}"
-        do
-            [[ "$pkg" =~ -pass[0-9]+$ ]] || need+=("$pkg")
-        done
-    elif test -n "$ci_mode"
+        ci_mode=defer
+        shift
+        test $# -eq 1 || fatal "Usage: $0 build --defer-check <recipe>"
+    else
+        test $# -ge 1 || fatal "Usage: $0 build <recipe...>"
+    fi
+    build_start "$@"
+
+    local next target="${targets[0]}"
+    local -a need=("${order[@]}")
+    if test "$ci_mode" == defer
     then
         plan_mounts "$target"
         read -ra need <<< "${pkg_mounts[$target]}"
+        # The tree a deferred build leaves is this run's alone, or none.
+        rm -f "$tree_file"
     fi
-    # The tree a deferred build leaves is this run's alone, or none.
-    test "$ci_mode" != defer || rm -f "$tree_file"
     while :
     do
         plan_resolve
-        # The first package to build, if any: a CI step's target, only in a
-        # build step.
+        # The first package to build, if any: in a build step, its target.
         for next in "${order[@]}"
         do
             test "${plan_state[$next]:-}" == build && break
             next=""
         done
-        if test -n "$ci_mode" && test -n "$next" && { test "$ci_mode" != defer || test "$next" != "$target"; }
+        if test "$ci_mode" == defer && test -n "$next" && test "$next" != "$target"
         then
-            fatal "$ci_mode $target: the fstab has no line of $next's recipe, which CI's steps are given"
+            fatal "defer $target: the fstab has no line of $next's recipe, which CI's steps are given"
         fi
         # A build step whose target the cache has: its line, naming that
         # image, which the step doesn't fetch, nor what it builds with:
@@ -1989,14 +1974,59 @@ cmd_build() {
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $next after build"
         pkg_img_chk["$next"]="$fs_img" plan_state["$next"]=here
     done
-    # check (CI): CHECK on the tree a deferred build left (fetched by
-    # ci/cache.py), against the images the package was built against.
-    if test "$ci_mode" == check
-    then
-        test -f "$tree_file" || fatal "check $target: no tree ($tree_file)"
-        build_single_pkg "$1" "" ""
-        rm -f "$tree_file"
-    fi
+}
+
+# plan_lines: a check or fetch step's plan resolved (plan_resolve), every
+# package by its line, which CI's steps are given: nothing is built, and a
+# package without one is fatal.
+plan_lines() {
+    local pkg
+    plan_resolve
+    for pkg in "${order[@]}"
+    do
+        test "${plan_state[$pkg]:-}" == line ||
+            fatal "$ci_mode ${targets[0]}: the fstab has no line of $pkg's recipe, which CI's steps are given"
+    done
+}
+
+# swbuild check RECIPE (CI's check step): CHECK on the tree a deferred
+# build left (tree_file, fetched by ci/cache.py), against the images the
+# package was built against: those its build mounts, by their lines.
+cmd_check() {
+    test $# -eq 1 || fatal "Usage: $0 check <recipe>"
+    ci_mode=check
+    build_start "$@"
+    local target="${targets[0]}"
+    local -a need=()
+    plan_lines
+    plan_mounts "$target"
+    read -ra need <<< "${pkg_mounts[$target]}"
+    plan_fetch "${need[@]}"
+    test -f "$tree_file" || fatal "check $target: no tree ($tree_file)"
+    build_single_pkg "$1" "" ""
+    rm -f "$tree_file"
+}
+
+# swbuild fetch RECIPE... (CI's boot test, ci/step): the images of
+# RECIPEs' plan that a running system mounts, by their lines, fetched from
+# the cache if not here: every package but the -passN builds, which are
+# only resolved by their lines, their images not fetched.  That is
+# bootstrap.sh's filter of the lines, and boot-test.sh's: interim, as
+# theirs, until the installer writes /etc/sw/fstab (NOTES, "The
+# installer").  (The targets' NEEDS don't say it: libgcc NEEDS
+# glibc-pass1, whose /sw/glibc a running system mounts glibc at.)
+cmd_fetch() {
+    test $# -ge 1 || fatal "Usage: $0 fetch <recipe...>"
+    ci_mode=fetch
+    build_start "$@"
+    local pkg
+    local -a need=()
+    plan_lines
+    for pkg in "${order[@]}"
+    do
+        [[ "$pkg" =~ -pass[0-9]+$ ]] || need+=("$pkg")
+    done
+    plan_fetch "${need[@]}"
 }
 
 # plan_fetch PKG...: the images of PKGs that plan_resolve resolved (line
@@ -2038,7 +2068,7 @@ plan_fetch() {
 # checksum (worked out here, never taken from a line), into plan_state:
 #   line   the fstab's line for it is its recipe's, and, in a local build,
 #          its image is here: pkg_img_chk has the line's image (in a CI
-#          step, whether the image is here is cmd_build's business);
+#          step, whether the image is here is plan_fetch's business);
 #   cache  no such line, but one of the cache's tags of its recipe names
 #          its image (only looked up): the vetted tag, else one with a
 #          suffix of FLUFFY_CACHE_SUFFIXES.  A CI step looks up only its
@@ -2128,21 +2158,6 @@ cmd_plan() {
         test "${pkg_has_check[$pkg]}" == 0 || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
     done
     printf '%s\n' "${steps[@]}"
-}
-
-cmd_check() {
-    ci_mode=check
-    cmd_build "$@"
-}
-
-# swbuild fetch RECIPE...: the images of RECIPEs' plan that a running
-# system mounts (all but the -passN builds; see cmd_build), by their
-# lines, fetched from the cache if not here; the -passN builds only
-# resolved by their lines, their images not fetched.  Nothing is built: a
-# package without a line is fatal.  CI's boot test (ci/step).
-cmd_fetch() {
-    ci_mode=fetch
-    cmd_build "$@"
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
