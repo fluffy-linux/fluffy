@@ -29,13 +29,13 @@
 # The build's cover, which the plan step stores as the meta-data cover
 # (ci/pipeline.py --cover), has a line per package, "PKG [DEP...]": the
 # build steps whose rows cover what build-PKG mounts.  A build step reads
-# its line from the agent's copy, fetched once a build, named by its
-# number (BUILDKITE_BUILD_NUMBER), in
-# ${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci/cover: the agent's user's own,
-# not the checkout, which the agent cleans before every job, nor FLUFFY's
-# root, which is root's.  Each step removes the copies of other builds,
-# and a step that fails removes its build's (a retried step fetches it
-# again).
+# its line from the agent's copy, fetched once a build.
+#
+# The agent's state of a build is a directory named by its number
+# (BUILDKITE_BUILD_NUMBER) in ${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci:
+# the agent's user's own, not the checkout, which the agent cleans before
+# every job, nor FLUFFY's root, which is root's.  It holds the cover's
+# copy, which a failing step removes (a retried step fetches it again).
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
@@ -52,12 +52,9 @@ cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE
 fstab="${FLUFFY:-}/sw/.build/fstab"
 build="${BUILDKITE_BUILD_NUMBER:?ci/step runs in a Buildkite job, which has a BUILDKITE_BUILD_NUMBER}"
 [[ "$build" =~ ^[0-9]+$ ]] || { echo "ci/step: not a build number: $build" >&2; exit 2; }
-covers="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci/cover"
-cover_file="$covers/$build"
-for f in "$covers"/*
-do
-    test ! -e "$f" || test "${f##*/}" == "$build" || rm -f -- "$f"
-done
+state="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci"
+here="$state/$build"
+cover_file="$here/cover"
 tmp="$(mktemp -d)"
 trap 'rc=$?; rm -rf "$tmp"; test "$rc" == 0 || rm -f -- "$cover_file"' EXIT
 
@@ -70,6 +67,19 @@ took() {
     last="$now"
 }
 
+# enter_build: the agent's state made this build's, at its first build or
+# check step of the build: other builds' state removed, and the root's
+# memo of tags found (/sw/.build/cache-seen, which ci/cache.py and swbuild
+# keep), as root, since the memo serves one build: between builds, gc may
+# delete a tag it names.
+enter_build() {
+    test ! -d "$here" || return 0
+    mkdir -p "$state"
+    find "$state" -mindepth 1 -maxdepth 1 ! -name "$build" -exec rm -rf -- {} +
+    sudo rm -f -- "${FLUFFY:-}/sw/.build/cache-seen"
+    mkdir "$here"
+}
+
 deps=()
 # cover PKG: into deps, the packages whose build steps' rows cover what
 # build-PKG mounts, by PKG's line of the build's cover (the agent's copy,
@@ -78,7 +88,6 @@ cover() {
     local line
     if test ! -e "$cover_file"
     then
-        mkdir -p "$covers"
         buildkite-agent meta-data get cover > "$cover_file.$$"
         mv -f "$cover_file.$$" "$cover_file"
     fi
@@ -103,19 +112,6 @@ rows() {
     (( $# > 0 )) || return 0
     printf 'fstab:%s\n' "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
     cat "$tmp"/fstab:* > "$tmp/in"
-}
-
-# memo_build: the root's memo of tags found (/sw/.build/cache-seen, which
-# ci/cache.py and swbuild keep) serves one build: removed, as root, by the
-# agent's first build or check step of a build (the build whose memo the
-# root holds, in memo-build beside the covers).  Between builds, gc may
-# delete a tag the memo names.
-memo_build() {
-    local mark="${covers%/*}/memo-build"
-    test "$(cat "$mark" 2> /dev/null)" != "$build" || return 0
-    sudo rm -f -- "${FLUFFY:-}/sw/.build/cache-seen"
-    mkdir -p "${mark%/*}"
-    printf '%s\n' "$build" > "$mark"
 }
 
 # as_fstab: the rows the step takes as its root's fstab, replaced whole,
@@ -157,13 +153,13 @@ case "$kind" in
 build)
     test $# -eq 1 || { echo "Usage: ci/step build RECIPE" >&2; exit 2; }
     recipe="$1"
+    enter_build
     cover "${recipe##*/}"
     rows "${deps[@]}"
     took rows
     bootstrap
     took bootstrap
     as_fstab
-    memo_build
     took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "$recipe"
     took cache.py
@@ -175,12 +171,12 @@ build)
     ;;
 check)
     recipe="${1:?Usage: ci/step check RECIPE}"
+    enter_build
     rows "${recipe##*/}"
     took rows
     bootstrap
     took bootstrap
     as_fstab
-    memo_build
     took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check "$recipe"
     took cache.py
