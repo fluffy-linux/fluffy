@@ -39,8 +39,8 @@
 # (BUILDKITE_BUILD_NUMBER) in ${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci:
 # the agent's user's own, not the checkout, which the agent cleans before
 # every job, nor FLUFFY's root, which is root's.  It holds the cover's
-# copy, which a failing step removes (a retried step fetches it again),
-# with a fetch's temporary file.
+# copy, written whole or not at all (a fetch's temporary file, then mv):
+# the cover is the build's, fixed, so a failing step leaves it.
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
@@ -61,7 +61,7 @@ state="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci"
 here="$state/$build"
 cover_file="$here/cover"
 tmp="$(mktemp -d)"
-trap 'rc=$?; rm -rf "$tmp"; test "$rc" == 0 || rm -f -- "$cover_file" "$cover_file.$$"' EXIT
+trap 'rm -rf "$tmp" "$cover_file.$$"' EXIT
 
 # took PART: how long PART took since the last part (or the start),
 # printed after the last part as one line: where a step's time goes.
