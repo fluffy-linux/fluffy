@@ -1,0 +1,72 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.7.5
+
+# Built straight from Fluffy's branch (upstream's 4.7.5 tag; no commits
+# of ours): swbuild fetches the pinned commit with git.  Its archive is the
+# release, apart from version.mk's abbreviated hash, which the build
+# doesn't use (the Makefile sets RELEASE_VERSION).  As
+# squashfs-tools-pass1, which cross-build's tools stay on: zstd alone,
+# the one compressor swbuild's images use.
+ARCHIVES=(
+    708c59ae80853b0845017c33b42e56061cc546cd https://github.com/fluffy-linux/squashfs-tools.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    zstd
+)
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils-pass1
+        gcc
+        glibc
+        grep
+        libgcc
+        linux-headers
+        make-pass1
+        sed
+        zstd
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils
+        gcc
+        glibc
+        grep
+        libgcc
+        linux-headers
+        make
+        sed
+        zstd
+    )
+fi
+
+MAKE() {
+    make -C squashfs-tools \
+        GZIP_SUPPORT=0 \
+        XZ_SUPPORT=0 \
+        ZSTD_SUPPORT=1 \
+        LZO_SUPPORT=0 \
+        LZ4_SUPPORT=0 \
+        COMP_DEFAULT=zstd
+}
+
+INSTALL() {
+    mkdir -pv $DESTDIR/sw/squashfs-tools/bin
+    cp -v squashfs-tools/{mksquashfs,unsquashfs} $DESTDIR/sw/squashfs-tools/bin
+    ln -sv unsquashfs $DESTDIR/sw/squashfs-tools/bin/sqfscat
+    ln -sv mksquashfs $DESTDIR/sw/squashfs-tools/bin/sqfstar
+}

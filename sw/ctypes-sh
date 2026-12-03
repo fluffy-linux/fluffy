@@ -1,0 +1,97 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.3
+
+# Built straight from Fluffy's branch (upstream's v1.3 tag; no commits of
+# ours): swbuild fetches the pinned commit with git.  The tag has no
+# configure, Makefile.in or libtool files, so MAKE regenerates them as
+# upstream's autogen.sh does, with the autotools the release tarball was
+# made with.  As ctypes-sh-pass1, which cross-build's tools stay on.
+ARCHIVES=(
+    ca66ae5299e12407a6cae98be4a01b45b648e24d https://github.com/fluffy-linux/ctypes.sh.git#refs/heads/fluffy/v$VERSION
+    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
+    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
+    90e74a073f4fef41d75cecbb11c5086c54ac68f6 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4
+)
+
+# ctypes.so is a bash builtin, loaded into bash, linking libffi and libc.
+NEEDS=(
+    bash
+    glibc
+    libffi
+)
+
+# zlib: configure insists, but only struct support (off: no libdw) uses
+# it.  No libelf: configure would link it though struct support stays off.
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils-pass1
+        diffutils-pass1
+        findutils-pass1
+        gawk-pass1
+        gcc
+        glibc
+        grep
+        gzip-pass1
+        libffi
+        libgcc
+        linux-headers
+        make-pass1
+        pkgconf
+        sed
+        tar-pass1
+        xz
+        zlib
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils
+        diffutils
+        findutils
+        gawk
+        gcc
+        glibc
+        grep
+        gzip
+        libffi
+        libgcc
+        linux-headers
+        make
+        pkgconf
+        sed
+        tar
+        xz
+        zlib
+    )
+fi
+
+# Regenerated with the autotools ctypes.sh's release tarball was made with.
+source autoconf.common
+source automake.common
+source libtool.common
+
+MAKE() {
+    export CONFIG_SHELL=/sw/bash/bin/bash
+    autoconf_build
+    automake_build
+    libtool_build
+    autoreconf -fi
+    CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
+        --prefix=/sw/ctypes-sh
+    make
+}
+
+INSTALL() {
+    make install
+    rm -v $DESTDIR/sw/ctypes-sh/lib/ctypes.la
+}
