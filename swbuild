@@ -1811,18 +1811,22 @@ build_start() {
 }
 
 # root_recipes: fatal, when the build is into a root (FLUFFY), unless every
-# recipe of the plan is in the checkout: the one directory bound into the
-# root, where the root's swbuild (build-one) reads the recipe, its
+# recipe of the plan is in the checkout, by the paths the root is given:
+# the one directory bound into the root, at its path as swbuild was
+# called, where the root's swbuild (build-one) reads the recipe, its
 # includes and its file:// archives.
 root_recipes() {
     test -n "${FLUFFY:-}" || return 0
-    local top pkg dir
-    top="$(cd "$checkout" && pwd -P)"
+    local pkg dir
     for pkg in "${order[@]}"
     do
-        dir="$(cd "${pkg_dir[$pkg]}" && pwd -P)"
-        [[ "$dir/" == "$top/"* ]] ||
-            fatal "$pkg's recipe, ${pkg_dir[$pkg]}/$pkg, is outside the checkout ($top): a build into a root (FLUFFY) finds its recipes only in the checkout"
+        # As build_single_pkg names it (absolute from $PWD, links kept),
+        # only with its .. taken out, as the root will.
+        dir="${pkg_dir[$pkg]}"
+        [[ "$dir" == /* ]] || dir="$PWD/$dir"
+        dir="$(realpath -m -s -- "$dir")"
+        [[ "$dir/" == "$checkout/"* ]] ||
+            fatal "$pkg's recipe, ${pkg_dir[$pkg]}/$pkg, is outside the checkout ($checkout): a build into a root (FLUFFY) finds its recipes only in the checkout"
     done
 }
 
