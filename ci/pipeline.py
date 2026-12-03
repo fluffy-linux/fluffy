@@ -23,9 +23,10 @@ alone (promote.py promotes it alone, and refuses anything else):
                 published (a commit is all or nothing)
 and, for a cross world, when FLUFFY_CI_NATIVE names a pipeline:
   native        once promote has passed, that pipeline's build of the
-                same commit and branch, with FLUFFY_NATIVE=1 (its native
-                build: .buildkite/pipeline.yml), not waited for (it has a
-                gate of its own)
+                same commit and branch, not waited for: a build without
+                CROSS is native (cross is kept to prove the bootstrap),
+                and .buildkite/pipeline.yml runs its native steps, with a
+                gate of their own, in a build a trigger started
 A step whose agent is lost is retried.
 
 Environment: FLUFFY and CROSS, passed on to every step;
@@ -149,8 +150,7 @@ def main(args):
         if plan["mode"] == "cross" and os.environ.get("FLUFFY_CI_NATIVE"):
             steps.append({"label": "native", "key": "native", "trigger": os.environ["FLUFFY_CI_NATIVE"],
                           "async": True, "depends_on": ["promote"],
-                          "build": {"commit": "${BUILDKITE_COMMIT}", "branch": "${BUILDKITE_BRANCH}",
-                                    "env": {"FLUFFY_NATIVE": "1"}}})
+                          "build": {"commit": "${BUILDKITE_COMMIT}", "branch": "${BUILDKITE_BRANCH}"}})
     # JSON, a step a line.
     head = {"agents": {"queue": os.environ["FLUFFY_CI_QUEUE"]}} if os.environ.get("FLUFFY_CI_QUEUE") else {}
     print(json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +

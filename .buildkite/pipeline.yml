@@ -9,8 +9,9 @@ env:
   FLUFFY_CI_PROMOTE_QUEUE: gha-promote
   # The pipeline (this one) a cross build starts its native build in, once
   # its world is promoted (ci/pipeline.py's step native): a build of the
-  # same commit with FLUFFY_NATIVE=1, which runs the native steps below
-  # instead of the cross ones.
+  # same commit, started by that trigger, which runs the native steps
+  # below instead of the cross ones.  A build without CROSS is native;
+  # cross is kept to prove Fluffy can still be bootstrapped.
   FLUFFY_CI_NATIVE: fluffy
 
 agents:
@@ -27,13 +28,13 @@ steps:
   # own: no build is skipped or cancelled for a newer one.
   - label: "lock"
     key: "lock"
-    if: build.env("FLUFFY_NATIVE") != "1"
+    if: build.source != "trigger_job"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/ci"
 
   - label: "plan"
-    if: build.env("FLUFFY_NATIVE") != "1"
+    if: build.source != "trigger_job"
     depends_on: "lock"
     # From swbuild's plan: build-<pkg> and check-<pkg> per package, in
     # parallel on as many agents as there are, then boot-test and promote.
@@ -46,20 +47,22 @@ steps:
       CROSS: "1"
     command: "ci/step plan sw/world"
 
-  # The native build (FLUFFY_NATIVE=1), which a cross build starts once
-  # its world is promoted: native builds one at a time, in the order they
-  # were started, by a gate of their own (fluffy/native), so a cross build
-  # never waits for one.  Its plan step pins its two worlds (native-1 and
-  # this commit's cross world) before any step runs (ci/worlds.py).
+  # The native build: a build a trigger started (build.source trigger_job;
+  # only a cross build's step native triggers this pipeline), after that
+  # build's world is promoted; no CROSS.  Native builds run one at a time,
+  # in the order they were started, by a gate of their own (fluffy/native),
+  # so a cross build never waits for one.  Its plan step pins its two
+  # worlds (native-1 and this commit's cross world) before any step runs
+  # (ci/worlds.py).
   - label: "native lock"
     key: "native-lock"
-    if: build.env("FLUFFY_NATIVE") == "1"
+    if: build.source == "trigger_job"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/native"
 
   - label: "native plan"
-    if: build.env("FLUFFY_NATIVE") == "1"
+    if: build.source == "trigger_job"
     depends_on: "native-lock"
     command: "ci/step plan sw/world"
 
@@ -69,14 +72,14 @@ steps:
     continue_on_failure: true
 
   - label: "unlock"
-    if: build.env("FLUFFY_NATIVE") != "1"
+    if: build.source != "trigger_job"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/ci"
     allow_dependency_failure: true
 
   - label: "native unlock"
-    if: build.env("FLUFFY_NATIVE") == "1"
+    if: build.source == "trigger_job"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/native"
