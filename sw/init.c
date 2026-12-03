@@ -150,7 +150,8 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
 
     close(file_fd);
 
-    mkdir_p(target_dir, 0755);
+    /* target_dir is the root's (bootstrap.sh makes it): a root without
+     * it fails here, as PID 1 and in a chroot alike. */
     /* Keep loop_fd open across mount() so LO_FLAGS_AUTOCLEAR does not detach
      * the loop device before the filesystem opens it. */
     if (mount(loop_dev, target_dir, "squashfs", MS_RDONLY, NULL) < 0) {
