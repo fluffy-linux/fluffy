@@ -913,10 +913,11 @@ mount_pkgs() {
 
     dfs order line_step "$@"
 
-    # A final image takes its mount point from a -passN's, which stands in
-    # for it until it is built (both are needed for most of world); of two
-    # passes, the later one.
-    local -A target_fs=() target_is_final=()
+    # One image per mount point: a final image takes its mount point from a
+    # -passN's, which stands in for it until it is built (both are needed
+    # for most of world); two passes of one package without its final are
+    # fatal, since which to mount would depend on the order of a list.
+    local -A target_fs=() target_is_final=() target_pass=()
     local name fs tgt src
     for name in "${order[@]}"
     do
@@ -928,8 +929,15 @@ mount_pkgs() {
             target_is_final["$tgt"]=1
         elif test -z "${target_is_final[$tgt]:-}"
         then
+            test -z "${target_pass[$tgt]:-}" || target_pass["$tgt"]+=" and "
+            target_pass["$tgt"]+="$name"
             target_fs["$tgt"]="$fs"
         fi
+    done
+    for tgt in "${!target_pass[@]}"
+    do
+        test -n "${target_is_final[$tgt]:-}" || [[ "${target_pass[$tgt]}" != *" and "* ]] ||
+            fatal "${target_pass[$tgt]} would both be mounted at $tgt, without ${tgt#/sw/}'s final image: one image per mount point"
     done
 
     for name in "${order[@]}"
