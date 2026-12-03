@@ -23,9 +23,10 @@
 #                 systemd-analyze report (default 60 s)
 #
 # Outputs, in OUT: serial.log (the console), report.log (the guest's
-# systemd-analyze report, on its second serial port), boot-analyze.txt (systemd-analyze time,
-# critical-chain and blame), boot-plot.svg (systemd-analyze plot), and
-# annotation.md with annotation-style, a Buildkite annotation of them.
+# systemd-analyze report, on its second serial port), boot-analyze.txt
+# (systemd-analyze time, critical-chain and blame), boot-plot.svg
+# (systemd-analyze plot), and annotation.md with annotation-style, a
+# Buildkite annotation of them.
 #
 # The image is what an install would make: GPT with a BIOS boot partition
 # and a btrfs root whose subvolume @ is the Fluffy root, holding the
@@ -175,10 +176,9 @@ umount "$MNT"
 mount -o subvol=@ "${LOOP}p2" "$MNT"
 
 # The packages' images that a running system mounts (no -passN builds)
-# and swbuild's fstab of them; then
-# bootstrap.sh makes the rest of the root.  The filter is bootstrap.sh's,
-# again: interim, until the installer writes /etc/sw/fstab (NOTES, "The
-# installer").
+# and swbuild's fstab of them; then bootstrap.sh makes the rest of the
+# root.  The filter is bootstrap.sh's, again: interim, until the installer
+# writes /etc/sw/fstab (NOTES, "The installer").
 mkdir -p "$MNT/sw/.build"
 for img in "$FLUFFY"/sw/*.squashfs
 do
@@ -216,8 +216,8 @@ chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
 # The boot's own measurements, from systemd-analyze, once boot has
 # finished: on a second serial port between markers, the plot (an SVG
 # timeline) gzipped and in base64.  The host stops the guest once it has
-# both login: and the report.  Only in this throwaway image.  Type=exec, so the unit is up at once and doesn't hold
-# up the boot it waits for.
+# both login: and the report.  Only in this throwaway image.  Type=exec,
+# so the unit is up at once and doesn't hold up the boot it waits for.
 cat > "$MNT/etc/boot-test-analyze" << "EOF"
 #!/sw/bash/bin/bash
 export PATH='/sw/*/bin' SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat TERM=dumb
