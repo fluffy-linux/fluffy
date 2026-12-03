@@ -29,8 +29,6 @@ then
     exit "$rc"
 fi
 
-"$DIR/mkuid.sh" --check
-
 if ! mountpoint -q "$FLUFFY"
 then
     mount "$FLUFFY"
