@@ -55,12 +55,13 @@ FLUFFY_CACHE_TOKEN_FILE.  Run as root.
 import os
 import re
 import stat
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
-from fluffyci import fstab, plan, registry  # noqa: E402
+from fluffyci import REPO, fstab, plan, registry  # noqa: E402
 
 ROOT = os.environ.get("FLUFFY", "")
 TREE = f"{ROOT}/sw/.build/tree.squashfs"
@@ -125,6 +126,13 @@ class Cache(registry.Registry):
         log(f"published {tag}")
 
 
+def swbuild(*args):
+    """swbuild ARGS, in the checkout; its failure, cache.py's."""
+    r = subprocess.run([os.path.join(REPO, "swbuild"), *args], cwd=REPO)
+    if r.returncode:
+        sys.exit(r.returncode)
+
+
 def target(recipe, proc=None):
     """RECIPE's package as swbuild plan gives it (its name, file, ...);
     proc, its plan started already (plan.start)."""
@@ -150,7 +158,7 @@ def found(cache, l, tag):
 def build(cache, recipe):
     # Its plan, worked out while it builds: the build doesn't wait for it.
     planned = plan.start([recipe])
-    plan.run("build", "--defer-check", "--resolve-unvetted", recipe)
+    swbuild("build", "--defer-check", "--resolve-unvetted", recipe)
     p = target(recipe, planned)
     l = line(p)
     vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
@@ -186,7 +194,7 @@ def check(cache, recipe):
     if not d:
         fatal(f"check {p['name']}: the cache has no {tree}")
     cache.blob("sha256:" + d, TREE)
-    plan.run("check", recipe)
+    swbuild("check", recipe)
     section("PUBLISH")
     if not cache.tag(built, checked, l["image"]):
         fatal(f"cache: could not tag {checked}")

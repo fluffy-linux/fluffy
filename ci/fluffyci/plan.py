@@ -1,5 +1,4 @@
-"""ci/'s side of swbuild: its commands run (run), and swbuild plan's
-records, read into dicts."""
+"""swbuild plan's records, read into dicts."""
 import os
 import subprocess
 import sys
@@ -7,14 +6,6 @@ import sys
 from . import REPO
 
 LISTS = {"targets", "mounts", "after"}
-
-
-def run(*args, env=None):
-    """swbuild ARGS, in the checkout, with env's variables too; its
-    failure, ci/'s."""
-    r = subprocess.run([os.path.join(REPO, "swbuild"), *args], cwd=REPO, env={**os.environ, **(env or {})})
-    if r.returncode:
-        sys.exit(r.returncode)
 
 
 def start(targets):
