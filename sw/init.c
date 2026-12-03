@@ -11,7 +11,6 @@
 #include <sys/types.h>
 #include <sys/ioctl.h>
 #include <sched.h>
-#include <sys/wait.h>
 #include <linux/loop.h>
 
 #define FLUFFY_FSTAB "/etc/fluffy/fstab"
@@ -21,33 +20,6 @@
 static void log_msg(const char *msg)
 {
     fprintf(stderr, "init: %s\n", msg);
-}
-
-static int mkdir_p(const char *path, mode_t mode)
-{
-    char tmp[1024];
-    char *p = NULL;
-    size_t len;
-
-    if (!path || !*path)
-        return -1;
-
-    snprintf(tmp, sizeof(tmp), "%s", path);
-    len = strlen(tmp);
-    if (tmp[len - 1] == '/')
-        tmp[len - 1] = 0;
-
-    for (p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = 0;
-            if (mkdir(tmp, mode) != 0 && errno != EEXIST)
-                return -1;
-            *p = '/';
-        }
-    }
-    if (mkdir(tmp, mode) != 0 && errno != EEXIST)
-        return -1;
-    return 0;
 }
 
 static void setup_console(void)
@@ -65,7 +37,9 @@ static void setup_console(void)
 static void mount_pseudo(const char *source, const char *target, const char *fstype,
                          unsigned long flags, const char *data)
 {
-    mkdir_p(target, 0755);
+    /* One level below a directory there is: /dev, /proc, /sys and /run are
+     * the root's (bootstrap.sh), /dev/pts and /dev/shm in the devtmpfs. */
+    mkdir(target, 0755);
     if (mount(source, target, fstype, flags, data) < 0 && errno != EBUSY)
         fprintf(stderr, "init: failed to mount %s on %s (%s): %s\n",
                source, target, fstype, strerror(errno));
