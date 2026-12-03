@@ -41,11 +41,13 @@ CHECK runs on the published tree (swbuild check), against the images PKG was
 built against, tested or not, and when it passes the image is tagged
 .checked.  A retried check fetches the tree again; nothing is ever rebuilt.
 
-Tags found are remembered for the agent's life in /sw/.build/cache-seen of
-the root (FLUFFY), one line "TAG DIGEST" each, swbuild's too (the build
-step's target found in the cache is not asked for again): a vetted or .built tag
-always names the same image, and every image fetched is checked against
-its digest anyway.  The file is read only if it is root's
+Tags found are remembered for the build in /sw/.build/cache-seen of the
+root (FLUFFY), one line "TAG DIGEST" each, swbuild's too (the build step's
+target found in the cache is not asked for again): while a vetted or
+.built tag is there it names the same image, and every image fetched is
+checked against its digest anyway.  ci/step removes the memo at the
+agent's first build or check step of another build: between builds, gc
+may delete a tag it names.  The file is read only if it is root's
 and no one else can write it (a planted .checked tag would skip a
 package's tests), and a line that doesn't match is skipped.
 

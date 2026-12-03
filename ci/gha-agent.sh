@@ -180,10 +180,11 @@ printf '%s' "$GHCR_TOKEN" | sudo tee /run/fluffy-ci/ghcr-token > /dev/null
 sudo chmod 600 /run/fluffy-ci/ghcr-token
 # Jobs back to back while the queue has them: setting a runner up takes
 # about 2 minutes, and most of a world's steps take seconds.  A build agent
-# waits 15 idle minutes for the next build: its root, its images and its
-# memo of tags found (/mnt/ci) serve that build too, which a fresh runner
-# would provision, bootstrap and fetch again.  The run ends then, or at
-# the latest at the job's 350-minute limit.
+# waits 15 idle minutes for the next build: its root and its images
+# (/mnt/ci) serve that build too, which a fresh runner would provision,
+# bootstrap and fetch again (the memo of tags found serves one build: see
+# ci/step).  The run ends then, or at the latest at the job's 350-minute
+# limit.
 agent_env=() agent_flags=(--disconnect-after-idle-timeout 900)
 # The world's signing key, as the token: root's only, in memory, named
 # .sec so that signify's signatures say "verify with toushun.fstab.pub".

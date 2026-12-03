@@ -105,6 +105,19 @@ rows() {
     cat "$tmp"/fstab:* > "$tmp/in"
 }
 
+# memo_build: the root's memo of tags found (/sw/.build/cache-seen, which
+# ci/cache.py and swbuild keep) serves one build: removed, as root, by the
+# agent's first build or check step of a build (the build whose memo the
+# root holds, in memo-build beside the covers).  Between builds, gc may
+# delete a tag the memo names.
+memo_build() {
+    local mark="${covers%/*}/memo-build"
+    test "$(cat "$mark" 2> /dev/null)" != "$build" || return 0
+    sudo rm -f -- "${FLUFFY:-}/sw/.build/cache-seen"
+    mkdir -p "${mark%/*}"
+    printf '%s\n' "$build" > "$mark"
+}
+
 # as_fstab: the rows the step takes as its root's fstab, replaced whole,
 # sorted and each once, so that the step's rows out (the fstab, with its
 # line) are the same whatever order the rows came in.  meta-data get ends
@@ -150,6 +163,7 @@ build)
     bootstrap
     took bootstrap
     as_fstab
+    memo_build
     took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "$recipe"
     took cache.py
@@ -166,6 +180,7 @@ check)
     bootstrap
     took bootstrap
     as_fstab
+    memo_build
     took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check "$recipe"
     took cache.py
@@ -177,9 +192,10 @@ boot-test)
     # fstab: swbuild fetch finds every package by its line and fetches the
     # images the targets need to run, all at once, as swctl add will
     # install a signed manifest's lines (not the -passN builds, which
-    # boot-test.sh leaves out of the image).  (Those of this build's steps aren't vetted yet: promote
-    # comes after this.)  The annotation (the result, systemd-analyze's
-    # times and plot) is posted whether the boot passed or not.
+    # boot-test.sh leaves out of the image).  (Those of this build's steps
+    # aren't vetted yet: promote comes after this.)  The annotation (the
+    # result, systemd-analyze's times and plot) is posted whether the boot
+    # passed or not.
     # (One && chain: errexit doesn't hold in front of ||.)
     pkgs=("${@##*/}")
     rc=0
