@@ -6,7 +6,7 @@ import sys
 
 from . import REPO
 
-LISTS = {"targets", "build-needs", "needs", "mounts", "after"}
+LISTS = {"targets", "mounts", "after"}
 
 
 def run(*args, env=None):
