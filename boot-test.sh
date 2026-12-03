@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# boot-test.sh: install a built Fluffy root on a fresh disk image and boot
-# it under QEMU/KVM; it passes when a getty's "login:" prompt reaches the
-# serial console.
+# boot-test.sh: install the packages of RECIPEs from a built Fluffy root on
+# a fresh disk image and boot it under QEMU/KVM; it passes when a getty's
+# "login:" prompt reaches the serial console.
 #
-# Usage: sudo FLUFFY=/mnt/ci ./boot-test.sh [options]
+# Usage: sudo FLUFFY=/mnt/ci ./boot-test.sh [options] RECIPE...
 #
 # Options (each also settable by the environment variable in capitals):
 #   --timeout N   hard limit, in seconds, from QEMU's start to "login:"
@@ -15,7 +15,7 @@
 #                 after a failure)
 #
 # Environment:
-#   FLUFFY        a Fluffy root holding world's images and their lines
+#   FLUFFY        a Fluffy root holding RECIPEs' images and their lines
 #   SIZE          the image's size (default 5G)
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
@@ -29,7 +29,7 @@
 # Buildkite annotation of them.
 #
 # The image is what an install would make: GPT with a BIOS boot partition
-# and a btrfs root whose subvolume @ is the Fluffy root, holding world's
+# and a btrfs root whose subvolume @ is the Fluffy root, holding RECIPEs'
 # images (swbuild deploy); bootstrap.sh prepares the rest (/etc/fstab, /init,
 # /boot/grub/grub.cfg...), and Fluffy's grub is installed by the image's
 # own /init, which mounts the image's packages as at boot, in a mount
@@ -47,6 +47,7 @@
 # Needs: root, /dev/kvm, chroot, qemu-system-x86_64,
 # timeout, sgdisk, losetup, mkfs.btrfs, btrfs, unsquashfs, unshare.
 set -euo pipefail
+RECIPES=()
 
 die() { echo "boot-test: $*" >&2; exit 1; }
 say() { echo "boot-test: $*" >&2; }
@@ -61,9 +62,11 @@ do
         --out=*) OUT="${1#*=}"; shift ;;
         --keep) KEEP=1; shift ;;
         -h|--help) usage ;;
-        *) echo "boot-test: unknown argument: $1" >&2; usage ;;
+        -*) echo "boot-test: unknown argument: $1" >&2; usage ;;
+        *) RECIPES+=("$1"); shift ;;
     esac
 done
+(( ${#RECIPES[@]} > 0 )) || usage
 TIMEOUT="${TIMEOUT:-180}"
 OUT="${OUT:-$PWD/boot-test}"
 KEEP="${KEEP:-0}"
@@ -76,7 +79,7 @@ test "$(id -u)" = 0 || die "must run as root (sudo)"
 # host's, and all go away with this script however it ends.
 if test -z "${BOOT_TEST_UNSHARED:-}"
 then
-    BOOT_TEST_UNSHARED=1 exec unshare -m --propagation private "$0"
+    BOOT_TEST_UNSHARED=1 exec unshare -m --propagation private "$0" "${RECIPES[@]}"
 fi
 
 FLUFFY="$(realpath "${FLUFFY:?set FLUFFY to the built Fluffy root}")"
@@ -175,12 +178,12 @@ btrfs -q subvolume create "$MNT/@"
 umount "$MNT"
 mount -o subvol=@ "${LOOP}p2" "$MNT"
 
-# The images a running world mounts, and their lines as the image's
-# /etc/swbuild/fstab, from FLUFFY's (swbuild deploy: only what world's
-# lines name, no earlier build's image FLUFFY/sw may hold); then
-# bootstrap.sh makes the rest of the root, its /etc/fluffy/fstab from
-# those lines.
-(cd "$REPO" && FLUFFY="$FLUFFY" ./swbuild deploy "$MNT" sw/world) > "$OUT/deploy.log" 2>&1 \
+# The images a running system of RECIPEs mounts, and their lines as the
+# image's /etc/swbuild/fstab, from FLUFFY's (swbuild deploy: only what
+# their lines name, no earlier build's image FLUFFY/sw may hold), the
+# recipes' paths the caller's; then bootstrap.sh makes the rest of the
+# root, its /etc/fluffy/fstab from those lines.
+FLUFFY="$FLUFFY" "$REPO/swbuild" deploy "$MNT" "${RECIPES[@]}" > "$OUT/deploy.log" 2>&1 \
     || { cat "$OUT/deploy.log" >&2; die "swbuild deploy failed on the image"; }
 (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
     || { cat "$OUT/bootstrap.log" >&2; die "bootstrap.sh failed on the image"; }

@@ -21,8 +21,9 @@
 #                       fstab then, stored as fstab:PKG
 #   check RECIPE        ci/cache.py check RECIPE, with build-PKG's rows
 #   boot-test RECIPE... swbuild fetch of the targets, with their rows
-#                       (the images they need to run), then boot-test.sh,
-#                       its annotation posted pass or fail
+#                       (the images they need to run), then boot-test.sh
+#                       of them, its annotation posted pass or fail (the
+#                       pipeline has one for world's recipe alone)
 #   promote RECIPE...   ci/promote.py, with the targets' rows (a file, not
 #                       the fstab: promote builds nothing, and uses no
 #                       root); it promotes world's recipe alone
@@ -201,7 +202,7 @@ boot-test)
     # fstab: swbuild fetch finds every package by its line and fetches the
     # images the targets need to run, all at once, as swctl add will
     # install a signed manifest's lines (not the -passN builds, which
-    # boot-test.sh leaves out of the image).  (Those of this build's steps
+    # boot-test.sh, deploying the targets, leaves out of the image).  (Those of this build's steps
     # aren't vetted yet: promote comes after this.)  The annotation (the
     # result, systemd-analyze's times and plot) is posted whether the boot
     # passed or not.
@@ -212,7 +213,7 @@ boot-test)
         bootstrap &&
         as_fstab &&
         sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "$@" &&
-        sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test ||
+        sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test "$@" ||
         rc=$?
     if test -s boot-test/annotation.md
     then

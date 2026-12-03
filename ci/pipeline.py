@@ -13,8 +13,8 @@ recipe of its package (in the targets' directory, as swbuild finds it):
                 names
   check-<pkg>   after build-<pkg>
 then CI's own policy, which the plan doesn't carry:
-  boot-test     when the plan holds what a system boots (BOOT_PKGS), once
-                the targets are built: their images booted under KVM
+  boot-test     for world's recipe alone (as promote.py promotes it
+                alone), once it is built: its images booted under KVM
   promote       after every check, the boot test and the targets' builds:
                 the whole plan vetted at once, and the world's manifest
                 published (a commit is all or nothing)
@@ -36,7 +36,6 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fluffyci.plan  # noqa: E402
 from fluffyci import fatal  # noqa: E402
 
-BOOT_PKGS = ["linux", "grub", "init", "systemd", "util-linux"]
 
 
 def literal(s):
@@ -122,8 +121,7 @@ def main(args):
         step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
     tq = "".join(" " + shlex.quote(r) for r in recipes)
-    have = {p["name"] for p in plan["packages"]}
-    boots = all(p in have for p in BOOT_PKGS)
+    boots = targets == ["world"]
     if boots:
         # A short limit, so that a wedged boot cannot hold an agent
         # (boot-test.sh's own limit for the boot is 3 minutes).
