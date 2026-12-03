@@ -19,8 +19,9 @@ as the same image, and stops when it is there as another
 (Registry.there); but a .tree there already is kept whatever it holds,
 since a tree isn't reproducible.
 
-The root's fstab is the step's rows (the lines of every package of PKG's
-plan but PKG), whole, as ci/step wrote them: swbuild then finds each
+The root's fstab is the step's rows (a build step's: the lines of every
+package of PKG's plan but PKG; a check step's: build-PKG's, with PKG's
+line), whole, as ci/step wrote them: swbuild then finds each
 package by its line (one that is its recipe's), and fetches what PKG's
 build mounts.  The fstab is replaced, not merged: what the step was
 given is all it builds with, and a line an earlier step on the same
