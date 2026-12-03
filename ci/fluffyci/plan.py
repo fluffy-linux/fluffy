@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 
-from . import REPO
+from . import REPO, fatal
 
 LISTS = {"targets", "mounts", "after"}
 
@@ -39,10 +39,14 @@ def load(targets, proc=None):
     for kind, fs in records(proc or start(targets)):
         rec = {k: ([] if v == "-" else v.split(",")) if k in LISTS else v for k, v in fields(fs[1:]).items()}
         if kind == "plan":
+            if fs[0] != "1":
+                fatal(f"plan: format {fs[0]}, not 1: a swbuild this ci/ can't read")
             plan.update(rec)
         elif kind == "pkg":
             plan["packages"].append({"name": fs[0], **rec, "check": rec["check"] == "1"})
-        else:
+        elif kind == "step":
             plan["steps"].append({"id": fs[0], **rec})
+        else:
+            fatal(f"plan: a record of a kind ci/ doesn't know: {kind}")
     return plan
 
