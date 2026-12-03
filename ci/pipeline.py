@@ -48,17 +48,13 @@ def step_key(s):
 def cover(plan):
     """For each package, the fewest build steps whose rows cover what its
     build mounts: build-Q's rows (its out) are those of Q's whole plan, Q
-    and, for each of its BUILD_NEEDS, that one's plan and its NEEDS'; so,
+    and what it mounts (swbuild plan's mounts), with their plans; so,
     biggest plan first (then by name), each not covered yet."""
     pkgs = {p["name"]: p for p in plan["packages"]}
 
     @functools.cache
     def plan_of(p):
-        return frozenset({p}).union(*(run_of(b) for b in pkgs[p]["build-needs"]))
-
-    @functools.cache
-    def run_of(p):
-        return plan_of(p).union(*(run_of(n) for n in pkgs[p]["needs"]))
+        return frozenset({p}).union(*(plan_of(d) for d in pkgs[p]["mounts"]))
 
     out = {}
     for name, p in pkgs.items():
