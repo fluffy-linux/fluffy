@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""ci/pipeline.py --cover FILE RECIPE...: CI's build of the packages of
-RECIPEs (recipe files' paths, as swbuild takes them, all in one
-directory) as a Buildkite pipeline, in JSON (which YAML includes), for
-`buildkite-agent pipeline upload`, from `swbuild plan RECIPE...`; and
-into FILE the build's cover, which the plan step stores as the build's
-meta-data cover: a line per package, "PKG [DEP...]", the build steps
-whose rows cover what build-PKG mounts (see cover).
+"""ci/pipeline.py --cover FILE [WORLDS] RECIPE...: CI's build of the
+packages of RECIPEs (recipe files' paths, as swbuild takes them, all in
+one directory) as a Buildkite pipeline, in JSON (which YAML includes), for
+`buildkite-agent pipeline upload`, from `swbuild plan [WORLDS] RECIPE...`;
+and into FILE the build's cover, which the plan step stores as the
+build's meta-data cover: a line per package, "PKG [DEP...]", the build
+steps whose rows cover what build-PKG mounts from this build (see cover).
+WORLDS, natively: --native-1 FSTAB (not at bootstrap) --cross FSTAB, the
+build's pinned worlds (ci/worlds.py), from which a native build takes
+every other mount.
 
 Each plan step becomes a Buildkite step, which ci/step runs, given the
 recipe of its package (in the targets' directory, as swbuild finds it):
@@ -18,11 +21,17 @@ alone (promote.py promotes it alone, and refuses anything else):
   promote       after every check, the boot test and world's build: the
                 whole plan vetted at once, and the world's manifest
                 published (a commit is all or nothing)
+and, for a cross world, when FLUFFY_CI_NATIVE names a pipeline:
+  native        once promote has passed, that pipeline's build of the
+                same commit and branch, with FLUFFY_NATIVE=1 (its native
+                build: .buildkite/pipeline.yml), not waited for (it has a
+                gate of its own)
 A step whose agent is lost is retried.
 
 Environment: FLUFFY and CROSS, passed on to every step;
 FLUFFY_CI_QUEUE, the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the
-queue of promote alone, whose agents hold the world's signing key.
+queue of promote alone, whose agents hold the world's signing key;
+FLUFFY_CI_NATIVE, the pipeline of the native build.
 """
 import functools
 import json
@@ -49,19 +58,21 @@ def step_key(s):
 
 def cover(plan):
     """For each package, the fewest build steps whose rows cover what its
-    build mounts: build-Q's rows (its out) are those of Q's whole plan, Q
-    and what it mounts (swbuild plan's mounts), with their plans; so,
-    biggest plan first (then by name), each not covered yet."""
-    pkgs = {p["name"]: p for p in plan["packages"]}
+    build mounts from this build (the build steps its own waits for:
+    cross, all it mounts; natively, only rule (2)'s): build-Q's rows (its
+    out) are those of Q's whole plan, Q and what its build so mounts, with
+    their plans; so, biggest plan first (then by name), each not covered
+    yet."""
+    after = {s["pkg"]: [a.split(":", 1)[1] for a in s["after"]] for s in plan["steps"] if s["kind"] == "build"}
 
     @functools.cache
     def plan_of(p):
-        return frozenset({p}).union(*(plan_of(d) for d in pkgs[p]["mounts"]))
+        return frozenset({p}).union(*(plan_of(d) for d in after[p]))
 
     out = {}
-    for name, p in pkgs.items():
+    for name in (p["name"] for p in plan["packages"]):
         covered, out[name] = set(), []
-        for d in sorted(p["mounts"], key=lambda d: (-len(plan_of(d)), d)):
+        for d in sorted(after[name], key=lambda d: (-len(plan_of(d)), d)):
             if d not in covered:
                 out[name].append(d)
                 covered |= plan_of(d)
@@ -70,11 +81,12 @@ def cover(plan):
 
 def main(args):
     if len(args) < 3 or args[0] != "--cover":
-        fatal(f"Usage: {sys.argv[0]} --cover FILE <recipe...>")
-    cover_file, recipes = args[1], args[2:]
-    if len({os.path.dirname(r) for r in recipes}) != 1:
+        fatal(f"Usage: {sys.argv[0]} --cover FILE [--native-1 FSTAB] [--cross FSTAB] <recipe...>")
+    cover_file = args[1]
+    worlds, recipes = fluffyci.plan.world_args(args[2:])
+    if not recipes or len({os.path.dirname(r) for r in recipes}) != 1:
         fatal(f"{sys.argv[0]}: the recipes are not all in one directory")
-    plan = fluffyci.plan.load(recipes)
+    plan = fluffyci.plan.load(recipes, worlds=worlds)
     targets = plan["targets"]
 
     def recipe(pkg):
@@ -132,6 +144,13 @@ def main(args):
         promote = step("promote", step_cmd + " promote" + tq, checks + ["build-" + t for t in targets] + ["boot-test"])
         if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
             promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
+        # The native build: after the cross world is promoted, never
+        # beside it; its own build, with its own gate, not waited for.
+        if plan["mode"] == "cross" and os.environ.get("FLUFFY_CI_NATIVE"):
+            steps.append({"label": "native", "key": "native", "trigger": os.environ["FLUFFY_CI_NATIVE"],
+                          "async": True, "depends_on": ["promote"],
+                          "build": {"commit": "${BUILDKITE_COMMIT}", "branch": "${BUILDKITE_BRANCH}",
+                                    "env": {"FLUFFY_NATIVE": "1"}}})
     # JSON, a step a line.
     head = {"agents": {"queue": os.environ["FLUFFY_CI_QUEUE"]}} if os.environ.get("FLUFFY_CI_QUEUE") else {}
     print(json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +

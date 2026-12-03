@@ -1904,11 +1904,7 @@ cmd_build() {
         esac
         shift
     done
-    if ! test -v CROSS
-    then
-        test -z "$ci_mode" || fatal "build: --defer-check is for cross builds alone, for now (CI's native steps come later)"
-        plan_native=1
-    fi
+    test -v CROSS || plan_native=1
     if test "$ci_mode" == defer
     then
         test $# -eq 1 || fatal "Usage: $0 build --defer-check [--resolve-unvetted] <recipe>"
@@ -1918,7 +1914,7 @@ cmd_build() {
     test $# -ge 1 || fatal "Usage: $0 build [--resolve-unvetted] [--native-1 FSTAB --cross FSTAB] <recipe...>"
     build_start "$@"
     root_recipes
-    test -z "$plan_native" || native_targets
+    test -z "$plan_native" || native_targets build
 
     local next
     while :
@@ -1940,16 +1936,16 @@ cmd_build() {
     done
 }
 
-# native_targets: natively, the packages to build: the targets, and those
-# built here by rule 2 that they mount, recursively; every other package of
-# the plan an input (plan_state).  An image native-1 or cross names, if it
+# native_targets CMD: natively, the packages to build (or check): the
+# targets, and those built here by rule 2 that they mount, recursively;
+# every other package of the plan an input (plan_state).  An image native-1 or cross names, if it
 # is here, is linked under its checksum's name first (input_line), so that
 # no build here can replace it.
 native_targets() {
     local pkg m i name chk src img opts
     local -a todo=("${targets[@]}")
     local -A want=()
-    plan_native_from build
+    plan_native_from "$1"
     for (( i = 0; i < ${#todo[@]}; i++ ))
     do
         pkg="${todo[i]}"
@@ -2025,10 +2021,12 @@ native_inputs() {
 # build_deferred RECIPE (CI's build step): only RECIPE's package built,
 # CHECK deferred, and only what its build mounts fetched; the rest of its
 # plan by the lines the step was given, one missing being fatal.  A target
-# the cache has only gets its line, nothing fetched.
+# the cache has only gets its line, nothing fetched.  Natively, only what it
+# mounts from this build needs lines; the rest is taken by rule A.
 build_deferred() {
     build_start "$1"
     root_recipes
+    test -z "$plan_native" || native_targets build
     local target="${targets[0]}" pkg
     local -a need=()
     plan_mounts "$target"
@@ -2047,30 +2045,40 @@ build_deferred() {
         return 0
     fi
     plan_fetch "${need[@]}"
-    test "${plan_state[$target]:-}" != build ||
-        build_single_pkg "${pkg_dir[$target]}/$target" "$(plan_label "$target")" "${pkg_recipe_chk[$target]}"
+    test "${plan_state[$target]:-}" == build || return 0
+    test -z "$plan_native" || native_inputs "$target"
+    build_single_pkg "${pkg_dir[$target]}/$target" "$(plan_label "$target")" "${pkg_recipe_chk[$target]}"
 }
 
-# plan_lines: the plan resolved, every package by its line; one without
-# is fatal (check and fetch build nothing).
+# plan_lines: the plan resolved, every package by its line (natively, but
+# the inputs); one without is fatal (check and fetch build nothing).
 plan_lines() {
     local pkg
     plan_resolve
     for pkg in "${order[@]}"
     do
-        test "${plan_state[$pkg]:-}" == line ||
+        test "${plan_state[$pkg]:-}" == line || test "${plan_state[$pkg]:-}" == input ||
             fatal "$ci_mode ${targets[0]}: the fstab has no line of $pkg's recipe, which CI's steps are given"
     done
 }
 
 # swbuild check RECIPE (CI's check step): CHECK on the tree a deferred
 # build left, against the images its build mounts, by their lines.
+# Natively, check [--native-1 FSTAB] --cross FSTAB RECIPE: by the lines of
+# RECIPE and what it mounts from this build, the rest by rule A
+# (native_targets, native_inputs).
 cmd_check() {
-    test -v CROSS || fatal "check: for cross builds alone, for now (CI's native steps come later)"
-    test $# -eq 1 || fatal "Usage: $0 check <recipe>"
+    while ! test -v CROSS && [[ "${1:-}" == --@(native-1|cross) ]]
+    do
+        world_opt "$1" "${2:-}"
+        shift 2
+    done
+    test -v CROSS || plan_native=1
+    test $# -eq 1 || fatal "Usage: $0 check [--native-1 FSTAB --cross FSTAB] <recipe>"
     ci_mode=check
     build_start "$@"
     root_recipes
+    test -z "$plan_native" || native_targets check
     local target="${targets[0]}"
     local -a need=()
     plan_lines
@@ -2078,6 +2086,7 @@ cmd_check() {
     read -ra need <<< "${pkg_mounts[$target]}"
     plan_fetch "${need[@]}"
     test -f "$tree_file" || fatal "check $target: no tree ($tree_file)"
+    test -z "$plan_native" || native_inputs "$target"
     build_single_pkg "$1" "" ""
     rm -f "$tree_file"
 }
@@ -2087,12 +2096,19 @@ cmd_check() {
 # whose lines are only resolved.  bootstrap.sh's filter, interim until the
 # installer writes /etc/sw/fstab (the targets' NEEDS give the set only with
 # each -passN read as its final, as deploy reads them: libgcc NEEDS
-# glibc-pass1).
+# glibc-pass1).  Natively, fetch [--native-1 FSTAB] --cross FSTAB
+# RECIPE...: every package by its line, its recipe checksum made by rule A.
 cmd_fetch() {
-    test -v CROSS || fatal "fetch: for cross builds alone, for now (CI's native steps come later)"
-    test $# -ge 1 || fatal "Usage: $0 fetch <recipe...>"
+    while ! test -v CROSS && [[ "${1:-}" == --@(native-1|cross) ]]
+    do
+        world_opt "$1" "${2:-}"
+        shift 2
+    done
+    test -v CROSS || plan_native=1
+    test $# -ge 1 || fatal "Usage: $0 fetch [--native-1 FSTAB --cross FSTAB] <recipe...>"
     ci_mode=fetch
     build_start "$@"
+    test -z "$plan_native" || plan_native_from fetch
     local pkg
     local -a need=()
     plan_lines
@@ -2228,8 +2244,8 @@ plan_native_from() {
     test -n "$cross_world" || fatal "$1: a native $1 takes the cross world's fstab (--cross FSTAB)"
     test -z "$native_1" || world_finals world_n1 "$native_1"
     world_finals world_cross "$cross_world"
-    # A build's own fstab again.
-    test "$1" != build || reload_fstab
+    # The root's own fstab again (a plan has none).
+    test "$1" == plan || reload_fstab
     # Rule 2's packages: none at first, then those whose every mount
     # point is in native-1 or theirs, until no more join.
     while test -n "$grew"

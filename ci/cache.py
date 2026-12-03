@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""ci/cache.py build|check RECIPE: a CI build step's or check
+"""ci/cache.py build|check [WORLDS] RECIPE: a CI build step's or check
 step's dealings with the binary cache for PKG, the package of RECIPE (a
 recipe file's path, as swbuild takes it), around swbuild, which builds and
-checks and only ever reads the cache.
+checks and only ever reads the cache.  WORLDS, natively: --native-1
+FSTAB (not at bootstrap) --cross FSTAB, the build's pinned worlds
+(ci/worlds.py), passed on to swbuild, which takes every mount from them
+but those built by this build's steps (their rows).
 
 The cache's tags are named by recipe checksums alone (see NOTES, "The
 cache's tags by recipe checksum").  CI's own (a commit is all or
@@ -137,10 +140,10 @@ def swbuild(*args):
         sys.exit(r.returncode)
 
 
-def target(recipe, proc=None):
+def target(recipe, worlds, proc=None):
     """RECIPE's package as swbuild plan gives it (its name, file, ...);
     proc, its plan started already (plan.start)."""
-    return next(p for p in plan.load([recipe], proc)["packages"] if p["name"] == os.path.basename(recipe))
+    return next(p for p in plan.load([recipe], proc, worlds)["packages"] if p["name"] == os.path.basename(recipe))
 
 
 def line(p):
@@ -159,11 +162,11 @@ def found(cache, l, tag):
     return bool(d)
 
 
-def build(cache, recipe):
+def build(cache, worlds, recipe):
     # Its plan, worked out while it builds: the build doesn't wait for it.
-    planned = plan.start([recipe])
-    swbuild("build", "--defer-check", "--resolve-unvetted", recipe)
-    p = target(recipe, planned)
+    planned = plan.start([recipe], worlds)
+    swbuild("build", "--defer-check", "--resolve-unvetted", *worlds, recipe)
+    p = target(recipe, worlds, planned)
     l = line(p)
     vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
     cached = next((t for t in (vetted, built) if found(cache, l, t)), None)
@@ -182,8 +185,8 @@ def build(cache, recipe):
         os.remove(TREE)
 
 
-def check(cache, recipe):
-    p = target(recipe)
+def check(cache, worlds, recipe):
+    p = target(recipe, worlds)
     l = line(p)
     vetted, built, checked, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "checked", "tree"))
     if found(cache, l, vetted):
@@ -198,7 +201,7 @@ def check(cache, recipe):
     if not d:
         fatal(f"check {p['name']}: the cache has no {tree}")
     cache.blob("sha256:" + d, TREE)
-    swbuild("check", recipe)
+    swbuild("check", *worlds, recipe)
     section("PUBLISH")
     if not cache.tag(built, checked, l["image"]):
         fatal(f"cache: could not tag {checked}")
@@ -206,15 +209,16 @@ def check(cache, recipe):
 
 
 def main(args):
-    if len(args) != 2 or args[0] not in ("build", "check"):
-        fatal(f"Usage: {sys.argv[0]} build|check <recipe>")
-    kind, recipe = args
+    worlds, rest = plan.world_args(args[1:])
+    if len(rest) != 1 or args[:1] not in (["build"], ["check"]):
+        fatal(f"Usage: {sys.argv[0]} build|check [--native-1 FSTAB] [--cross FSTAB] <recipe>")
+    kind, recipe = args[0], rest[0]
     name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not token_file or not os.access(token_file, os.R_OK):
         fatal(f"{kind} is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     section("PREPARE")
     cache = Cache(name, token_file)
-    (build if kind == "build" else check)(cache, recipe)
+    (build if kind == "build" else check)(cache, worlds, recipe)
 
 
 if __name__ == "__main__":

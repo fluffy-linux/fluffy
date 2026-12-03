@@ -1,6 +1,5 @@
 env:
   FLUFFY: /mnt/ci
-  CROSS: "1"
   # Every step on GitHub-hosted runners (the gha queue), the plan's and
   # those ci/pipeline.py generates.  Unset, the generated steps name no
   # queue, and take the cluster's default one.
@@ -8,6 +7,11 @@ env:
   # promote alone on agents of its own, which hold the world manifest's
   # signing key and run nothing else (ci/gha-agent.sh).
   FLUFFY_CI_PROMOTE_QUEUE: gha-promote
+  # The pipeline (this one) a cross build starts its native build in, once
+  # its world is promoted (ci/pipeline.py's step native): a build of the
+  # same commit with FLUFFY_NATIVE=1, which runs the native steps below
+  # instead of the cross ones.
+  FLUFFY_CI_NATIVE: fluffy
 
 agents:
   queue: gha
@@ -23,18 +27,40 @@ steps:
   # own: no build is skipped or cancelled for a newer one.
   - label: "lock"
     key: "lock"
+    if: build.env("FLUFFY_NATIVE") != "1"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/ci"
 
   - label: "plan"
+    if: build.env("FLUFFY_NATIVE") != "1"
     depends_on: "lock"
     # From swbuild's plan: build-<pkg> and check-<pkg> per package, in
     # parallel on as many agents as there are, then boot-test and promote.
     # As the agent's user, with no root (swbuild plan reads only the
-    # recipes), with FLUFFY, CROSS and the queues from env: above.  ci/step
-    # stores the build's cover (whose rows each build step reads) as its
-    # meta-data cover before it uploads the steps, so before any can run.
+    # recipes), with FLUFFY and the queues from env: above and CROSS from
+    # its own (the steps it uploads carry it on).  ci/step stores the
+    # build's cover (whose rows each build step reads) as its meta-data
+    # cover before it uploads the steps, so before any can run.
+    env:
+      CROSS: "1"
+    command: "ci/step plan sw/world"
+
+  # The native build (FLUFFY_NATIVE=1), which a cross build starts once
+  # its world is promoted: native builds one at a time, in the order they
+  # were started, by a gate of their own (fluffy/native), so a cross build
+  # never waits for one.  Its plan step pins its two worlds (native-1 and
+  # this commit's cross world) before any step runs (ci/worlds.py).
+  - label: "native lock"
+    key: "native-lock"
+    if: build.env("FLUFFY_NATIVE") == "1"
+    command: "true"
+    concurrency: 1
+    concurrency_group: "fluffy/native"
+
+  - label: "native plan"
+    if: build.env("FLUFFY_NATIVE") == "1"
+    depends_on: "native-lock"
     command: "ci/step plan sw/world"
 
   # The uploaded steps go before this wait, so unlock waits for all of
@@ -43,7 +69,15 @@ steps:
     continue_on_failure: true
 
   - label: "unlock"
+    if: build.env("FLUFFY_NATIVE") != "1"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/ci"
+    allow_dependency_failure: true
+
+  - label: "native unlock"
+    if: build.env("FLUFFY_NATIVE") == "1"
+    command: "true"
+    concurrency: 1
+    concurrency_group: "fluffy/native"
     allow_dependency_failure: true

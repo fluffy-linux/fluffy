@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""ci/promote.py --rows FILE RECIPE: the last step of a CI build, after
+"""ci/promote.py --rows FILE [WORLDS] RECIPE: the last step of a CI build, after
 every check step and the boot test passed: every image of the plan of
 RECIPE (a recipe file's path, as swbuild takes it) is vetted, all at
 once (a commit is all or nothing), then the world's manifest is
 published.  RECIPE must be a recipe named world, alone: a world's tags
-mean the whole world, so nothing else is promoted.
+mean the whole world, so nothing else is promoted.  WORLDS, natively:
+--native-1 FSTAB (not at bootstrap) --cross FSTAB, the build's pinned
+worlds (ci/worlds.py), whose plan it is.
 
 The rows (FILE: the targets' build steps' rows, see ci/step)
 name each image: each package of the plan (swbuild plan) has the row
@@ -27,6 +29,18 @@ after a header of "# KEY VALUE" lines:
   # targets world
   /sw/acl-2.3.2.squashfs /sw/acl squashfs X-fluffy.image-checksum=...,X-fluffy.needs="attr",X-fluffy.recipe-checksum=... 0 0
 
+A native world's header goes on with what its build was pinned to and
+took from where (fluffyci.world.NATIVE_KEYS), from its plan's from=:
+
+  # native-1 <its commit, or - at bootstrap>
+  # cross <its commit>
+  # from-native-1 MOUNT,...
+  # from-here MOUNT,...
+  # from-cross MOUNT,...
+
+the mount points its builds took from native-1, from this build and from
+cross (- for none).
+
 A row's X-fluffy.image-checksum is its image's blob.  "created" is the
 commit's committer date, not the promotion's: a commit's world always says
 the same, and an old commit's world published late is still old, which is
@@ -36,7 +50,8 @@ the trusted keys before it is published), and the two files are the
 layers (application/vnd.fluffy.fstab, world.fstab; .signify,
 world.fstab.sig) of an OCI artifact of type application/vnd.fluffy.world.v1,
 whose annotations repeat the header (org.opencontainers.image.revision and
-.created, vnd.fluffy.world.mode, .branch, .targets), under two tags:
+.created, vnd.fluffy.world.mode, .branch, .targets; a native world's
+vnd.fluffy.world.native-1 and .cross), under two tags:
 
   world.<commit>[.cross]           this commit's world; never moved
   world.branch-<hex>[.cross]       the branch's newest world; moved forward
@@ -74,7 +89,33 @@ def git(*args, env=None):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 
 
-def publish(reg, packages, the_plan):
+def pinned(the_plan, worlds):
+    """A native plan's NATIVE_KEYS (fluffyci.world.manifest's native):
+    the pinned worlds' commits, their signed headers read again, and the
+    mount points its builds took from each (from=); None for cross."""
+    if the_plan["mode"] != "native":
+        return None
+    files = dict(zip(worlds[::2], worlds[1::2]))
+    out = {}
+    for name in ("native-1", "cross"):
+        f = files.get("--" + name)
+        head = world.verify(f, f + ".sig") if f else None
+        if f and head is None:
+            fatal(f"promote: {f} is not a world manifest signed by a trusted key")
+        if name == "cross" and not head:
+            fatal("promote: a native world takes the cross world it was built with (--cross)")
+        out[name] = head["commit"] if head else "-"
+    took = {"native-1": set(), "here": set(), "cross": set()}
+    for p in the_plan["packages"]:
+        for f in p.get("from", []):
+            mount, src = f.split(":", 1)
+            took["here" if src.startswith("build:") else src].add(mount)
+    for k, v in took.items():
+        out["from-" + k] = ",".join(sorted(v)) or "-"
+    return out
+
+
+def publish(reg, packages, the_plan, native):
     """The publish policy (see the module's doc): the vetted plan's world
     manifest published, and the branch's tag moved to it, only for a build
     of a branch, with a signing key, of the commit checked out."""
@@ -100,14 +141,15 @@ def publish(reg, packages, the_plan):
     if len(btag) > 128:
         fatal(f"world: branch {branch}'s tag would be longer than 128 characters")
     section("WORLD")
-    publish_world(reg, name, key, packages, the_plan, commit, branch)
+    publish_world(reg, name, key, packages, the_plan, commit, branch, native)
     advance_branch(reg, btag, name, commit)
 
 
-def publish_world(reg, name, key, packages, the_plan, commit, branch):
+def publish_world(reg, name, key, packages, the_plan, commit, branch, native):
     """The world manifest of the plan's packages at commit, on branch,
     signed with key, checked against the trusted keys and pushed as name,
-    unless name is published already."""
+    unless name is published already; native, a native world's NATIVE_KEYS
+    (pinned)."""
     mode, targets = the_plan["mode"], the_plan["targets"]
     if reg.digest(name):
         log(f"world: {name} is published already")
@@ -120,7 +162,7 @@ def publish_world(reg, name, key, packages, the_plan, commit, branch):
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, "world.fstab")
         with open(f, "w", encoding="utf-8") as fh:
-            fh.write(world.manifest([p["line"] for p in packages], commit, created, branch, mode, targets))
+            fh.write(world.manifest([p["line"] for p in packages], commit, created, branch, mode, targets, native))
         if subprocess.run([world.signify(), "-S", "-s", key, "-m", f, "-x", f + ".sig"]).returncode:
             fatal(f"world: could not sign {name}")
         if world.verify(f, f + ".sig") is None:
@@ -132,6 +174,8 @@ def publish_world(reg, name, key, packages, the_plan, commit, branch):
                          "--annotation", f"vnd.fluffy.world.mode={mode}",
                          "--annotation", f"vnd.fluffy.world.branch={branch}",
                          "--annotation", f"vnd.fluffy.world.targets={' '.join(targets)}",
+                         *(a for k in ("native-1", "cross") if native
+                           for a in ("--annotation", f"vnd.fluffy.world.{k}={native[k]}")),
                          f"{reg.name}:{name}",
                          "world.fstab:application/vnd.fluffy.fstab",
                          "world.fstab.sig:application/vnd.fluffy.signify"], cwd=d):
@@ -180,8 +224,9 @@ def plan_rows(rows, the_plan):
 
 def main(args):
     if len(args) < 3 or args[0] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} --rows FILE <recipe>")
-    rows, targets = args[1], args[2:]
+        fatal(f"Usage: {sys.argv[0]} --rows FILE [--native-1 FSTAB] [--cross FSTAB] <recipe>")
+    rows = args[1]
+    worlds, targets = plan.world_args(args[2:])
     if [os.path.basename(t) for t in targets] != ["world"]:
         fatal(f"promote: only a world is promoted, one recipe named world, not {' '.join(targets)}")
     if not os.path.isfile(rows):
@@ -192,7 +237,8 @@ def main(args):
         fatal("promote is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     reg = registry.Registry(name, token_file, what="cache")
     section("PREPARE")
-    the_plan = plan.load(targets)
+    the_plan = plan.load(targets, worlds=worlds)
+    native = pinned(the_plan, worlds)
     packages = plan_rows(rows, the_plan)
     todo, n_vetted = [], 0
     for p in packages:
@@ -215,7 +261,7 @@ def main(args):
         if not reg.tag(registry.recipe_tag(p["recipe"], "built"), registry.recipe_tag(p["recipe"]), p["image"]):
             fatal(f"cache: could not promote {p['name']}")
     log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
-    publish(reg, packages, the_plan)
+    publish(reg, packages, the_plan, native)
 
 
 if __name__ == "__main__":

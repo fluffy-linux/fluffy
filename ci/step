@@ -43,6 +43,16 @@
 # copy, written whole or not at all (a fetch's temporary file, then mv):
 # the cover is the build's, fixed, so a failing step leaves it.
 #
+# Natively (no CROSS; the native build a cross build triggers once its
+# world is promoted), the plan step first pins the build's two worlds
+# (ci/worlds.py pin: native-1, the branch's last native world, none at
+# bootstrap; cross, this commit's cross world), verified, and stores the
+# record as the meta-data worlds; every later step fetches and verifies the
+# same two (ci/worlds.py fetch) and passes them on (--native-1, --cross).
+# A native build step's rows are those of the build steps it waits for
+# (rule 2's alone); the boot test and promote take every build step's
+# rows, a native world being every package of the plan.
+#
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
 # promote alone gets the build's branch and commit and the world's signing
@@ -51,7 +61,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 kind="${1:?Usage: ci/step plan|build|check|boot-test|promote ARG...}"
 shift
-env=()
+env=() wargs=()
 test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
 test ! -v CROSS || env+=("CROSS=$CROSS")
 cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE
@@ -129,6 +139,28 @@ as_fstab() {
     sed '/^[[:space:]]*$/d' "$tmp/in" | LC_ALL=C sort -u | sudo tee "$fstab" > /dev/null
 }
 
+# worlds: natively, the build's pinned worlds (the meta-data worlds)
+# fetched and verified into $tmp/worlds, as wargs (--native-1, --cross).
+# Its own returns, not errexit: boot-test calls it in front of ||.
+worlds() {
+    test ! -v CROSS || return 0
+    mkdir -p "$tmp/worlds"
+    buildkite-agent meta-data get worlds > "$tmp/worlds/pinned" || return
+    python3 -I ci/worlds.py fetch "$tmp/worlds" < "$tmp/worlds/pinned" || return
+    test ! -e "$tmp/worlds/native-1.fstab" || wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
+    wargs+=(--cross "$tmp/worlds/cross.fstab")
+}
+
+# every_pkg: into pkgs, natively, every package of the build (the first
+# word of each line of the meta-data cover), whose build steps' rows the
+# boot test and promote take: a native world is all of them.  Its own
+# returns, as worlds'.
+every_pkg() {
+    test ! -v CROSS || return 0
+    buildkite-agent meta-data get cover > "$tmp/every" || return
+    mapfile -t pkgs < <(awk 'NF { print $1 }' "$tmp/every")
+}
+
 # A step can land on a fresh agent: bootstrap its root first
 # (bootstrap.sh does only what is not done yet).  On Buildkite its output
 # goes in a collapsed section of its own, and only when there is any: the
@@ -158,8 +190,17 @@ bootstrap() {
 case "$kind" in
 plan)
     (( $# > 0 )) || { echo "Usage: ci/step plan RECIPE..." >&2; exit 2; }
-    # As the agent's user, with no root: swbuild plan reads only recipes.
-    python3 -I ci/pipeline.py --cover "$tmp/cover" "$@" > "$tmp/pipeline.json"
+    # As the agent's user, with no root: swbuild plan reads only recipes
+    # (natively, and the worlds pinned first).
+    if ! test -v CROSS
+    then
+        mkdir "$tmp/worlds"
+        python3 -I ci/worlds.py pin "$tmp/worlds" > "$tmp/worlds/pinned"
+        test ! -e "$tmp/worlds/native-1.fstab" || wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
+        wargs+=(--cross "$tmp/worlds/cross.fstab")
+    fi
+    python3 -I ci/pipeline.py --cover "$tmp/cover" "${wargs[@]}" "$@" > "$tmp/pipeline.json"
+    test -v CROSS || buildkite-agent meta-data set worlds < "$tmp/worlds/pinned"
     buildkite-agent meta-data set cover < "$tmp/cover"
     buildkite-agent pipeline upload "$tmp/pipeline.json"
     ;;
@@ -169,12 +210,13 @@ build)
     enter_build
     cover "${recipe##*/}"
     rows "${deps[@]}"
+    worlds
     took rows
     bootstrap
     took bootstrap
     as_fstab
     took fstab
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "$recipe"
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "${wargs[@]}" "$recipe"
     took cache.py
     # Its own rows: the root's fstab, the rows it was given and its line.
     sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$fstab" | LC_ALL=C sort -u |
@@ -187,12 +229,13 @@ check)
     recipe="$1"
     enter_build
     rows "${recipe##*/}"
+    worlds
     took rows
     bootstrap
     took bootstrap
     as_fstab
     took fstab
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check "$recipe"
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check "${wargs[@]}" "$recipe"
     took cache.py
     echo "ci/step: $spent"
     ;;
@@ -209,10 +252,12 @@ boot-test)
     # (One && chain: errexit doesn't hold in front of ||.)
     pkgs=("${@##*/}")
     rc=0
-    rows "${pkgs[@]}" &&
+    every_pkg &&
+        worlds &&
+        rows "${pkgs[@]}" &&
         bootstrap &&
         as_fstab &&
-        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "$@" &&
+        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "${wargs[@]}" "$@" &&
         sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test "$@" ||
         rc=$?
     if test -s boot-test/annotation.md
@@ -224,9 +269,11 @@ boot-test)
 promote)
     (( $# > 0 )) || { echo "Usage: ci/step promote RECIPE..." >&2; exit 2; }
     pkgs=("${@##*/}")
+    every_pkg
+    worlds
     rows "${pkgs[@]}"
     sudo --preserve-env="$cache,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
-        python3 -I ci/promote.py --rows "$tmp/in" "$@"
+        python3 -I ci/promote.py --rows "$tmp/in" "${wargs[@]}" "$@"
     ;;
 *)
     echo "ci/step: no such step: $kind" >&2
