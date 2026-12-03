@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""ci/promote.py --rows FILE RECIPE...: the last step of a CI
-build, after every check step and the boot test passed: every image of
-the plan of RECIPEs (recipe files' paths, as swbuild takes them) is
-vetted, all at once (a commit is all or nothing), then the world's
-manifest is published.
+"""ci/promote.py --rows FILE RECIPE: the last step of a CI build, after
+every check step and the boot test passed: every image of the plan of
+RECIPE (a recipe file's path, as swbuild takes it) is vetted, all at
+once (a commit is all or nothing), then the world's manifest is
+published.  RECIPE must be a recipe named world, alone: a world's tags
+mean the whole world, so nothing else is promoted.
 
 The rows (FILE: the targets' build steps' rows, see ci/step)
 name each image: each package of the plan (swbuild plan) has the row
@@ -181,8 +182,10 @@ def plan_rows(rows, the_plan):
 
 def main(args):
     if len(args) < 3 or args[0] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} --rows FILE <recipe...>")
+        fatal(f"Usage: {sys.argv[0]} --rows FILE <recipe>")
     rows, targets = args[1], args[2:]
+    if [os.path.basename(t) for t in targets] != ["world"]:
+        fatal(f"promote: only a world is promoted, one recipe named world, not {' '.join(targets)}")
     if not os.path.isfile(rows):
         fatal(f"promote: no file {rows}")
     name = os.environ.get("FLUFFY_CACHE_REGISTRY")
