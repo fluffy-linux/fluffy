@@ -14,12 +14,27 @@ ARCHIVES=(
     288810b40491f12503a02be95b44471bb7d03821 https://github.com/fluffy-linux/ninja.git#refs/heads/fluffy/v$VERSION
 )
 
-NEEDS=(
-    bash-pass1
-    glibc
-    libgcc
-    libstdcpp-pass1
-)
+# ninja links libstdc++, libgcc_s and libc, and runs its commands with
+# /sw/bash/bin/sh.  In a cross build, the temporary bash and libstdc++
+# (ninja comes before their finals); natively, the finals: a native build
+# mounts the last worlds' images (NOTES, "Native builds and dependency
+# cycles").
+if test -v CROSS
+then
+    NEEDS=(
+        bash-pass1
+        glibc
+        libgcc
+        libstdcpp-pass1
+    )
+else
+    NEEDS=(
+        bash
+        glibc
+        libgcc
+        libstdcpp
+    )
+fi
 
 if test -v CROSS
 then
@@ -46,9 +61,9 @@ else
         libgcc
         libstdcpp
         linux-headers
-        python-pass1
+        python
         sed
-        util-linux-pass1
+        util-linux
     )
 fi
 

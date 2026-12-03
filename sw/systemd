@@ -19,18 +19,38 @@ ARCHIVES=(
     23d078bd659027ca416d7c6c12a396ffa3fa4a489c89bced6d6765fe0e326f78 file://systemd.group
 )
 
-NEEDS=(
-    acl
-    glibc
-    kmod
-    libcap
-    libxcrypt
-    openssl
-    util-linux-pass1
-    xz
-    zlib
-    zstd
-)
+# util-linux NEEDS systemd: in a cross build, systemd NEEDS (and builds
+# with) util-linux-pass1, so the two don't loop; natively, the final
+# util-linux, as a native build mounts the last worlds' images (NOTES,
+# "Native builds and dependency cycles").
+if test -v CROSS
+then
+    NEEDS=(
+        acl
+        glibc
+        kmod
+        libcap
+        libxcrypt
+        openssl
+        util-linux-pass1
+        xz
+        zlib
+        zstd
+    )
+else
+    NEEDS=(
+        acl
+        glibc
+        kmod
+        libcap
+        libxcrypt
+        openssl
+        util-linux
+        xz
+        zlib
+        zstd
+    )
+fi
 
 if test -v CROSS
 then
@@ -100,7 +120,7 @@ else
         python
         sed
         tar
-        util-linux-pass1
+        util-linux
         xz
         zlib
         zstd
