@@ -19,8 +19,9 @@ native-1 is left out.
 fetch DIR: the worlds of the record (stdin), by their manifests'
 digests, fetched and verified again into DIR, as pin leaves them.
 
-Environment: FLUFFY_CACHE_REGISTRY, and FLUFFY_CACHE_TOKEN_FILE if it is
-read with a token; BUILDKITE_BRANCH and BUILDKITE_COMMIT (pin).
+Environment: FLUFFY_CACHE_REGISTRY, read anonymously (the step runs
+without sudo, and the token file is root's); BUILDKITE_BRANCH and
+BUILDKITE_COMMIT (pin).
 """
 import os
 import re
@@ -84,10 +85,10 @@ def fetch(reg, d, record):
 def main(args):
     if len(args) != 2 or args[0] not in ("pin", "fetch") or not os.path.isdir(args[1]):
         fatal(f"Usage: {sys.argv[0]} pin|fetch <directory>")
-    name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE") or None
+    name = os.environ.get("FLUFFY_CACHE_REGISTRY")
     if not name:
         fatal("worlds: FLUFFY_CACHE_REGISTRY names no cache")
-    reg = registry.Registry(name, token_file, what="worlds")
+    reg = registry.Registry(name, None, what="worlds")
     if args[0] == "pin":
         out = pin(reg, args[1])
         log("worlds: pinned " + ", ".join(out))
