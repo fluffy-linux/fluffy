@@ -13,7 +13,7 @@
 # directory.
 #
 # Environment (from the workflow):
-#   BUILDKITE_AGENT_TOKEN   the gha queue's own agent token (an Actions secret)
+#   BUILDKITE_AGENT_TOKEN   the cluster's agent token (an Actions secret)
 #   GHCR_TOKEN              gha and gha-promote: the job's GITHUB_TOKEN
 #                           (packages: write), for the binary cache
 #   INFRA_REF               the infra commit to provision from (default main)
@@ -44,7 +44,7 @@
 # key; the token is revoked when the job ends.
 set -euo pipefail
 
-: "${BUILDKITE_AGENT_TOKEN:?the agent token of the gha queue}"
+: "${BUILDKITE_AGENT_TOKEN:?the agent token of the cluster}"
 INFRA_REF="${INFRA_REF:-main}"
 AGENT_QUEUE="${AGENT_QUEUE:-gha}"
 refuse() {
