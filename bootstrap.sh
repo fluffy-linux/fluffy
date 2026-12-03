@@ -102,25 +102,19 @@ then
     fi
 fi
 
-# /init, from the init package: only when it changed, like the rest (CI
-# runs this before every step that uses the root).
-if test -f "$FLUFFY/sw/init/bin/init"
+# /init: bin/init of the image the build's fstab mounts at /sw/init (an
+# earlier build's init image may be beside it), installed only when it
+# differs (CI runs this before every step that uses the root).
+init_img="$(awk '$2 == "/sw/init" { print $1; exit }' "$FLUFFY/sw/.build/fstab" 2>/dev/null || true)"
+if test -n "$init_img" && test -f "$FLUFFY$init_img"
 then
-    if ! cmp -s "$FLUFFY/sw/init/bin/init" "$FLUFFY/init"
+    unsquashfs -cat "$FLUFFY$init_img" bin/init > "$FLUFFY/init.new"
+    if cmp -s "$FLUFFY/init.new" "$FLUFFY/init"
     then
-        cp -fv "$FLUFFY/sw/init/bin/init" "$FLUFFY/init"
-    fi
-    chmod 0755 "$FLUFFY/init"
-else
-    init_squashfs=$(ls "$FLUFFY"/sw/init-*.squashfs 2>/dev/null | head -n 1 || true)
-    if test -n "$init_squashfs" && test -f "$init_squashfs" &&
-        { test ! -f "$FLUFFY/init" || test "$init_squashfs" -nt "$FLUFFY/init"; }
-    then
-        mkdir -p "$FLUFFY/tmp/init-extract"
-        unsquashfs -f -d "$FLUFFY/tmp/init-extract" "$init_squashfs" bin/init
-        cp -fv "$FLUFFY/tmp/init-extract/bin/init" "$FLUFFY/init"
-        rm -rf "$FLUFFY/tmp/init-extract"
-        chmod 0755 "$FLUFFY/init"
+        rm -f "$FLUFFY/init.new"
+    else
+        chmod 0755 "$FLUFFY/init.new"
+        mv -fv "$FLUFFY/init.new" "$FLUFFY/init"
     fi
 fi
 
