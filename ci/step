@@ -115,9 +115,29 @@ as_fstab() {
 }
 
 # A step can land on a fresh agent: bootstrap its root first
-# (bootstrap.sh does only what is not done yet).
+# (bootstrap.sh does only what is not done yet).  On Buildkite its output
+# goes in a collapsed section of its own, and only when there is any: the
+# section's header before its first line, each line as it comes (a fresh
+# runner's first bootstrap has taken 18 to 44 s), and the section opened
+# if it failed.  Its own returns, not errexit: boot-test calls it in front
+# of ||.
 bootstrap() {
-    sudo --preserve-env=BUILDKITE "${env[@]}" ./bootstrap.sh
+    local rc=0
+    if test "${BUILDKITE:-}" != true
+    then
+        sudo --preserve-env=BUILDKITE "${env[@]}" ./bootstrap.sh
+        return
+    fi
+    sudo --preserve-env=BUILDKITE "${env[@]}" ./bootstrap.sh 2>&1 | {
+        if IFS= read -r line
+        then
+            echo "--- bootstrap"
+            printf '%s\n' "$line"
+            cat
+        fi
+    } || rc=$?
+    test "$rc" == 0 || echo "^^^ +++"
+    return "$rc"
 }
 
 case "$kind" in

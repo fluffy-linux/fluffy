@@ -13,29 +13,6 @@ then
     exit 2
 fi
 
-# On Buildkite (every CI step that uses the root runs this first), its
-# output goes in a collapsed section of its own, and only when there is
-# any: run again, the section's header printed before its first line, and
-# each line as it comes (a fresh runner's first bootstrap has taken 18 to
-# 44 s); the section is opened if this failed.
-if test "${BUILDKITE:-}" = true && test -z "${FLUFFY_BOOTSTRAP_SECTION:-}"
-then
-    rc=0
-    FLUFFY_BOOTSTRAP_SECTION=1 "$0" "$@" 2>&1 | {
-        if IFS= read -r line
-        then
-            echo "--- bootstrap"
-            printf '%s\n' "$line"
-            cat
-        fi
-    } || rc=$?
-    if test "$rc" != 0
-    then
-        echo "^^^ +++"
-    fi
-    exit "$rc"
-fi
-
 if ! mountpoint -q "$FLUFFY"
 then
     mount "$FLUFFY"

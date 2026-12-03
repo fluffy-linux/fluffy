@@ -188,7 +188,7 @@ do
     cp --reflink=auto "$img" "$MNT/sw/"
 done
 cp "$FLUFFY/sw/.build/fstab" "$MNT/sw/.build/fstab"
-(cd "$REPO" && env -u BUILDKITE FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
+(cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
     || { cat "$OUT/bootstrap.log" >&2; die "bootstrap.sh failed on the image"; }
 cfg="$MNT/boot/grub/grub.cfg"
 n=0
