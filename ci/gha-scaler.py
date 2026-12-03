@@ -11,8 +11,8 @@ wait beyond the idle agents and the agent runs whose agent hasn't connected
 yet (a run takes about 2 minutes to set its runner up), keeping at most MAX
 agent runs in flight for gha, one for gha-promote and MIRROR_MAX for mirror
 (its sync is mostly network-bound, and each agent takes jobs back to back).
-A run is the queue's by its name, "agent <queue>" (the workflow's run-name;
-older runs, named otherwise, are gha's).  Being the only one deciding, the
+A run is the queue's by its name, "agent <queue>" (the workflow's
+run-name).  Being the only one deciding, the
 cap is exact.  It exits after QUIET seconds with no job waiting or running
 and no agent run in flight.
 
@@ -50,8 +50,7 @@ QUEUES = {"gha": MAX, "gha-promote": 1, "mirror": MIRROR_MAX}
 
 
 def queue_of(run):
-    title = run.get("display_title") or ""
-    return title[len("agent "):] if title.startswith("agent ") and title[len("agent "):] in QUEUES else "gha"
+    return (run.get("display_title") or "").removeprefix("agent ")
 
 
 quiet_since = time.time()
