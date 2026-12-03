@@ -17,7 +17,6 @@
 #define FLUFFY_FSTAB "/etc/fluffy/fstab"
 #define SYSTEM_FSTAB "/etc/fstab"
 #define SYSTEMD_PATH "/sw/systemd/lib/systemd/systemd"
-#define SYSTEMD_FALLBACK "/sw/systemd/bin/init"
 #define EMERGENCY_SHELL "/sw/bash/bin/bash"
 
 static void log_msg(const char *msg)
@@ -341,8 +340,10 @@ int main(int argc, char *argv[])
     /* 3. Mount fluffy squashfs packages from /etc/fluffy/fstab */
     int failed = mount_fluffy_packages(FLUFFY_FSTAB);
 
-    /* 4. Prepare environment and forward arguments to systemd */
-    setenv("PATH", "/sw/*/bin:/sw/systemd/bin:/sw/coreutils/bin", 1);
+    /* 4. Prepare environment and forward arguments to systemd.  What this
+     * PATH reaches (execvp below, systemd, the emergency shell) walks its
+     * * itself: glibc's execvp, systemd's find_executable and bash. */
+    setenv("PATH", "/sw/*/bin", 1);
     if (!pid1) {
         if (failed) {
             if (failed > 0)
@@ -361,13 +362,8 @@ int main(int argc, char *argv[])
     argv[0] = (char *)SYSTEMD_PATH;
     execv(SYSTEMD_PATH, argv);
 
-    /* Fallback to /sw/systemd/bin/init if direct path fails */
-    fprintf(stderr, "init: exec %s failed (%s), trying fallback %s...\n",
-           SYSTEMD_PATH, strerror(errno), SYSTEMD_FALLBACK);
-    argv[0] = (char *)SYSTEMD_FALLBACK;
-    execv(SYSTEMD_FALLBACK, argv);
-
-    /* Emergency shell */
+    /* Emergency shell (/sw/systemd/bin/init is a link to SYSTEMD_PATH:
+     * no second try) */
     fprintf(stderr, "init: FATAL: failed to exec systemd: %s\n", strerror(errno));
     fprintf(stderr, "init: spawning emergency shell: %s\n", EMERGENCY_SHELL);
     char *const sh_argv[] = { (char *)EMERGENCY_SHELL, NULL };
