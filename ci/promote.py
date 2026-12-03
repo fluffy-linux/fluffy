@@ -89,9 +89,7 @@ def publish(reg, packages, the_plan):
     if not os.access(key, os.R_OK):
         fatal(f"world: can't read the signing key {key}")
     commit = git("rev-parse", "--verify", "HEAD").stdout.strip()
-    # 40 digits: a 64-digit commit's world.<commit> would look like the
-    # package world's tag of the cache's first scheme, <pkg>.<recipe>,
-    # which ci/gc.py keeps reading until its worlds are gone.
+    # 40 digits: a world's tag names a SHA-1 commit (world.TAG).
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         fatal(f"world: {commit} is not a SHA-1 commit id")
     bc = os.environ.get("BUILDKITE_COMMIT", "")

@@ -7,9 +7,7 @@ The binary cache's garbage collector.  It keeps:
     manifests of the branch (🐶) and the one its moving tag names, with
     every image their rows name: a tag <recipe-checksum>, or that with
     .built, .checked or .tree (the deferred checks' tree), whose recipe
-    checksum is a row's; and so too a tag of the cache's first scheme,
-    <pkg>.<recipe-checksum>[.built|.checked|.tree], so that the worlds
-    made with them stay whole until they age out;
+    checksum is a row's;
   - anything created or tagged in the last D (3) days: a running or recent
     build's .built, .checked and .tree images, and worlds of other branches
     while they are new.  Three days is far longer than a build (a step's
@@ -58,8 +56,8 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import fstab, registry, world  # noqa: E402
 
-# A recipe's tag (vetted, or CI's own), <pkg>. before it in the first scheme.
-RECIPE_TAG = re.compile(r"(?:.+\.)?([0-9a-f]{64})(?:\.(" + "|".join(registry.TAG_KINDS) + "))?")
+# A recipe's tag: vetted, or CI's own.
+RECIPE_TAG = re.compile(r"([0-9a-f]{64})(?:\.(" + "|".join(registry.TAG_KINDS) + "))?")
 
 
 def busy(pipeline):
@@ -291,8 +289,6 @@ def doomed(vers, roots, keep_chk, grace_days, apply):
                 kind = "world"
             elif m := RECIPE_TAG.fullmatch(tag):
                 kind = m.group(2) or "vetted"
-            elif re.fullmatch(r".+\.[0-9a-f]{64}\.b[0-9a-f-]{36}", tag):
-                kind = "b-build-id"
             else:
                 kind = "other"
             del_kind[kind] = del_kind.get(kind, 0) + 1
@@ -302,7 +298,7 @@ def doomed(vers, roots, keep_chk, grace_days, apply):
     if missing > 0:
         log(f"gc: {missing} of the kept recipes have no vetted image in the cache")
     kinds = "".join(f", {k} {del_kind[k]}" for k in
-                    ("vetted", "built", "checked", "tree", "b-build-id", "world", "other") if k in del_kind)
+                    ("vetted", "built", "checked", "tree", "world", "other") if k in del_kind)
     log(f"gc: {len(vers)} versions, {n_tags} tags: kept {n_root + n_recent} "
         f"({n_root} by the worlds kept, {n_recent} of the last {grace_days} days)")
     log(f"gc: {'deleting' if apply else 'would delete'} {n_del} versions ({n_del_untagged} untagged), {n_del_tags} tags{kinds}")
