@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# ci/gha-agent.sh: make a GitHub-hosted runner a Fluffy CI agent for the
-# gha queue, and run its jobs until it has been idle for 15 minutes.  The
-# workflow's scaler job (ci/gha-scaler.py) starts these runs.  Called by
-# .github/workflows/buildkite-agent.yml, as the runner's user, which has
-# passwordless sudo.
+# ci/gha-agent.sh: make a GitHub-hosted runner a Fluffy CI agent for one
+# queue (AGENT_QUEUE: gha, gha-promote or mirror), and run its jobs until
+# it has been idle: 15 minutes on gha, up to 10 for gha-promote's one job,
+# 2 on mirror.  The workflow's scaler job (ci/gha-scaler.py) starts these
+# runs.  Called by .github/workflows/buildkite-agent.yml, as the runner's
+# user, which has passwordless sudo.
 #
 # The host is set up by the infra repository's provision/provision.sh (the
 # host tools, /sw/bash, ctypes.sh, ORAS, the Buildkite agent package), at
@@ -177,15 +178,19 @@ mountpoint -q /mnt/ci || sudo mount /mnt/ci
 sudo install -d -m 700 /run/fluffy-ci
 printf '%s' "$GHCR_TOKEN" | sudo tee /run/fluffy-ci/ghcr-token > /dev/null
 sudo chmod 600 /run/fluffy-ci/ghcr-token
+# Jobs back to back while the queue has them: setting a runner up takes
+# about 2 minutes, and most of a world's steps take seconds.  A build agent
+# waits 15 idle minutes for the next build: its root, its images and its
+# memo of tags found (/mnt/ci) serve that build too, which a fresh runner
+# would provision, bootstrap and fetch again (a world's runtime images
+# alone: 21.6 s in build 148).  The run ends then, or at the latest at the
+# job's 350-minute limit.
+agent_env=() agent_flags=(--disconnect-after-idle-timeout 900)
 # The world's signing key, as the token: root's only, in memory, named
 # .sec so that signify's signatures say "verify with toushun.fstab.pub".
 # Only promote steps sign, with signify (Ubuntu's signify-openbsd, which
-# provisioning installs on every agent).
-# A build agent waits 15 idle minutes for the next build: its root, its
-# images and its memo of tags found (/mnt/ci) serve that build too, which
-# a fresh runner would provision, bootstrap and fetch again (a world's
-# runtime images alone: 21.6 s in build 148).
-agent_env=() agent_flags=(--disconnect-after-idle-timeout 900)
+# provisioning installs on every agent).  A gha-promote agent takes its one
+# job, waiting up to 10 minutes for it, and exits.
 if test "$AGENT_QUEUE" = gha-promote
 then
     sudo install -m 600 /dev/null /run/fluffy-ci/toushun.fstab.sec
@@ -204,11 +209,6 @@ agent_cfg=/run/fluffy-ci-agent.cfg
 sudo install -m 600 -o "$(id -u)" -g "$(id -g)" /dev/null "$agent_cfg"
 printf 'token="%s"\n' "$BUILDKITE_AGENT_TOKEN" > "$agent_cfg"
 
-# Jobs back to back while the gha queue has them:
-# setting a runner up takes about 2 minutes, and most of a world's steps
-# take seconds.  After 2 minutes with no job, the agent exits and the run
-# ends (and at the latest at the job's 350-minute limit).  A gha-promote
-# agent takes its one job (waiting up to 10 minutes for it) and exits.
 env -i PATH="$PATH" HOME="$HOME" USER="$USER" LANG=C.UTF-8 \
     FLUFFY_CACHE_REGISTRY=ghcr.io/fluffy-linux/sw \
     FLUFFY_CACHE_TOKEN_FILE=/run/fluffy-ci/ghcr-token \
