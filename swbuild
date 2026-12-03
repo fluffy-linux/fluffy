@@ -1978,11 +1978,9 @@ build_start() {
 # RECIPEs and all they build with here, in plan order, each by its line if
 # its image is here, else fetched from the cache if one is set, else built:
 # resolved (plan_resolve), fetched (plan_fetch), built, until all are here.
-# swbuild build --defer-check RECIPE (CI's build step): only the target
-# built, CHECK deferred, and only the images its build mounts fetched;
-# every other package of its plan comes from the fstab's lines the step was
-# given, its image not needed.  --resolve-unvetted: an image CI built but
-# hasn't vetted (the .built tag) counts too (cache_unvetted).
+# --resolve-unvetted: an image CI built but hasn't vetted (the .built tag)
+# counts too (cache_unvetted).  --defer-check: CI's build step
+# (build_deferred).
 cmd_build() {
     while :
     do
@@ -1996,43 +1994,23 @@ cmd_build() {
     if test "$ci_mode" == defer
     then
         test $# -eq 1 || fatal "Usage: $0 build --defer-check [--resolve-unvetted] <recipe>"
-    else
-        test $# -ge 1 || fatal "Usage: $0 build [--resolve-unvetted] <recipe...>"
+        build_deferred "$1"
+        return
     fi
+    test $# -ge 1 || fatal "Usage: $0 build [--resolve-unvetted] <recipe...>"
     build_start "$@"
 
-    local next target="${targets[0]}"
-    local -a need=("${order[@]}")
-    if test "$ci_mode" == defer
-    then
-        plan_mounts "$target"
-        read -ra need <<< "${pkg_mounts[$target]}"
-        # The tree a deferred build leaves is this run's alone, or none.
-        rm -f "$tree_file"
-    fi
+    local next
     while :
     do
         plan_resolve
-        # The first package to build, if any: in a build step, its target.
+        # The first package to build, if any.
         for next in "${order[@]}"
         do
             test "${plan_state[$next]:-}" == build && break
             next=""
         done
-        if test "$ci_mode" == defer && test -n "$next" && test "$next" != "$target"
-        then
-            fatal "defer $target: the fstab has no line of $next's recipe, which CI's steps are given"
-        fi
-        # A build step whose target the cache has: its line, naming that
-        # image, which the step doesn't fetch, nor what it builds with:
-        # nothing is built here.
-        if test "$ci_mode" == defer && test "${plan_state[$target]:-}" == cache
-        then
-            fstab_register "$target" "${pkg_img[$target]}" "${pkg_img_chk[$target]}" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}"
-            log "$target $(plan_label "$target"): CACHED"
-            return 0
-        fi
-        plan_fetch "${need[@]}"
+        plan_fetch "${order[@]}"
         test -n "$next" || break
         build_single_pkg "${pkg_dir[$next]}/$next" "$(plan_label "$next")" "${pkg_recipe_chk[$next]}"
         reload_fstab
@@ -2040,6 +2018,37 @@ cmd_build() {
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $next after build"
         pkg_img_chk["$next"]="$fs_img" plan_state["$next"]=here
     done
+}
+
+# build_deferred RECIPE (swbuild build --defer-check, CI's build step):
+# only RECIPE's package, the target, built, CHECK deferred (its tree left
+# as tree_file), and only the images its build mounts fetched; every other
+# package of its plan comes from the fstab's lines the step was given, and
+# one without is fatal.  A target the cache has gets its line, naming that
+# image, which the step doesn't fetch, nor what it builds with.
+build_deferred() {
+    build_start "$1"
+    local target="${targets[0]}" pkg
+    local -a need=()
+    plan_mounts "$target"
+    read -ra need <<< "${pkg_mounts[$target]}"
+    # The tree a deferred build leaves is this run's alone, or none.
+    rm -f "$tree_file"
+    plan_resolve
+    for pkg in "${order[@]}"
+    do
+        test "$pkg" == "$target" || test "${plan_state[$pkg]:-}" != build ||
+            fatal "defer $target: the fstab has no line of $pkg's recipe, which CI's steps are given"
+    done
+    if test "${plan_state[$target]:-}" == cache
+    then
+        fstab_register "$target" "${pkg_img[$target]}" "${pkg_img_chk[$target]}" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}"
+        log "$target $(plan_label "$target"): CACHED"
+        return 0
+    fi
+    plan_fetch "${need[@]}"
+    test "${plan_state[$target]:-}" != build ||
+        build_single_pkg "${pkg_dir[$target]}/$target" "$(plan_label "$target")" "${pkg_recipe_chk[$target]}"
 }
 
 # plan_lines: a check or fetch step's plan resolved (plan_resolve), every
