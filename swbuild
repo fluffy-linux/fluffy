@@ -1265,10 +1265,6 @@ lockdown_exec() (
         export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir" PATH="/sw/.build/destdir/sw/$mount_pkg/bin:$PATH"
     fi
     "$1"
-    if test "$1" == INSTALL && test -n "$sub"
-    then
-        install_notices "/work$sub" "$DESTDIR/sw/$mount_pkg"
-    fi
 )
 
 # squashfs_exec STEP: STEP, swbuild's own making of a squashfs, as root,
@@ -1288,7 +1284,9 @@ squashfs_exec() (
 # suffix), under their own names, into the package's root, e.g.
 # /sw/bash/COPYING.  Fluffy installs no documentation (the user,
 # 2026-11-28), but these stay, where they read clean.  What the recipe
-# installed there already is kept.
+# installed there already is kept.  Part of the image format
+# (fluffy_image_format), so swbuild's own step (package_image), not the
+# recipe's.
 install_notices() {
     local f n
     for f in "$1"/{COPYING,LICENSE,LICENCE,COPYRIGHT,NOTICE,AUTHORS,README}*
@@ -1484,11 +1482,15 @@ squash_tree() {
     mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
 }
 
-# package_image (PACKAGE): the image made (squash_image) and registered.
+# package_image (PACKAGE): the licence and notice files of a source
+# directory added (install_notices: with swbuild's tools, as the build
+# user, whose INSTALL left the tree), the image made (squash_image) and
+# registered.
 package_image() {
     local img_chk
     # Out of the sources, which clear_work removes.
     cd "$work_dir"
+    test -z "${arc_into[0]:-}" || ( umask 022; install_notices "$src_dir" "$work_dir/installed" )
     squashfs_exec squash_image
     (
         as_root
