@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci/promote.py [--check] --rows FILE RECIPE...: the last step of a CI
+"""ci/promote.py --rows FILE RECIPE...: the last step of a CI
 build, after every check step and the boot test passed: every image of
 the plan of RECIPEs (recipe files' paths, as swbuild takes them) is
 vetted, all at once (a commit is all or nothing), then the world's
@@ -13,8 +13,7 @@ published as <recipe-checksum>.built and, when its recipe has a CHECK,
 .checked, with that very image; any that isn't stops the promotion before
 anything is vetted.  Vetting tags the .built version <recipe-checksum>,
 the tag local builds look up; images vetted already are left as they are
-(a vetted tag never moves, and must be the row's image).  --check:
-everything up to vetting, nothing vetted or published.
+(a vetted tag never moves, and must be the row's image).
 
 The world manifest is the plan's fstab, one row per package in plan order,
 after a header of "# KEY VALUE" lines:
@@ -49,9 +48,9 @@ with a signing key, and the branch's tag moves only to a descendant of the
 commit it names (or from one this checkout doesn't have: history
 rewritten).
 
-Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE (not for
---check); CROSS, as for the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT,
-BUILDKITE_PULL_REQUEST; FLUFFY_WORLD_KEY_FILE.
+Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE; CROSS, as for
+the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
+FLUFFY_WORLD_KEY_FILE.
 """
 import json
 import os
@@ -187,16 +186,14 @@ def plan_rows(rows, the_plan):
 
 
 def main(args):
-    check_only = args[:1] == ["--check"]
-    args = args[1:] if check_only else args
     if len(args) < 3 or args[0] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} [--check] --rows FILE <recipe...>")
+        fatal(f"Usage: {sys.argv[0]} --rows FILE <recipe...>")
     rows, targets = args[1], args[2:]
     if not os.path.isfile(rows):
         fatal(f"promote: no file {rows}")
     name = os.environ.get("FLUFFY_CACHE_REGISTRY")
     token_file = os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
-    if not name or not check_only and not (token_file and os.access(token_file, os.R_OK)):
+    if not name or not token_file or not os.access(token_file, os.R_OK):
         fatal("promote is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     reg = registry.Registry(name, token_file, what="cache")
     section("PREPARE")
@@ -217,9 +214,6 @@ def main(args):
             if d != p["image"]:
                 fatal(f"promote: {tag} is not the image {p['name']}'s row names")
         todo.append(p)
-    if check_only:
-        log(f"promote --check: {len(todo)} images to vet, {n_vetted} vetted already, of {len(packages)}")
-        return
     section("PUBLISH")
     for p in todo:
         # The .built version tagged as vetted (a tag never moves).
