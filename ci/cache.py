@@ -130,8 +130,8 @@ class Cache(registry.Registry):
 
 
 def swbuild(*args):
-    """The checkout's swbuild ARGS, from cache.py's own directory, where
-    its recipe paths are; its failure, cache.py's."""
+    """The checkout's swbuild ARGS, run in the working directory, against
+    which its recipe paths are given; its failure, cache.py's."""
     r = subprocess.run([os.path.join(REPO, "swbuild"), *args])
     if r.returncode:
         sys.exit(r.returncode)

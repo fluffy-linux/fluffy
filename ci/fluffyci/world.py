@@ -1,4 +1,4 @@
-"""World manifests: the signed fstab of a promoted plan (see ci/promote),
+"""World manifests: the signed fstab of a promoted plan (see ci/promote.py),
 written (manifest), read (verify), and their tags (commit_tag,
 branch_tag, TAG).  Trusted keys are /etc/sw/<source>.fstab.pub, or on a
 system with none (a CI agent) the checkout's etc/sw/*.fstab.pub."""
