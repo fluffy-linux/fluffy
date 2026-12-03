@@ -172,13 +172,15 @@ checkout="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # setup COMMAND: what every command but plan needs: uid 0, FLUFFY's /sw at
 # /sw (made if missing) in a mount namespace of swbuild's own, libmount,
-# the fstab.  Not deploy's /sw: it reads FLUFFY's by their paths, and
-# writes into TARGET/sw, which the bind would hide when TARGET is /.
+# the fstab.  Not deploy's /sw: it reads FLUFFY's fstab and images by
+# their paths, and writes into TARGET/sw, which the bind would hide when
+# TARGET is /.
 setup() {
     if (( EUID != 0 ))
     then
         fatal "must be run as root"
     fi
+    test "$1" != deploy || FSTAB="${FLUFFY:-}$FSTAB"
     if test -n "${FLUFFY:-}" && test "$1" != deploy
     then
         mkdir -p /sw
@@ -2074,8 +2076,6 @@ cmd_deploy() {
     local -A line_of=() pass_of=()
     shift
     test -d "$target" || fatal "deploy: no directory $target"
-    FSTAB="${FLUFFY:-}/sw/.build/fstab"
-    reload_fstab
     for arg
     do
         recipe_arg "$arg"
