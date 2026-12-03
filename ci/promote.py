@@ -73,12 +73,6 @@ def git(*args, env=None):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 
 
-def world_manifest(packages, commit, created, branch, mode, targets):
-    return "".join([
-        "# fluffy-world 1\n", f"# commit {commit}\n", f"# created {created}\n", f"# branch {branch}\n",
-        f"# mode {mode}\n", f"# targets {' '.join(targets)}\n", *(p["line"] + "\n" for p in packages)])
-
-
 def publish(reg, packages, the_plan):
     """The publish policy (see the module's doc): the vetted plan's world
     manifest published, and the branch's tag moved to it, only for a build
@@ -127,7 +121,7 @@ def publish_world(reg, name, key, packages, the_plan, commit, branch):
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, "world.fstab")
         with open(f, "w", encoding="utf-8") as fh:
-            fh.write(world_manifest(packages, commit, created, branch, mode, targets))
+            fh.write(world.manifest([p["line"] for p in packages], commit, created, branch, mode, targets))
         if subprocess.run([world.signify(), "-S", "-s", key, "-m", f, "-x", f + ".sig"]).returncode:
             fatal(f"world: could not sign {name}")
         if world.verify(f, f + ".sig") is None:

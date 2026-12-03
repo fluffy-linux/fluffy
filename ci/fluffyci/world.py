@@ -1,6 +1,7 @@
-"""World manifests: the signed fstab of a promoted plan (see ci/promote).
-Trusted keys are /etc/sw/<source>.fstab.pub, or on a system with none (a
-CI agent) the checkout's etc/sw/*.fstab.pub."""
+"""World manifests: the signed fstab of a promoted plan (see ci/promote),
+written (manifest), read (verify), and their tags (commit_tag,
+branch_tag, TAG).  Trusted keys are /etc/sw/<source>.fstab.pub, or on a
+system with none (a CI agent) the checkout's etc/sw/*.fstab.pub."""
 import glob
 import os
 import re
@@ -8,6 +9,20 @@ import shutil
 import subprocess
 
 from . import REPO, fatal
+
+# The format: its first line, then "# KEY VALUE" lines of these keys, in
+# this order, then the rows.
+FORMAT = "# fluffy-world 1"
+KEYS = ("commit", "created", "branch", "mode", "targets")
+# A world's tag, as commit_tag and branch_tag make it.
+TAG = re.compile(r"world\.([0-9a-f]{40}|branch-[0-9a-f]+)(\.cross)?")
+
+
+def manifest(rows, commit, created, branch, mode, targets):
+    """The world manifest of rows (fstab lines), the plan of targets
+    built at commit, of that date, on branch, in mode."""
+    head = dict(zip(KEYS, (commit, created, branch, mode, " ".join(targets))))
+    return "".join([FORMAT + "\n", *(f"# {k} {head[k]}\n" for k in KEYS), *(r + "\n" for r in rows)])
 
 
 def commit_tag(commit, mode):
@@ -46,13 +61,13 @@ def verify(fstab, sig):
         return None
     with open(fstab, encoding="utf-8") as f:
         lines = f.read().split("\n")
-    if lines[0] != "# fluffy-world 1":
+    if lines[0] != FORMAT:
         return None
     head = {}
     for line in lines[1:]:
         if not line.startswith("#"):
             break
-        m = re.fullmatch(r"# (commit|created|mode|branch|targets) (.*)", line)
+        m = re.fullmatch(r"# (" + "|".join(KEYS) + r") (.*)", line)
         if m:
             head[m.group(1)] = m.group(2)
     if not (re.fullmatch(r"[0-9a-f]{40}", head.get("commit", "")) and head.get("mode") in ("cross", "native")

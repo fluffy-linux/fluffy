@@ -59,7 +59,6 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import fstab, registry, world  # noqa: E402
 
-WORLD_TAG = re.compile(r"world\.([0-9a-f]{40}|branch-[0-9a-f]+)(\.cross)?")
 # A recipe's tag (vetted, or CI's own), <pkg>. before it in the first scheme.
 RECIPE_TAG = re.compile(r"(?:.+\.)?([0-9a-f]{64})(?:\.(" + "|".join(registry.TAG_KINDS) + "))?")
 
@@ -138,16 +137,16 @@ def worlds(reg, vers, manifests, tmp):
     version with a world tag whose manifest is a signed world manifest."""
     out = []
     for vid, digest, t, ts in vers:
-        if not any(WORLD_TAG.fullmatch(x) for x in ts):
+        if not any(world.TAG.fullmatch(x) for x in ts):
             continue
         m = manifests.get(digest) or reg.manifest(digest)[1]
         layer = {l.get("mediaType"): l.get("digest", "") for l in m.get("layers") or []}
-        fstab, sig = layer.get("application/vnd.fluffy.fstab"), layer.get("application/vnd.fluffy.signify")
-        if m.get("artifactType") != "application/vnd.fluffy.world.v1" or not fstab or not sig:
+        rows, sig = layer.get("application/vnd.fluffy.fstab"), layer.get("application/vnd.fluffy.signify")
+        if m.get("artifactType") != "application/vnd.fluffy.world.v1" or not rows or not sig:
             log(f"gc: {digest} has a world tag, but isn't a world manifest: not one of the roots")
             continue
         f = os.path.join(tmp, "world-" + digest.removeprefix("sha256:"))
-        reg.blob(fstab, f)
+        reg.blob(rows, f)
         reg.blob(sig, f + ".sig")
         head = world.verify(f, f + ".sig")
         if head is None:
@@ -289,7 +288,7 @@ def doomed(vers, roots, keep_chk, grace_days, apply):
             n_del_untagged += 1
         for tag in ts:
             n_del_tags += 1
-            if WORLD_TAG.fullmatch(tag):
+            if world.TAG.fullmatch(tag):
                 kind = "world"
             elif m := RECIPE_TAG.fullmatch(tag):
                 kind = m.group(2) or "vetted"
