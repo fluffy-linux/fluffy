@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ci/gha-agent.sh: make a GitHub-hosted runner a Fluffy CI agent for the
-# gha queue, and run its jobs until it has been idle for 2 minutes.  The
+# gha queue, and run its jobs until it has been idle for 15 minutes.  The
 # workflow's scaler job (ci/gha-scaler.py) starts these runs.  Called by
 # .github/workflows/buildkite-agent.yml, as the runner's user, which has
 # passwordless sudo.
@@ -181,7 +181,11 @@ sudo chmod 600 /run/fluffy-ci/ghcr-token
 # .sec so that signify's signatures say "verify with toushun.fstab.pub".
 # Only promote steps sign, with signify (Ubuntu's signify-openbsd, which
 # provisioning installs on every agent).
-agent_env=() agent_flags=(--disconnect-after-idle-timeout 120)
+# A build agent waits 15 idle minutes for the next build: its root, its
+# images and its memo of tags found (/mnt/ci) serve that build too, which
+# a fresh runner would provision, bootstrap and fetch again (a world's
+# runtime images alone: 21.6 s in build 148).
+agent_env=() agent_flags=(--disconnect-after-idle-timeout 900)
 if test "$AGENT_QUEUE" = gha-promote
 then
     sudo install -m 600 /dev/null /run/fluffy-ci/toushun.fstab.sec
