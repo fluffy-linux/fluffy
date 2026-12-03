@@ -818,25 +818,30 @@ save_fstab() {
     chmod 0644 "$FSTAB"
 }
 
-# fstab_register PKG SRC IMAGE NEEDS RECIPE: PKG's line set to the image SRC,
-# its checksum IMAGE, NEEDS and RECIPE's checksum, and saved; an earlier
-# version's image removed.  The one place a line is made.
-fstab_register() {
-    local name needs="${4// /,}" options
-    reload_fstab
-    fstab_get "$1" "$2" || true
-    mount_name name "$1"
-    options="X-fluffy.image-checksum=$3${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$5"
+# fs_set SRC NAME OPTIONS: the line fs (a new one, added to the table,
+# if NULL) made the image SRC's at /sw/NAME, with OPTIONS.
+fs_set() {
     if test "$fs" == "$NULL"
     then
         call_ptr fs mnt_new_fs
         call mnt_table_add_fs "$mnt_table" "$fs"
         dlcall mnt_unref_fs "$fs"
     fi
-    call mnt_fs_set_source "$fs" "string:$2"
-    call mnt_fs_set_target "$fs" "string:/sw/$name"
+    call mnt_fs_set_source "$fs" "string:$1"
+    call mnt_fs_set_target "$fs" "string:/sw/$2"
     call mnt_fs_set_fstype "$fs" "string:squashfs"
-    call mnt_fs_set_options "$fs" "string:$options"
+    call mnt_fs_set_options "$fs" "string:$3"
+}
+
+# fstab_register PKG SRC IMAGE NEEDS RECIPE: PKG's line set to the image SRC,
+# its checksum IMAGE, NEEDS and RECIPE's checksum, and saved; an earlier
+# version's image removed.  The one place a line is made.
+fstab_register() {
+    local name needs="${4// /,}"
+    reload_fstab
+    fstab_get "$1" "$2" || true
+    mount_name name "$1"
+    fs_set "$2" "$name" "X-fluffy.image-checksum=$3${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$5"
     save_fstab
     test -z "$fs_src" || test "$fs_src" == "$2" || rm -f "$fs_src"
 }
@@ -901,10 +906,14 @@ mount_image() {
 }
 
 # mount_pkgs PKG...: PKGs and all they NEED, by their lines, each mounted
-# read-only at its line's mount point.
+# read-only at its line's mount point.  Natively, by the lines of the
+# build's inputs (native_inputs), one per mount point, each NEED read as
+# its mount point's (a cross image's -pass1 NEEDS are finals' there).
+# Always in a subshell: natively the table is the inputs' after it.
 mount_pkgs() {
     local -a order=()
     local -A line=()
+    test -v CROSS || { local FSTAB=/sw/.build/inputs; reload_fstab; }
 
     line_step() {
         local pkg_name="$1" fs src needs_str=""
@@ -927,9 +936,16 @@ mount_pkgs() {
         then
             IFS=, read -ra step_deps <<< "$needs_str"
         fi
+        test -v CROSS || step_deps=("${step_deps[@]%-pass+([0-9])}")
     }
 
-    dfs order line_step "$@"
+    # Natively NEEDS may loop (glibc and libgcc NEED each other).
+    if test -v CROSS
+    then
+        dfs order line_step "$@"
+    else
+        dfs -s order line_step "$@"
+    fi
 
     # One image per mount point: a final image takes its mount point from a
     # -passN's, which stands in for it until it is built (both are needed
@@ -1494,7 +1510,7 @@ fluffy_image_format=3
 # sorted (see NOTES, "The recipe checksum").  Not its own NEEDS: they may
 # be built after it.
 format_recipe_mime() {
-    local pkg="$1" boundary="===============fluffy-recipe-boundary===============" dep body sum i
+    local pkg="$1" boundary="===============fluffy-recipe-boundary===============" dep body sum i chk
     local -a deps=() sums=()
     local -A seen=()
     plan_mounts "$pkg"
@@ -1525,8 +1541,9 @@ format_recipe_mime() {
     mime_part text/plain manifest
     for dep in ${pkg_mounts[$pkg]}
     do
-        test -n "${pkg_img_chk[$dep]:-}" || fatal "missing image checksum for build dependency: $dep (required by $pkg)"
-        deps[${mount_rank[$dep]}]="$dep:${pkg_img_chk[$dep]}"$'\r'
+        chk="${pkg_in_chk[$dep]:-${pkg_img_chk[$dep]:-}}"
+        test -n "$chk" || fatal "missing image checksum for build dependency: $dep (required by $pkg)"
+        deps[${mount_rank[$dep]}]="$dep:$chk"$'\r'
     done
     (( ${#deps[@]} == 0 )) || printf '%s\n' "${deps[@]}"
     printf -- '--%s--\r\n' "$boundary"
@@ -1536,13 +1553,22 @@ format_recipe_mime() {
 # targets and order; pkg_dir, pkg_img, pkg_bneeds (SWBUILD_NEEDS and
 # BUILD_NEEDS), pkg_needs, pkg_sourced and pkg_has_check; pkg_mounts
 # (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk and
-# plan_state.  plan_native: set by a native swbuild plan, whose order
-# skips cycles (no build there waits on what it mounts but by rule 2).
-plan_native=""
+# plan_state.
+#
+# Natively (plan_native set; no CROSS): the two worlds pinned at plan time
+# (world_opt), native_1 and cross_world, fstabs' paths, whose lines of
+# finals are, by mount point's name, in world_n1 and world_cross
+# ("IMAGE-CHECKSUM SOURCE OPTIONS"); and plan_native_from's mount_from,
+# by package, where every build mounting it takes it from (NAME:native-1,
+# NAME:build:PKG or NAME:cross), and pkg_in_chk, the image so taken, but
+# for one built here (pkg_img_chk's).  The order skips cycles: no build
+# waits on what it mounts but by rule 2.
+plan_native="" native_1="" cross_world=""
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
+declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
 
 # plan_load RECIPE...: the plan, each recipe sourced once, printed as the
 # arrays' declarations; run in a subshell, so recipes' definitions stay
@@ -1736,20 +1762,29 @@ cache_seen() {
     printf '%s %s\n' "$1" "$2" >> /sw/.build/cache-seen
 }
 
-# cache_fetch PKG...: the images of PKGs not here yet, every transfer
-# started at once (up to curl's 300: one big image is the wait, and must
-# not queue behind small ones), each checked and given its xattr; fatal
-# on any that fails or isn't its image.
+# cache_fetch PKG...: the images of PKGs not here yet (cache_get).
 cache_fetch() {
-    local pkg src digest
-    local -A want=()
+    local pkg digest
+    local -a get=()
     for pkg
     do
-        src="${pkg_img[$pkg]}"
         digest="${pkg_img_chk[$pkg]:-}"
         [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fatal "cache: no image checksum for $pkg"
-        check_sha256 "$src" "$digest" && continue
-        want["$src.new"]="$digest"
+        get+=("${pkg_img[$pkg]}" "$digest")
+    done
+    cache_get "${get[@]}"
+}
+
+# cache_get FILE SHA256...: each FILE, unless here, fetched by its SHA256,
+# every transfer started at once (up to curl's 300: one big image is the
+# wait, and must not queue behind small ones), each checked and given its
+# xattr; fatal on any that fails or isn't its image.
+cache_get() {
+    local -A want=()
+    while (( $# > 0 ))
+    do
+        check_sha256 "$1" "$2" || want["$1.new"]="$2"
+        shift 2
     done
     (( ${#want[@]} > 0 )) || return 0
     cache_auth || fatal "cache: no registry token"
@@ -1849,25 +1884,41 @@ root_recipes() {
 # packages and all they build with, in plan order, each by its line, else
 # from the cache, else built, until all are here.  --resolve-unvetted: the
 # .built tag counts too.  --defer-check: build_deferred.
+#
+# Natively, swbuild build [--native-1 FSTAB] --cross FSTAB RECIPE...: only
+# RECIPEs' packages, and those built here by rule 2 that they mount
+# (native_targets); every other mount is taken as rule A says
+# (plan_native_from), by the build's own lines (native_inputs).
 cmd_build() {
     while :
     do
         case "${1:-}" in
             --defer-check) ci_mode=defer ;;
             --resolve-unvetted) cache_unvetted=1 ;;
+            --native-1|--cross)
+                ! test -v CROSS || break
+                world_opt "$1" "${2:-}"
+                shift
+                ;;
             *) break ;;
         esac
         shift
     done
+    if ! test -v CROSS
+    then
+        test -z "$ci_mode" || fatal "build: --defer-check is for cross builds alone, for now (CI's native steps come later)"
+        plan_native=1
+    fi
     if test "$ci_mode" == defer
     then
         test $# -eq 1 || fatal "Usage: $0 build --defer-check [--resolve-unvetted] <recipe>"
         build_deferred "$1"
         return
     fi
-    test $# -ge 1 || fatal "Usage: $0 build [--resolve-unvetted] <recipe...>"
+    test $# -ge 1 || fatal "Usage: $0 build [--resolve-unvetted] [--native-1 FSTAB --cross FSTAB] <recipe...>"
     build_start "$@"
     root_recipes
+    test -z "$plan_native" || native_targets
 
     local next
     while :
@@ -1880,12 +1931,95 @@ cmd_build() {
         done
         plan_fetch "${order[@]}"
         test -n "$next" || break
+        test -z "$plan_native" || native_inputs "$next"
         build_single_pkg "${pkg_dir[$next]}/$next" "$(plan_label "$next")" "${pkg_recipe_chk[$next]}"
         reload_fstab
         fstab_get "$next" "${pkg_img[$next]}" || fatal "failed to locate registered fstab entry for $next after build"
         test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $next after build"
         pkg_img_chk["$next"]="$fs_img" plan_state["$next"]=here
     done
+}
+
+# native_targets: natively, the packages to build: the targets, and those
+# built here by rule 2 that they mount, recursively; every other package of
+# the plan an input (plan_state).  An image native-1 or cross names, if it
+# is here, is linked under its checksum's name first (input_line), so that
+# no build here can replace it.
+native_targets() {
+    local pkg m i name chk src img opts
+    local -a todo=("${targets[@]}")
+    local -A want=()
+    plan_native_from build
+    for (( i = 0; i < ${#todo[@]}; i++ ))
+    do
+        pkg="${todo[i]}"
+        test -z "${want[$pkg]:-}" || continue
+        want["$pkg"]=1
+        plan_mounts "$pkg"
+        for m in ${pkg_mounts[$pkg]}
+        do
+            [[ "${mount_from[$m]}" != *:build:* ]] || todo+=("$m")
+        done
+    done
+    for pkg in "${order[@]}"
+    do
+        test -n "${want[$pkg]:-}" || plan_state["$pkg"]=input
+    done
+    for m in "${!mount_from[@]}"
+    do
+        [[ "${mount_from[$m]}" != *:build:* ]] || continue
+        input_line "$m"
+        check_sha256 "$img" "$chk" || ! check_sha256 "$src" "$chk" || ln -f -- "$src" "$img"
+    done
+}
+
+# input_line PKG: natively, into name, chk, src, opts and img, the mount
+# point, image checksum, image and options of the line a build mounts PKG
+# by (mount_from), and the image mounted: built here, the fstab's line and
+# its image; else native-1's or cross's, its image by its checksum,
+# NAME-VERSION.<its first 12 digits>.squashfs.
+input_line() {
+    name="${mount_from[$1]%%:*}"
+    case "${mount_from[$1]}" in
+        *:build:*)
+            fstab_get "$1" "${pkg_img[$1]}" || fatal "native: no line of $1, built here"
+            fs_str "$fs" options opts
+            chk="$fs_img" src="$fs_src" img="$fs_src"
+            return 0
+            ;;
+        *:native-1) read -r chk src opts <<< "${world_n1[$name]}" ;;
+        *) read -r chk src opts <<< "${world_cross[$name]}" ;;
+    esac
+    img="${src%.squashfs}.${chk:0:12}.squashfs"
+}
+
+# native_inputs PKG: the lines PKG's build mounts (input_line), as
+# /sw/.build/inputs, which its mount_pkgs read; each image here, fetched
+# if not.
+native_inputs() {
+    local m name chk src img opts
+    local -a lines=() get=()
+    for m in ${pkg_mounts[$1]}
+    do
+        input_line "$m"
+        check_sha256 "$img" "$chk" || cache_enabled ||
+            fatal "native: $img, /sw/$name's image (${mount_from[$m]#*:}), is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+        get+=("$img" "$chk")
+        lines+=("$name $img $opts")
+    done
+    cache_get "${get[@]}"
+    (
+        FSTAB=/sw/.build/inputs
+        rm -f "$FSTAB"
+        reload_fstab
+        for m in "${lines[@]}"
+        do
+            read -r name img opts <<< "$m"
+            fs="$NULL"
+            fs_set "$img" "$name" "$opts"
+        done
+        save_fstab
+    )
 }
 
 # build_deferred RECIPE (CI's build step): only RECIPE's package built,
@@ -1932,6 +2066,7 @@ plan_lines() {
 # swbuild check RECIPE (CI's check step): CHECK on the tree a deferred
 # build left, against the images its build mounts, by their lines.
 cmd_check() {
+    test -v CROSS || fatal "check: for cross builds alone, for now (CI's native steps come later)"
     test $# -eq 1 || fatal "Usage: $0 check <recipe>"
     ci_mode=check
     build_start "$@"
@@ -1954,6 +2089,7 @@ cmd_check() {
 # each -passN read as its final, as deploy reads them: libgcc NEEDS
 # glibc-pass1).
 cmd_fetch() {
+    test -v CROSS || fatal "fetch: for cross builds alone, for now (CI's native steps come later)"
     test $# -ge 1 || fatal "Usage: $0 fetch <recipe...>"
     ci_mode=fetch
     build_start "$@"
@@ -2016,7 +2152,7 @@ plan_resolve() {
         plan_mounts "$pkg"
         for b in ${pkg_mounts[$pkg]}
         do
-            test -n "${pkg_img_chk[$b]:-}" || ready=""
+            test -n "${pkg_in_chk[$b]:-${pkg_img_chk[$b]:-}}" || ready=""
         done
         test -n "$ready" || continue
         chk="$(format_recipe_mime "$pkg" | sha256sum)"
@@ -2045,18 +2181,106 @@ plan_resolve() {
     done
 }
 
-# world_finals VAR FSTAB: into VAR, by mount point's name, whether FSTAB
-# has the final of each package of the plan (fs_by_name: at /sw/glibc,
-# glibc-2.44's, never glibc-pass1's).
+# world_opt OPT FILE: a native plan's or build's pinned world, --native-1
+# or --cross, its fstab FILE.
+world_opt() {
+    case "$1" in
+        --native-1|--cross) ;;
+        *) fatal "unknown option $1" ;;
+    esac
+    test -n "${2:-}" || fatal "$1 takes a file"
+    test -f "$2" || fatal "$1 $2: no such file"
+    case "$1" in
+        --native-1) native_1="$2" ;;
+        --cross) cross_world="$2" ;;
+    esac
+}
+
+# world_finals VAR FSTAB: into VAR, by mount point's name, the line of
+# FSTAB's final of each package of the plan (fs_by_name: at /sw/glibc,
+# glibc-2.44's, never glibc-pass1's), as "IMAGE-CHECKSUM SOURCE OPTIONS".
 world_finals() {
     local -n __wf="$1"
-    local FSTAB="$2" pkg name fs
+    local FSTAB="$2" pkg name fs chk src opts
     reload_fstab
     for pkg in "${order[@]}"
     do
         mount_name name "$pkg"
         fs_by_name fs "$name"
-        test "$fs" == "$NULL" || __wf["$name"]=1
+        test "$fs" != "$NULL" || continue
+        get_fs_opt "$fs" X-fluffy.image-checksum chk || fatal "$FSTAB: the line of $name names no image checksum"
+        fs_str "$fs" source src
+        fs_str "$fs" options opts
+        __wf["$name"]="$chk $src $opts"
+    done
+}
+
+# plan_native_from CMD: natively, each mount point a build of the plan
+# mounts taken by rule A (NOTES, "Native builds and dependency cycles")
+# from (1) native-1, the last native world (none, or empty: bootstrap),
+# (2) else this build, if its package builds natively (every mount point
+# its build mounts is in native-1 or so built itself: the least such set),
+# (3) else the cross world; else fatal.  Into mount_from and pkg_in_chk;
+# the order made to build (2)'s packages before what mounts them.
+plan_native_from() {
+    local pkg m name grew=1
+    local -A built=()
+    test -n "$cross_world" || fatal "$1: a native $1 takes the cross world's fstab (--cross FSTAB)"
+    test -z "$native_1" || world_finals world_n1 "$native_1"
+    world_finals world_cross "$cross_world"
+    # A build's own fstab again.
+    test "$1" != build || reload_fstab
+    # Rule 2's packages: none at first, then those whose every mount
+    # point is in native-1 or theirs, until no more join.
+    while test -n "$grew"
+    do
+        grew=""
+        for pkg in "${order[@]}"
+        do
+            test -z "${built[$pkg]:-}" || continue
+            plan_mounts "$pkg"
+            for m in ${pkg_mounts[$pkg]}
+            do
+                mount_name name "$m"
+                test -n "${world_n1[$name]:-}${built[$m]:-}" || continue 2
+            done
+            built["$pkg"]=1 grew=1
+        done
+    done
+    # Each mount point's source, the same for every build mounting it.
+    for pkg in "${order[@]}"
+    do
+        for m in ${pkg_mounts[$pkg]}
+        do
+            test -z "${mount_from[$m]:-}" || continue
+            mount_name name "$m"
+            if test -n "${world_n1[$name]:-}"
+            then
+                mount_from["$m"]="$name:native-1" pkg_in_chk["$m"]="${world_n1[$name]%% *}"
+            elif test -n "${built[$m]:-}"
+            then
+                mount_from["$m"]="$name:build:$m"
+            elif test -n "${world_cross[$name]:-}"
+            then
+                mount_from["$m"]="$name:cross" pkg_in_chk["$m"]="${world_cross[$name]%% *}"
+            else
+                fatal "$1: no image for /sw/$name, which ${pkg_dir[$pkg]}/$pkg builds with: not in native-1${native_1:+ ($native_1)}, not built natively here, not in the cross world ($cross_world)"
+            fi
+        done
+    done
+    # Each package after what it mounts from this build.
+    nat_step() {
+        local m
+        for m in ${pkg_mounts[$1]}
+        do
+            [[ "${mount_from[$m]}" != *:build:* ]] || step_deps+=("$m")
+        done
+    }
+    dfs order nat_step "${order[@]}"
+    plan_at=() pkg_mounts=()
+    for pkg in "${order[@]}"
+    do
+        plan_at["$pkg"]="${#plan_at[@]}"
     done
 }
 
@@ -2069,92 +2293,28 @@ world_finals() {
 # file is the image's path, by which CI finds its line.
 #
 # Natively, swbuild plan [--native-1 FSTAB] --cross FSTAB RECIPE...: every
-# package builds once, its build's mounts taken, by mount point (rule A,
-# NOTES "Native builds and dependency cycles"), from (1) native-1, the last
-# native world's fstab (none, or empty: bootstrap), (2) else this build, if
-# the package builds natively (every mount point its build mounts is in
-# native-1 or so built itself: the least such set), (3) else the cross
-# world's fstab; else fatal.  from= says which, per mount point MOUNT:
-# MOUNT:native-1, MOUNT:build:PKG or MOUNT:cross; only (2) orders steps.
+# package builds once, its build's mounts taken by rule A
+# (plan_native_from); from= says where, per mount point MOUNT:
+# MOUNT:native-1, MOUNT:build:PKG or MOUNT:cross; only builds here order
+# steps.
 cmd_plan() {
-    local native_1="" cross=""
     test -v CROSS || while [[ "${1:-}" == --* ]]
     do
-        test $# -ge 2 || fatal "plan: $1 takes a file"
-        case "$1" in
-            --native-1) native_1="$2" ;;
-            --cross) cross="$2" ;;
-            *) fatal "plan: unknown option $1" ;;
-        esac
-        test -f "$2" || fatal "plan: $1 $2: no such file"
+        world_opt "$1" "${2:-}"
         shift 2
     done
     test $# -ge 1 || fatal "Usage: $0 plan [--native-1 FSTAB] --cross FSTAB <recipe...> (CROSS: $0 plan <recipe...>)"
-    test -v CROSS || test -n "$cross" || fatal "plan: a native plan takes the cross world's fstab (--cross FSTAB)"
+    test -v CROSS || test -n "$cross_world" || fatal "plan: a native plan takes the cross world's fstab (--cross FSTAB)"
     test -v CROSS || plan_native=1
     plan_pkgs "$@"
 
-    local mode=native pkg m a f x name grew=1 t="${targets[*]}"
+    local mode=native pkg m a f x t="${targets[*]}"
     local -a steps=()
-    local -A from=() n1=() cx=() built=()
     test ! -v CROSS || mode=cross
     if test -n "$plan_native"
     then
         load_libmount
-        test -z "$native_1" || world_finals n1 "$native_1"
-        world_finals cx "$cross"
-        # Rule 2's packages: none at first, then those whose every mount
-        # point is in native-1 or theirs, until no more join.
-        while test -n "$grew"
-        do
-            grew=""
-            for pkg in "${order[@]}"
-            do
-                test -z "${built[$pkg]:-}" || continue
-                plan_mounts "$pkg"
-                for m in ${pkg_mounts[$pkg]}
-                do
-                    mount_name name "$m"
-                    test -n "${n1[$name]:-}${built[$m]:-}" || continue 2
-                done
-                built["$pkg"]=1 grew=1
-            done
-        done
-        # Each mount point's source, the same for every build mounting it.
-        for pkg in "${order[@]}"
-        do
-            for m in ${pkg_mounts[$pkg]}
-            do
-                test -z "${from[$m]:-}" || continue
-                mount_name name "$m"
-                if test -n "${n1[$name]:-}"
-                then
-                    from["$m"]="$name:native-1"
-                elif test -n "${built[$m]:-}"
-                then
-                    from["$m"]="$name:build:$m"
-                elif test -n "${cx[$name]:-}"
-                then
-                    from["$m"]="$name:cross"
-                else
-                    fatal "plan: no image for /sw/$name, which ${pkg_dir[$pkg]}/$pkg builds with: not in native-1${native_1:+ ($native_1)}, not built natively here, not in the cross world ($cross)"
-                fi
-            done
-        done
-        # Each package after what it mounts from this build.
-        nat_step() {
-            local m
-            for m in ${pkg_mounts[$1]}
-            do
-                [[ "${from[$m]}" != *:build:* ]] || step_deps+=("$m")
-            done
-        }
-        dfs order nat_step "${order[@]}"
-        plan_at=() pkg_mounts=()
-        for pkg in "${order[@]}"
-        do
-            plan_at["$pkg"]="${#plan_at[@]}"
-        done
+        plan_native_from plan
     fi
     printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "${t// /,}"
     for pkg in "${order[@]}"
@@ -2168,8 +2328,8 @@ cmd_plan() {
             a=""
             for x in ${pkg_mounts[$pkg]}
             do
-                f+=",${from[$x]}"
-                [[ "${from[$x]}" != *:build:* ]] || a+=",build:$x"
+                f+=",${mount_from[$x]}"
+                [[ "${mount_from[$x]}" != *:build:* ]] || a+=",build:$x"
             done
             f="${f#,}" a="${a#,}"
             f="	from=${f:--}"
