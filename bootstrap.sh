@@ -29,8 +29,8 @@ mkdir -pv "$FLUFFY/var/log"
 # Mount points for the virtual kernel file systems, as LFS makes them
 # ("Preparing Virtual Kernel File Systems").  The root has to bring them:
 # the kernel mounts it read-only, its devtmpfs automount needs /dev, and
-# /init mounts devtmpfs, proc, sysfs and /run before it remounts /
-# read-write, so it cannot make them itself.
+# /init mounts devtmpfs, proc, sysfs and /run on it as it is (systemd
+# remounts it read-write later), so it cannot make them itself.
 mkdir -pv "$FLUFFY"/{dev,proc,sys,run}
 
 if test ! -f "$FLUFFY/etc/machine-id"
@@ -112,6 +112,12 @@ then
     mkdir -pv "$FLUFFY/etc/fluffy"
     sed -E '/^#/d; /^\/sw\/[^ ]*-pass[0-9]+-[^ ]*\.squashfs[[:space:]]/d; s/-pass[0-9]+//g' \
         "$FLUFFY/sw/.build/fstab" > "$FLUFFY/etc/fluffy/fstab"
+    # Their mount points, for the same reason as the kernel file systems':
+    # /init mounts the packages on the read-only root.
+    while read -r _ mp _
+    do
+        test -z "$mp" || mkdir -p "$FLUFFY$mp"
+    done < "$FLUFFY/etc/fluffy/fstab"
 fi
 
 if test ! -f "$FLUFFY/etc/shadow"

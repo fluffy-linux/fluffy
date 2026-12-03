@@ -339,7 +339,7 @@
       - With `CONFIG_DEVTMPFS_MOUNT=y`, Btrfs, SquashFS (`CONFIG_SQUASHFS_ZSTD=y`), and Loop device support built into `vmlinuz`, the kernel mounts the Btrfs root filesystem directly and starts `/init` (a tiny statically linked C binary on `/`).
       - **Early Boot Sequence (Prior to `systemd`)**:
         1. Kernel mounts Btrfs `/` and `devtmpfs` on `/dev`, then executes static `/init` as PID 1.
-        2. `/init` mounts `/etc/fstab` (if needed prior to systemd) and `/etc/fluffy/fstab` (today; `/etc/sw/fstab` once the installer writes it: the installed system squashfs mount table, loop-mounting each `/sw/<pkg>-<ver>.squashfs` onto `/sw/<pkg>`).
+        2. `/init` mounts `/etc/fluffy/fstab` (today; `/etc/sw/fstab` once the installer writes it: the installed system squashfs mount table, loop-mounting each `/sw/<pkg>-<ver>.squashfs` onto `/sw/<pkg>`). It leaves `/` as the kernel mounted it, read-only (the packages' mount points are made by bootstrap.sh), and `/etc/fstab` to systemd: its fstab generator and `systemd-remount-fs` (the user, 2026-12-02: "Leave it to systemd"; init's own parsing mounted a `UUID=` source or a `noauto`/`x-systemd.*` line wrongly).
         3. `/init` calls `execv("/sw/systemd/lib/systemd/systemd", argv)` to hand off PID 1 to `systemd`.
     - **Zero-Hack PID 1 Startup**:
       - `systemd` starts with all dynamic libraries (`/sw/*/lib`), unit files (`/sw/*/lib/systemd/system`), and binaries (`/sw/*/bin`) already mounted and available in `/proc/1/ns/mnt`.

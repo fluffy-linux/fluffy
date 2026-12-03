@@ -15,7 +15,6 @@
 #include <linux/loop.h>
 
 #define FLUFFY_FSTAB "/etc/fluffy/fstab"
-#define SYSTEM_FSTAB "/etc/fstab"
 #define SYSTEMD_PATH "/sw/systemd/lib/systemd/systemd"
 #define EMERGENCY_SHELL "/sw/bash/bin/bash"
 
@@ -164,105 +163,6 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
     return 0;
 }
 
-static void parse_mount_options(const char *opts, unsigned long *flags, char *extra, size_t extra_sz)
-{
-    char buf[1024];
-    char *saveptr = NULL, *tok;
-    size_t extra_pos = 0;
-
-    *flags = 0;
-    extra[0] = 0;
-
-    if (!opts || !*opts)
-        return;
-
-    snprintf(buf, sizeof(buf), "%s", opts);
-    tok = strtok_r(buf, ",", &saveptr);
-    while (tok) {
-        if (strcmp(tok, "ro") == 0)
-            *flags |= MS_RDONLY;
-        else if (strcmp(tok, "rw") == 0)
-            *flags &= ~MS_RDONLY;
-        else if (strcmp(tok, "nosuid") == 0)
-            *flags |= MS_NOSUID;
-        else if (strcmp(tok, "suid") == 0)
-            *flags &= ~MS_NOSUID;
-        else if (strcmp(tok, "nodev") == 0)
-            *flags |= MS_NODEV;
-        else if (strcmp(tok, "dev") == 0)
-            *flags &= ~MS_NODEV;
-        else if (strcmp(tok, "noexec") == 0)
-            *flags |= MS_NOEXEC;
-        else if (strcmp(tok, "exec") == 0)
-            *flags &= ~MS_NOEXEC;
-        else if (strcmp(tok, "sync") == 0)
-            *flags |= MS_SYNCHRONOUS;
-        else if (strcmp(tok, "async") == 0)
-            *flags &= ~MS_SYNCHRONOUS;
-        else if (strcmp(tok, "noatime") == 0)
-            *flags |= MS_NOATIME;
-        else if (strcmp(tok, "atime") == 0)
-            *flags &= ~MS_NOATIME;
-        else if (strcmp(tok, "nodiratime") == 0)
-            *flags |= MS_NODIRATIME;
-        else if (strcmp(tok, "relatime") == 0)
-            *flags |= MS_RELATIME;
-        else if (strcmp(tok, "remount") == 0)
-            *flags |= MS_REMOUNT;
-        else if (strcmp(tok, "defaults") != 0) {
-            /* Filesystem-specific mount options (e.g. subvol=..., mode=...) */
-            size_t toklen = strlen(tok);
-            if (extra_pos + toklen + 2 < extra_sz) {
-                if (extra_pos > 0)
-                    extra[extra_pos++] = ',';
-                memcpy(extra + extra_pos, tok, toklen);
-                extra_pos += toklen;
-                extra[extra_pos] = 0;
-            }
-        }
-        tok = strtok_r(NULL, ",", &saveptr);
-    }
-}
-
-static void mount_etc_fstab(const char *fstab_path)
-{
-    FILE *fp = setmntent(fstab_path, "r");
-    if (!fp)
-        return;
-
-    struct mntent *ent;
-    while ((ent = getmntent(fp)) != NULL) {
-        if (strcmp(ent->mnt_type, "swap") == 0 || strcmp(ent->mnt_dir, "none") == 0)
-            continue;
-
-        /* Skip pseudo filesystems already mounted */
-        if (strcmp(ent->mnt_dir, "/dev") == 0 ||
-            strcmp(ent->mnt_dir, "/proc") == 0 ||
-            strcmp(ent->mnt_dir, "/sys") == 0 ||
-            strcmp(ent->mnt_dir, "/run") == 0)
-            continue;
-
-        unsigned long flags;
-        char extra[1024];
-        parse_mount_options(ent->mnt_opts, &flags, extra, sizeof(extra));
-
-        if (strcmp(ent->mnt_dir, "/") == 0) {
-            if (mount(NULL, "/", NULL, flags | MS_REMOUNT, extra[0] ? extra : NULL) < 0)
-                fprintf(stderr, "init: warning: remount / failed: %s\n", strerror(errno));
-            continue;
-        }
-
-        mkdir_p(ent->mnt_dir, 0755);
-        if (mount(ent->mnt_fsname, ent->mnt_dir, ent->mnt_type, flags, extra[0] ? extra : NULL) < 0) {
-            fprintf(stderr, "init: warning: mount %s on %s (%s) failed: %s\n",
-                   ent->mnt_fsname, ent->mnt_dir, ent->mnt_type, strerror(errno));
-        } else {
-            fprintf(stderr, "init: mounted %s on %s\n", ent->mnt_fsname, ent->mnt_dir);
-        }
-    }
-    endmntent(fp);
-}
-
 /* mount_fluffy_packages: the packages of the fstab, each named when it
  * isn't mounted; how many weren't (-1: no fstab). */
 static int mount_fluffy_packages(const char *fluffy_fstab_path)
@@ -289,16 +189,14 @@ static int mount_fluffy_packages(const char *fluffy_fstab_path)
 }
 
 /*
- * As PID 1, under the kernel: the pseudo file systems, /etc/fstab, the
- * packages of /etc/fluffy/fstab, then systemd, given init's arguments.
+ * As PID 1, under the kernel: the pseudo file systems, the packages of
+ * /etc/fluffy/fstab, then systemd, given init's arguments.
  *
  * Anywhere else, "init COMMAND [ARG...]" (in a root, say through chroot,
  * whose / is a mount of its own): the same in a mount namespace of its
  * own, with / private, so none of it reaches any other, and then COMMAND,
- * found in PATH.  Not /etc/fstab: it names the system's own file systems,
- * which there belong to whoever runs init; a remount of / would change
- * the superblock under the caller's own mount of it.  Nor the console:
- * COMMAND keeps the caller's stdin, stdout and stderr.  A package that
+ * found in PATH.  Not the console: COMMAND keeps the caller's stdin,
+ * stdout and stderr.  A package that
  * isn't mounted is fatal there (named, and COMMAND not run), where as PID
  * 1 the boot goes on without it.  Every mount goes when the namespace
  * does, its last process gone, and with them the packages' loop devices
@@ -333,14 +231,13 @@ int main(int argc, char *argv[])
     mount_pseudo("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0620,gid=5");
     mount_pseudo("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
 
-    /* 2. Mount persistent standard filesystems from /etc/fstab */
-    if (pid1)
-        mount_etc_fstab(SYSTEM_FSTAB);
-
-    /* 3. Mount fluffy squashfs packages from /etc/fluffy/fstab */
+    /* 2. Mount fluffy squashfs packages from /etc/fluffy/fstab, on the
+     * root as the kernel mounted it, read-only: their mount points are
+     * the root's (bootstrap.sh).  /etc/fstab is systemd's (its fstab
+     * generator and systemd-remount-fs). */
     int failed = mount_fluffy_packages(FLUFFY_FSTAB);
 
-    /* 4. Prepare environment and forward arguments to systemd.  What this
+    /* 3. Prepare environment and forward arguments to systemd.  What this
      * PATH reaches (execvp below, systemd, the emergency shell) walks its
      * * itself: glibc's execvp, systemd's find_executable and bash. */
     setenv("PATH", "/sw/*/bin", 1);
