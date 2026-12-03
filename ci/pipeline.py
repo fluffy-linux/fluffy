@@ -12,11 +12,11 @@ recipe of its package (in the targets' directory, as swbuild finds it):
   build-<pkg>   with the rows of the build steps its line of the cover
                 names
   check-<pkg>   after build-<pkg>
-then CI's own policy, which the plan doesn't carry:
-  boot-test     for world's recipe alone (as promote.py promotes it
-                alone), once it is built: its images booted under KVM
-  promote       after every check, the boot test and the targets' builds:
-                the whole plan vetted at once, and the world's manifest
+then CI's own policy, which the plan doesn't carry, for world's recipe
+alone (promote.py promotes it alone, and refuses anything else):
+  boot-test     once world is built: its images booted under KVM
+  promote       after every check, the boot test and world's build: the
+                whole plan vetted at once, and the world's manifest
                 published (a commit is all or nothing)
 A step whose agent is lost is retried.
 
@@ -121,19 +121,17 @@ def main(args):
         step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
     tq = "".join(" " + shlex.quote(r) for r in recipes)
-    boots = targets == ["world"]
-    if boots:
+    if targets == ["world"]:
         # A short limit, so that a wedged boot cannot hold an agent
         # (boot-test.sh's own limit for the boot is 3 minutes).
         step("boot-test", step_cmd + " boot-test" + tq, ["build-" + t for t in targets], timeout_in_minutes=15,
              artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
                              "boot-test/boot-plot.svg"])
-    # promote: the whole plan vetted at once, after every check, the boot
-    # test and the targets' builds.
-    promote = step("promote", step_cmd + " promote" + tq,
-                   checks + ["build-" + t for t in targets] + (["boot-test"] if boots else []))
-    if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
-        promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
+        # promote: the whole plan vetted at once, after every check, the
+        # boot test and world's build.
+        promote = step("promote", step_cmd + " promote" + tq, checks + ["build-" + t for t in targets] + ["boot-test"])
+        if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
+            promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
     # JSON, a step a line.
     head = {"agents": {"queue": os.environ["FLUFFY_CI_QUEUE"]}} if os.environ.get("FLUFFY_CI_QUEUE") else {}
     print(json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +
