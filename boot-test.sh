@@ -29,8 +29,8 @@
 # Buildkite annotation of them.
 #
 # The image is what an install would make: GPT with a BIOS boot partition
-# and a btrfs root whose subvolume @ is the Fluffy root, holding the
-# packages' images; bootstrap.sh prepares the rest (/etc/fstab, /init,
+# and a btrfs root whose subvolume @ is the Fluffy root, holding world's
+# images (swbuild deploy); bootstrap.sh prepares the rest (/etc/fstab, /init,
 # /boot/grub/grub.cfg...), and Fluffy's grub is installed by the image's
 # own /init, which mounts the image's packages as at boot, in a mount
 # namespace of its own, and runs grub-install there (sw/init.c), so
@@ -175,19 +175,13 @@ btrfs -q subvolume create "$MNT/@"
 umount "$MNT"
 mount -o subvol=@ "${LOOP}p2" "$MNT"
 
-# The packages' images that a running system mounts (no -passN builds)
-# and swbuild's fstab of them; then bootstrap.sh makes the rest of the
-# root.  The filter is bootstrap.sh's, again: interim, until the installer
-# writes /etc/sw/fstab (NOTES, "The installer").
-mkdir -p "$MNT/sw/.build"
-for img in "$FLUFFY"/sw/*.squashfs
-do
-    case "${img##*/}" in
-        *-pass[0-9]*-*.squashfs) continue ;;
-    esac
-    cp --reflink=auto "$img" "$MNT/sw/"
-done
-cp "$FLUFFY/sw/.build/fstab" "$MNT/sw/.build/fstab"
+# The images a running world mounts, and their lines as the image's
+# /etc/swbuild/fstab, from FLUFFY's (swbuild deploy: only what world's
+# lines name, no earlier build's image FLUFFY/sw may hold); then
+# bootstrap.sh makes the rest of the root, its /etc/fluffy/fstab from
+# those lines.
+(cd "$REPO" && FLUFFY="$FLUFFY" ./swbuild deploy "$MNT" sw/world) > "$OUT/deploy.log" 2>&1 \
+    || { cat "$OUT/deploy.log" >&2; die "swbuild deploy failed on the image"; }
 (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
     || { cat "$OUT/bootstrap.log" >&2; die "bootstrap.sh failed on the image"; }
 cfg="$MNT/boot/grub/grub.cfg"

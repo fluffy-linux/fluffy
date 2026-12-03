@@ -86,10 +86,45 @@ then
     fi
 fi
 
-# /init: bin/init of the image the build's fstab mounts at /sw/init (an
-# earlier build's init image may be beside it), installed only when it
-# differs (CI runs this before every step that uses the root).
-init_img="$(awk '$2 == "/sw/init" { print $1; exit }' "$FLUFFY/sw/.build/fstab" 2>/dev/null || true)"
+# The lines the system mounts: the build's fstab without -passN builds,
+# -passN dropped from the rest, and over them /etc/swbuild/fstab's, swbuild
+# deploy's, one line per mount point: a deployed line takes its mount
+# point's place, or comes after the rest (NOTES, "swbuild deploy").
+# Removing /etc/swbuild/fstab and running this again undoes a deploy.
+# Interim, as are swbuild fetch's copy of this filter and ci/gc.py's
+# reading of rows: no tool owns these lines until the installer writes
+# /etc/sw/fstab (NOTES, "The installer").
+if test -f "$FLUFFY/sw/.build/fstab" || test -f "$FLUFFY/etc/swbuild/fstab"
+then
+    mkdir -pv "$FLUFFY/etc/fluffy"
+    system_lines() {
+        test ! -f "$1" ||
+            sed -E '/^#/d; /^\/sw\/[^ ]*-pass[0-9]+-[^ ]*\.squashfs[[:space:]]/d; s/-pass[0-9]+//g' "$1"
+    }
+    system_lines "$FLUFFY/etc/swbuild/fstab" > "$FLUFFY/etc/fluffy/fstab.deployed"
+    system_lines "$FLUFFY/sw/.build/fstab" |
+        awk -v deployed="$FLUFFY/etc/fluffy/fstab.deployed" '
+            BEGIN {
+                while ((getline l < deployed) > 0) {
+                    split(l, f, " ")
+                    if (l != "") { line[f[2]] = l; mp[++n] = f[2] }
+                }
+            }
+            NF { if ($2 in line) { print line[$2]; done[$2] = 1 } else print }
+            END { for (i = 1; i <= n; i++) if (!(mp[i] in done)) print line[mp[i]] }' > "$FLUFFY/etc/fluffy/fstab"
+    rm -f "$FLUFFY/etc/fluffy/fstab.deployed"
+    # Their mount points, for the same reason as the kernel file systems':
+    # /init mounts the packages on the read-only root.
+    while read -r _ mp _
+    do
+        test -z "$mp" || mkdir -p "$FLUFFY$mp"
+    done < "$FLUFFY/etc/fluffy/fstab"
+fi
+
+# /init: bin/init of the image the system mounts at /sw/init (an earlier
+# build's init image may be beside it), installed only when it differs
+# (CI runs this before every step that uses the root).
+init_img="$(awk '$2 == "/sw/init" { print $1; exit }' "$FLUFFY/etc/fluffy/fstab" 2>/dev/null || true)"
 if test -n "$init_img" && test -f "$FLUFFY$init_img"
 then
     unsquashfs -cat "$FLUFFY$init_img" bin/init > "$FLUFFY/init.new"
@@ -100,24 +135,6 @@ then
         chmod 0755 "$FLUFFY/init.new"
         mv -fv "$FLUFFY/init.new" "$FLUFFY/init"
     fi
-fi
-
-# The lines the system mounts: the build's fstab without -passN builds,
-# -passN dropped from the rest.
-# Interim, as are boot-test.sh's copy of this filter and ci/gc.py's reading
-# of rows: no tool owns these lines until the installer writes
-# /etc/sw/fstab (NOTES, "The installer").
-if test -f "$FLUFFY/sw/.build/fstab"
-then
-    mkdir -pv "$FLUFFY/etc/fluffy"
-    sed -E '/^#/d; /^\/sw\/[^ ]*-pass[0-9]+-[^ ]*\.squashfs[[:space:]]/d; s/-pass[0-9]+//g' \
-        "$FLUFFY/sw/.build/fstab" > "$FLUFFY/etc/fluffy/fstab"
-    # Their mount points, for the same reason as the kernel file systems':
-    # /init mounts the packages on the read-only root.
-    while read -r _ mp _
-    do
-        test -z "$mp" || mkdir -p "$FLUFFY$mp"
-    done < "$FLUFFY/etc/fluffy/fstab"
 fi
 
 if test ! -f "$FLUFFY/etc/shadow"
