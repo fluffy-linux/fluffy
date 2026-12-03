@@ -954,7 +954,7 @@ This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back
 - Wildcard configure values expanded by the build shell. Always single-quote them (`--with-lib-path='=/sw/*/lib'`).
 - `libgcc_s.so.1`. `mksquashfs` needs it for `pthread_exit`, hence the separate `libgcc` package. Cross-built `libstdc++.so` from the `--disable-shared` `gcc-pass1` driver lacked `DT_NEEDED libgcc_s.so.1` until a `-shared`-only specs file was added to `sw/libstdcpp-pass1` and `sw/gcc-pass2`.
 - `glibc-pass1` builds with `-Werror` and `glibc` does not, so warnings break only pass1.
-- `SOURCE_DATE_EPOCH=0` gives every package root mtime 0. Never use mtime as identity.
+- `SOURCE_DATE_EPOCH` is 1 for every build of every recipe (swbuild's `sandbox_env`), so a change that doesn't change the result (a test, a comment) gives the same image, and every package root has mtime 1: never use mtime as identity. Not 0: texinfo's makeinfo takes 0 as unset and printed the day's date for `@today`. Not a commit's date: every commit would change every image.
 - **Test-harness traps found while moving `CHECK()` tests into test patches (2026-11-16):**
   - **`set -e` is off inside `( … ) && …`.** Bash disables errexit inside any `&&`/`||` list. A phase runner written that way ignores a failure in the middle of `MAKE()`/`CHECK()`, and only the last command counts. `swbuild`'s `run_phase` is not affected.
   - **util-linux `tests/run.sh --nonroot` run as root** prints "Ignore util-linux test suite" and exits 0, a silent pass.

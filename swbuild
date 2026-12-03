@@ -41,20 +41,15 @@ log() {
     echo "$@" >&2
 }
 
-# On Buildkite (BUILDKITE=true), phases log as Buildkite expects: each
-# phase's output in full, under a collapsed section named after the phase
-# ("--- MAKE"; the step names the package), which opens when anything
-# fails ("^^^ +++"); Buildkite times sections itself, so no elapsed
-# times.  Elsewhere, quietly as before: one line per package with each
-# phase's time, the output in a phase log shown only when the phase fails.
+# On Buildkite (BUILDKITE=true) each phase's output goes in full under a
+# collapsed section named after it, opened on a failure; elsewhere, one line
+# per package with each phase's time, the phase's log shown only on failure.
 bk_log=0
 test "${BUILDKITE:-}" != true || bk_log=1
 
 # bk_section NAME: on Buildkite, start section NAME unless it is the
-# current one.  A step starts PREPARE before it looks its dependencies up
-# and fetches them, so their lines (UP-TO-DATE, CACHED) are part of PREPARE.
-# The current section is exported, since swbuild runs itself again to build
-# a package, which must not start it a second time.
+# current one.  Exported: swbuild runs itself again to build a package,
+# which must not start it a second time.
 bk_current="${FLUFFY_BK_SECTION:-}"
 bk_section() {
     (( bk_log )) || return 0
@@ -65,15 +60,13 @@ bk_section() {
 }
 
 fatal() {
-    # On Buildkite, open the section the failure is in (see bk_log).
     (( ! bk_log )) || log "^^^ +++"
     log "$@"
     exit 1
 }
 
-# is_plain_name NAME: whether NAME is a plain name, one path component
-# not starting with . or -: a package's, an archive's, a DIRECTORY.
-# plain_name KIND NAME: fatal unless it is.
+# is_plain_name NAME: whether NAME is one path component not starting with
+# . or -.  plain_name KIND NAME: fatal unless it is.
 is_plain_name() {
     [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]
 }
@@ -81,8 +74,8 @@ plain_name() {
     is_plain_name "$2" || fatal "invalid $1 name: $2"
 }
 
-# link_in_root LINK: where the symlink LINK, a path in FLUFFY's root,
-# points, as a path on the host; fatal if that is outside the root.
+# link_in_root LINK: where the symlink LINK, a path in FLUFFY's root, points,
+# as a host path; fatal if outside the root.
 link_in_root() {
     local top="${FLUFFY%/}" path
     path="$(readlink "$top$1")"
@@ -92,10 +85,8 @@ link_in_root() {
     printf '%s' "$path"
 }
 
-# source FILE (a recipe's include, beside it): its sha256 into
-# recipe_sourced.  Each file is hashed once a process (sourced_sum, by
-# its path): every recipe sources its build environment, and a plan of
-# the world sourced the same few files 315 times.
+# source FILE (a recipe's include): its sha256 into recipe_sourced, each
+# file hashed once a process (every recipe sources its build environment).
 declare -A sourced_sum=()
 source() {
     local path="$1" sum
@@ -110,11 +101,9 @@ source() {
     builtin source "$1"
 }
 
-# recipe_arg PATH: PATH, a recipe file's path, from the caller's directory
-# (a plain name, with no /, is refused: ./bash, not bash), as recipe_dir,
-# its directory, and recipe_name, the package's name: the file's.  The
-# recipes a recipe names (NEEDS, BUILD_NEEDS, SWBUILD_NEEDS) are its
-# siblings, in recipe_dir.
+# recipe_arg PATH: a recipe file's path, from the caller's directory (one
+# with a /: ./bash, not bash), into recipe_dir and recipe_name.  The
+# recipes it names are its siblings, in recipe_dir.
 recipe_arg() {
     [[ "$1" == */* ]] || fatal "not a recipe's path: $1 (a path to the recipe file, with a /)"
     recipe_name="${1##*/}" recipe_dir="${1%/*}"
@@ -124,15 +113,9 @@ recipe_arg() {
 }
 
 # recipe_eval DIR PKG: the recipe DIR/PKG sourced in DIR, where its
-# includes are, over nothing of another recipe's: its VERSION; its build
-# environment, a file beside it that it sources, which it must: the
-# packages swbuild's own steps run with (SWBUILD_NEEDS, and all they NEED;
-# none: the host's tools) and a phase's environment (SWBUILD_ENV, a
-# function sandbox_env calls); ARCHIVES, NEEDS and BUILD_NEEDS; MAKE,
-# CHECK and INSTALL, if it has them.  There is no default environment, on
-# purpose: most recipes say the same "if CROSS, cross-build, else
-# fluffy-build", and that repetition is chosen, as NEEDS apart for cross
-# and native is, over an invisible default.
+# includes are, over nothing of another recipe's; fatal without a valid
+# VERSION or a build environment (SWBUILD_NEEDS and SWBUILD_ENV, from a
+# file it sources: there is no default, on purpose).
 recipe_eval() {
     local back="$PWD"
     unset -f MAKE CHECK INSTALL SWBUILD_ENV
@@ -142,8 +125,8 @@ recipe_eval() {
     # shellcheck disable=SC1090
     builtin source "./$2"
     cd "$back"
-    # VERSION names the image, /sw/PKG-VERSION.squashfs, whose name is how
-    # a line is known as PKG's (src_matches_pkg): a digit first, and no -.
+    # VERSION names the image, by which a line is known as PKG's
+    # (src_matches_pkg): a digit first, and no -.
     [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]] ||
         fatal "invalid VERSION in $2: '$VERSION' (a digit, then letters, digits, ., _ or +)"
     # (SWBUILD_NEEDS is set by what the recipe sources.)
@@ -171,8 +154,8 @@ call_ptr() {
     fi
 }
 
-# as_root: root again, for one of swbuild's own steps in a subshell; a build
-# runs as the build user, with saved-uid 0 kept for these (build_single_pkg).
+# as_root: root again (the saved uid), for one of swbuild's own steps in a
+# subshell.
 as_root() {
     call setresuid 0 0 0
     call setresgid 0 0 0
@@ -183,15 +166,12 @@ then
     fatal "no arguments provided"
 fi
 
-# The checkout, swbuild's directory, which holds work/ (sources, archives,
-# the git store; see build_single_pkg) and, bound into a build's root, the
-# swbuild that builds there.  swbuild runs where its caller is: a recipe's
-# path is the caller's, from its own directory (recipe_arg).
+# The checkout: swbuild's directory, which holds work/ and is bound into a
+# build's root at its own path.
 checkout="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# setup: what every command needs but plan, which reads only the recipes:
-# uid 0, FLUFFY's /sw at /sw (made if missing) in a mount namespace of
-# swbuild's own, libmount, and the fstab.
+# setup: what every command but plan needs: uid 0, FLUFFY's /sw at /sw (made
+# if missing) in a mount namespace of swbuild's own, libmount, the fstab.
 setup() {
     if (( EUID != 0 ))
     then
@@ -214,15 +194,11 @@ setup() {
 }
 
 FSTAB=/sw/.build/fstab
-# What a deferred build (build --defer-check) left after MAKE, which check
-# mounts for CHECK.
+# A deferred build's tree after MAKE (build --defer-check), for check.
 tree_file=/sw/.build/tree.squashfs
-# ARCHIVES: entries of CHECKSUM URL [DIRECTORY].  A checksum (a sha256, or
-# a git object id: 40 or 64 hex digits) starts each entry, so an entry ends
-# at the next one or at the array's end; a third word is the entry's
-# DIRECTORY, a plain name, under which it is placed beside the source
-# instead of under its own (see place_archive).  The first entry is the
-# source itself and takes none.
+# ARCHIVES: entries of CHECKSUM URL [DIRECTORY]; a checksum (40 or 64 hex
+# digits) starts each, so an entry ends at the next one.  The first entry
+# is the source itself and takes no DIRECTORY.
 is_checksum() {
     [[ "$1" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
 }
@@ -230,15 +206,11 @@ is_checksum() {
 is_tarball() {
     [[ "$1" == *.tar || "$1" == *.tar.* || "$1" == *.tgz ]]
 }
-#
-# parse_archives PKG VERSION: the recipe's ARCHIVES, one entry each in
-# arc_sum, arc_url and arc_name, a git repository's name being <repo>.tar,
-# from its URL's last part, and in arc_into where it goes, beside the
-# source directory under $work_dir/src: ARCHIVES[0], if a tarball or a git
-# repository, is unpacked as the source directory, PKG-VERSION; an entry
-# with a DIRECTORY, into that directory; anything else (arc_into empty) is
-# placed as is, as arc_name.  Two entries placed under one name would
-# overwrite each other.
+# parse_archives PKG VERSION: ARCHIVES into arc_sum, arc_url, arc_name (a
+# git repository's: <repo>.tar) and arc_into, where each goes under
+# $work_dir/src: ARCHIVES[0], a tarball or git repository, as PKG-VERSION;
+# an entry with a DIRECTORY there; anything else (empty) as arc_name.
+# Fatal on a malformed entry or two entries placed under one name.
 arc_sum=() arc_url=() arc_name=() arc_into=()
 parse_archives() {
     local pkg="$1" i=0 n="${#ARCHIVES[@]}" e url name dest
@@ -292,24 +264,20 @@ arc_has_dirs() {
     return 1
 }
 
-# A file swbuild fetched or made (an image, a tree, an archive) carries its
-# sha256 in the xattr user.fluffy.sha256 once it has been hashed, so
-# checking it again needs no hashing (a gcc image is 700 MB, and every CI
-# step checks the images it mounts).  Such files are never rewritten in
-# place, only replaced by renaming a new file over them, so the xattr
-# can't go stale; a new file is always hashed (sha256_hash), never taken
-# on trust.  A file without the xattr, or on a file system without
-# xattrs, is hashed as before.  The xattr is read and set through libc,
-# with no process.
+# A file swbuild fetched or made carries its sha256 in the xattr
+# user.fluffy.sha256 once hashed, so checking it again needs no hashing (a
+# gcc image is 700 MB).  Such files are only ever replaced by a rename,
+# never rewritten, so the xattr can't go stale; a new file is always hashed.
+# Through libc, with no process.
 sha256_xattr=user.fluffy.sha256
 
-# sha256_keep FILE SHA256: SHA256, just worked out from FILE, in its xattr.
+# sha256_keep FILE SHA256: SHA256, just worked out from FILE, into its xattr.
 sha256_keep() {
     local ret
     dlcall -r int -n ret setxattr "string:$1" "string:$sha256_xattr" "string:$2" ulong:${#2} int:0
 }
 
-# sha256_hash FILE VAR: hash FILE into VAR, and record it in the xattr.
+# sha256_hash FILE VAR: FILE hashed into VAR, and into its xattr.
 sha256_hash() {
     local -n __sh_out="$2"
     local __sh_sum
@@ -347,17 +315,14 @@ check_sha256() {
     test "$actual" == "$2"
 }
 
-# An ARCHIVES URL https://<host>/<path>.git#refs/{heads,tags}/<name> is a git
-# repository and the ref to fetch from it; its checksum is the object that
-# ref must point at: a commit, or for an annotated tag the tag object, so the
-# tag's message and signature are pinned too.  It is fetched at depth 1 into
-# work/git, a bare store swbuild owns as it owns work/archives, under
-# refs/fluffy/<host>/<path>.git/<ref>, and never fetched again while that ref
-# matches.  A branch may move on, so a stale branch ref is refetched; a tag
-# never moves, so a tag ref is fetched only once.  (git's own refusal to
-# clobber tags covers only refs/tags/*, not this namespace.)  A branch that
-# has moved past its pin fails the build on purpose: drift is to be seen and
-# the pin updated, never worked around by fetching the old commit by id.
+# A git ARCHIVES URL, https://<host>/<path>.git#refs/{heads,tags}/<name>,
+# is fetched at depth 1 into work/git, swbuild's bare store, under
+# refs/fluffy/<host>/<path>.git/<ref>; its checksum is the object the ref
+# must point at (an annotated tag's own, pinning its message and
+# signature).  A tag ref is fetched once and must never move (git's own
+# guard covers only refs/tags/*); a stale branch ref is fetched again, and
+# a branch past its pin fails the build on purpose (see NOTES, "work/git
+# is the store").
 #
 # git_repo_re: a repository's URL, as fetch_git and git_submodules take it.
 git_repo_re='https://[a-zA-Z0-9.-]+/[^#:]+\.git'
@@ -365,18 +330,10 @@ is_git_url() {
     [[ "${1%%#*}" == *.git ]]
 }
 
-# No git command on the store starts background work: an automatic gc,
-# detached after a fetch, rewrites the shallow file while the next fetch
-# or archive reads it ("shallow file has changed since we read it", on
-# CI's fresh store filling with openssl's submodules).  swbuild owns the
-# store and nothing in it needs collecting.
-#
-# Nor does any git read the user's configuration: no system or global
-# config, and no $XDG_CONFIG_HOME/git/{attributes,ignore} either (git
-# falls back to ~/.config/git for those, and treats /dev/null/git/... as
-# absent).  An attributes file there could change what git archive writes
-# (export-ignore, export-subst), so a build would depend on whose home it
-# ran in; in CI, where PREPARE can't read /root, each lookup also warned.
+# No git command starts background work: an automatic gc after a fetch
+# rewrites the shallow file while the next fetch reads it.  Nor does git
+# read any user configuration (system, global or $XDG_CONFIG_HOME), whose
+# attributes could change what git archive writes.
 iso_git() {
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null \
         git -c gc.auto=0 -c maintenance.auto=false "$@"
@@ -422,20 +379,12 @@ fetch_git() {
     fetch_git_submodules "$repo" "$want"
 }
 
-# A repository's submodules come with it.  Each URL in its .gitmodules must
-# be relative (../<name>.git), resolved against the repository's own URL as
-# git resolves it, so a package's sources all stay with its fork; each
-# gitlink commit, pinned by the repository's tree, is fetched at depth 1
-# under refs/fluffy/<host>/<path>.git/commits/<commit>.  Only its own
-# submodules, not theirs, as "git submodule update" does by default.
-# Prints "<commit> <url> <path> <name>" per submodule of REPO's COMMIT.
-#
-# A submodule's fluffy-sparse values in .gitmodules, if it has any, are
-# the lines of a sparse-checkout file (git's non-cone patterns, as in
-# $GIT_DIR/info/sparse-checkout), and only the paths they select are
-# extracted (sparse_paths).  The Translation Project's repository, say, is
-# 1 GB of every package's catalogs at every version; a package needs its
-# own:
+# git_submodules REPO COMMIT: "<commit> <url> <path> <name>" per submodule
+# of REPO's COMMIT, its own only.  Each URL must be relative (../<name>.git),
+# resolved against REPO's as git does, so a package's sources stay with its
+# fork.  A submodule's fluffy-sparse values in .gitmodules are non-cone
+# sparse-checkout patterns: only the paths they keep are extracted
+# (sparse_paths); a package needs its own few of a 1 GB repository:
 #     [submodule "translationproject"]
 #         path = translationproject
 #         url = ../translationproject.git
@@ -447,8 +396,8 @@ git_submodules() {
     do
         name="${key#submodule.}"
         name="${name%.path}"
-        # A path naming no gitlink in the tree is skipped, as git skips it.
-        # (Parsed with read, not awk: PREPARE has only SWBUILD_NEEDS' tools.)
+        # A path naming no gitlink is skipped, as git skips it.  (read, not
+        # awk: PREPARE has only SWBUILD_NEEDS' tools.)
         type="" sub=""
         read -r mode type sub _ < <(store_git ls-tree "$commit" -- "$path") || true
         test "$type" == commit || continue
@@ -472,11 +421,9 @@ git_submodules() {
     done < <(store_git config --blob "$commit:.gitmodules" --get-regexp '^submodule\..*\.path$' || true)
 }
 
-# sparse_paths COMMIT PATTERN...: the paths of COMMIT that a sparse
-# checkout with those patterns (non-cone) keeps, one per line.  Git itself
-# decides: a sparse checkout of COMMIT in a scratch directory (it writes
-# only the paths it keeps), whose index marks every other path
-# skip-worktree.  A pattern set that keeps nothing is an error.
+# sparse_paths COMMIT PATTERN...: the paths a sparse checkout of COMMIT with
+# PATTERNs keeps, one per line, as git decides in a scratch checkout; fatal
+# if it keeps none.
 sparse_paths() {
     local commit="$1" tmp tag path n=0
     shift
@@ -519,9 +466,8 @@ fetch_git_submodules() {
     done <<< "$list"
 }
 
-# submodule_paths COMMIT NAME SUB VAR: into the array VAR, the paths of
-# the submodule NAME (at SUB) to extract: none, meaning all, unless
-# COMMIT's .gitmodules gives it fluffy-sparse patterns.
+# submodule_paths COMMIT NAME SUB VAR: into VAR, the paths of submodule NAME
+# (at SUB) to extract: none, meaning all, without fluffy-sparse patterns.
 submodule_paths() {
     local -n __sp_out="$4"
     local __sp_patterns
@@ -534,9 +480,8 @@ submodule_paths() {
     (( ${#__sp_out[@]} > 0 )) || fatal "submodule $2: its fluffy-sparse patterns keep nothing"
 }
 
-# git_parts REPO COMMIT STEP: STEP COMMIT PATH [PATHSPEC...], for REPO's
-# COMMIT (PATH empty) and then for each of its submodules, at its PATH,
-# with the paths to extract (submodule_paths; none, meaning all).
+# git_parts REPO COMMIT STEP: STEP COMMIT PATH [PATHSPEC...] for REPO's COMMIT
+# (PATH empty), then for each submodule at its PATH.
 git_parts() {
     local repo="$1" commit="$2" step="$3" list sub url path name
     local -a paths=()
@@ -550,8 +495,7 @@ git_parts() {
     done <<< "$list"
 }
 
-# extract_git REPO COMMIT DIR: REPO's COMMIT, with its submodules,
-# extracted into the directory DIR.
+# extract_git REPO COMMIT DIR: REPO's COMMIT, with its submodules, into DIR.
 extract_git() {
     local dir="$3"
     extract_part() {
@@ -562,8 +506,7 @@ extract_git() {
     git_parts "$1" "$2" extract_part
 }
 
-# tar_git REPO COMMIT TAR PREFIX: REPO's COMMIT, with its submodules, as
-# the tar file TAR holding PREFIX/.
+# tar_git REPO COMMIT TAR PREFIX: the same, as the tar file TAR of PREFIX/.
 tar_git() {
     local tar="$3" prefix="$4"
     tar_part() {
@@ -599,8 +542,7 @@ bring_up_lo() {
     dlcall free "$ptr"
 }
 
-# has_id FILE ID: whether the passwd(5) or group(5) FILE has an entry
-# whose ID (its third field) is ID.
+# has_id FILE ID: whether the passwd or group FILE has an entry with ID.
 has_id() {
     local _name _pw id _rest
     while IFS=: read -r _name _pw id _rest || test -n "$_name"
@@ -610,14 +552,11 @@ has_id() {
     return 1
 }
 
-# mount_chroot_etc: at FLUFFY's /etc, a copy of it (on the root's /run,
-# the tmpfs root_mounts has just mounted) with what a build needs that the
-# root lacks: the users and groups (root, nobody, the build user's ids as
-# builder, tty, nogroup), and hosts, protocols and services, which glibc
-# reads at those paths: enough for localhost and the common services
-# (libstdc++'s resolver tests look up localhost/http), the same in every
-# root.  A system's own come from /sw/*/etc (NOTES, "Target Minimal Boot
-# State"); a build's /sw holds only its BUILD_NEEDS.
+# mount_chroot_etc: at FLUFFY's /etc, a copy of it (on the root's /run) with
+# what a build needs that the root lacks: its users and groups, and hosts,
+# protocols and services, which glibc reads at those paths (libstdc++'s
+# resolver tests look up localhost/http).  A system's own come from
+# /sw/*/etc; a build's /sw holds only its BUILD_NEEDS.
 mount_chroot_etc() {
     local chroot_etc="$FLUFFY/run/.chroot-etc"
     mkdir "$chroot_etc"
@@ -690,13 +629,10 @@ EOF
     call mount "$chroot_etc" "$FLUFFY/etc" $NULL $(( MS_BIND | MS_REC )) $NULL
 }
 
-# mount_chroot_resolv: the host's resolv.conf, if it has one, bound at
-# resolved's stub in the root, /run/systemd/resolve/stub-resolv.conf, and
-# wherever the root's /etc/resolv.conf (mount_chroot_etc's copy) leads; a
-# root without a resolv.conf gets a link to the stub.
-# Bound there, not copied into /etc: on Fluffy, /etc/resolv.conf is a link
-# to resolved's stub (the systemd recipe's), a file resolved keeps; the
-# root keeps that link, and sees the host's file.
+# mount_chroot_resolv: the host's resolv.conf bound at resolved's stub in
+# the root and wherever the root's /etc/resolv.conf leads (a link to the
+# stub made if it has none).  Bound, not copied into /etc: Fluffy's
+# /etc/resolv.conf is a link to resolved's stub, which the root keeps.
 mount_chroot_resolv() {
     local stub="$FLUFFY/run/systemd/resolve/stub-resolv.conf" dst="$FLUFFY/etc/resolv.conf"
     test -f /etc/resolv.conf || return 0
@@ -718,11 +654,9 @@ mount_chroot_resolv() {
     call mount /etc/resolv.conf "$dst" $NULL $MS_BIND $NULL
 }
 
-# root_mounts: FLUFFY's root made ready to chroot into, in this mount
-# namespace: its API file systems, /dev/shm, its own /etc
-# (mount_chroot_etc), the host's resolv.conf (mount_chroot_resolv), and
-# the checkout at its own path.  root_enter, once its packages are
-# mounted at /sw: /sw in it, chroot, and to the root's /.
+# root_mounts: FLUFFY's root made ready to chroot into: its API file
+# systems, /dev/shm, its own /etc and resolv.conf, and the checkout at its
+# own path.  root_enter: /sw bound in, chroot, and to the root's /.
 root_mounts() {
     mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$checkout"}
     call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
@@ -743,8 +677,7 @@ root_enter() {
     call chdir /
 }
 
-# mount_chroot_shm: a tmpfs of its own at the root's /dev/shm, wherever
-# that leads.
+# mount_chroot_shm: a tmpfs at the root's /dev/shm, wherever that leads.
 mount_chroot_shm() {
     local chroot_shm="$FLUFFY/dev/shm"
     test ! -L "$chroot_shm" || chroot_shm="$(link_in_root /dev/shm)"
@@ -777,11 +710,9 @@ fs_str() {
     __fs_out="${__s#string:}"
 }
 
-# get_fs_opt FS KEY VAR: into VAR, the value of the line FS's option KEY,
-# unquoted, as libmount finds it (mnt_fs_get_option, which
-# ci/fluffyci/fstab.py calls too); 1, VAR empty, without the option.
-# libmount gives the value as two words: where in the line's options it
-# starts, and its length.
+# get_fs_opt FS KEY VAR: into VAR, the line FS's option KEY, unquoted, by
+# libmount (mnt_fs_get_option, as ci/fluffyci/fstab.py reads it); 1 without
+# it.  libmount gives the value as its start in the options and its length.
 get_fs_opt() {
     local -n __opt_out="$3"
     local __p __p_len __rc
@@ -811,17 +742,15 @@ get_fs_opt() {
 }
 
 # src_matches_pkg SRC PKG: whether the image SRC is PKG's,
-# /sw/PKG-VERSION.squashfs, VERSION starting with a digit and holding no
-# - (/sw/PKG-2x-1.0.squashfs is a package PKG-2x's).
+# /sw/PKG-VERSION.squashfs (/sw/PKG-2x-1.0.squashfs is PKG-2x's).
 src_matches_pkg() {
     [[ "$1" == "/sw/$2-"[0-9]*.squashfs ]] || return 1
     local ver="${1#"/sw/$2-"}"
     [[ "${ver%.squashfs}" != *-* ]]
 }
 
-# fs_by_name VAR PKG: into VAR, the first line whose image is PKG's,
-# /sw/PKG-VERSION.squashfs whatever its VERSION (src_matches_pkg); NULL
-# without one.
+# fs_by_name VAR PKG: into VAR, the first line whose image is PKG's, of any
+# VERSION; NULL without one.
 fs_by_name() {
     local -n __fbn="$1"
     local itr p_fs ret src
@@ -844,10 +773,9 @@ fs_by_name() {
     dlcall mnt_free_iter "$itr"
 }
 
-# A package's image is /sw/PKG-VERSION.squashfs (image_path VAR PKG
-# VERSION), mounted at /sw/NAME, NAME being PKG less any -passN, N digits
-# (mount_name VAR PKG): a pass's image stands in for the package it comes
-# before.
+# A package's image is /sw/PKG-VERSION.squashfs (image_path VAR PKG VERSION),
+# mounted at /sw/NAME, NAME being PKG less any -passN (mount_name VAR PKG):
+# a pass's image stands in for the package it comes before.
 image_path() {
     printf -v "$1" '/sw/%s-%s.squashfs' "$2" "$3"
 }
@@ -855,10 +783,9 @@ mount_name() {
     printf -v "$1" '%s' "${2%-pass+([0-9])}"
 }
 
-# fstab_get PKG IMAGE: PKG's line, the current line, by its image's path
-# IMAGE, else by its name (an earlier version's), into fs (NULL without
-# one), and its source, image and recipe checksums into fs_src, fs_img and
-# fs_chk (empty without one).
+# fstab_get PKG IMAGE: PKG's line, by its image's path, else by its name
+# (an earlier version's), into fs (NULL without one), and its source, image
+# and recipe checksums into fs_src, fs_img and fs_chk.
 fs="$NULL" fs_src="" fs_img="" fs_chk=""
 fstab_get() {
     fs="$NULL" fs_src="" fs_img="" fs_chk=""
@@ -876,13 +803,9 @@ save_fstab() {
     chmod 0644 "$FSTAB"
 }
 
-# fstab_register PKG SRC IMAGE NEEDS RECIPE: the fstab, read again, with
-# PKG's line (its current one, or a new one) set to its image SRC, mounted
-# at /sw/PKG less any -passN, with its options in the order every line
-# has them: its image checksum IMAGE, NEEDS (space-separated, comma-
-# separated in the line; left out when empty) and recipe checksum RECIPE,
-# and saved; then the image the line named before, if another file (an
-# earlier version's), removed.  This is the one place a line is made.
+# fstab_register PKG SRC IMAGE NEEDS RECIPE: PKG's line set to the image SRC,
+# its checksum IMAGE, NEEDS and RECIPE's checksum, and saved; an earlier
+# version's image removed.  The one place a line is made.
 fstab_register() {
     local name needs="${4// /,}" options
     reload_fstab
@@ -903,9 +826,8 @@ fstab_register() {
     test -z "$fs_src" || test "$fs_src" == "$2" || rm -f "$fs_src"
 }
 
-# dfs VAR STEP NODE...: into the array VAR, NODEs and all they lead to,
-# depth first, each after all it leads to.  STEP NODE sets step_deps to
-# what NODE leads to.  A cycle is fatal.
+# dfs VAR STEP NODE...: into VAR, NODEs and all they lead to, depth first,
+# each after what it leads to; STEP NODE sets step_deps.  A cycle is fatal.
 dfs() {
     local -n __dfs_out="$1"
     local step_fn="$2"
@@ -940,9 +862,9 @@ dfs() {
     done
 }
 
-# mount_image SRC TGT OPTIONS: the squashfs SRC mounted on TGT, read-only,
-# through libmount, with no mount command (a phase's /sw may have none);
-# on failure, 1, with libmount's code and the syscall's errno logged.
+# mount_image SRC TGT OPTIONS: the squashfs SRC mounted read-only on TGT by
+# libmount, with no mount command (a phase's /sw may have none); 1, logged,
+# on failure.
 mount_image() {
     local cxt rc errno
     call_ptr cxt mnt_new_context
@@ -960,8 +882,8 @@ mount_image() {
     test "$rc" == "int:0"
 }
 
-# mount_pkgs PKG...: PKGs and all they NEED, by their lines (their
-# X-fluffy.needs), each image mounted read-only at its line's mount point.
+# mount_pkgs PKG...: PKGs and all they NEED, by their lines, each mounted
+# read-only at its line's mount point.
 mount_pkgs() {
     local -a order=()
     local -A line=()
@@ -991,10 +913,9 @@ mount_pkgs() {
 
     dfs order line_step "$@"
 
-    # A package's final image takes its mount point from a -passN's, which
-    # stands in for it until it is built (where both are needed, as
-    # libgcc-pass1 and libgcc are for most of world); of two passes, the
-    # later one.  A final image is mounted under its own name (mount_name).
+    # A final image takes its mount point from a -passN's, which stands in
+    # for it until it is built (both are needed for most of world); of two
+    # passes, the later one.
     local -A target_fs=() target_is_final=()
     local name fs tgt src
     for name in "${order[@]}"
@@ -1024,8 +945,8 @@ mount_pkgs() {
     done
 }
 
-# report_phase_err PHASE: run_phase's ERR trap.  With the build's pkg,
-# work_dir and phase_log (build_single_pkg's).
+# report_phase_err PHASE: run_phase's ERR trap, on build_single_pkg's pkg,
+# work_dir and phase_log.
 report_phase_err() {
     local rc=$?
     # On Buildkite the output is in the phase's section already, which
@@ -1035,11 +956,8 @@ report_phase_err() {
         log ""
         cat "$phase_log" >&2 || true
     fi
-    # CHECK's overlay leaves its workdir's "work" directory owned by root
-    # with mode 000.  A successful build removes it; after a failure it
-    # would stay in the checkout, and on a CI agent the next job's checkout
-    # (run as the agent's user) could not clean it and fail before
-    # starting.  test-results stays, for looking at the failure.
+    # CHECK's overlay leaves its "work" directory root's, mode 000: left in
+    # the checkout, the CI agent's next job could not clean it.
     if test -n "${work_dir:-}" && test -d "$work_dir/test-work"
     then
         (
@@ -1080,11 +998,9 @@ run_phase() {
     trap - ERR
 }
 
-# A build phase (MAKE, CHECK, INSTALL) sees only its BUILD_NEEDS under /sw,
-# not swbuild's own tools (SWBUILD_NEEDS' packages, mounted for PREPARE and
-# squashfs_exec and by the chroot's setup).  clear_sw unmounts every package under /sw except
-# /sw/.build, deepest last-mounted first, lazily: swbuild's own bash, ctypes.sh
-# and libffi stay mapped in this process.  Nothing after it may run an
+# clear_sw: every package under /sw unmounted but /sw/.build, deepest
+# first, lazily (swbuild's own bash, ctypes.sh and libffi stay mapped), so
+# that a phase sees only its BUILD_NEEDS.  Nothing after it may run an
 # external command the phase's BUILD_NEEDS might not provide.
 clear_sw() {
     local line
@@ -1104,7 +1020,7 @@ clear_sw() {
     done
 }
 
-# mkdir -p through the C library, for after clear_sw.
+# make_dirs DIR: mkdir -p through the C library, for after clear_sw.
 make_dirs() {
     local path="" part
     local -a parts
@@ -1118,14 +1034,12 @@ make_dirs() {
 
 # A phase runs in a sandbox of its own, entered in steps:
 #
-# sandbox_tools TOOL...: root again (the saved uid), in a new network and
-# mount namespace, lo up, / private, and an empty /sw with exactly TOOLs
-# mounted (mount_pkgs; on the host's tools, no SWBUILD_NEEDS,
-# /sw/bash/bin/bash is the host's bash), bound onto itself.  Every sandbox starts from an empty /sw:
-# what it would inherit from the outer namespace can't be recognised
-# reliably (a loop device's backing file reads /<image> when it was set up
-# through a mount this namespace can't see), and mounting an image again
-# where it is already mounted fails with -EBUSY.
+# sandbox_tools TOOL...: root again, in new network and mount namespaces,
+# lo up, / private, and an empty /sw with exactly TOOLs mounted (no
+# SWBUILD_NEEDS: the host's bash at /sw/bash/bin/bash).  Empty, because what
+# it would inherit can't be recognised (a loop device's backing file reads
+# as seen through a mount this namespace can't see), and mounting an image
+# again where it is mounted fails with EBUSY.
 sandbox_tools() {
     as_root
     call unshare $(( CLONE_NEWNET | CLONE_NEWNS ))
@@ -1142,9 +1056,8 @@ sandbox_tools() {
     call mount /sw /sw $NULL $(( MS_BIND | MS_REC )) $NULL
 }
 
-# sandbox_root DIR: / read-only, entered again so that the mounts below it
-# are in place, with DIR the working directory, and /tmp, /var/tmp and
-# /dev/shm tmpfs of its own.
+# sandbox_root DIR: / read-only (entered again, so the mounts below are in
+# place), DIR the working directory, /tmp, /var/tmp and /dev/shm tmpfs.
 sandbox_root() {
     local d
     call mount / / $NULL $(( MS_BIND | MS_REC )) $NULL
@@ -1158,15 +1071,11 @@ sandbox_root() {
     done
 }
 
-# sandbox_env JOBS: the environment, nothing of swbuild's but TERM, with
-# JOBS jobs for make and the test suites (nproc's, asked before
-# sandbox_tools: a toolset may have no nproc); then the build
-# environment's own (SWBUILD_ENV: its PATH, shells, ...).
-# SOURCE_DATE_EPOCH is 1, the same for every build of every recipe, so
-# that a change that doesn't change the result (a test, a comment) still
-# gives the same image.  Not 0: texinfo's makeinfo takes 0 as unset and
-# prints today's date for @today, so a manual differed from day to day.
-# (Not a commit's date either: every new commit would change the image.)
+# sandbox_env JOBS: an environment of nothing of swbuild's but TERM, JOBS
+# jobs (asked before sandbox_tools: a toolset may have no nproc), then the
+# build environment's own (SWBUILD_ENV).  SOURCE_DATE_EPOCH is 1 for every
+# build, so a change that doesn't change the result gives the same image;
+# not 0, which makeinfo takes as unset.
 sandbox_env() {
     set +h
     umask 022
@@ -1182,15 +1091,12 @@ sandbox_env() {
     SWBUILD_ENV
 }
 
-# phase_mounts PHASE DIR SUB: what a build phase sees under /sw and at
-# /work, its source directory DIR being $work_dir/src/SUB.  /sw/.build
-# (its fstab) is hidden behind a tmpfs, writable only for INSTALL's
-# DESTDIR; /sw is read-only.  /work is $work_dir/src, read-only, with only
-# the source directory writable (MAKE, INSTALL) or overlaid (CHECK).
-# Without an extracted source directory, /work itself is the phase's
-# directory.  A recipe with DIRECTORY entries moves them into its source
-# in MAKE, so there /work stays writable.  The mount points /sw/.build and
-# /work are made where the root lacks them.
+# phase_mounts PHASE DIR SUB: what a phase sees: /sw read-only, its
+# /sw/.build behind a tmpfs (writable only for INSTALL's DESTDIR), /work
+# $work_dir/src read-only but for the source directory DIR (SUB under it),
+# writable (MAKE, INSTALL) or overlaid (CHECK).  Without a source
+# directory, /work is DIR; with DIRECTORY entries, MAKE moves them, so
+# /work stays writable.  Mount points are made where the root lacks them.
 phase_mounts() {
     local phase="$1" wd="$2" sub="$3" src_root="$work_dir/src"
     make_dirs /sw/.build
@@ -1216,12 +1122,9 @@ phase_mounts() {
     fi
     if test "$phase" == CHECK
     then
-        # A deferred check's lower layer is the tree's squashfs, on
-        # another filesystem than the upper layer, and then only xino
-        # makes inode numbers agree: without it, readdir's d_ino and
-        # stat's st_ino differ for a new entry in a merged directory
-        # (glibc's posix/tst-dir matches by them).  Inline, both layers
-        # are on one filesystem and need nothing.
+        # A deferred check's lower layer, the tree's squashfs, is another
+        # file system than the upper one: only xino makes readdir's d_ino
+        # and stat's st_ino agree (glibc's posix/tst-dir compares them).
         local xino=""
         test "${ci_mode:-}" != check || xino=",xino=on"
         call mount overlay "$dir" overlay 0 "lowerdir=$wd,upperdir=$work_dir/test-results,workdir=$work_dir/test-work$xino"
@@ -1232,10 +1135,8 @@ phase_mounts() {
 }
 
 # lockdown_exec PHASE: the recipe's MAKE, CHECK or INSTALL, as the build
-# user, with exactly its BUILD_NEEDS, its source at /work (a phase sees
-# $work_dir/src there: the source directory, and beside it
-# ARCHIVES[1..N], which recipes use as ../<file>), no network, and
-# nothing else of the system writable.
+# user, with exactly its BUILD_NEEDS, $work_dir/src at /work (ARCHIVES[1..N]
+# beside the source, as ../<file>), no network, nothing else writable.
 lockdown_exec() (
     local wd="$PWD" src_root="$work_dir/src" sub="" jobs
     case "$1" in
@@ -1267,8 +1168,8 @@ lockdown_exec() (
     "$1"
 )
 
-# squashfs_exec STEP: STEP, swbuild's own making of a squashfs, as root,
-# with its own tools (SWBUILD_NEEDS' packages), /sw writable.
+# squashfs_exec STEP: STEP, as root, with SWBUILD_NEEDS' tools, /sw
+# writable.
 squashfs_exec() (
     local wd="$PWD" jobs
     jobs="$(nproc)"
@@ -1279,14 +1180,10 @@ squashfs_exec() (
     "$1"
 )
 
-# install_notices SRC DEST: the source's top-level licence and notice files
+# install_notices SRC DEST: SRC's top-level licence and notice files
 # (COPYING, LICENSE, LICENCE, COPYRIGHT, NOTICE, AUTHORS, README, with any
-# suffix), under their own names, into the package's root, e.g.
-# /sw/bash/COPYING.  Fluffy installs no documentation (the user,
-# 2026-11-28), but these stay, where they read clean.  What the recipe
-# installed there already is kept.  Part of the image format
-# (fluffy_image_format), so swbuild's own step (package_image), not the
-# recipe's.
+# suffix) into the package's root, DEST, unless the recipe installed one
+# of that name.  Part of the image format: swbuild's step, not the recipe's.
 install_notices() {
     local f n
     for f in "$1"/{COPYING,LICENSE,LICENCE,COPYRIGHT,NOTICE,AUTHORS,README}*
@@ -1305,25 +1202,20 @@ lockdown() {
     run_phase "$1" lockdown_exec "$1"
 }
 
-# A package's build runs in build_single_pkg's subshell, where its recipe
-# is sourced; the functions below work there, on its state: pkg,
-# progress, recipe_chk, mount_pkg, work_dir, phase_log, src_dir,
-# squashfs_file, the archives (parse_archives) and ci_mode.
+# Below, in build_single_pkg's subshell: its pkg, progress, recipe_chk,
+# mount_pkg, work_dir, phase_log, src_dir, squashfs_file, the archives and
+# ci_mode.
 
-# clear_work: the build's work area under work_dir (the sources, what
-# INSTALL installed, CHECK's overlay) gone, as root: CHECK's overlay
-# leaves directories only root may remove.
+# clear_work: the build's work area gone, as root: CHECK's overlay leaves
+# directories only root may remove.
 clear_work() (
     as_root
     rm -rf "$work_dir"/{src,installed,test-results,test-work}
 )
 
-# squash_image: the image of what INSTALL installed.  No documentation (the
-# user's decision, 2026-11-28: only --help): what a recipe still installs
-# of it is left out of the image (mksquashfs -e; the installed tree is
-# read-only here), and said, so that the recipe can stop making it.
-# Translations (share/locale) and licences (share/licenses) aren't
-# documentation.
+# squash_image: the image of what INSTALL installed, less any
+# documentation (mksquashfs -e: the tree is read-only here), named so the
+# recipe can stop making it.  share/locale and share/licenses stay.
 squash_image() {
     local d
     local -a dropped=()
@@ -1344,18 +1236,16 @@ squash_image() {
         ${dropped[@]:+-e "${dropped[@]}"}
 }
 
-# build_in_root: the package built in FLUFFY's root, by swbuild itself, run
-# again there (swbuild build-one), in a mount namespace of its own.
+# build_in_root: the package built by swbuild run again in FLUFFY's root
+# (build-one), in a mount namespace of its own.
 build_in_root() (
     as_root
 
     call unshare $CLONE_NEWNS
     call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
     # The chroot's / must be a mount root: each phase makes / private
-    # again (run_phase), and the kernel changes the propagation only of a
-    # mount's root (EINVAL otherwise).  FLUFFY may be a plain directory, so
-    # bind it onto itself first; everything below is mounted on that bind,
-    # and nothing leaves this private namespace.
+    # again, and the kernel changes the propagation only of a mount's root.
+    # So FLUFFY, maybe a plain directory, is bound onto itself first.
     call mount "$FLUFFY" "$FLUFFY" $NULL $(( MS_BIND | MS_REC )) $NULL
     root_mounts
     # In a subshell: mount_pkgs fails by fatal, whose exit would
@@ -1374,10 +1264,9 @@ build_in_root() (
     /sw/bash/bin/bash "$checkout/swbuild" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk"
 )
 
-# check_tree (swbuild check, CI): no sources and no build; the tree a
-# deferred build left after MAKE, fetched by the outer swbuild, is mounted
-# where PREPARE would have unpacked the sources, so CHECK's overlay has it
-# as its lower layer, read-only, and its upper layer starts empty.
+# check_tree (swbuild check): CHECK on the tree a deferred build left,
+# mounted where PREPARE would have unpacked the sources, as the overlay's
+# read-only lower layer.
 check_tree() {
     mount_tree() {
         as_root
@@ -1400,8 +1289,8 @@ check_tree() {
     log ""
 }
 
-# fetch_archive I: ARCHIVES' entry I in work/git (a git repository) or
-# in $work_dir/archives, fetched unless it is there.
+# fetch_archive I: ARCHIVES' entry I fetched into work/git or
+# $work_dir/archives unless there; fatal on a checksum mismatch.
 fetch_archive() {
     local sum="${arc_sum[$1]}" url="${arc_url[$1]}" file="$work_dir/archives/${arc_name[$1]}" got
     if is_git_url "$url"
@@ -1412,8 +1301,7 @@ fetch_archive() {
     check_sha256 "$file" "$sum" && return 0
     rm -f "$file.part.$$"
     [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$recipe_dir/${url#file://}"
-    # Retried as the cache's requests are: a release download's 504
-    # failed a CI step (build #74, grub).
+    # Retried as the cache's requests are: release downloads time out.
     curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
         --proto '=https,http,file' --output "$file.part.$$" -- "$url"
     sha256_hash "$file.part.$$" got
@@ -1421,15 +1309,11 @@ fetch_archive() {
     mv -f "$file.part.$$" "$file"
 }
 
-# place_archive I: ARCHIVES' entry I where it goes (parse_archives), in
-# the current directory, $work_dir/src.  A tarball's single top-level
-# directory is stripped, whatever it is called (a GitHub branch archive's
-# is <repo>-<branch>); a git repository comes with its submodules, and
-# git archive gives every file the commit's time, so make sees no
-# generated file as stale.  The recipe uses what is placed beside its
-# source as ../<file> (a git repository as ../<repo>.tar holding
-# <repo>/), and moves what is in a DIRECTORY where it belongs, as LFS's
-# steps do.
+# place_archive I: ARCHIVES' entry I placed (parse_archives) in the
+# current directory, $work_dir/src.  A tarball's one top-level directory
+# is stripped whatever its name; a git repository comes with its
+# submodules, every file at the commit's time, so make sees no generated
+# file as stale.
 place_archive() {
     local name="${arc_name[$1]}" dest="${arc_into[$1]}" url="${arc_url[$1]}"
     if test -n "$dest"
@@ -1452,14 +1336,14 @@ place_archive() {
     fi
 }
 
-# fetch_sources (PREPARE): the archives fetched, or found in
-# $work_dir/archives and work/git, and each placed under $work_dir/src.
+# fetch_sources (PREPARE): the archives fetched and placed under
+# $work_dir/src.
 fetch_sources() {
     local i
     clear_work
     mkdir -p "$work_dir/src" "$work_dir/installed"
-    # Saved-uid and saved-gid 0 dropped for good before any download
-    # or extraction (supplementary groups went at the start).
+    # Saved-uid and saved-gid 0 dropped for good before any download or
+    # extraction.
     (
         call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
         call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
@@ -1475,17 +1359,16 @@ fetch_sources() {
     )
 }
 
-# squash_tree (TREE, build --defer-check): $work_dir/src as MAKE left
-# it, as tree_file, for CHECK in its own step.
+# squash_tree (TREE): $work_dir/src as MAKE left it, as tree_file.
 squash_tree() {
     unset SOURCE_DATE_EPOCH
     mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
 }
 
-# package_image (PACKAGE): the licence and notice files of a source
-# directory added (install_notices: with swbuild's tools, as the build
-# user, whose INSTALL left the tree), the image made (squash_image) and
-# registered.
+# package_image (PACKAGE): the notices added, the image made and
+# registered.  install_notices runs as the build user, whose INSTALL left
+# the tree, with swbuild's tools: as root it would follow a source's
+# symlink to a file only root may read.
 package_image() {
     local img_chk
     # Out of the sources, which clear_work removes.
@@ -1495,8 +1378,7 @@ package_image() {
     (
         as_root
         sha256_hash "$squashfs_file.new" img_chk
-        # An image the same as the one here keeps its file (and the links
-        # to it).
+        # The same image keeps its file (and the links to it).
         if check_sha256 "$squashfs_file" "$img_chk"
         then
             rm -f "$squashfs_file.new"
@@ -1509,12 +1391,10 @@ package_image() {
     rm -f "$phase_log"
 }
 
-# build_single_pkg RECIPE PROGRESS CHECKSUM: the package of the recipe
-# file RECIPE built, its line saying PROGRESS (its place in the plan, as
-# [N/M]), and its image registered with its recipe checksum CHECKSUM.
-# recipe_dir is absolute: a file:// archive is fetched from it, and
-# build_in_root's swbuild finds the recipe in the root, where the checkout
-# is at its own path (a recipe outside the checkout isn't there).
+# build_single_pkg RECIPE PROGRESS CHECKSUM: RECIPE's package built, its
+# line saying PROGRESS ([N/M]), its image registered with CHECKSUM.
+# recipe_dir is absolute: a file:// archive is fetched from it, and the
+# root's swbuild finds the recipe where the checkout is bound.
 build_single_pkg() {
     local recipe_dir recipe_name progress="$2" recipe_chk="$3"
     recipe_arg "$1"
@@ -1525,8 +1405,8 @@ build_single_pkg() {
         phase_log="$work_dir/phase.log"
         rm -f "$phase_log"
 
-        # The build user's ids, keeping saved-uid 0 for swbuild's own steps as
-        # root; PREPARE drops it for good, in a subshell of its own.
+        # The build user's ids, keeping saved-uid 0 for swbuild's own steps;
+        # PREPARE drops it for good, in a subshell of its own.
         call setgroups 0 $NULL
         call setresgid "$SUDO_GID" "$SUDO_GID" 0
         call setresuid "$SUDO_UID" "$SUDO_UID" 0
@@ -1548,8 +1428,8 @@ build_single_pkg() {
             exit 0
         fi
 
-        # The package's line, which its phases continue; on Buildkite each
-        # phase gets its own section instead (run_phase).
+        # The package's line, which its phases continue (on Buildkite,
+        # sections instead).
         (( bk_log )) || log -n "$pkg${progress:+ $progress}:"
         if test "$ci_mode" == check
         then
@@ -1559,13 +1439,10 @@ build_single_pkg() {
         run_phase PREPARE fetch_sources
         cd "$src_dir"
         lockdown MAKE
-        # `build --defer-check` (CI): CHECK runs in its own step, `swbuild
-        # check`, on a snapshot of the tree as MAKE left it, taken before
-        # INSTALL, which can touch it: all of $work_dir/src, so CHECK sees
-        # ARCHIVES[1..N] beside the source directory too.  Not -all-root:
-        # CHECK runs as the build user and writes through its overlay.
-        # Without SOURCE_DATE_EPOCH, to which mksquashfs would clamp every
-        # file's time: the tree keeps its times, to the second.
+        # --defer-check: CHECK in its own step, on a snapshot of all of
+        # $work_dir/src as MAKE left it, before INSTALL can touch it.  Not
+        # -all-root: CHECK runs as the build user through its overlay.  No
+        # SOURCE_DATE_EPOCH, to which mksquashfs would clamp every time.
         if test "$ci_mode" != defer
         then
             lockdown CHECK
@@ -1580,20 +1457,15 @@ build_single_pkg() {
 }
 
 # The image format: what swbuild itself puts into or leaves out of every
-# image, beyond the recipe.  It is part of every recipe checksum, so
-# raising it rebuilds every package once.  1: until 2026-11-28; 2: no
-# documentation (squash_image drops share/man, share/info, share/doc, ...);
-# 3: licence and notice files at the package's root (install_notices).
+# image (2: no documentation; 3: licence and notice files).  It is in every
+# recipe checksum, so raising it rebuilds every package.
 fluffy_image_format=3
 
-# format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's recipe
-# checksum: a MIME multipart of the recipe (its part named PKG, not where
-# the recipe is); sourced, the sha256 of each
-# file it sources (sorted, each once: its build environment's too); and
-# manifest, the image of every package its build mounts (pkg_mounts: its
-# SWBUILD_NEEDS and BUILD_NEEDS and all they NEED; one PKG:SHA256 line
-# each, sorted).  Not its own NEEDS, which
-# its build doesn't mount: a package's NEEDS may be built after it.
+# format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's
+# recipe checksum: a MIME multipart of the recipe, the sha256s of the files
+# it sources, and the image of every package its build mounts, each list
+# sorted (see NOTES, "The recipe checksum").  Not its own NEEDS: they may
+# be built after it.
 format_recipe_mime() {
     local pkg="$1" boundary="===============fluffy-recipe-boundary===============" dep body sum i
     local -a deps=() sums=()
@@ -1605,14 +1477,12 @@ format_recipe_mime() {
     }
     printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
         "$fluffy_image_format" "$boundary"
-    # (The recipe read by bash, and the lists sorted by it: a plan works
-    # out every package's checksum.)
+    # (Read and sorted by bash: a plan works out every package's checksum.)
     mime_part text/x-shellscript "$pkg"
     IFS= read -r -d '' body < "${pkg_dir[$pkg]}/$pkg" || true
     printf '%s\r\n' "$body"
     mime_part text/plain sourced
-    # sha256s: lowercase hex, all as long, so bash's order is sort's in
-    # any locale; each once.
+    # sha256s: lowercase hex, all as long, so bash's order is sort's.
     for sum in ${pkg_sourced[$pkg]:-}
     do
         test -z "${seen[$sum]:-}" || continue
@@ -1635,26 +1505,19 @@ format_recipe_mime() {
     printf -- '--%s--\r\n' "$boundary"
 }
 
-# The plan (plan_pkgs), computed once and read by everything that walks
-# the build's graph: its targets' names, its packages in order, and per
-# package its recipe's directory (pkg_dir), its image's path (pkg_img, its
-# name holding the version), SWBUILD_NEEDS and BUILD_NEEDS (pkg_bneeds),
-# NEEDS, its sourced files' sha256s and whether it has a CHECK (1 or 0, as
-# plan prints it); what its build mounts (pkg_mounts: its BUILD_NEEDS and
-# all they NEED, in plan order), worked out by plan_mounts for the
-# packages that need it; and, once plan_resolve has worked them out, its
-# recipe checksum, its image's and its state.  A package's record is its
-# entry in each array, by its name.
-# One command per swbuild process: these are global.
+# The plan (plan_pkgs), one per process, as global arrays by package name:
+# targets and order; pkg_dir, pkg_img, pkg_bneeds (SWBUILD_NEEDS and
+# BUILD_NEEDS), pkg_needs, pkg_sourced and pkg_has_check; pkg_mounts
+# (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk and
+# plan_state.
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 
-# plan_load RECIPE...: the plan of building the packages of the recipe
-# files RECIPEs, sourcing each recipe once, printed as the declarations of
-# its arrays.  plan_pkgs runs it in a subshell, so that what recipes
-# define stays there.
+# plan_load RECIPE...: the plan, each recipe sourced once, printed as the
+# arrays' declarations; run in a subshell, so recipes' definitions stay
+# there.
 plan_load() {
     local -a targets=() order=() root_nodes=()
     local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
@@ -1718,7 +1581,6 @@ plan_load() {
 
     dfs order build_step "${root_nodes[@]}"
 
-    # The packages, in the order their builds come.
     local node
     local -a pkgs=()
     for node in "${order[@]}"
@@ -1729,15 +1591,12 @@ plan_load() {
     declare -p targets order pkg_dir pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_has_check
 }
 
-# plan_pkgs RECIPE...: the plan (plan_load) as the global arrays above,
-# each package's place in order (plan_at, from 0), and its place among
-# "PKG:" sorted as sort sorts them (mount_rank; LC_ALL=C: gcc-pass1:
-# before gcc:), by one sort, so that a recipe manifest's lines are put in
-# order by bash (format_recipe_mime), not by a sort each.
+# plan_pkgs RECIPE...: the plan (plan_load) as globals, with each
+# package's place in order (plan_at) and among "PKG:" as LC_ALL=C sort
+# orders them (mount_rank), so manifests are ordered by bash.
 plan_pkgs() {
     local plan p
     plan="$(plan_load "$@")" || exit 1
-    # Each "declare -" starts a line: as globals.
     plan="${plan//$'\n'declare -/$'\n'declare -g}"
     eval "${plan/#declare -/declare -g}"
     plan_at=() mount_rank=()
@@ -1751,14 +1610,13 @@ plan_pkgs() {
     done < <(printf '%s:\n' "${order[@]}" | LC_ALL=C sort)
 }
 
-# plan_label PKG: PKG's place in the plan as a log shows it, [N/TOTAL].
+# plan_label PKG: PKG's place in the plan, [N/TOTAL].
 plan_label() {
     printf '[%d/%d]' "$(( plan_at[$1] + 1 ))" "${#order[@]}"
 }
 
 # plan_mounts PKG: pkg_mounts[PKG], what PKG's build mounts (its
-# BUILD_NEEDS and all they NEED, in plan order), worked out when first
-# asked for: plan_run[P] is P and all it NEEDS.
+# BUILD_NEEDS and all they NEED, in plan order), worked out once.
 plan_mounts() {
     local n b
     test -z "${pkg_mounts[$1]+x}" || return 0
@@ -1789,27 +1647,10 @@ plan_mounts() {
     pkg_mounts["$1"]="${m[*]}"
 }
 
-# The binary cache: an OCI registry package (ghcr.io/fluffy-linux/sw)
-# holding images under tags named by recipe checksums alone, no package's
-# name: <recipe-checksum>, its recipe's image vetted (CI's promote tags it
-# only once the image's checks and the boot test passed), and
-# <recipe-checksum>.<kind>, CI's own tags (.built: a build step's image,
-# not vetted yet; see ci/cache.py).  A tag's manifest has one layer, the
-# squashfs, whose digest is the image checksum; the rest of a package's
-# fstab line comes from its recipe.
-#
-# FLUFFY_CACHE_REGISTRY (e.g. ghcr.io/fluffy-linux/sw) turns it on: swbuild
-# fetches the image of any recipe the registry has vetted instead of
-# building it, and writes its line, with plain curl, anonymously (a public
-# package) unless FLUFFY_CACHE_TOKEN_FILE names a readable file holding a
-# token.  build --resolve-unvetted (CI's build steps; by hand, to do
-# locally what a CI step does) takes the .built tag too when the vetted
-# one is missing (cache_unvetted).  Without it, only vetted images count.
-# swbuild only reads the cache: CI's steps publish.  Local builds without
-# FLUFFY_CACHE_REGISTRY never touch it.
-# A miss (the registry has no such tag) just means building; any other
-# cache failure (network, HTTP error, token, a manifest without a layer, an
-# image that doesn't match its digest) is fatal.
+# The binary cache (see NOTES, "The cache's tags by recipe checksum"):
+# FLUFFY_CACHE_REGISTRY turns it on, read anonymously unless
+# FLUFFY_CACHE_TOKEN_FILE names a token.  swbuild only reads it.  A miss
+# means building; any other failure is fatal.
 cache_enabled() {
     test -n "${FLUFFY_CACHE_REGISTRY:-}"
 }
@@ -1822,7 +1663,6 @@ cache_bearer=""
 cache_auth() {
     test -z "$cache_bearer" || return 0
     local json
-    # The token, as the bearer below, goes to curl on stdin (cache_curl).
     local auth=""
     if test -n "${FLUFFY_CACHE_TOKEN_FILE:-}" && test -r "$FLUFFY_CACHE_TOKEN_FILE"
     then
@@ -1834,17 +1674,14 @@ cache_auth() {
     cache_bearer="${BASH_REMATCH[1]}"
 }
 
-# cache_curl CONFIG ARG...: curl with ARGs and, read from a config on
-# stdin, the registry's bearer token and CONFIG (more of curl's config, or
-# none), so the token never appears in a command line (where other users
-# could read it in /proc).
+# cache_curl CONFIG ARG...: curl with ARGs, the bearer token and CONFIG
+# read from stdin, so the token is never in a command line (/proc).
 cache_curl() {
     printf 'header = "Authorization: Bearer %s"\n%s' "$cache_bearer" "$1" | curl -K - "${@:2}"
 }
 
-# cache_image_digest TAG DIGEST_VAR: 0 with the checksum of the tag's
-# single layer when the registry has the tag, 1 when it doesn't, 2 on
-# failure.
+# cache_image_digest TAG VAR: the tag's one layer's checksum into VAR;
+# 0 found, 1 not there, 2 on failure.
 cache_image_digest() {
     local tag="$1" out code
     local -n __digest_out="$2"
@@ -1862,25 +1699,18 @@ cache_image_digest() {
     __digest_out="${BASH_REMATCH[1]}"
 }
 
-# cache_seen TAG DIGEST: in a CI step, a tag found, remembered in
-# ci/cache.py's memo of tags found (/sw/.build/cache-seen, root's, 0644;
-# see cache.py), which then asks the registry for it no second time.
-# swbuild's one CI-only behaviour beside --resolve-unvetted: it saves a
-# cached build step 0.2 to 0.4 s of its 1.3 (657614c).
+# cache_seen TAG DIGEST: in a CI step, a tag found added to ci/cache.py's
+# memo of tags found (/sw/.build/cache-seen), which then doesn't ask again.
 cache_seen() {
     test -n "$ci_mode" || return 0
     test -e /sw/.build/cache-seen || install -m 0644 /dev/null /sw/.build/cache-seen
     printf '%s %s\n' "$1" "$2" >> /sw/.build/cache-seen
 }
 
-# cache_fetch PKG...: the images of PKGs (pkg_img_chk) that aren't here
-# yet, fetched all at once: one curl --parallel, every transfer started
-# together (up to curl's 300), then hashed several at a time, each given
-# its xattr (see sha256_of) and moved into place.  All at once, because
-# one image is the wait: 8 at a time, gcc's 650 MiB on its one
-# connection could start behind a hundred small ones and their
-# round trips (build 147's boot test: 24 s fetching).  A download that fails, or isn't the image it should
-# be, is fatal.
+# cache_fetch PKG...: the images of PKGs not here yet, every transfer
+# started at once (up to curl's 300: one big image is the wait, and must
+# not queue behind small ones), each checked and given its xattr; fatal
+# on any that fails or isn't its image.
 cache_fetch() {
     local pkg src digest
     local -A want=()
@@ -1925,28 +1755,21 @@ cache_fetch() {
     fi
 }
 
-# A CI step's mode: build --defer-check's (defer), check's (check) or
-# fetch's (fetch); empty in a local build.  plan_resolve, cache_seen,
-# phase_mounts and build_single_pkg read it.
+# A CI step's mode: defer, check or fetch; empty in a local build.
 ci_mode=""
 
 # swbuild build-one MODE RECIPE PROGRESS CHECKSUM: build_in_root's swbuild,
-# run again in FLUFFY's root: RECIPE's package built there
-# (build_single_pkg), in the CI step's MODE (ci_mode's: empty, defer or
-# check).
+# in FLUFFY's root, building RECIPE's package in ci_mode MODE.
 cmd_build_one() {
     test $# -eq 4 || fatal "Usage: $0 build-one <mode> <recipe> <progress> <recipe-checksum>"
     ci_mode="$1"
     build_single_pkg "${@:2}"
 }
 
-# lower_priority: this process, and every build process it starts, at low
-# priority, so the host stays responsive: CPU nice 9, and the idle I/O
-# class (ioprio_set, IOPRIO_WHO_PROCESS, self, IDLE << 13).  Not nice 19:
-# glibc's posix/tst-nice needs nice(10) to raise the value by 10, so 9 is
-# the most it can start at.  ioprio_set has no libc wrapper, and its
-# number is the architecture's (bash's own, HOSTTYPE); on one not listed,
-# the I/O class stays.
+# lower_priority: this process and its children at nice 9 and the idle I/O
+# class, so the host stays responsive.  Not 19: glibc's posix/tst-nice
+# needs nice(10) to raise the value by 10.  ioprio_set has no libc
+# wrapper: its number is the architecture's (left alone on others).
 lower_priority() {
     local ioprio_set=""
     dlcall setpriority int:0 int:0 int:9
@@ -1957,9 +1780,8 @@ lower_priority() {
     test -z "$ioprio_set" || dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
 }
 
-# build_start RECIPE...: what build, check and fetch do first: refused
-# unless sudo's caller is unprivileged, at low priority, the plan of
-# RECIPEs (plan_pkgs).
+# build_start RECIPE...: build's, check's and fetch's start: fatal unless
+# sudo's caller is unprivileged; low priority; the plan.
 build_start() {
     if test -z "${SUDO_UID:-}" || test -z "${SUDO_GID:-}"
     then
@@ -1974,13 +1796,10 @@ build_start() {
     plan_pkgs "$@"
 }
 
-# swbuild build RECIPE...: the images of the packages of the recipe files
-# RECIPEs and all they build with here, in plan order, each by its line if
-# its image is here, else fetched from the cache if one is set, else built:
-# resolved (plan_resolve), fetched (plan_fetch), built, until all are here.
-# --resolve-unvetted: an image CI built but hasn't vetted (the .built tag)
-# counts too (cache_unvetted).  --defer-check: CI's build step
-# (build_deferred).
+# swbuild build [--resolve-unvetted] RECIPE...: the images of RECIPEs'
+# packages and all they build with, in plan order, each by its line, else
+# from the cache, else built, until all are here.  --resolve-unvetted: the
+# .built tag counts too.  --defer-check: build_deferred.
 cmd_build() {
     while :
     do
@@ -2004,7 +1823,6 @@ cmd_build() {
     while :
     do
         plan_resolve
-        # The first package to build, if any.
         for next in "${order[@]}"
         do
             test "${plan_state[$next]:-}" == build && break
@@ -2020,19 +1838,16 @@ cmd_build() {
     done
 }
 
-# build_deferred RECIPE (swbuild build --defer-check, CI's build step):
-# only RECIPE's package, the target, built, CHECK deferred (its tree left
-# as tree_file), and only the images its build mounts fetched; every other
-# package of its plan comes from the fstab's lines the step was given, and
-# one without is fatal.  A target the cache has gets its line, naming that
-# image, which the step doesn't fetch, nor what it builds with.
+# build_deferred RECIPE (CI's build step): only RECIPE's package built,
+# CHECK deferred, and only what its build mounts fetched; the rest of its
+# plan by the lines the step was given, one missing being fatal.  A target
+# the cache has only gets its line, nothing fetched.
 build_deferred() {
     build_start "$1"
     local target="${targets[0]}" pkg
     local -a need=()
     plan_mounts "$target"
     read -ra need <<< "${pkg_mounts[$target]}"
-    # The tree a deferred build leaves is this run's alone, or none.
     rm -f "$tree_file"
     plan_resolve
     for pkg in "${order[@]}"
@@ -2051,9 +1866,8 @@ build_deferred() {
         build_single_pkg "${pkg_dir[$target]}/$target" "$(plan_label "$target")" "${pkg_recipe_chk[$target]}"
 }
 
-# plan_lines: a check or fetch step's plan resolved (plan_resolve), every
-# package by its line, which CI's steps are given: nothing is built, and a
-# package without one is fatal.
+# plan_lines: the plan resolved, every package by its line; one without
+# is fatal (check and fetch build nothing).
 plan_lines() {
     local pkg
     plan_resolve
@@ -2065,8 +1879,7 @@ plan_lines() {
 }
 
 # swbuild check RECIPE (CI's check step): CHECK on the tree a deferred
-# build left (tree_file, fetched by ci/cache.py), against the images the
-# package was built against: those its build mounts, by their lines.
+# build left, against the images its build mounts, by their lines.
 cmd_check() {
     test $# -eq 1 || fatal "Usage: $0 check <recipe>"
     ci_mode=check
@@ -2082,14 +1895,11 @@ cmd_check() {
     rm -f "$tree_file"
 }
 
-# swbuild fetch RECIPE... (CI's boot test, ci/step): the images of
-# RECIPEs' plan that a running system mounts, by their lines, fetched from
-# the cache if not here: every package but the -passN builds, which are
-# only resolved by their lines, their images not fetched.  That is
-# bootstrap.sh's filter of the lines, and boot-test.sh's: interim, as
-# theirs, until the installer writes /etc/sw/fstab (NOTES, "The
-# installer").  (The targets' NEEDS don't say it: libgcc NEEDS
-# glibc-pass1, whose /sw/glibc a running system mounts glibc at.)
+# swbuild fetch RECIPE... (CI's boot test): the images a running system
+# mounts, by their lines, fetched if not here: all but the -passN builds,
+# whose lines are only resolved.  bootstrap.sh's and boot-test.sh's filter,
+# interim until the installer writes /etc/sw/fstab (the targets' NEEDS
+# don't give the set: libgcc NEEDS glibc-pass1).
 cmd_fetch() {
     test $# -ge 1 || fatal "Usage: $0 fetch <recipe...>"
     ci_mode=fetch
@@ -2104,11 +1914,8 @@ cmd_fetch() {
     plan_fetch "${need[@]}"
 }
 
-# plan_fetch PKG...: the images of PKGs that plan_resolve resolved (line
-# or cache; any other is left), in order, here: a line's, its sha256
-# checked (by the xattr); else fetched from the registry by the sha256
-# its line or tag names, all at once (cache_fetch), and registered.  Each
-# is then here (plan_state).
+# plan_fetch PKG...: the images of PKGs resolved line or cache made here:
+# a line's checked (by its xattr), else all fetched at once and registered.
 plan_fetch() {
     local pkg
     local -a fetch=()
@@ -2137,30 +1944,16 @@ plan_fetch() {
     done
 }
 
-# plan_resolve: each package of the plan not resolved yet, in order, once
-# the images its build mounts are known (their pkg_img_chk; the plan's
-# order puts their builds first), by its recipe
-# checksum (worked out here, never taken from a line), into plan_state:
-#   line   the fstab's line for it is its recipe's, and, in a local build,
-#          its image is here: pkg_img_chk has the line's image (in a CI
-#          step, whether the image is here is plan_fetch's business);
-#   cache  no such line, but one of the cache's tags of its recipe names
-#          its image (only looked up): the vetted tag, else, with
-#          --resolve-unvetted, the .built one.  A CI step looks up only its
-#          target, and only in a build step: it is given the rest's lines;
-#   build  neither: it is to be built.
-# In a local build a line whose image is gone counts when a registry is set
-# (cmd_build fetches the image it names, by its sha256: a CI step's lines
-# name images its build steps published, not vetted yet), and otherwise
-# resolves as if there were none, by a build; what builds with it then
-# waits for that image, whatever its sha256 turns out to be.
-# cmd_build then makes a package whose image is here (or fetched, or
-# built) here.
-# A line whose recipe checksum isn't the one worked out (stale, or not
-# made for this recipe) counts for nothing.  A package whose build mounts
-# one still to be built stays unresolved: its recipe checksum needs that
-# image.  So a rebuild that makes the same image changes no checksum
-# after it (early cutoff, by image).
+# plan_resolve: each package not resolved yet whose build's mounts are
+# known, by its recipe checksum (worked out, never taken from a line), into
+# plan_state:
+#   line   the fstab's line is its recipe's, and, in a local build, its
+#          image is here or a registry is set to fetch it from;
+#   cache  else a cache tag of its recipe names its image (a CI step looks
+#          up only a build step's target);
+#   build  neither.
+# A package whose build mounts one still to be built waits for its image,
+# so a rebuild giving the same image changes no checksum after it.
 plan_resolve() {
     local pkg chk b ready rc img tag
     for pkg in "${order[@]}"
@@ -2199,26 +1992,17 @@ plan_resolve() {
     done
 }
 
-# swbuild plan RECIPE...: the build of RECIPEs' packages as a graph any CI
-# can run, from the recipes alone (no root, no fstab).  One record per line,
-# tab-separated fields, the first the record's kind; lists are
+# swbuild plan RECIPE...: the build as a graph any CI can run, from the
+# recipes alone (see NOTES, "swbuild plan").  Tab-separated records, lists
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
 #   pkg   NAME  file=PATH  check=0|1  mounts=...
 #   step  ID  kind=build|check  pkg=NAME  after=ID,...
-# Packages, then steps, come in plan order, each package's build step
-# before its check step (a package with a CHECK).  file is where its image
-# is, or will be, under /sw (image_path, its name holding the version): the
-# source of its fstab line, by which CI finds that line, never making the
-# path itself.  mounts are what its build mounts (its SWBUILD_NEEDS and
-# BUILD_NEEDS and all they NEED: the images its recipe checksum is made
-# from).  A step's after are the steps it waits for: build:P waits for the
-# build steps of what P's build mounts, check:P for build:P.
+# file is the image's path, by which CI finds its line.
 cmd_plan() {
     test $# -ge 1 || fatal "Usage: $0 plan <recipe...>"
     plan_pkgs "$@"
 
-    # The plan's lists are space-separated: commas for spaces, - for none.
     local mode=native pkg m a t="${targets[*]}"
     local -a steps=()
     test ! -v CROSS || mode=cross
