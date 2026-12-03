@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DIR="$(dirname "$(realpath "$0")")"
-FLUFFY="${FLUFFY:-/mnt/fluffy}"
+# Usage: sudo FLUFFY=ROOT ./bootstrap.sh: the Fluffy root ROOT made
+# ready, doing only what is not done yet.  FLUFFY has no default: unset,
+# swbuild and ci/ mean the running system's own /sw, not some root.
 
-test $# -eq 0 || { echo "Usage: $0" >&2; exit 2; }
+DIR="$(dirname "$(realpath "$0")")"
+
+if test $# -ne 0 || test -z "${FLUFFY:-}"
+then
+    echo "Usage: FLUFFY=ROOT $0" >&2
+    exit 2
+fi
 
 # On Buildkite (every CI step that uses the root runs this first), its
 # output goes in a collapsed section of its own, and only when there is
