@@ -2063,9 +2063,9 @@ cmd_plan() {
 # packages and all they NEED, from FLUFFY's lines and images (the running
 # system's without FLUFFY), copied into TARGET/sw (one there with the
 # line's sha256 kept; never over another image), and their lines as
-# TARGET/etc/swbuild/fstab, replaced whole, in the fstab's order.  No -passN build: a NEED of one is
-# the final image the system mounts at its mount point, and one without
-# that final is fatal.  bootstrap.sh merges TARGET/etc/swbuild/fstab over
+# TARGET/etc/swbuild/fstab, replaced whole, in the fstab's order.  No
+# -passN build: a NEED of one is the final image the system mounts at its
+# mount point, and one without that final is fatal.  bootstrap.sh merges TARGET/etc/swbuild/fstab over
 # the system's lines (NOTES, "swbuild deploy").
 cmd_deploy() {
     test $# -ge 2 || fatal "Usage: $0 deploy <target> <recipe...>"
@@ -2118,6 +2118,7 @@ cmd_deploy() {
     do
         fs_str "${line_of[$name]}" source src
         get_fs_opt "${line_of[$name]}" X-fluffy.image-checksum img || fatal "deploy: $name's line names no image checksum"
+        test -f "${FLUFFY:-}$src" || fatal "deploy: ${FLUFFY:-}$src, the image $name's line names, is missing"
         check_sha256 "${FLUFFY:-}$src" "$img" || fatal "deploy: ${FLUFFY:-}$src is not the image $name's line names"
         dst="$src"
         test ! -e "$target$dst" || check_sha256 "$target$dst" "$img" || dst="${src%.squashfs}.${img:0:12}.squashfs"
