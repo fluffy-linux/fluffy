@@ -2,15 +2,14 @@
 """ci/gc.py [--apply] [--keep N] [--grace-days D] [--branch NAME]
          [--max-minutes M] [--pipeline ORG/SLUG]
 
-The binary cache's garbage collector (the user's design, 2026-11-29).  It
-keeps:
+The binary cache's garbage collector.  It keeps:
   - the roots: for each mode (cross, native), the N (10) newest world
     manifests of the branch (🐶) and the one its moving tag names, with
     every image their rows name: a tag <recipe-checksum>, or that with
     .built, .checked or .tree (the deferred checks' tree), whose recipe
     checksum is a row's; and so too a tag of the cache's first scheme,
-    <pkg>.<recipe-checksum>[.built|.checked|.tree] (until 2026-12-01),
-    so that the worlds made with them stay whole until they age out;
+    <pkg>.<recipe-checksum>[.built|.checked|.tree], so that the worlds
+    made with them stay whole until they age out;
   - anything created or tagged in the last D (3) days: a running or recent
     build's .built, .checked and .tree images, and worlds of other branches
     while they are new.  Three days is far longer than a build (at most 12

@@ -4,8 +4,8 @@ step's dealings with the binary cache for PKG, the package of RECIPE (a
 recipe file's path, as swbuild takes it), around swbuild, which builds and
 checks and only ever reads the cache.
 
-The cache's tags are named by recipe checksums alone (the user,
-2026-12-01).  CI's own (the user's design, 2026-11-28: a commit is all or
+The cache's tags are named by recipe checksums alone (see NOTES, "The
+cache's tags by recipe checksum").  CI's own (a commit is all or
 nothing): a build step publishes its image as <recipe>.built, which every
 later CI step, in any build, uses (the image is its recipe's output;
 whether it is tested is another tag), and its deferred check's tree as
