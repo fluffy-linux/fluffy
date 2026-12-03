@@ -190,8 +190,8 @@ fi
 checkout="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # setup: what every command needs but plan, which reads only the recipes:
-# uid 0, FLUFFY's /sw at /sw in a mount namespace of swbuild's own,
-# libmount, and the fstab.
+# uid 0, FLUFFY's /sw at /sw (made if missing) in a mount namespace of
+# swbuild's own, libmount, and the fstab.
 setup() {
     if (( EUID != 0 ))
     then
@@ -199,6 +199,7 @@ setup() {
     fi
     if test -n "${FLUFFY:-}"
     then
+        mkdir -p /sw
         call unshare $CLONE_NEWNS
         call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
         call mount "$FLUFFY/sw" /sw $NULL $(( MS_BIND | MS_REC )) $NULL
@@ -610,30 +611,81 @@ has_id() {
 }
 
 # mount_chroot_etc: at FLUFFY's /etc, a copy of it (on the root's /run,
-# the tmpfs root_mounts has just mounted) with, under sudo, the users and
-# groups a build needs that it lacks (root, nobody, the build user's ids
-# as builder, tty, nogroup).
+# the tmpfs root_mounts has just mounted) with what a build needs that the
+# root lacks: the users and groups (root, nobody, the build user's ids as
+# builder, tty, nogroup), and hosts, protocols and services, which glibc
+# reads at those paths: enough for localhost and the common services
+# (libstdc++'s resolver tests look up localhost/http), the same in every
+# root.  A system's own come from /sw/*/etc (NOTES, "Target Minimal Boot
+# State"); a build's /sw holds only its BUILD_NEEDS.
 mount_chroot_etc() {
     local chroot_etc="$FLUFFY/run/.chroot-etc"
     mkdir "$chroot_etc"
     cp -a "$FLUFFY/etc/." "$chroot_etc/"
 
-    if test -n "${SUDO_UID:-}" && test -n "${SUDO_GID:-}"
-    then
-        # add_entry FILE NAME ENTRY: ENTRY added to FILE unless it has NAME.
-        add_entry() {
-            grep -q "^$2:" "$chroot_etc/$1" || printf '%s\n' "$3" >> "$chroot_etc/$1"
-        }
-        touch "$chroot_etc/passwd" "$chroot_etc/group"
-        add_entry passwd root 'root:x:0:0:root:/root:/sw/bash/bin/bash'
-        add_entry passwd nobody 'nobody:*:65534:65534:Unprivileged User:/dev/null:/sw/coreutils/bin/false'
-        has_id "$chroot_etc/passwd" "$SUDO_UID" ||
-            printf 'builder:*:%s:%s:Builder:/tmp:/sw/bash/bin/bash\n' "$SUDO_UID" "$SUDO_GID" >> "$chroot_etc/passwd"
-        add_entry group root 'root:x:0:'
-        add_entry group tty 'tty:x:5:'
-        add_entry group nogroup 'nogroup:x:65534:'
-        has_id "$chroot_etc/group" "$SUDO_GID" || printf 'builder:x:%s:\n' "$SUDO_GID" >> "$chroot_etc/group"
-    fi
+    # add_entry FILE NAME ENTRY: ENTRY added to FILE unless it has NAME.
+    add_entry() {
+        grep -q "^$2:" "$chroot_etc/$1" || printf '%s\n' "$3" >> "$chroot_etc/$1"
+    }
+    touch "$chroot_etc/passwd" "$chroot_etc/group"
+    add_entry passwd root 'root:x:0:0:root:/root:/sw/bash/bin/bash'
+    add_entry passwd nobody 'nobody:*:65534:65534:Unprivileged User:/dev/null:/sw/coreutils/bin/false'
+    has_id "$chroot_etc/passwd" "$SUDO_UID" ||
+        printf 'builder:*:%s:%s:Builder:/tmp:/sw/bash/bin/bash\n' "$SUDO_UID" "$SUDO_GID" >> "$chroot_etc/passwd"
+    add_entry group root 'root:x:0:'
+    add_entry group tty 'tty:x:5:'
+    add_entry group nogroup 'nogroup:x:65534:'
+    has_id "$chroot_etc/group" "$SUDO_GID" || printf 'builder:x:%s:\n' "$SUDO_GID" >> "$chroot_etc/group"
+
+    # has_file NAME: whether the root has /etc/NAME (a link too).
+    has_file() {
+        test -e "$chroot_etc/$1" || test -L "$chroot_etc/$1"
+    }
+    has_file hosts || cat << "EOF" > "$chroot_etc/hosts"
+127.0.0.1 localhost
+::1 localhost ip6-localhost ip6-loopback
+ff02::1 ip6-allnodes
+ff02::2 ip6-allrouters
+EOF
+    has_file protocols || cat << "EOF" > "$chroot_etc/protocols"
+ip      0       IP
+icmp    1       ICMP
+tcp     6       TCP
+udp     17      UDP
+ipv6    41      IPv6
+EOF
+    has_file services || cat << "EOF" > "$chroot_etc/services"
+echo            7/tcp
+echo            7/udp
+discard         9/tcp           sink null
+discard         9/udp           sink null
+daytime         13/tcp
+daytime         13/udp
+qotd            17/tcp          quote
+chargen         19/tcp          ttytst source
+chargen         19/udp          ttytst source
+ftp-data        20/tcp
+ftp             21/tcp
+ssh             22/tcp
+telnet          23/tcp
+smtp            25/tcp          mail
+time            37/tcp          timserver
+time            37/udp          timserver
+domain          53/tcp
+domain          53/udp
+http            80/tcp          www
+http            80/udp
+pop3            110/tcp         pop-3
+sunrpc          111/tcp         portmapper
+sunrpc          111/udp         portmapper
+auth            113/tcp         ident
+nntp            119/tcp         readnews
+ntp             123/udp
+imap            143/tcp         imap4
+snmp            161/udp
+https           443/tcp
+https           443/udp
+EOF
 
     call mount "$chroot_etc" "$FLUFFY/etc" $NULL $(( MS_BIND | MS_REC )) $NULL
 }
@@ -1137,10 +1189,12 @@ sandbox_env() {
 # the source directory writable (MAKE, INSTALL) or overlaid (CHECK).
 # Without an extracted source directory, /work itself is the phase's
 # directory.  A recipe with DIRECTORY entries moves them into its source
-# in MAKE, so there /work stays writable.
+# in MAKE, so there /work stays writable.  The mount points /sw/.build and
+# /work are made where the root lacks them.
 phase_mounts() {
     local phase="$1" wd="$2" sub="$3" src_root="$work_dir/src"
     make_dirs /sw/.build
+    make_dirs /work
     if test "$phase" == INSTALL
     then
         call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
