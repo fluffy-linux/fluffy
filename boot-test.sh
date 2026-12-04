@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # boot-test.sh: install the packages of RECIPEs from a built Fluffy root on
 # a fresh disk image and boot it under QEMU/KVM; it passes when a getty's
-# "login:" prompt reaches the serial console.
+# "login:" prompt reaches the serial console and systemd says the system is
+# running (systemctl is-system-running: no unit failed).
 #
 # Usage: sudo FLUFFY=/mnt/ci ./boot-test.sh [options] RECIPE...
 #
@@ -13,17 +14,22 @@
 #                 go (OUT, default ./boot-test)
 #   --keep        keep the image after a pass (KEEP=1; it is always kept
 #                 after a failure)
+#   --analyze     also have the guest send systemd-analyze's report and
+#                 plot (ANALYZE=1): a script that needs bash, coreutils
+#                 and gzip, so only for a set of packages that has them
 #
 # Environment:
 #   FLUFFY        a Fluffy root holding RECIPEs' images and their lines
 #   SIZE          the image's size (default 5G)
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
-#   ANALYZE_WAIT  after login:, how long to wait for the guest's
-#                 systemd-analyze report (default 60 s)
+#   ANALYZE_WAIT  after login:, how long to wait for the guest's state
+#                 (and systemd-analyze report) (default 60 s)
 #
-# Outputs, in OUT: serial.log (the console), report.log (the guest's
-# systemd-analyze report, on its second serial port), boot-analyze.txt
+# Outputs, in OUT: serial.log (the console), state.log (the guest's
+# systemctl is-system-running, on its third serial port, with nothing but
+# systemd), report.log (with --analyze, the guest's systemd-analyze
+# report, on its second serial port), boot-analyze.txt
 # (systemd-analyze time, critical-chain and blame), boot-plot.svg
 # (systemd-analyze plot), and annotation.md with annotation-style, a
 # Buildkite annotation of them.
@@ -39,9 +45,10 @@
 # so systemd's getty generator starts a getty there.  The firmware is
 # QEMU's own (SeaBIOS).
 #
-# Exit status: 0 when "login:" appeared in time; 1 otherwise (no login:
-# within the timeout, QEMU exited, a kernel panic, a dead /init, grub found
-# nothing to boot, or a step before the boot failed).  QEMU is killed, and
+# Exit status: 0 when "login:" appeared in time and the state is running; 1
+# otherwise (no login: within the timeout, QEMU exited, a kernel panic, a
+# dead /init, grub found nothing to boot, a state other than running or
+# none, or a step before the boot failed).  QEMU is killed, and
 # the loop device and the mounts are released, however it ends.
 #
 # Needs: root, /dev/kvm, chroot, qemu-system-x86_64,
@@ -61,6 +68,7 @@ do
         --out) OUT="${2:?}"; shift 2 ;;
         --out=*) OUT="${1#*=}"; shift ;;
         --keep) KEEP=1; shift ;;
+        --analyze) ANALYZE=1; shift ;;
         -h|--help) usage ;;
         -*) echo "boot-test: unknown argument: $1" >&2; usage ;;
         *) RECIPES+=("$1"); shift ;;
@@ -70,8 +78,9 @@ done
 TIMEOUT="${TIMEOUT:-180}"
 OUT="${OUT:-$PWD/boot-test}"
 KEEP="${KEEP:-0}"
+ANALYZE="${ANALYZE:-0}"
 ANALYZE_WAIT="${ANALYZE_WAIT:-60}"
-export TIMEOUT OUT KEEP ANALYZE_WAIT
+export TIMEOUT OUT KEEP ANALYZE ANALYZE_WAIT
 
 test "$(id -u)" = 0 || die "must run as root (sudo)"
 
@@ -107,7 +116,8 @@ mkdir -p "$OUT"
 IMG="$OUT/disk.img"
 LOG="$OUT/serial.log"
 REPORT="$OUT/report.log"
-rm -f "$IMG" "$LOG" "$REPORT"
+STATE="$OUT/state.log"
+rm -f "$IMG" "$LOG" "$REPORT" "$STATE"
 
 LOOP="" MNT="" QEMU_PID=""
 cleanup() {
@@ -198,11 +208,38 @@ chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
     > "$OUT/grub-install.log" 2>&1 \
     || { cat "$OUT/grub-install.log" >&2; die "grub-install failed"; }
 
-# The boot's own measurements, from systemd-analyze, once boot has
-# finished: on a second serial port between markers, the plot (an SVG
-# timeline) gzipped and in base64.  The host stops the guest once it has
-# both login: and the report.  Only in this throwaway image.  Type=exec,
-# so the unit is up at once and doesn't hold up the boot it waits for.
+# The system's state once boot has finished, on a third serial port, ttyS2
+# (QEMU writes it to state.log), with nothing but systemd, which every set
+# of packages booted has: systemctl is-system-running --wait.  Type=exec,
+# so the unit is up at once and doesn't hold up the boot it waits for; its
+# exit status ignored (-), so a degraded system's unit doesn't fail too.
+# Straight to the tty: TERM, COLUMNS and LINES given and colours off, so
+# systemctl asks the terminal nothing (it would wait for answers that never
+# come).  Only in this throwaway image.
+mkdir -p "$MNT/etc/systemd/system/multi-user.target.wants"
+cat > "$MNT/etc/systemd/system/boot-test-state.service" << "EOF"
+[Unit]
+Description=boot-test: the system's state on the third serial port
+After=multi-user.target
+
+[Service]
+Type=exec
+Environment=TERM=dumb COLUMNS=80 LINES=24 SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat
+ExecStart=-/sw/systemd/bin/systemctl is-system-running --wait
+StandardOutput=file:/dev/ttyS2
+StandardError=file:/dev/ttyS2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+ln -sf ../boot-test-state.service "$MNT/etc/systemd/system/multi-user.target.wants/boot-test-state.service"
+
+# With --analyze, the boot's own measurements, from systemd-analyze, once
+# boot has finished: on a second serial port between markers, the plot (an
+# SVG timeline) gzipped and in base64.  The host stops the guest once it
+# has login:, the state and the report.  Type=exec, as above.
+if test "$ANALYZE" = 1
+then
 cat > "$MNT/etc/boot-test-analyze" << "EOF"
 #!/sw/bash/bin/bash
 export PATH='/sw/*/bin' SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat TERM=dumb
@@ -226,7 +263,6 @@ systemctl is-system-running --wait > /dev/null 2>&1
 } 2>&1 | cat > /dev/ttyS1
 EOF
 chmod 755 "$MNT/etc/boot-test-analyze"
-mkdir -p "$MNT/etc/systemd/system/multi-user.target.wants"
 cat > "$MNT/etc/systemd/system/boot-test-analyze.service" << "EOF"
 [Unit]
 Description=boot-test: systemd-analyze on the serial console
@@ -240,6 +276,7 @@ ExecStart=/etc/boot-test-analyze
 WantedBy=multi-user.target
 EOF
 ln -sf ../boot-test-analyze.service "$MNT/etc/systemd/system/multi-user.target.wants/boot-test-analyze.service"
+fi
 
 # Everything on the disk before QEMU opens it.
 umount "$MNT"
@@ -256,7 +293,7 @@ timeout --kill-after=5 "$TIMEOUT" \
     qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp "$SMP" -m "$MEM" \
     -drive "file=$IMG,format=raw,if=virtio" \
     -nic none -no-reboot \
-    -nographic -monitor none -serial "file:$LOG" -serial "file:$REPORT" \
+    -nographic -monitor none -serial "file:$LOG" -serial "file:$REPORT" -serial "file:$STATE" \
     < /dev/null > "$OUT/qemu.log" 2>&1 &
 QEMU_PID=$!
 
@@ -291,13 +328,18 @@ do
     fi
 done
 elapsed="$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')"
-# After login:, wait for the guest's systemd-analyze report, up to
-# ANALYZE_WAIT seconds, but not past QEMU's hard limit; then stop QEMU.
+# After login:, wait for the guest's state (and, with --analyze, its
+# systemd-analyze report), up to ANALYZE_WAIT seconds, but not past QEMU's
+# hard limit; then stop QEMU.
 if test "$result" = pass && test -n "$QEMU_PID"
 then
     for _ in $(seq $(( ANALYZE_WAIT * 5 )))
     do
-        grep -aq '@@boot-test-plot-end@@' "$REPORT" 2>/dev/null && break
+        if grep -aqE '^[a-z]+' "$STATE" 2>/dev/null
+        then
+            test "$ANALYZE" = 1 || break
+            grep -aq '@@boot-test-plot-end@@' "$REPORT" 2>/dev/null && break
+        fi
         kill -0 "$QEMU_PID" 2>/dev/null || break
         sleep 0.2
     done
@@ -313,6 +355,13 @@ fi
 clean_log() {
     sed 's/\x1b\[[0-9;?!]*[A-Za-z]//g; s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\)//g; s/\x1bP[^\x1b]*\x1b\\//g; s/\x1b[78]//g; s/\r//g' "$LOG" 2>/dev/null
 }
+# The guest's state: running, or what it was instead (degraded: a unit
+# failed), or none.  login: alone isn't a pass.
+state="$(tr -d '\r' < "$STATE" 2>/dev/null | grep -aoE '^[a-z]+' | head -n 1 || true)"
+if test "$result" = pass && test "$state" != running
+then
+    result=state
+fi
 # systemd-analyze's report and plot, when the guest sent them.
 analyze="$OUT/boot-analyze.txt" plot="$OUT/boot-plot.svg"
 rm -f "$analyze" "$plot"
@@ -330,9 +379,15 @@ if test -f "$analyze"
 then
     cat "$analyze"
     echo "-----"
-else
-    echo "boot-test: no systemd-analyze report from the guest (the test still judges by login:)"
+elif test "$ANALYZE" = 1
+then
+    echo "boot-test: no systemd-analyze report from the guest (the test judges by login: and the state)"
 fi
+echo "state: ${state:-none}"
+# The units that failed, as the console said.
+failed_units() {
+    clean_log | sed -n 's/.*\[FAILED\] Failed to start \(.*\)\.$/\1/p' | sort -u
+}
 
 # A Buildkite annotation (annotation.md, its style in annotation-style),
 # which the pipeline's step posts: the result, systemd-analyze's times, the
@@ -363,6 +418,13 @@ write_annotation() {
             echo '```'
             echo '</details>'
         fi
+        if test "$result" = state && test -n "$(failed_units)"
+        then
+            echo
+            echo 'Failed to start:'
+            echo
+            failed_units | sed 's/^/- /'
+        fi
         if test "$style" = error
         then
             echo
@@ -378,9 +440,15 @@ write_annotation() {
 }
 case "$result" in
     pass)
-        echo "boot-test: PASS: login: after ${elapsed}s"
-        write_annotation success "\`login:\` after ${elapsed} s"
+        echo "boot-test: PASS: login: after ${elapsed}s, and running"
+        write_annotation success "\`login:\` after ${elapsed} s, and running"
         test "$KEEP" = 1 || rm -f "$IMG"
+        ;;
+    state)
+        failed_units | sed 's/^/boot-test: failed to start: /' >&2
+        echo "boot-test: FAIL: login: after ${elapsed}s, but the system is ${state:-in no state it told} (not running)" >&2
+        write_annotation error "FAIL, \`login:\` after ${elapsed} s, but ${state:-no state}, not running"
+        exit 1
         ;;
     timeout)
         echo "boot-test: FAIL: no login: within ${TIMEOUT}s; QEMU killed" >&2

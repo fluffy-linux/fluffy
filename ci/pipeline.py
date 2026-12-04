@@ -145,10 +145,13 @@ def main(args):
         # 3 minutes).
         # Twice, the same steps on two sets: world, and the packages kept
         # from the start (KEEP=system), the least a system boots with.
+        # Both must reach login: and systemd's running state; world's also
+        # sends systemd-analyze's report (--analyze: a script that needs
+        # bash, coreutils and gzip, which the least system needn't have).
         kept = [recipe(p["name"]) for p in plan["packages"] if p["keep"] == "system"]
         if not kept:
             fatal("ci/pipeline.py: no package is kept (KEEP=system): nothing to boot the least system with")
-        boots = {"boot-test": tq, "boot-test-system": "".join(" " + shlex.quote(r) for r in kept)}
+        boots = {"boot-test": " --analyze" + tq, "boot-test-system": "".join(" " + shlex.quote(r) for r in kept)}
         for label, args in boots.items():
             step(label, step_cmd + " boot-test" + args, builds, timeout_in_minutes=15,
                  artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
