@@ -115,14 +115,15 @@ recipe_arg() {
 # recipe_eval DIR PKG: the recipe DIR/PKG sourced in DIR, where its
 # includes are, over nothing of another recipe's; fatal without a valid
 # VERSION or a build environment (SWBUILD_NEEDS and SWBUILD_ENV, from a
-# file it sources: there is no default, on purpose), or with a KEEP other
-# than system (a package kept from the start, the set a system boots
-# with; swctl alone writes keep=user).
+# file it sources: there is no default, on purpose), or with a KEEP but
+# KEEP=system (a package kept from the start, the set a system boots
+# with; swctl alone writes keep=user): a recipe says that, or nothing.
 recipe_eval() {
     local back="$PWD"
     unset -f MAKE CHECK INSTALL SWBUILD_ENV
     unset SWBUILD_NEEDS
-    VERSION="" KEEP="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
+    unset KEEP
+    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
     cd "$1"
     # shellcheck disable=SC1090
     builtin source "./$2"
@@ -131,7 +132,7 @@ recipe_eval() {
     # (src_matches_pkg): a digit first, and no -.
     [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]] ||
         fatal "invalid VERSION in $2: '$VERSION' (a digit, then letters, digits, ., _ or +)"
-    [[ "$KEEP" == "" || "$KEEP" == system ]] || fatal "invalid KEEP in $2: '$KEEP' (system, or none)"
+    ! test -v KEEP || test "$KEEP" == system || fatal "invalid KEEP in $2: '$KEEP' (its one value is system)"
     # (SWBUILD_NEEDS is set by what the recipe sources.)
     # shellcheck disable=SC2153
     [[ "$(type -t SWBUILD_ENV)" == function && "$(declare -p SWBUILD_NEEDS 2> /dev/null)" == "declare -a"* ]] ||
@@ -1431,7 +1432,7 @@ package_image() {
         else
             mv -f "$squashfs_file.new" "$squashfs_file"
         fi
-        fstab_register "$pkg" "$squashfs_file" "$img_chk" "${NEEDS[*]}" "$recipe_chk" "$KEEP"
+        fstab_register "$pkg" "$squashfs_file" "$img_chk" "${NEEDS[*]}" "$recipe_chk" "${KEEP:-}"
         clear_work
     )
     rm -f "$phase_log"
@@ -1607,7 +1608,7 @@ plan_load() {
         pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
         image_path "pkg_img[$pkg_name]" "$pkg_name" "$VERSION"
         pkg_needs["$pkg_name"]="${NEEDS[*]}"
-        pkg_keep["$pkg_name"]="$KEEP"
+        pkg_keep["$pkg_name"]="${KEEP:-}"
         pkg_has_check["$pkg_name"]=0
         test "$(type -t CHECK)" != function || pkg_has_check["$pkg_name"]=1
 
