@@ -17,10 +17,13 @@ recipe of its package (in the targets' directory, as swbuild finds it):
   check-<pkg>   after build-<pkg>
 then CI's own policy, which the plan doesn't carry, for world's recipe
 alone (promote.py promotes it alone, and refuses anything else):
-  boot-test     once world is built: its images booted under KVM
-  promote       after every check, the boot test and world's build: the
-                whole plan vetted at once, and the world's manifest
-                published (a commit is all or nothing)
+  boot-test     after every build: world's images booted under KVM
+  boot-test-system
+                the same, for the packages kept from the start
+                (KEEP=system) alone: the least system boots
+  promote       after every build, check and boot test: the whole plan
+                vetted at once, and the world's manifest published (a
+                commit is all or nothing)
 and, for a cross world, when FLUFFY_CI_NATIVE names a pipeline:
   native        once promote has passed, that pipeline's build of the
                 same commit and branch, not waited for: a build without
@@ -140,12 +143,19 @@ def main(args):
         # build need not come last).  A short limit, so that a wedged boot
         # cannot hold an agent (boot-test.sh's own limit for the boot is
         # 3 minutes).
-        step("boot-test", step_cmd + " boot-test" + tq, builds, timeout_in_minutes=15,
-             artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
-                             "boot-test/boot-plot.svg"])
+        # Twice, the same steps on two sets: world, and the packages kept
+        # from the start (KEEP=system), the least a system boots with.
+        kept = [recipe(p["name"]) for p in plan["packages"] if p["keep"] == "system"]
+        if not kept:
+            fatal("ci/pipeline.py: no package is kept (KEEP=system): nothing to boot the least system with")
+        boots = {"boot-test": tq, "boot-test-system": "".join(" " + shlex.quote(r) for r in kept)}
+        for label, args in boots.items():
+            step(label, step_cmd + " boot-test" + args, builds, timeout_in_minutes=15,
+                 artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
+                                 "boot-test/boot-plot.svg"])
         # promote: the whole plan vetted at once, after every build and
-        # check and the boot test.
-        promote = step("promote", step_cmd + " promote" + tq, builds + checks + ["boot-test"])
+        # check and both boot tests.
+        promote = step("promote", step_cmd + " promote" + tq, builds + checks + list(boots))
         if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
             promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
         # The native build: after the cross world is promoted, never

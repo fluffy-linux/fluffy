@@ -115,12 +115,14 @@ recipe_arg() {
 # recipe_eval DIR PKG: the recipe DIR/PKG sourced in DIR, where its
 # includes are, over nothing of another recipe's; fatal without a valid
 # VERSION or a build environment (SWBUILD_NEEDS and SWBUILD_ENV, from a
-# file it sources: there is no default, on purpose).
+# file it sources: there is no default, on purpose), or with a KEEP other
+# than system (a package kept from the start, the set a system boots
+# with; swctl alone writes keep=user).
 recipe_eval() {
     local back="$PWD"
     unset -f MAKE CHECK INSTALL SWBUILD_ENV
     unset SWBUILD_NEEDS
-    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
+    VERSION="" KEEP="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
     cd "$1"
     # shellcheck disable=SC1090
     builtin source "./$2"
@@ -129,6 +131,7 @@ recipe_eval() {
     # (src_matches_pkg): a digit first, and no -.
     [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]] ||
         fatal "invalid VERSION in $2: '$VERSION' (a digit, then letters, digits, ., _ or +)"
+    [[ "$KEEP" == "" || "$KEEP" == system ]] || fatal "invalid KEEP in $2: '$KEEP' (system, or none)"
     # (SWBUILD_NEEDS is set by what the recipe sources.)
     # shellcheck disable=SC2153
     [[ "$(type -t SWBUILD_ENV)" == function && "$(declare -p SWBUILD_NEEDS 2> /dev/null)" == "declare -a"* ]] ||
@@ -833,15 +836,16 @@ fs_set() {
     call mnt_fs_set_options "$fs" "string:$3"
 }
 
-# fstab_register PKG SRC IMAGE NEEDS RECIPE: PKG's line set to the image SRC,
-# its checksum IMAGE, NEEDS and RECIPE's checksum, and saved; an earlier
-# version's image removed.  The one place a line is made.
+# fstab_register PKG SRC IMAGE NEEDS RECIPE KEEP: PKG's line set to the
+# image SRC, its checksum IMAGE, KEEP (system, or none), NEEDS and
+# RECIPE's checksum, and saved; an earlier version's image removed.  The
+# one place a line is made.
 fstab_register() {
     local name needs="${4// /,}"
     reload_fstab
     fstab_get "$1" "$2" || true
     mount_name name "$1"
-    fs_set "$2" "$name" "X-fluffy.image-checksum=$3${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$5"
+    fs_set "$2" "$name" "X-fluffy.image-checksum=$3${6:+,X-fluffy.keep=$6}${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$5"
     save_fstab
     test -z "$fs_src" || test "$fs_src" == "$2" || rm -f "$fs_src"
 }
@@ -1427,7 +1431,7 @@ package_image() {
         else
             mv -f "$squashfs_file.new" "$squashfs_file"
         fi
-        fstab_register "$pkg" "$squashfs_file" "$img_chk" "${NEEDS[*]}" "$recipe_chk"
+        fstab_register "$pkg" "$squashfs_file" "$img_chk" "${NEEDS[*]}" "$recipe_chk" "$KEEP"
         clear_work
     )
     rm -f "$phase_log"
@@ -1551,7 +1555,7 @@ format_recipe_mime() {
 
 # The plan (plan_pkgs), one per process, as global arrays by package name:
 # targets and order; pkg_dir, pkg_img, pkg_bneeds (SWBUILD_NEEDS and
-# BUILD_NEEDS), pkg_needs, pkg_sourced and pkg_has_check; pkg_mounts
+# BUILD_NEEDS), pkg_needs, pkg_keep, pkg_sourced and pkg_has_check; pkg_mounts
 # (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk and
 # plan_state.
 #
@@ -1565,7 +1569,7 @@ format_recipe_mime() {
 # waits on what it mounts but by rule 2.
 plan_native="" native_1="" cross_world=""
 declare -a targets=() order=()
-declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=()
+declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_keep=() pkg_sourced=() pkg_has_check=()
 declare -A pkg_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
@@ -1575,7 +1579,7 @@ declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
 # there.
 plan_load() {
     local -a targets=() order=() root_nodes=()
-    local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
+    local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_keep=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
 
     # in_dir PKG DIR: PKG's recipe is DIR/PKG; fatal if it was another's.
     in_dir() {
@@ -1603,6 +1607,7 @@ plan_load() {
         pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
         image_path "pkg_img[$pkg_name]" "$pkg_name" "$VERSION"
         pkg_needs["$pkg_name"]="${NEEDS[*]}"
+        pkg_keep["$pkg_name"]="$KEEP"
         pkg_has_check["$pkg_name"]=0
         test "$(type -t CHECK)" != function || pkg_has_check["$pkg_name"]=1
 
@@ -1643,7 +1648,7 @@ plan_load() {
         [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
     done
     order=("${pkgs[@]}")
-    declare -p targets order pkg_dir pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_has_check
+    declare -p targets order pkg_dir pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_keep pkg_has_check
 }
 
 # plan_pkgs RECIPE...: the plan (plan_load) as globals, with each
@@ -2040,7 +2045,7 @@ build_deferred() {
     done
     if test "${plan_state[$target]:-}" == cache
     then
-        fstab_register "$target" "${pkg_img[$target]}" "${pkg_img_chk[$target]}" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}"
+        fstab_register "$target" "${pkg_img[$target]}" "${pkg_img_chk[$target]}" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}" "${pkg_keep[$target]}"
         log "$target $(plan_label "$target"): CACHED"
         return 0
     fi
@@ -2143,7 +2148,7 @@ plan_fetch() {
     cache_fetch "${fetch[@]}"
     for pkg in "${fetch[@]}"
     do
-        fstab_register "$pkg" "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}"
+        fstab_register "$pkg" "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}" "${pkg_keep[$pkg]}"
         plan_state["$pkg"]=here
         log "$pkg $(plan_label "$pkg"): CACHED"
     done
@@ -2304,7 +2309,7 @@ plan_native_from() {
 # recipes alone (see NOTES, "swbuild plan").  Tab-separated records, lists
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
-#   pkg   NAME  file=PATH  check=0|1  mounts=...  [from=...]
+#   pkg   NAME  file=PATH  check=0|1  keep=system|-  mounts=...  [from=...]
 #   step  ID  kind=build|check  pkg=NAME  after=ID,...
 # file is the image's path, by which CI finds its line.
 #
@@ -2350,7 +2355,7 @@ cmd_plan() {
             f="${f#,}" a="${a#,}"
             f="	from=${f:--}"
         fi
-        printf 'pkg\t%s\tfile=%s\tcheck=%s\tmounts=%s%s\n' "$pkg" "${pkg_img[$pkg]}" "${pkg_has_check[$pkg]}" "${m:--}" "$f"
+        printf 'pkg\t%s\tfile=%s\tcheck=%s\tkeep=%s\tmounts=%s%s\n' "$pkg" "${pkg_img[$pkg]}" "${pkg_has_check[$pkg]}" "${pkg_keep[$pkg]:--}" "${m:--}" "$f"
         steps+=("step	build:$pkg	kind=build	pkg=$pkg	after=${a:--}")
         test "${pkg_has_check[$pkg]}" == 0 || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
     done
