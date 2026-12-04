@@ -141,7 +141,14 @@ CHECK() {
 }
 
 INSTALL() {
-    make SHELL=/sw/bash/bin/bash install
+    # Byte-compiled in one process (COMPILEALL_OPTS, -j0 by default):
+    # marshal marks an object as shared by its reference count, which
+    # depends on what the process compiled before, so with -j0's workers
+    # a module's .pyc depends on which worker it landed on
+    # (test_tkinter/test_text's differed between two builds).  One
+    # process, the files in compileall's sorted order, is the same every
+    # time.
+    make SHELL=/sw/bash/bin/bash COMPILEALL_OPTS=-j1 install
 
     cat > $DESTDIR/sw/python/pip.conf << 'EOF'
 [global]
