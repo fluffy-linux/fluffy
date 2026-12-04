@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""ci/worlds.py pin DIR | fetch DIR: a native build's two worlds, pinned
-once by its plan step, before any step runs, and the same for every step
-after it (see NOTES, "Native builds and dependency cycles": rule A,
-pinned at plan time).
+"""ci/worlds.py pin DIR | own DIR | fetch DIR: a native build's two
+worlds, pinned once by its plan step, before any step runs, and the same
+for every step after it (see NOTES, "Native builds and dependency
+cycles": rule A, pinned at plan time); or, for a verify build
+(FLUFFY_VERIFY=1), the commit's own world.
 
 pin DIR: native-1, the native world the branch's tag
 (world.branch-<hex>) names, by its own tag, world.<commit>, which never
@@ -16,12 +17,19 @@ manifest's digest), printed, which the plan step stores as the build's
 meta-data worlds.  With no native world of the branch yet (bootstrap),
 native-1 is left out.
 
+own DIR: a verify build's: this commit's own world, of the build's mode
+(world.<BUILDKITE_COMMIT>, or with CROSS world.<BUILDKITE_COMMIT>.cross),
+the one being verified, into DIR/own.fstab; natively, also the two worlds
+its build was pinned to, as its header names them (native-1, none at
+bootstrap, and cross), so that every recipe checksum is that build's.
+The record as pin prints it, with a line "own TAG DIGEST" first.
+
 fetch DIR: the worlds of the record (stdin), by their manifests'
-digests, fetched and verified again into DIR, as pin leaves them.
+digests, fetched and verified again into DIR, as pin or own leaves them.
 
 Environment: FLUFFY_CACHE_REGISTRY, read anonymously (the step runs
 without sudo, and the token file is root's); BUILDKITE_BRANCH and
-BUILDKITE_COMMIT (pin).
+BUILDKITE_COMMIT (pin, own); CROSS (own).
 """
 import os
 import re
@@ -32,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log  # noqa: E402
 from fluffyci import registry, world  # noqa: E402
 
-RECORD = re.compile(r"(native-1|cross) (" + world.TAG.pattern + r") (sha256:[0-9a-f]{64})")
+RECORD = re.compile(r"(own|native-1|cross) (" + world.TAG.pattern + r") (sha256:[0-9a-f]{64})")
 
 
 def want(tag):
@@ -66,6 +74,26 @@ def pin(reg, d):
     return out
 
 
+def own(reg, d):
+    commit = os.environ.get("BUILDKITE_COMMIT", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        fatal("worlds: own needs BUILDKITE_COMMIT (a SHA-1 commit)")
+    mode = "cross" if "CROSS" in os.environ else "native"
+    tag = world.commit_tag(commit, mode)
+    digest, head = world.fetch(reg, tag, os.path.join(d, "own.fstab"), want(tag))
+    out = [f"own {tag} {digest}"]
+    if mode == "native":
+        pins = [("native-1", head.get("native-1"), "native"), ("cross", head.get("cross"), "cross")]
+        for name, c, m in pins:
+            if c in (None, "-"):
+                if name == "cross":
+                    fatal(f"worlds: {tag}'s header names no cross world")
+                continue
+            t = world.commit_tag(c, m)
+            out.append(f"{name} {t} {world.fetch(reg, t, os.path.join(d, name + '.fstab'), want(t))[0]}")
+    return out
+
+
 def fetch(reg, d, record):
     out = []
     for line in record.split("\n"):
@@ -78,19 +106,19 @@ def fetch(reg, d, record):
         if world.fetch(reg, digest, os.path.join(d, name + ".fstab"), want(tag))[0] != digest:
             fatal(f"worlds: {digest} is not the manifest fetched")
         out.append(name)
-    if "cross" not in out:
+    if "own" not in out and "cross" not in out:
         fatal("worlds: no cross world pinned")
 
 
 def main(args):
-    if len(args) != 2 or args[0] not in ("pin", "fetch") or not os.path.isdir(args[1]):
-        fatal(f"Usage: {sys.argv[0]} pin|fetch <directory>")
+    if len(args) != 2 or args[0] not in ("pin", "own", "fetch") or not os.path.isdir(args[1]):
+        fatal(f"Usage: {sys.argv[0]} pin|own|fetch <directory>")
     name = os.environ.get("FLUFFY_CACHE_REGISTRY")
     if not name:
         fatal("worlds: FLUFFY_CACHE_REGISTRY names no cache")
     reg = registry.Registry(name, None, what="worlds")
-    if args[0] == "pin":
-        out = pin(reg, args[1])
+    if args[0] in ("pin", "own"):
+        out = (pin if args[0] == "pin" else own)(reg, args[1])
         log("worlds: pinned " + ", ".join(out))
         print("\n".join(out))
     else:

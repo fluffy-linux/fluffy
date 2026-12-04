@@ -55,11 +55,19 @@ may delete a tag it names.  The file is read only if it is root's
 and no one else can write it (a planted .checked tag would skip a
 package's tests), and a line that doesn't match is skipped.
 
-Environment: FLUFFY, CROSS; FLUFFY_CACHE_REGISTRY and a readable
-FLUFFY_CACHE_TOKEN_FILE.  Run as root.
+A verify build's build step (FLUFFY_VERIFY=1; see ci/pipeline.py)
+publishes nothing: swbuild builds PKG again even when its image is cached,
+and the image is compared with the one PKG's vetted tag names.  The same:
+REPRODUCED.  Another: the step fails, the image built kept as its artifact
+(verify/, in the checkout, the agent's user's) for its files to be
+compared with the vetted image's.
+
+Environment: FLUFFY, CROSS, FLUFFY_VERIFY; FLUFFY_CACHE_REGISTRY and a
+readable FLUFFY_CACHE_TOKEN_FILE.  Run as root.
 """
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -74,6 +82,7 @@ TREE = f"{ROOT}/sw/.build/tree.squashfs"
 FSTAB = f"{ROOT}/sw/.build/fstab"
 SEEN = f"{ROOT}/sw/.build/cache-seen"
 LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")
+VERIFY = os.environ.get("FLUFFY_VERIFY") == "1"
 
 
 class Cache(registry.Registry):
@@ -169,6 +178,9 @@ def build(cache, worlds, recipe):
     p = target(recipe, worlds, planned)
     l = line(p)
     vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
+    if VERIFY:
+        verify(cache, p, l, vetted)
+        return
     cached = next((t for t in (vetted, built) if found(cache, l, t)), None)
     if cached:
         log(f"CACHED({cached})")
@@ -183,6 +195,26 @@ def build(cache, worlds, recipe):
         cache.push(ROOT + p["file"], built, "application/vnd.fluffy.image.v1", l["image"])
     if os.path.exists(TREE):
         os.remove(TREE)
+
+
+def verify(cache, p, l, vetted):
+    """A verify build's: the image just built against the one vetted."""
+    if os.path.exists(TREE):
+        os.remove(TREE)
+    want = cache.digest(vetted)
+    if not want:
+        fatal(f"verify {p['name']}: the cache has no {vetted}, the image to compare with")
+    if l["image"] == want:
+        log(f"REPRODUCED({vetted}): {want}")
+        return
+    kept = os.path.join("verify", os.path.basename(p["file"]))
+    os.makedirs("verify", exist_ok=True)
+    shutil.copyfile(ROOT + p["file"], kept)
+    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if uid and gid:
+        for f in ("verify", kept):
+            os.chown(f, int(uid), int(gid))
+    fatal(f"NOT REPRODUCED: {p['name']} built as {l['image']}, but {vetted} is {want}; the image built is {kept}")
 
 
 def check(cache, worlds, recipe):

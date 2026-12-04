@@ -1805,6 +1805,13 @@ build_deferred() {
         test "$pkg" == "$target" || test "${plan_state[$pkg]:-}" != build ||
             fatal "defer $target: the fstab has no line of $pkg's recipe, which CI's steps are given"
     done
+    # A verify build (FLUFFY_VERIFY=1: ci/cache.py) builds its target
+    # again, its image cached or not, to compare.
+    if test "${FLUFFY_VERIFY:-}" == 1 && test "${plan_state[$target]:-}" != build
+    then
+        log "$target $(plan_label "$target"): verify: built again (its image is ${plan_state[$target]:-unknown})"
+        plan_state["$target"]=build
+    fi
     if test "${plan_state[$target]:-}" == cache
     then
         fstab_register "$target" "${pkg_img[$target]}" "${pkg_img_chk[$target]}" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}" "${pkg_keep[$target]}"

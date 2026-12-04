@@ -32,7 +32,14 @@ and, for a cross world, when FLUFFY_CI_NATIVE names a pipeline:
                 gate of their own, in a build a trigger started
 A step whose agent is lost is retried.
 
-Environment: FLUFFY and CROSS, passed on to every step;
+With FLUFFY_VERIFY=1, a verify build of a commit already promoted: its
+build steps alone, none waiting for another (each builds its package
+again from the commit's own world, ci/worlds.py own, and compares the
+image with the one vetted: ci/cache.py), keeping the image that differs
+as an artifact (verify/); no check, boot test or promote.  A cross
+verify build starts the native one at once, FLUFFY_VERIFY with it.
+
+Environment: FLUFFY and CROSS, passed on to every step; FLUFFY_VERIFY;
 FLUFFY_CI_QUEUE, the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the
 queue of promote alone, whose agents hold the world's signing key;
 FLUFFY_CI_NATIVE, the pipeline of the native build.
@@ -122,11 +129,16 @@ def main(args):
         kind, pkg = ref.split(":", 1)
         return f"{kind}-{pkg}"
 
+    verify = os.environ.get("FLUFFY_VERIFY") == "1"
     builds, checks, rows_from = [], [], cover(plan)
     with open(cover_file, "w") as f:
         f.writelines(" ".join([p["name"], *rows_from[p["name"]]]) + "\n" for p in plan["packages"])
     for s in plan["steps"]:
         p = shlex.quote(recipe(s["pkg"]))
+        if verify:
+            if s["kind"] == "build":
+                step(key(s["id"]), f"{step_cmd} build {p}", [], artifact_paths=["verify/*.squashfs"])
+            continue
         if s["kind"] == "build":
             cmd = f"{step_cmd} build {p}"
             builds.append(key(s["id"]))
@@ -138,7 +150,12 @@ def main(args):
         step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
     tq = "".join(" " + shlex.quote(r) for r in recipes)
-    if targets == ["world"]:
+    if verify and plan["mode"] == "cross" and os.environ.get("FLUFFY_CI_NATIVE"):
+        steps.append({"label": "native verify", "key": "native", "trigger": os.environ["FLUFFY_CI_NATIVE"],
+                      "async": True,
+                      "build": {"commit": "${BUILDKITE_COMMIT}", "branch": "${BUILDKITE_BRANCH}",
+                                "env": {"FLUFFY_VERIFY": "1"}}})
+    elif not verify and targets == ["world"]:
         # After every build, whose rows it boots (natively, world's own
         # build need not come last).  A short limit, so that a wedged boot
         # cannot hold an agent (boot-test.sh's own limit for the boot is
