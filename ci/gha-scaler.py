@@ -23,7 +23,7 @@ won't cancel it.  Counted, it would stand for a runner that never comes.
 
 Environment: BUILDKITE_AGENT_TOKEN (any agent token of the cluster, for the
 metrics), GITHUB_TOKEN (actions: write), GITHUB_REPOSITORY, GITHUB_REF_NAME;
-MAX (4), MIRROR_MAX (4), QUIET (300) and STALE (600) optional.  The tokens
+MAX (8), MIRROR_MAX (4), QUIET (300) and STALE (600) optional.  The tokens
 are never printed.  DRY_RUN=1: one round, saying what it would start and
 starting nothing (GITHUB_TOKEN then needs only to read the runs).
 """
@@ -31,7 +31,7 @@ import calendar, json, os, time, urllib.request
 
 BK, GH = os.environ["BUILDKITE_AGENT_TOKEN"], os.environ["GITHUB_TOKEN"]
 REPO, REF = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"]
-MAX, QUIET = int(os.environ.get("MAX", "4")), int(os.environ.get("QUIET", "300"))
+MAX, QUIET = int(os.environ.get("MAX", "8")), int(os.environ.get("QUIET", "300"))
 STALE = int(os.environ.get("STALE", "600"))
 MIRROR_MAX, DRY = int(os.environ.get("MIRROR_MAX", "4")), os.environ.get("DRY_RUN") == "1"
 API = f"https://api.github.com/repos/{REPO}/actions/workflows/buildkite-agent.yml"
