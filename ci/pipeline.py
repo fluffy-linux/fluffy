@@ -119,13 +119,14 @@ def main(args):
         kind, pkg = ref.split(":", 1)
         return f"{kind}-{pkg}"
 
-    checks, rows_from = [], cover(plan)
+    builds, checks, rows_from = [], [], cover(plan)
     with open(cover_file, "w") as f:
         f.writelines(" ".join([p["name"], *rows_from[p["name"]]]) + "\n" for p in plan["packages"])
     for s in plan["steps"]:
         p = shlex.quote(recipe(s["pkg"]))
         if s["kind"] == "build":
             cmd = f"{step_cmd} build {p}"
+            builds.append(key(s["id"]))
         elif s["kind"] == "check":
             cmd = f"{step_cmd} check {p}"
             checks.append(key(s["id"]))
@@ -135,14 +136,16 @@ def main(args):
 
     tq = "".join(" " + shlex.quote(r) for r in recipes)
     if targets == ["world"]:
-        # A short limit, so that a wedged boot cannot hold an agent
-        # (boot-test.sh's own limit for the boot is 3 minutes).
-        step("boot-test", step_cmd + " boot-test" + tq, ["build-" + t for t in targets], timeout_in_minutes=15,
+        # After every build, whose rows it boots (natively, world's own
+        # build need not come last).  A short limit, so that a wedged boot
+        # cannot hold an agent (boot-test.sh's own limit for the boot is
+        # 3 minutes).
+        step("boot-test", step_cmd + " boot-test" + tq, builds, timeout_in_minutes=15,
              artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
                              "boot-test/boot-plot.svg"])
-        # promote: the whole plan vetted at once, after every check, the
-        # boot test and world's build.
-        promote = step("promote", step_cmd + " promote" + tq, checks + ["build-" + t for t in targets] + ["boot-test"])
+        # promote: the whole plan vetted at once, after every build and
+        # check and the boot test.
+        promote = step("promote", step_cmd + " promote" + tq, builds + checks + ["boot-test"])
         if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
             promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
         # The native build: after the cross world is promoted, never
