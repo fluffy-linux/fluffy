@@ -79,6 +79,21 @@ MAKE() {
     export BUILD_ZLIB=False
     export BUILD_BZIP2=0
 
+    # Reproducible: Configure stamps the time it ran (cf_time) and the
+    # build host (cf_email, perladmin, myhostname) into config.h,
+    # Config_heavy.pl and perlbug.  It loads config.over last, after its
+    # own guesses, so these win, as Debian's debian/config.over does it
+    # (cf_time from SOURCE_DATE_EPOCH, where Debian takes its changelog's
+    # date).
+    cat > config.over << EOF
+cf_time='$(LC_ALL=C date -u -d "@$SOURCE_DATE_EPOCH")'
+cf_by='fluffy'
+cf_email='root@localhost'
+perladmin='root@localhost'
+mydomain=''
+myhostname='localhost'
+EOF
+
     sh Configure -des \
         -D prefix=/sw/perl \
         -D vendorprefix=/sw/perl \
