@@ -610,6 +610,12 @@ The goal: from a minimally bootstrapped VM, once native builds work, `swctl add 
 - **Building stays apart.** See "Build artifacts and system state" below: swbuild keeps its own fstab and images in the checkout, never in `/var/sw`, and later building moves to a non-root, still privileged account working in its home directory, without disturbing the installed system.
 - **Order:** native world first (its fstab is what gets installed), then signed world manifests with the timestamp, the swctl/swbuild split, the swctl package and bootstrap, `add`/`remove`/`upgrade`, a CI install test (a bare VM in qemu installs the just-promoted world), snapshots and grub, and last the new-namespace switch.
 
+### Idea: a live USB stick (2026-12-03, not started)
+
+- **Why (user):** "We're going to need a live USB stick at some point. Easier than an installer." Booting real machines from a stick comes before installing onto them, and needs no installer UI: the stick is a Fluffy system like any other.
+- **The cost is hardware support.** A VM needs a handful of drivers; real machines need far more: kernel configuration, firmware, CPU microcode, graphics, wireless, storage controllers.
+- **How to decide what goes in (user):** compare what the major distributions do for hardware, and follow the evidence rather than guess: their kernel configs, which firmware and microcode they ship, and how their live images find and load drivers.
+
 ### Build artifacts and system state (designed 2026-12-01, revised the same day, not started)
 
 - **Why (user):** one fstab and one set of `.squashfs` files serve two jobs today. `/sw/.build/fstab` and `/sw/*.squashfs` are what swbuild made, and bootstrap filters that fstab into `/etc/fluffy/fstab`, which init mounts. The two jobs belong to different tools: swbuild owns the first and, eventually, swctl the second (see "swctl and swbuild"), so they get separate places.
