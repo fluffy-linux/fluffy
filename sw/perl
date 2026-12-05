@@ -75,28 +75,13 @@ else
     )
 fi
 
+source perl.common
+
 MAKE() {
     export BUILD_ZLIB=False
     export BUILD_BZIP2=0
 
-    # Reproducible: Configure stamps the time it ran (cf_time) and the
-    # build host (cf_email, perladmin, myhostname; its uname -a, myuname,
-    # and its kernel's version, osvers, which Errno.pm checks too) into
-    # config.h, Config_heavy.pl, Config.pm, Errno.pm and perlbug.  It loads
-    # config.over last, after its own guesses, so these win, as Debian's
-    # debian/config.over does it: cf_time from SOURCE_DATE_EPOCH (Debian:
-    # its changelog's date), the host's values constants (Debian's osvers
-    # is 6.1.0; ours the kernel Fluffy had when this was written).
-    cat > config.over << EOF
-cf_time='$(LC_ALL=C date -u -d "@$SOURCE_DATE_EPOCH")'
-cf_by='fluffy'
-cf_email='root@localhost'
-perladmin='root@localhost'
-mydomain=''
-myhostname='localhost'
-osvers='7.1.8'
-myuname='linux localhost 7.1.8 #1 smp fluffy 7.1.8 x86_64 gnulinux '
-EOF
+    perl_config_over
 
     sh Configure -des \
         -D prefix=/sw/perl \
