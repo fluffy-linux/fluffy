@@ -1,0 +1,124 @@
+#!/sw/bash/bin/bash
+
+# (mnt_table, FSTAB and the other fstab state are common.sh's.)
+# shellcheck disable=SC2154,SC2034
+# swctl - Fluffy's package manager: what a system mounts, from the worlds
+# it trusts (see NOTES, "The installer").  So far, verify alone.
+
+set -euo pipefail
+
+# swctl's directory, which holds common.sh (in the checkout; in its
+# package, the copy beside it).
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh disable=SC2218
+builtin source "$here/common.sh"
+shopt -u sourcepath
+
+# A world manifest's first line (ci/fluffyci/world.py writes it).
+world_format="# fluffy-world 1"
+
+# trusted_keys VAR: into VAR, the signify public keys of the worlds the
+# user trusts, /etc/sw/*.fstab.pub (bootstrap writes them, never a
+# package); on a system with none, as a CI agent, the checkout's
+# etc/sw/*.fstab.pub, as ci/fluffyci/world.py takes them.  Fatal without.
+trusted_keys() {
+    local -n __tk="$1"
+    __tk=(/etc/sw/*.fstab.pub)
+    test -e "${__tk[0]}" || __tk=("$here"/etc/sw/*.fstab.pub)
+    test -e "${__tk[0]}" || fatal "swctl: no trusted keys (/etc/sw/*.fstab.pub)"
+}
+
+# signify_cmd VAR: into VAR, OpenBSD's signify: signify-openbsd first,
+# as Debian and Ubuntu call it (their signify is another tool, for mail
+# signatures), then signify, as Fluffy and others do; ci/fluffyci/world.py
+# looks in the same order.
+signify_cmd() {
+    local -n __sc="$1"
+    local c
+    for c in signify-openbsd signify
+    do
+        if type -P "$c" > /dev/null
+        then
+            __sc="$c"
+            return 0
+        fi
+    done
+    fatal "swctl: no signify"
+}
+
+# world_header FSTAB: whether FSTAB is a world manifest of this format: its
+# first line, then a header of "# KEY VALUE" lines with a commit (SHA-1),
+# a creation time (ISO 8601, UTC), a branch and a mode (cross or native),
+# as ci/fluffyci/world.py's verify checks it.
+world_header() {
+    local line key value
+    local -A head=()
+    {
+        IFS= read -r line && test "$line" == "$world_format" || return 1
+        while IFS= read -r line && [[ "$line" == "#"* ]]
+        do
+            [[ "$line" =~ ^\#\ ([a-z0-9-]+)\ (.*)$ ]] || continue
+            key="${BASH_REMATCH[1]}" value="${BASH_REMATCH[2]}"
+            head["$key"]="$value"
+        done
+    } < "$1"
+    [[ "${head[commit]:-}" =~ ^[0-9a-f]{40}$ ]] &&
+        [[ "${head[created]:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+        [[ "${head[mode]:-}" == @(cross|native) ]] &&
+        test -n "${head[branch]:-}"
+}
+
+# print_lines: the lines of the table read (reload_fstab), one a line,
+# as libmount reads them: SOURCE TARGET FSTYPE OPTIONS.
+print_lines() {
+    local itr p_fs ret src tgt type opts
+    local -a val=(pointer:0)
+    call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
+    call_ptr p_fs malloc "ulong:8"
+    pack "$p_fs" val
+    while dlcall -r int -n ret mnt_table_next_fs "$mnt_table" "$itr" "$p_fs" && test "$ret" == "int:0"
+    do
+        unpack "$p_fs" val
+        fs_str "${val[0]}" source src
+        fs_str "${val[0]}" target tgt
+        fs_str "${val[0]}" fstype type
+        fs_str "${val[0]}" options opts
+        printf '%s %s %s %s 0 0\n' "$src" "$tgt" "$type" "$opts"
+    done
+    dlcall free "$p_fs"
+    dlcall mnt_free_iter "$itr"
+}
+
+# swctl verify FSTAB: FSTAB checked, as swctl upgrade will check a world
+# it downloads, and its lines printed: FSTAB.sig, beside it, a good
+# signature of it by a trusted key (trusted_keys), and FSTAB a world
+# manifest (world_header).  Its lines, read through libmount, go to
+# stdout, and which key signed it to stderr.  Needs no root, and changes
+# nothing.
+cmd_verify() {
+    test $# -eq 1 || fatal "Usage: $0 verify <fstab>"
+    local key signify
+    local -a keys=()
+    test -f "$1" || fatal "swctl: no file $1"
+    test -f "$1.sig" || fatal "swctl: no signature $1.sig"
+    trusted_keys keys
+    signify_cmd signify
+    for key in "${keys[@]}"
+    do
+        if "$signify" -V -q -p "$key" -m "$1" -x "$1.sig" 2> /dev/null
+        then
+            world_header "$1" || fatal "swctl: $1 is signed by $key but is no world manifest"
+            FSTAB="$1"
+            load_libmount
+            reload_fstab
+            print_lines
+            log "swctl: $1 verified, signed by $key"
+            return 0
+        fi
+    done
+    fatal "swctl: $1 is not signed by a trusted key (${keys[*]})"
+}
+
+test $# -ge 1 || fatal "Usage: $0 verify <fstab>"
+declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
+"cmd_${1//-/_}" "${@:2}"
