@@ -192,7 +192,7 @@ mount -o subvol=@ "${LOOP}p2" "$MNT"
 # image's /etc/swbuild/fstab, from FLUFFY's (swbuild deploy: only what
 # their lines name, no earlier build's image FLUFFY/sw may hold), the
 # recipes' paths the caller's; then bootstrap.sh makes the rest of the
-# root, its /etc/fluffy/fstab from those lines.
+# root, its /etc/sw/fstab from those lines.
 FLUFFY="$FLUFFY" "$REPO/swbuild" deploy "$MNT" "${RECIPES[@]}" > "$OUT/deploy.log" 2>&1 \
     || { cat "$OUT/deploy.log" >&2; die "swbuild deploy failed on the image"; }
 (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \

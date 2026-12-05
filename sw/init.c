@@ -13,7 +13,7 @@
 #include <sched.h>
 #include <linux/loop.h>
 
-#define FLUFFY_FSTAB "/etc/fluffy/fstab"
+#define FLUFFY_FSTAB "/etc/sw/fstab"
 #define SYSTEMD_PATH "/sw/systemd/lib/systemd/systemd"
 #define EMERGENCY_SHELL "/sw/bash/bin/bash"
 
@@ -165,7 +165,7 @@ static int mount_fluffy_packages(const char *fluffy_fstab_path)
 
 /*
  * As PID 1, under the kernel: the pseudo file systems, the packages of
- * /etc/fluffy/fstab, then systemd, given init's arguments.
+ * /etc/sw/fstab, then systemd, given init's arguments.
  *
  * Anywhere else, "init COMMAND [ARG...]" (in a root, say through chroot,
  * whose / is a mount of its own): the same in a mount namespace of its
@@ -206,9 +206,10 @@ int main(int argc, char *argv[])
     mount_pseudo("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0620,gid=5");
     mount_pseudo("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
 
-    /* 2. Mount fluffy squashfs packages from /etc/fluffy/fstab, on the
-     * root as the kernel mounted it, read-only: their mount points are
-     * the root's (bootstrap.sh).  /etc/fstab is systemd's (its fstab
+    /* 2. Mount fluffy squashfs packages from /etc/sw/fstab (swctl's, or
+     * bootstrap.sh's in a build root), on the root as the kernel mounted
+     * it, read-only: their mount points are the root's (swctl,
+     * bootstrap.sh).  /etc/fstab is systemd's (its fstab
      * generator and systemd-remount-fs). */
     int failed = mount_fluffy_packages(FLUFFY_FSTAB);
 

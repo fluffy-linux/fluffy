@@ -91,19 +91,20 @@ fi
 # deploy's, one line per mount point: a deployed line takes its mount
 # point's place, or comes after the rest (NOTES, "swbuild deploy").
 # Removing /etc/swbuild/fstab and running this again undoes a deploy.
-# Interim, as are swbuild fetch's copy of this filter and ci/gc.py's
-# reading of rows: no tool owns these lines until the installer writes
-# /etc/sw/fstab (NOTES, "The installer").
+# A build root's alone: in a root swctl installs (no build fstab, no
+# deployed lines), /etc/sw/fstab is swctl's, and this leaves it alone
+# (NOTES, "The installer").  Interim, as are swbuild fetch's copy of this
+# filter and ci/gc.py's reading of rows.
 if test -f "$FLUFFY/sw/.build/fstab" || test -f "$FLUFFY/etc/swbuild/fstab"
 then
-    mkdir -pv "$FLUFFY/etc/fluffy"
+    mkdir -pv "$FLUFFY/etc/sw"
     system_lines() {
         test ! -f "$1" ||
             sed -E '/^#/d; /^\/sw\/[^ ]*-pass[0-9]+-[^ ]*\.squashfs[[:space:]]/d; s/-pass[0-9]+//g' "$1"
     }
-    system_lines "$FLUFFY/etc/swbuild/fstab" > "$FLUFFY/etc/fluffy/fstab.deployed"
+    system_lines "$FLUFFY/etc/swbuild/fstab" > "$FLUFFY/etc/sw/fstab.deployed"
     system_lines "$FLUFFY/sw/.build/fstab" |
-        awk -v deployed="$FLUFFY/etc/fluffy/fstab.deployed" '
+        awk -v deployed="$FLUFFY/etc/sw/fstab.deployed" '
             BEGIN {
                 while ((getline l < deployed) > 0) {
                     split(l, f, " ")
@@ -111,20 +112,34 @@ then
                 }
             }
             NF { if ($2 in line) { print line[$2]; done[$2] = 1 } else print }
-            END { for (i = 1; i <= n; i++) if (!(mp[i] in done)) print line[mp[i]] }' > "$FLUFFY/etc/fluffy/fstab"
-    rm -f "$FLUFFY/etc/fluffy/fstab.deployed"
+            END { for (i = 1; i <= n; i++) if (!(mp[i] in done)) print line[mp[i]] }' > "$FLUFFY/etc/sw/fstab"
+    rm -f "$FLUFFY/etc/sw/fstab.deployed"
     # Their mount points, for the same reason as the kernel file systems':
     # /init mounts the packages on the read-only root.
     while read -r _ mp _
     do
         test -z "$mp" || mkdir -p "$FLUFFY$mp"
-    done < "$FLUFFY/etc/fluffy/fstab"
+    done < "$FLUFFY/etc/sw/fstab"
+fi
+# Its earlier place, /etc/fluffy/fstab, gone (no init reads it).
+rm -f "$FLUFFY/etc/fluffy/fstab"
+rmdir "$FLUFFY/etc/fluffy" 2> /dev/null || true
+
+# Trust, the user's choice: the sources whose worlds swctl installs, each
+# its key (/etc/sw/<source>.fstab.pub) and where its newest world is
+# (/etc/sw/<source>.fstab.image).  Fluffy's, from the checkout, unless
+# the root trusts a source already: bootstrap writes them, never a
+# package (NOTES, "The installer").
+if ! compgen -G "$FLUFFY/etc/sw/*.fstab.pub" > /dev/null
+then
+    mkdir -pv "$FLUFFY/etc/sw"
+    cp -v "$DIR"/etc/sw/*.fstab.pub "$DIR"/etc/sw/*.fstab.image "$FLUFFY/etc/sw/"
 fi
 
 # /init: bin/init of the image the system mounts at /sw/init (an earlier
 # build's init image may be beside it), installed only when it differs
 # (CI runs this before every step that uses the root).
-init_img="$(awk '$2 == "/sw/init" { print $1; exit }' "$FLUFFY/etc/fluffy/fstab" 2>/dev/null || true)"
+init_img="$(awk '$2 == "/sw/init" { print $1; exit }' "$FLUFFY/etc/sw/fstab" 2>/dev/null || true)"
 if test -n "$init_img" && test -f "$FLUFFY$init_img"
 then
     unsquashfs -cat "$FLUFFY$init_img" bin/init > "$FLUFFY/init.new"
