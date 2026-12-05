@@ -614,6 +614,10 @@ The goal: from a minimally bootstrapped VM, once native builds work, `swctl add 
 - **Only a change to the mounted set needs the new namespace.** A `remove` or `upgrade` that leaves the mounted packages as they were (for example one that only marks a package kept or not) needs no new namespace and no re-login. It still takes its snapshot: it changes `/etc/sw/fstab`.
 - **Building stays apart.** See "Build artifacts and system state" below: swbuild keeps its own fstab and images in the checkout, never in `/var/sw`, and later building moves to a non-root, still privileged account working in its home directory, without disturbing the installed system.
 - **Order:** native world first (its fstab is what gets installed), then signed world manifests with the timestamp, the swctl/swbuild split, the swctl package and bootstrap, `add`/`remove`/`upgrade`, a CI install test (the boot test above: the kept set, then `add` and `remove` world), snapshots and grub, and last the new-namespace switch.
+- **The road ahead (user, 2026-12-05), in three stages:**
+  1. **swctl MVP: `add`, `remove` and `upgrade`, no more.** They change `/etc/sw/fstab` (the lines mounted, kept ones marked) and `/var/sw` (the downloaded world and its images), effective at the next boot; the install test proves them in CI (the kept set booted, world added, world removed).
+  2. **Road to v1:** the fstab's signature checked on every upgrade (`swctl verify` is its first piece); atomic upgrades: a new mount namespace, PID 1 restarted, services rolled over; a btrfs snapshot before every change; init and `grub.cfg` handled as the special cases they are when the kernel updates; booting an earlier configuration from grub, and rolling back a bad update by btrfs; how many old configurations are kept; deleting the squashfs images nothing mounts any more (safe: a mount holds its image open).
+  3. **swbuild and swctl get recipes of their own,** and builds use them, ideally swbuild building itself (see "swctl and swbuild as packages").
 
 ### Idea: a live USB stick (2026-12-03, not started)
 
