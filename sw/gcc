@@ -117,20 +117,21 @@ MAKE() {
     CONFIG_SITE=/sw/glibc/share/config.site make
 }
 
-# In four pieces, each its own CI step (CHECK PIECE): gcc's C testsuite,
-# most of the time (35 of 47 minutes), in three shares, c-1 to c-3, by
-# the fork's GCC_TEST_PARTITION=K/3 (its tests' batches split by number:
-# disjoint, together all of them); and other, all the rest make check
-# runs.  By gcc's own top-level targets: check-gcc-c, its C testsuite;
-# check-gcc-c++, check-target, and every host module's check but gcc's
-# (check-host's own list, read from the build's Makefile).  Not by
-# setting gcc/'s CHECK_TARGETS: gcc's Makefiles pass no command-line
-# variable down (MAKEOVERRIDES=, .NOEXPORT).  gcc/'s make check is
-# check-c, check-c++ and check-lto, which is empty: another language's
-# checks fail the build until CHECK runs them.  gcc's Makefile ignores
-# runtest's status, so a share must show passes, or one that ran
-# nothing would pass.
-CHECKS=(c-1 c-2 c-3 other)
+# In six pieces, each its own CI step (CHECK PIECE), about ten minutes
+# each on CI's runners: gcc's C testsuite (35 of 47 minutes) in three
+# shares, c-1 to c-3, and its C++ testsuite (17) in two, c++-1 and
+# c++-2, by the fork's GCC_TEST_PARTITION=K/N (the tests' batches split
+# by number: disjoint, together all of them); and rest, the rest make
+# check runs (check-target, libgomp and libatomic, and every host
+# module's check but gcc's, check-host's own list read from the build's
+# Makefile).  By gcc's own top-level targets (check-gcc-c,
+# check-gcc-c++), not by setting gcc/'s CHECK_TARGETS: gcc's Makefiles
+# pass no command-line variable down (MAKEOVERRIDES=, .NOEXPORT).  gcc/'s
+# make check is check-c, check-c++ and check-lto, which is empty:
+# another language's checks fail the build until CHECK runs them.
+# gcc's Makefile ignores runtest's status, so a share must show passes,
+# or one that ran nothing would pass.
+CHECKS=(c-1 c-2 c-3 c++-1 c++-2 rest)
 
 CHECK() {
     local t
@@ -149,14 +150,18 @@ CHECK() {
             GCC_TEST_PARTITION="${1#c-}/3" COLUMNS=1024 make -k check-gcc-c || true
             grep -q '^# of expected passes' gcc/testsuite/gcc/gcc.sum
             ;;
-        other)
+        c++-[12])
+            GCC_TEST_PARTITION="${1#c++-}/2" COLUMNS=1024 make -k check-gcc-c++ || true
+            grep -q '^# of expected passes' gcc/testsuite/g++/g++.sum
+            ;;
+        rest)
             for t in $(sed -n '/^check-host:/,/^$/{s/^check-host://; s/\\//; p}' Makefile)
             do
                 test "$t" == maybe-check-gcc || hosts+=("$t")
             done
             (( ${#hosts[@]} > 0 ))
-            COLUMNS=1024 make -k check-gcc-c++ "${hosts[@]}" check-target || true
-            grep -q '^# of expected passes' gcc/testsuite/g++/g++.sum
+            COLUMNS=1024 make -k "${hosts[@]}" check-target || true
+            grep -q '^# of expected passes' $(find . -name libgomp.sum)
             ;;
     esac
     ../contrib/test_summary -t

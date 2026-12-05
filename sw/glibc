@@ -94,21 +94,36 @@ EOF
     make
 }
 
-# In two pieces, each its own CI step (CHECK PIECE), by the fork's
-# test-subdirs (the subdirectories whose tests make check runs, the build
-# and test root still the whole tree's): early, every subdirectory but
-# the timing-sensitive nptl, htl and rt, and the top-level tests; late,
-# those three, which make check otherwise holds back until the rest have
-# finished (in build 178, minutes 20 to 36 of 36).
-CHECKS=(early late)
+# In four pieces, each its own CI step (CHECK PIECE), about ten minutes
+# or less on CI's runners, by the fork's test-subdirs (the
+# subdirectories whose tests make check runs, the build and test root
+# still the whole tree's): early-1 and early-2, the first and the second
+# half of the subdirectories (by the build's own list, sysd-sorted's
+# sorted-subdirs) but the timing-sensitive nptl, htl and rt, the second
+# with the top-level tests ('.'); and nptl (with htl) and rt, which make
+# check otherwise holds back until the rest have finished (in build
+# 182: early 14 minutes, nptl and rt together 9).
+CHECKS=(early-1 early-2 nptl rt)
 
 CHECK() {
-    local subdirs
-    case "$1" in
-        early) subdirs='$(filter-out nptl htl rt,$(subdirs)) .' ;;
-        late) subdirs='$(filter nptl htl rt,$(subdirs))' ;;
-    esac
+    local subdirs d half
+    local -a early=()
     cd build
+    for d in $(sed -n 's/^sorted-subdirs := //p' sysd-sorted)
+    do
+        case "$d" in
+            nptl|htl|rt) ;;
+            *) early+=("$d") ;;
+        esac
+    done
+    (( ${#early[@]} > 1 ))
+    half=$(( (${#early[@]} + 1) / 2 ))
+    case "$1" in
+        early-1) subdirs="${early[*]:0:half}" ;;
+        early-2) subdirs="${early[*]:half} ." ;;
+        nptl) subdirs='$(filter nptl htl,$(subdirs))' ;;
+        rt) subdirs='$(filter rt,$(subdirs))' ;;
+    esac
     TIMEOUTFACTOR=10 make check "test-subdirs=$subdirs" || {
         if test -f tests.sum
         then
