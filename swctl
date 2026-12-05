@@ -373,12 +373,12 @@ sw_anchor() {
 }
 
 # sw_is_tree: whether swctl works on the running system (no FLUFFY), and
-# its /sw is a tree of its own (a tmpfs: sw/init.c), whose mount points
-# are its own.
+# its /sw, PID 1's, is a tree of its own (a tmpfs: sw/init.c), whose
+# mount points are its own.
 sw_is_tree() {
     local t fs type=""
     test -z "$root" || return 1
-    call_ptr t mnt_new_table_from_file string:/proc/self/mountinfo
+    call_ptr t mnt_new_table_from_file string:/proc/1/mountinfo
     dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw int:1
     test "$fs" == "$NULL" || fs_str "$fs" fstype type
     dlcall mnt_free_table "$t"
@@ -401,12 +401,17 @@ sw_tree_line() {
 # made in a mount namespace of swctl's own, / private there, so nothing of
 # it propagates; a clone of it is taken back, the namespace left.  A
 # process keeps every file it has open, and one in a mount namespace of
-# its own the tree it found, as long as it lives.  The first switch since boot makes the boot's tree private
-# and puts the anchor beneath it (sw_anchor) first: systemd made every
-# mount shared when it started.
+# its own the tree it found, as long as it lives.  It is PID 1's /sw that
+# is switched, whatever namespace swctl was started in (a service's of
+# its own, say), so swctl joins PID 1's first.  The first switch since
+# boot makes the boot's tree private and puts the anchor beneath it
+# (sw_anchor) first: systemd made every mount shared when it started.
 sw_switch() {
     local t ns tree r t0="${EPOCHREALTIME/./}" anchored=/run/swctl/anchored
     sw_is_tree || return 1
+    exec {ns}< /proc/1/ns/mnt
+    sys r setns "int:$ns" "int:$(( CLONE_NEWNS ))"
+    exec {ns}<&-
     if test ! -e "$anchored"
     then
         sys r mount "$NULL" string:/sw "$NULL" "ulong:$(( MS_PRIVATE ))" "$NULL"
