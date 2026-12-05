@@ -47,6 +47,16 @@ OUT="$(realpath -m "$OUT")"
 export SIZE="${SIZE:-16G}"
 mkdir -p "$OUT"
 IMG="$OUT/1-upgrade/disk.img"
+# The output belongs to whoever ran sudo, however this ends (on CI, the
+# agent, which uploads it and must be able to clean its checkout: root's
+# files left there fail the next job's checkout on that agent).
+give_back() {
+    if test -n "${SUDO_UID:-}" && test -n "${SUDO_GID:-}"
+    then
+        chown -R "$SUDO_UID:$SUDO_GID" "$OUT" 2> /dev/null || true
+    fi
+}
+trap give_back EXIT
 
 # on_image [--copy-swctl] [ARG...]: swctl ARGs run on the image's root,
 # then bootstrap.sh there (for /init, if the root now mounts another init
