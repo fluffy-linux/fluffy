@@ -6,15 +6,20 @@
 # boots; with world removed again (swctl remove world) it boots, its
 # /etc/sw/fstab what it was before world was added, vim still kept: add
 # then remove is a no-op, what the user kept before kept still.  Each
-# boot is boot-test.sh's: login: and systemd running.  Changes take effect
-# at the next boot (the MVP): each step is made on the image, from here,
-# and the image booted again.
+# boot is boot-test.sh's: login: and systemd running.  These steps are
+# made on the image, from here, and the image booted again, taking effect
+# at the boot.  Then on the running system (boot-test.sh --guest), with
+# swctl's own tools kept: swctl add world and swctl remove world, each
+# taking effect at once (a new /sw tree, systemd re-executed from it), the
+# system still running, and its /etc/sw/fstab what it was.
 #
 # Usage: sudo ./install-test.sh [--out DIR] TAG
 #
 # Outputs, in DIR (default ./install-test): a directory per boot,
-# 1-upgrade, 2-add-world and 3-remove-world, each boot-test.sh's, and
-# the image, 1-upgrade/disk.img, kept after a failure.
+# 1-upgrade, 2-add-world, 3-remove-world and 4-live, each boot-test.sh's
+# (4-live's guest.log the guest's own checks), each step's /etc/sw/fstab
+# (N-STEP.fstab), the guest's script (4-guest.sh), and the image,
+# 1-upgrade/disk.img, kept after a failure.
 #
 # Environment: SIZE (the image's size, default 16G: world's images too),
 # and boot-test.sh's (TIMEOUT, MEM, SMP...).
@@ -43,15 +48,19 @@ export SIZE="${SIZE:-16G}"
 mkdir -p "$OUT"
 IMG="$OUT/1-upgrade/disk.img"
 
-# on_image [ARG...]: swctl ARGs run on the image's root, then bootstrap.sh
-# there (for /init, if the root now mounts another init image); without
-# ARGs, neither; then the root's /etc/sw/fstab printed.  In a mount
-# namespace of their own, so nothing they mount reaches any other.
+# on_image [--copy-swctl] [ARG...]: swctl ARGs run on the image's root,
+# then bootstrap.sh there (for /init, if the root now mounts another init
+# image); without ARGs, neither; then the root's /etc/sw/fstab printed.
+# With --copy-swctl, first the checkout's swctl and common.sh copied into
+# the root's /var/lib/install-test, for the guest to run (swctl is no
+# package yet).  In a mount namespace of their own, so nothing they mount
+# reaches any other.
 on_image() {
     unshare -m --propagation private bash -s "$REPO" "$IMG" "$@" << "EOF"
 set -euo pipefail
-repo="$1" img="$2"
+repo="$1" img="$2" copy=""
 shift 2
+test "${1:-}" != --copy-swctl || { copy=1; shift; }
 loop="$(losetup -f --show -P "$img")"
 mnt="$(mktemp -d)"
 trap 'mountpoint -q "$mnt" && umount "$mnt"; rmdir "$mnt"; losetup -d "$loop"' EXIT
@@ -62,6 +71,12 @@ do
     sleep 0.1
 done
 mount -o subvol=@ "${loop}p2" "$mnt"
+if test -n "$copy"
+then
+    mkdir -p "$mnt/var/lib/install-test"
+    install -m 0755 "$repo/swctl" "$mnt/var/lib/install-test/swctl"
+    install -m 0644 "$repo/common.sh" "$mnt/var/lib/install-test/common.sh"
+fi
 if test $# -gt 0
 then
     FLUFFY="$mnt" bash "$repo/swctl" "$@"
@@ -95,4 +110,54 @@ on_image remove world > "$OUT/3-remove-world.fstab"
 cmp -s "$OUT/2-add-vim.fstab" "$OUT/3-remove-world.fstab" ||
     die "/etc/sw/fstab after swctl remove world is not what it was before swctl add world (2-add-vim.fstab, 3-remove-world.fstab)"
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/3-remove-world"
-say "PASS: upgrade ($(grep -vc '^#' "$OUT/1-upgrade.fstab") packages), add vim ($(grep -vc '^#' "$OUT/2-add-vim.fstab")), add world ($(grep -vc '^#' "$OUT/2-add-world.fstab")), remove world (vim kept), each booted"
+
+say "4: on the running system, swctl add world, then swctl remove world"
+# swctl's own tools kept, as swctl's package will NEED them once it is
+# one (the least set has no coreutils, curl or ctypes.sh), and swctl in
+# the image; world's images are in its /var/sw since step 2.
+on_image --copy-swctl add coreutils ctypes-sh curl findutils gawk signify > "$OUT/4-tools.fstab"
+# The guest's script (boot-test.sh --guest; itself a service, so in a
+# namespace of its own): each change takes effect at once (swctl's
+# sw_switch) in PID 1's /sw (read through /proc/1/root), and for a
+# service started after it (systemd-run), while journald, started at
+# boot, keeps the tree it found (sw/init's drop-ins); PID 1 re-executed
+# from the new tree; the system running.  Builtins, coreutils, findmnt
+# and systemd's tools alone (what the kept set has).
+cat > "$OUT/4-guest.sh" << "EOF"
+#!/sw/bash/bin/bash
+set -u
+swctl=/var/lib/install-test/swctl
+sw=/proc/1/root/sw
+fail() { echo "FAIL: $*"; exit 1; }
+packages() { local d=("$sw"/*); echo "${#d[@]}"; }
+# PID 1 on an attached tree: a detached tree's paths show relative to it.
+pid1_new() { test "$(readlink /proc/1/exe)" = /sw/systemd/lib/systemd/systemd; }
+own_ns() { ! [[ /proc/$1/ns/mnt -ef /proc/1/ns/mnt ]]; }
+running() { local s; s="$(systemctl is-system-running)"; test "$s" = running || fail "the system is $s $1"; }
+# new_sees PATH: whether a service started now sees PATH.
+new_sees() { systemd-run --quiet --wait --collect /sw/bash/bin/bash -c "test -e $1"; }
+journald="$(systemctl show -p MainPID --value systemd-journald.service)"
+own_ns "$journald" || fail "journald (a service) is in PID 1's namespace"
+own_ns "$(systemctl show -p MainPID --value serial-getty@ttyS0.service)" && fail "the getty is not in PID 1's namespace"
+before="$(packages)"
+test ! -e "$sw/gcc" || fail "gcc is installed before swctl add world"
+"$swctl" add world || fail "swctl add world: status $?"
+added="$(packages)"
+test -d "$sw/gcc/bin" || fail "PID 1 sees no /sw/gcc/bin after swctl add world ($added packages)"
+new_sees /sw/gcc/bin || fail "a service started after swctl add world sees no /sw/gcc/bin"
+test ! -e "/proc/$journald/root/sw/gcc" || fail "journald, started before swctl add world, sees /sw/gcc"
+pid1_new || fail "PID 1 runs $(readlink /proc/1/exe) after swctl add world"
+running "after swctl add world"
+"$swctl" remove world || fail "swctl remove world: status $?"
+test ! -e "$sw/gcc" || fail "PID 1 sees /sw/gcc after swctl remove world"
+new_sees /sw/gcc && fail "a service started after swctl remove world sees /sw/gcc"
+test "$(packages)" = "$before" || fail "$(packages) packages after swctl remove world, $before before swctl add world"
+pid1_new || fail "PID 1 runs $(readlink /proc/1/exe) after swctl remove world"
+running "after swctl remove world"
+findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
+echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; running"
+EOF
+"$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
+cmp -s "$OUT/4-tools.fstab" <(on_image) ||
+    die "/etc/sw/fstab after swctl add world and swctl remove world on the running system is not what it was before (4-tools.fstab)"
+say "PASS: upgrade ($(grep -vc '^#' "$OUT/1-upgrade.fstab") packages), add vim ($(grep -vc '^#' "$OUT/2-add-vim.fstab")), add world ($(grep -vc '^#' "$OUT/2-add-world.fstab")), remove world (vim kept), each booted; add world and remove world on the running system ($(grep -vc '^#' "$OUT/4-tools.fstab") packages, swctl's tools kept)"

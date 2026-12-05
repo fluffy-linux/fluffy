@@ -27,6 +27,11 @@
 #                 TAG of the same registry, and swctl upgrade run on it
 #   --image FILE  boot FILE, an image made before (IMAGE=FILE; with
 #                 --keep, by --install), as it is, and keep it
+#   --guest FILE  also run FILE, a script, in the guest once boot has
+#                 finished (GUEST=FILE), as root, its output on a fourth
+#                 serial port; the test fails unless it exits 0 within
+#                 GUEST_WAIT s.  It is put in the image (with --image too,
+#                 which it changes) as /etc/boot-test-guest, with its unit
 #
 # Environment:
 #   FLUFFY        a Fluffy root holding RECIPEs' images and their lines
@@ -36,14 +41,17 @@
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
 #   ANALYZE_WAIT  after login:, how long to wait for the guest's state
 #                 (and systemd-analyze report) (default 60 s)
+#   GUEST_WAIT    after login:, how long to wait for --guest's script to
+#                 finish (default 300 s)
 #
 # Outputs, in OUT: serial.log (the console), state.log (the guest's
 # systemctl is-system-running, on its third serial port, with nothing but
 # systemd), report.log (with --analyze, the guest's systemd-analyze
 # report, on its second serial port), boot-analyze.txt
 # (systemd-analyze time, critical-chain and blame), boot-plot.svg
-# (systemd-analyze plot), and annotation.md with annotation-style, a
-# Buildkite annotation of them.
+# (systemd-analyze plot), guest.log (with --guest, its script's output
+# and status), and annotation.md with annotation-style, a Buildkite
+# annotation of them.
 #
 # The image is what an install would make: GPT with a BIOS boot partition
 # and a btrfs root whose subvolume @ is the Fluffy root, holding RECIPEs'
@@ -82,6 +90,7 @@ do
         --analyze) ANALYZE=1; shift ;;
         --install) INSTALL="${2:?}"; shift 2 ;;
         --image) IMAGE="${2:?}"; shift 2 ;;
+        --guest) GUEST="${2:?}"; shift 2 ;;
         -h|--help) usage ;;
         -*) echo "boot-test: unknown argument: $1" >&2; usage ;;
         *) RECIPES+=("$1"); shift ;;
@@ -97,7 +106,10 @@ OUT="${OUT:-$PWD/boot-test}"
 KEEP="${KEEP:-0}"
 ANALYZE="${ANALYZE:-0}"
 ANALYZE_WAIT="${ANALYZE_WAIT:-60}"
-export TIMEOUT OUT KEEP ANALYZE ANALYZE_WAIT INSTALL IMAGE
+GUEST="${GUEST:-}"
+GUEST_WAIT="${GUEST_WAIT:-300}"
+test -z "$GUEST" || GUEST="$(realpath -e "$GUEST")" || die "no guest script $GUEST"
+export TIMEOUT OUT KEEP ANALYZE ANALYZE_WAIT INSTALL IMAGE GUEST GUEST_WAIT
 
 test "$(id -u)" = 0 || die "must run as root (sudo)"
 
@@ -135,7 +147,8 @@ test -z "$IMAGE" || IMG="$(realpath -e "$IMAGE")" || die "no image $IMAGE"
 LOG="$OUT/serial.log"
 REPORT="$OUT/report.log"
 STATE="$OUT/state.log"
-rm -f "$LOG" "$REPORT" "$STATE"
+GUEST_LOG="$OUT/guest.log"
+rm -f "$LOG" "$REPORT" "$STATE" "$GUEST_LOG"
 test -n "$IMAGE" || rm -f "$IMG"
 
 LOOP="" MNT="" QEMU_PID=""
@@ -169,6 +182,61 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+
+# put_guest ROOT: --guest's script in ROOT as /etc/boot-test-guest, and a
+# unit that runs it once boot has finished (/etc/boot-test-guest-run),
+# its output and then "@@boot-test-guest-end@@ STATUS" on the fourth
+# serial port, ttyS3 (QEMU writes it to guest.log).  Type=exec, as the
+# state's.  Through a pipe and builtins alone (no cat: the least set has
+# no coreutils), not straight to the tty: systemd's tools query a
+# terminal.
+put_guest() {
+    install -m 0755 "$GUEST" "$1/etc/boot-test-guest"
+    cat > "$1/etc/boot-test-guest-run" << "EOF"
+#!/sw/bash/bin/bash
+export PATH='/sw/*/bin' TERM=dumb COLUMNS=80 LINES=24 SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat
+systemctl is-system-running --wait > /dev/null 2>&1
+{
+    /etc/boot-test-guest
+    echo "@@boot-test-guest-end@@ $?"
+} 2>&1 | while IFS= read -r l; do printf '%s\n' "$l"; done > /dev/ttyS3
+EOF
+    chmod 755 "$1/etc/boot-test-guest-run"
+    mkdir -p "$1/etc/systemd/system/multi-user.target.wants"
+    cat > "$1/etc/systemd/system/boot-test-guest.service" << "EOF"
+[Unit]
+Description=boot-test: the guest script, on the fourth serial port
+After=multi-user.target
+
+[Service]
+Type=exec
+ExecStart=/etc/boot-test-guest-run
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    ln -sf ../boot-test-guest.service "$1/etc/systemd/system/multi-user.target.wants/boot-test-guest.service"
+}
+
+if test -n "$IMAGE" && test -n "$GUEST"
+then
+    section "guest script"
+    LOOP="$(losetup -f --show -P "$IMG")"
+    udevadm settle 2>/dev/null || true
+    for _ in $(seq 50)
+    do
+        test -b "${LOOP}p2" && break
+        sleep 0.1
+    done
+    MNT="$(mktemp -d "$OUT/root.XXXXXX")"
+    mount -o subvol=@ "${LOOP}p2" "$MNT"
+    put_guest "$MNT"
+    umount "$MNT"
+    rmdir "$MNT"
+    MNT=""
+    losetup -d "$LOOP"
+    LOOP=""
+fi
 
 if test -z "$IMAGE"
 then
@@ -327,6 +395,8 @@ EOF
 ln -sf ../boot-test-analyze.service "$MNT/etc/systemd/system/multi-user.target.wants/boot-test-analyze.service"
 fi
 
+test -z "$GUEST" || put_guest "$MNT"
+
 # Everything on the disk before QEMU opens it.
 umount "$MNT"
 rmdir "$MNT"
@@ -343,7 +413,7 @@ timeout --kill-after=5 "$TIMEOUT" \
     qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp "$SMP" -m "$MEM" \
     -drive "file=$IMG,format=raw,if=virtio" \
     -nic none -no-reboot \
-    -nographic -monitor none -serial "file:$LOG" -serial "file:$REPORT" -serial "file:$STATE" \
+    -nographic -monitor none -serial "file:$LOG" -serial "file:$REPORT" -serial "file:$STATE" -serial "file:$GUEST_LOG" \
     < /dev/null > "$OUT/qemu.log" 2>&1 &
 QEMU_PID=$!
 
@@ -380,7 +450,8 @@ done
 elapsed="$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')"
 # After login:, wait for the guest's state (and, with --analyze, its
 # systemd-analyze report), up to ANALYZE_WAIT seconds, but not past QEMU's
-# hard limit; then stop QEMU.
+# hard limit; then, with --guest, for its script, up to GUEST_WAIT
+# seconds; then stop QEMU.
 if test "$result" = pass && test -n "$QEMU_PID"
 then
     for _ in $(seq $(( ANALYZE_WAIT * 5 )))
@@ -393,6 +464,15 @@ then
         kill -0 "$QEMU_PID" 2>/dev/null || break
         sleep 0.2
     done
+    if test -n "$GUEST"
+    then
+        for _ in $(seq $(( GUEST_WAIT * 5 )))
+        do
+            grep -aq '@@boot-test-guest-end@@' "$GUEST_LOG" 2>/dev/null && break
+            kill -0 "$QEMU_PID" 2>/dev/null || break
+            sleep 0.2
+        done
+    fi
 fi
 if test -n "$QEMU_PID"
 then
@@ -411,6 +491,13 @@ state="$(tr -d '\r' < "$STATE" 2>/dev/null | grep -aoE '^[a-z]+' | head -n 1 || 
 if test "$result" = pass && test "$state" != running
 then
     result=state
+fi
+# --guest's script's status, or none (it never finished).
+guest_status=""
+if test -n "$GUEST"
+then
+    guest_status="$(tr -d '\r' < "$GUEST_LOG" 2>/dev/null | sed -n 's/^@@boot-test-guest-end@@ \([0-9]*\)$/\1/p' | head -n 1)"
+    test "$result" != pass || test "$guest_status" = 0 || result=guest
 fi
 # systemd-analyze's report and plot, when the guest sent them.
 analyze="$OUT/boot-analyze.txt" plot="$OUT/boot-plot.svg"
@@ -434,6 +521,13 @@ then
     echo "boot-test: no systemd-analyze report from the guest (the test judges by login: and the state)"
 fi
 echo "state: ${state:-none}"
+if test -n "$GUEST"
+then
+    echo "----- the guest script ($GUEST_LOG)"
+    tr -d '\r' < "$GUEST_LOG" 2>/dev/null | grep -av '^@@boot-test-guest-end@@' || true
+    echo "-----"
+    echo "guest script: ${guest_status:+status }${guest_status:-did not finish}"
+fi
 # The units that failed, as the console said.
 failed_units() {
     clean_log | sed -n 's/.*\[FAILED\] Failed to start \(.*\)\.$/\1/p' | sort -u
@@ -490,14 +584,21 @@ write_annotation() {
 }
 case "$result" in
     pass)
-        echo "boot-test: PASS: login: after ${elapsed}s, and running"
-        write_annotation success "\`login:\` after ${elapsed} s, and running"
+        echo "boot-test: PASS: login: after ${elapsed}s, and running${GUEST:+, and the guest script passed}"
+        write_annotation success "\`login:\` after ${elapsed} s, and running${GUEST:+, and the guest script passed}"
         test "$KEEP" = 1 || test -n "$IMAGE" || rm -f "$IMG"
         ;;
     state)
         failed_units | sed 's/^/boot-test: failed to start: /' >&2
         echo "boot-test: FAIL: login: after ${elapsed}s, but the system is ${state:-in no state it told} (not running)" >&2
         write_annotation error "FAIL, \`login:\` after ${elapsed} s, but ${state:-no state}, not running"
+        exit 1
+        ;;
+    guest)
+        how="did not finish within ${GUEST_WAIT}s"
+        test -z "$guest_status" || how="exited $guest_status"
+        echo "boot-test: FAIL: login: after ${elapsed}s, and running, but the guest script $how" >&2
+        write_annotation error "FAIL, \`login:\` after ${elapsed} s, and running, but the guest script $how"
         exit 1
         ;;
     timeout)

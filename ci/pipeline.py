@@ -188,11 +188,13 @@ def main(args):
         promote = step("promote", step_cmd + " promote" + tq, builds + checks + list(boots))
         # install-test: once a native world is promoted, swctl installs it
         # on a bare VM (the world's kept packages), adds world, removes it,
-        # each booted; the installer installs native worlds.  A short
-        # limit, for each boot's own is 3 minutes.
+        # each booted, then adds and removes world on the running system;
+        # the installer installs native worlds.  A short limit, for each
+        # boot's own is 3 minutes.
         if plan["mode"] == "native":
             step("install-test", step_cmd + " install-test", ["promote"], timeout_in_minutes=45,
-                 artifact_paths=["install-test/*.fstab", "install-test/*/*.log", "install-test/*/grub.cfg"])
+                 artifact_paths=["install-test/*.fstab", "install-test/*.sh", "install-test/*/*.log",
+                                 "install-test/*/grub.cfg"])
         if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
             promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
         # The native build: after the cross world is promoted, never
