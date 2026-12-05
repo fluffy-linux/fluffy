@@ -1338,7 +1338,7 @@ declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
 # there.
 plan_load() {
     local -a targets=() order=() root_nodes=()
-    local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_keep=() pkg_bneeds=() pkg_sourced=() pkg_has_check=() pkg_checks=()
+    local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_keep=() pkg_bneeds=() pkg_sourced=() pkg_has_check=() pkg_checks=() branch_pin=()
 
     # in_dir PKG DIR: PKG's recipe is DIR/PKG; fatal if it was another's.
     in_dir() {
@@ -1371,6 +1371,22 @@ plan_load() {
             read -r sum _ < <(sha256sum "$f")
             test "$sum" == "${ARCHIVES[a]}" ||
                 fatal "$dir/$pkg_name: ${ARCHIVES[a+1]} is $sum now, but its ARCHIVES pin ${ARCHIVES[a]}: pin it anew"
+        done
+
+        # A git branch has one tip, and a build fails unless the branch is
+        # at its pin (git-archive sources: drift fails on purpose), so every
+        # recipe pinning a branch must pin the same commit; one left behind
+        # fails only once it is built again (glibc-pass1, gcc-pass2 and
+        # libgcc, after their branches moved for CHECKS).
+        local prev
+        for (( a = 0; a + 1 < ${#ARCHIVES[@]}; a++ ))
+        do
+            is_checksum "${ARCHIVES[a]}" || continue
+            [[ "${ARCHIVES[a+1]}" == *.git#refs/heads/* ]] || continue
+            prev="${branch_pin[${ARCHIVES[a+1]}]:-}"
+            test -z "$prev" || test "${prev%% *}" == "${ARCHIVES[a]}" ||
+                fatal "$dir/$pkg_name pins ${ARCHIVES[a+1]} at ${ARCHIVES[a]}, but ${prev#* } at ${prev%% *}: a branch has one tip, pin both to it"
+            branch_pin["${ARCHIVES[a+1]}"]="${ARCHIVES[a]} $pkg_name"
         done
 
         local need kind
