@@ -1385,6 +1385,25 @@ plan_load() {
         local -a recipe_sourced=()
         recipe_eval "$dir" "$pkg_name"
 
+        # A file:// archive is a file of the checkout's own, beside the
+        # recipe: its pin must be its sha256 now.  The file's bytes aren't
+        # in the recipe checksum, only the pin, so a file changed with its
+        # pin not would leave the checksum as it was, and a build would
+        # take the image of the file as it was (build 190's init).
+        # (sha256sum, not sha256_of: a file edited in place would keep an
+        # xattr no longer its own.)
+        local a sum f
+        for (( a = 0; a + 1 < ${#ARCHIVES[@]}; a++ ))
+        do
+            is_checksum "${ARCHIVES[a]}" || continue
+            [[ "${ARCHIVES[a+1]}" == file://* && "${ARCHIVES[a+1]}" != file:///* ]] || continue
+            f="$dir/${ARCHIVES[a+1]#file://}"
+            test -f "$f" || fatal "$pkg_name: no $f, its ARCHIVES' ${ARCHIVES[a+1]}"
+            read -r sum _ < <(sha256sum "$f")
+            test "$sum" == "${ARCHIVES[a]}" ||
+                fatal "$dir/$pkg_name: ${ARCHIVES[a+1]} is $sum now, but its ARCHIVES pin ${ARCHIVES[a]}: pin it anew"
+        done
+
         local need kind
         for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}" "${SWBUILD_NEEDS[@]/#/SWBUILD_NEEDS:}"
         do
