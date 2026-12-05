@@ -12,7 +12,7 @@ VERSION=16.2.0
 # the release tarball ships prebuilt that this build uses (gengtype's
 # flex scanner, the info and man pages) the build makes.
 ARCHIVES=(
-    baf2f27cedfa34b5f2a5c087512ccfc0683c64e7 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION
+    6b4c7a4f4551d5e3e2587dc3eedc6bb7685b4ce2 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION
 )
 
 NEEDS=(
@@ -117,29 +117,46 @@ MAKE() {
     CONFIG_SITE=/sw/glibc/share/config.site make
 }
 
-# In two pieces, each its own CI step (CHECK PIECE): c, gcc's C testsuite,
-# which is most of the time (35 of 47 minutes), and other, all the rest
-# make check runs.  Both by gcc's own make targets, with gcc/'s
-# CHECK_TARGETS (configure's list of language checks, read from the
-# build's gcc/Makefile) cut to check-c, or to the rest of it: a command
-# line variable reaches the recursive makes.
-CHECKS=(c other)
+# In four pieces, each its own CI step (CHECK PIECE): gcc's C testsuite,
+# most of the time (35 of 47 minutes), in three shares, c-1 to c-3, by
+# the fork's GCC_TEST_PARTITION=K/3 (its tests' batches split by number:
+# disjoint, together all of them); and other, all the rest make check
+# runs.  By gcc's own top-level targets: check-gcc-c, its C testsuite;
+# check-gcc-c++, check-target, and every host module's check but gcc's
+# (check-host's own list, read from the build's Makefile).  Not by
+# setting gcc/'s CHECK_TARGETS: gcc's Makefiles pass no command-line
+# variable down (MAKEOVERRIDES=, .NOEXPORT).  gcc/'s make check is
+# check-c, check-c++ and check-lto, which is empty: another language's
+# checks fail the build until CHECK runs them.  gcc's Makefile ignores
+# runtest's status, so a share must show passes, or one that ran
+# nothing would pass.
+CHECKS=(c-1 c-2 c-3 other)
 
 CHECK() {
-    local targets
+    local t
+    local -a hosts=()
     cd build
     ulimit -s -H unlimited
-    targets="$(sed -n 's/^CHECK_TARGETS = //p' gcc/Makefile)"
-    [[ " $targets " == *" check-c "* ]]
+    for t in $(sed -n 's/^CHECK_TARGETS = //p' gcc/Makefile)
+    do
+        case "$t" in
+            check-c|check-c++|check-lto) ;;
+            *) echo "gcc: CHECK runs no $t" >&2; return 1 ;;
+        esac
+    done
     case "$1" in
-        c)
-            COLUMNS=1024 make -k check-gcc CHECK_TARGETS=check-c || true
-            grep -q '=== gcc Summary ===' gcc/testsuite/gcc/gcc.sum
+        c-[123])
+            GCC_TEST_PARTITION="${1#c-}/3" COLUMNS=1024 make -k check-gcc-c || true
+            grep -q '^# of expected passes' gcc/testsuite/gcc/gcc.sum
             ;;
         other)
-            targets=" $targets "
-            COLUMNS=1024 make -k check CHECK_TARGETS="${targets/ check-c / }" || true
-            grep -q '=== g++ Summary ===' gcc/testsuite/g++/g++.sum
+            for t in $(sed -n '/^check-host:/,/^$/{s/^check-host://; s/\\//; p}' Makefile)
+            do
+                test "$t" == maybe-check-gcc || hosts+=("$t")
+            done
+            (( ${#hosts[@]} > 0 ))
+            COLUMNS=1024 make -k check-gcc-c++ "${hosts[@]}" check-target || true
+            grep -q '^# of expected passes' gcc/testsuite/g++/g++.sum
             ;;
     esac
     ../contrib/test_summary -t

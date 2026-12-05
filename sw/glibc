@@ -22,7 +22,7 @@ TZDATA_VERSION=2026c
 # tarball's; the tarball's leapseconds is generated, and INSTALL makes
 # it as the release's Makefile does.
 ARCHIVES=(
-    2cf8bdb811f4f1dae5e0b28feffe2519d8c00b6b https://github.com/fluffy-linux/glibc.git#refs/heads/fluffy/glibc-$VERSION
+    73a78eba64067051ad4b58f474169cbdfcd70cb2 https://github.com/fluffy-linux/glibc.git#refs/heads/fluffy/glibc-$VERSION
     71f28b9ab3b67c0f9466803f6151812d4fc8e357 https://github.com/fluffy-linux/tz.git#refs/heads/fluffy/$TZDATA_VERSION
     0d0ebdf6c6a81658e352a96e703815779105a3489a52bc3c74746e07d368dda0 file://glibc.passwd
     b2b74131611f9116dfbae38c97575816812fe6273ccf795582bb12a5c21e2fea file://glibc.group
@@ -94,9 +94,22 @@ EOF
     make
 }
 
+# In two pieces, each its own CI step (CHECK PIECE), by the fork's
+# test-subdirs (the subdirectories whose tests make check runs, the build
+# and test root still the whole tree's): early, every subdirectory but
+# the timing-sensitive nptl, htl and rt, and the top-level tests; late,
+# those three, which make check otherwise holds back until the rest have
+# finished (in build 178, minutes 20 to 36 of 36).
+CHECKS=(early late)
+
 CHECK() {
+    local subdirs
+    case "$1" in
+        early) subdirs='$(filter-out nptl htl rt,$(subdirs)) .' ;;
+        late) subdirs='$(filter nptl htl rt,$(subdirs))' ;;
+    esac
     cd build
-    TIMEOUTFACTOR=10 make check || {
+    TIMEOUTFACTOR=10 make check "test-subdirs=$subdirs" || {
         if test -f tests.sum
         then
             for f in $(awk '/^FAIL:/ {print $2}' tests.sum)
