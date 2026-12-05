@@ -65,7 +65,13 @@ mount -o subvol=@ "${loop}p2" "$mnt"
 if test $# -gt 0
 then
     FLUFFY="$mnt" bash "$repo/swctl" "$@"
+    # bootstrap.sh installs the checkout's grub.cfg, the user's machine's:
+    # the test's own (boot-test.sh's) is kept.  (grub.cfg on an installed
+    # system is swctl's, later: NOTES, "The road ahead".)
+    cp "$mnt/boot/grub/grub.cfg" "$mnt/boot/grub/grub.cfg.test"
     (cd "$repo" && FLUFFY="$mnt" ./bootstrap.sh) > /dev/null
+    mv -f "$mnt/boot/grub/grub.cfg.test" "$mnt/boot/grub/grub.cfg"
+    rm -f "$mnt/boot/grub/grub.cfg.old"
 fi
 cat "$mnt/etc/sw/fstab"
 EOF
