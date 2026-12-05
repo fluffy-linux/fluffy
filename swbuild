@@ -13,18 +13,7 @@ builtin source "$checkout/common.sh"
 # A recipe's source X.common reads X.common beside it, never a file of PATH's.
 shopt -u sourcepath
 
-CLONE_NEWNS=0x00020000
 CLONE_NEWNET=0x40000000
-
-MS_RDONLY=0x00000001
-MS_NOSUID=0x00000002
-MS_NODEV=0x00000004
-MS_REMOUNT=0x00000020
-MS_BIND=0x00001000
-MS_REC=0x00004000
-MS_PRIVATE=0x00040000
-
-MNT_DETACH=2
 
 # bring_up_lo's: a socket(AF_INET, SOCK_DGRAM) to ioctl SIOCGIFFLAGS and
 # SIOCSIFFLAGS on, with a struct ifreq (IFREQ_SIZE bytes, its flags a
@@ -657,26 +646,6 @@ dfs() {
     do
         dfs_visit "$node"
     done
-}
-
-# mount_image SRC TGT OPTIONS: the squashfs SRC mounted read-only on TGT by
-# libmount, with no mount command (a phase's /sw may have none); 1, logged,
-# on failure.
-mount_image() {
-    local cxt rc errno
-    call_ptr cxt mnt_new_context
-    call mnt_context_set_source "$cxt" "string:$1"
-    call mnt_context_set_target "$cxt" "string:$2"
-    call mnt_context_set_fstype "$cxt" "string:squashfs"
-    call mnt_context_set_options "$cxt" "string:$3"
-    dlcall -r int -n rc mnt_context_mount "$cxt"
-    if test "$rc" != "int:0"
-    then
-        dlcall -r int -n errno mnt_context_get_syscall_errno "$cxt"
-        log "mount $1 on $2: libmount rc=${rc#*:} errno=${errno#*:}"
-    fi
-    dlcall mnt_free_context "$cxt"
-    test "$rc" == "int:0"
 }
 
 # mount_pkgs PKG...: PKGs and all they NEED, by their lines, each mounted

@@ -16,6 +16,18 @@ builtin source ctypes.sh
 
 MNT_ITER_FORWARD=0
 
+# Linux's: unshare's CLONE_NEWNS, mount's flags, umount2's MNT_DETACH.
+CLONE_NEWNS=0x00020000
+MS_RDONLY=0x00000001
+MS_NOSUID=0x00000002
+MS_NODEV=0x00000004
+MS_NOEXEC=0x00000008
+MS_REMOUNT=0x00000020
+MS_BIND=0x00001000
+MS_REC=0x00004000
+MS_PRIVATE=0x00040000
+MNT_DETACH=2
+
 # On Buildkite (BUILDKITE=true), fatal opens the section the failure is in.
 bk_log=0
 test "${BUILDKITE:-}" != true || bk_log=1
@@ -66,6 +78,26 @@ load_libmount() {
     else
         dlopen libmount.so.1
     fi
+}
+
+# mount_image SRC TGT OPTIONS: the squashfs SRC mounted read-only on TGT by
+# libmount, with no mount command (a phase's /sw may have none; a minimal
+# system has none); 1, logged, on failure.
+mount_image() {
+    local cxt rc errno
+    call_ptr cxt mnt_new_context
+    call mnt_context_set_source "$cxt" "string:$1"
+    call mnt_context_set_target "$cxt" "string:$2"
+    call mnt_context_set_fstype "$cxt" "string:squashfs"
+    call mnt_context_set_options "$cxt" "string:$3"
+    dlcall -r int -n rc mnt_context_mount "$cxt"
+    if test "$rc" != "int:0"
+    then
+        dlcall -r int -n errno mnt_context_get_syscall_errno "$cxt"
+        log "mount $1 on $2: libmount rc=${rc#*:} errno=${errno#*:}"
+    fi
+    dlcall mnt_free_context "$cxt"
+    test "$rc" == "int:0"
 }
 
 # A file swbuild fetched or made carries its sha256 in the xattr
