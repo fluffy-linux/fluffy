@@ -40,10 +40,15 @@ without fetching it; otherwise it builds it with CHECK deferred, and the
 tree and image are published.  The root's fstab then holds the rows
 given and PKG's line, which ci/step passes on as the step's rows.
 
-check: once PKG's image is vetted or .checked, nothing.  Otherwise its
+check [PIECE]: once PKG's image is vetted or .checked, nothing.  Otherwise its
 CHECK runs on the published tree (swbuild check), against the images PKG was
 built against, tested or not, and when it passes the image is tagged
 .checked.  A retried check fetches the tree again; nothing is ever rebuilt.
+With PIECE, one piece of PKG's CHECKS (swbuild check RECIPE PIECE), which
+tags nothing.
+
+checked: for a package with CHECKS, once every piece passed (the
+pipeline's check-<pkg> waits for them): its image tagged .checked.
 
 Tags found are remembered for the build in /sw/.build/cache-seen of the
 root (FLUFFY), one line "TAG DIGEST" each, swbuild's too (the build step's
@@ -217,7 +222,7 @@ def verify(cache, p, l, vetted):
     fatal(f"NOT REPRODUCED: {p['name']} built as {l['image']}, but {vetted} is {want}; the image built is {kept}")
 
 
-def check(cache, worlds, recipe):
+def check(cache, worlds, recipe, piece=None):
     p = target(recipe, worlds)
     l = line(p)
     vetted, built, checked, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "checked", "tree"))
@@ -233,24 +238,53 @@ def check(cache, worlds, recipe):
     if not d:
         fatal(f"check {p['name']}: the cache has no {tree}")
     cache.blob("sha256:" + d, TREE)
-    swbuild("check", *worlds, recipe)
+    swbuild("check", *worlds, recipe, *([piece] if piece else []))
+    if piece:
+        # A piece alone checks nothing: checked marks the package, once
+        # every piece of its CHECKS passed.
+        log(f"PASSED({p['name']}: {piece})")
+        return
     section("PUBLISH")
     if not cache.tag(built, checked, l["image"]):
         fatal(f"cache: could not tag {checked}")
     log(f"CHECKED({checked})")
 
 
+def checked(cache, worlds, recipe):
+    """A package with CHECKS, every piece of which passed (the pipeline's
+    check-<pkg>, after its pieces'): its image tagged .checked."""
+    p = target(recipe, worlds)
+    l = line(p)
+    vetted, built, checked_ = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "checked"))
+    if found(cache, l, vetted):
+        log(f"VETTED({vetted})")
+        return
+    if found(cache, l, checked_):
+        log(f"CHECKED({checked_}, earlier)")
+        return
+    if not found(cache, l, built):
+        fatal(f"checked {p['name']}: the cache has no {built}")
+    section("PUBLISH")
+    if not cache.tag(built, checked_, l["image"]):
+        fatal(f"cache: could not tag {checked_}")
+    log(f"CHECKED({checked_}: every piece of {', '.join(p['checks'])})")
+
+
 def main(args):
     worlds, rest = plan.world_args(args[1:])
-    if len(rest) != 1 or args[:1] not in (["build"], ["check"]):
-        fatal(f"Usage: {sys.argv[0]} build|check [--native-1 FSTAB] [--cross FSTAB] <recipe>")
-    kind, recipe = args[0], rest[0]
+    kind = args[0] if args else ""
+    if kind not in ("build", "check", "checked") or not 1 <= len(rest) <= (2 if kind == "check" else 1):
+        fatal(f"Usage: {sys.argv[0]} build|check|checked [--native-1 FSTAB] [--cross FSTAB] <recipe> (check: [<piece>])")
+    recipe = rest[0]
     name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not token_file or not os.access(token_file, os.R_OK):
         fatal(f"{kind} is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
     section("PREPARE")
     cache = Cache(name, token_file)
-    (build if kind == "build" else check)(cache, worlds, recipe)
+    if kind == "check":
+        check(cache, worlds, *rest)
+    else:
+        (build if kind == "build" else checked)(cache, worlds, recipe)
 
 
 if __name__ == "__main__":

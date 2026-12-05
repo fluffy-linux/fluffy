@@ -102,7 +102,7 @@ recipe_eval() {
     unset -f MAKE CHECK INSTALL SWBUILD_ENV
     unset SWBUILD_NEEDS
     unset KEEP
-    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=()
+    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() CHECKS=()
     cd "$1"
     # shellcheck disable=SC1090
     builtin source "./$2"
@@ -112,6 +112,14 @@ recipe_eval() {
     [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]] ||
         fatal "invalid VERSION in $2: '$VERSION' (a digit, then letters, digits, ., _ or +)"
     ! test -v KEEP || test "$KEEP" == system || fatal "invalid KEEP in $2: '$KEEP' (its one value is system)"
+    # CHECKS: the pieces CHECK is run as, one at a time (CHECK PIECE), each
+    # its own step in CI; none, CHECK alone.
+    local piece
+    for piece in "${CHECKS[@]}"
+    do
+        is_plain_name "$piece" || fatal "invalid piece in $2's CHECKS: '$piece'"
+    done
+    (( ${#CHECKS[@]} == 0 )) || test "$(type -t CHECK)" == function || fatal "$2 has CHECKS but no CHECK"
     # (SWBUILD_NEEDS is set by what the recipe sources.)
     # shellcheck disable=SC2153
     [[ "$(type -t SWBUILD_ENV)" == function && "$(declare -p SWBUILD_NEEDS 2> /dev/null)" == "declare -a"* ]] ||
@@ -942,7 +950,7 @@ phase_mounts() {
     call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
 }
 
-# lockdown_exec PHASE: the recipe's MAKE, CHECK or INSTALL, as the build
+# lockdown_exec PHASE [ARG]: the recipe's MAKE, CHECK or INSTALL, as the build
 # user, with exactly its BUILD_NEEDS, $work_dir/src at /work (ARCHIVES[1..N]
 # beside the source, as ../<file>), no network, nothing else writable.
 lockdown_exec() (
@@ -973,7 +981,7 @@ lockdown_exec() (
     then
         export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir" PATH="/sw/.build/destdir/sw/$mount_pkg/bin:$PATH"
     fi
-    "$1"
+    "$@"
 )
 
 # squashfs_exec STEP: STEP, as root, with SWBUILD_NEEDS' tools, /sw
@@ -1007,7 +1015,27 @@ lockdown() {
     then
         return 0
     fi
-    run_phase "$1" lockdown_exec "$1"
+    run_phase "$1${2:+ $2}" lockdown_exec "$@"
+}
+
+# run_checks: the recipe's CHECK, as CHECK PIECE for each piece of its
+# CHECKS in turn, or for check_piece alone when swbuild check names one;
+# CHECK alone without CHECKS.
+check_piece=""
+run_checks() {
+    local piece
+    if test -n "$check_piece"
+    then
+        lockdown CHECK "$check_piece"
+    elif (( ${#CHECKS[@]} ))
+    then
+        for piece in "${CHECKS[@]}"
+        do
+            lockdown CHECK "$piece"
+        done
+    else
+        lockdown CHECK
+    fi
 }
 
 # Below, in build_single_pkg's subshell: its pkg, progress, recipe_chk,
@@ -1069,7 +1097,7 @@ build_in_root() (
 
     unset FLUFFY
     export PATH='/sw/*/bin'
-    /sw/bash/bin/bash "$checkout/swbuild" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk"
+    /sw/bash/bin/bash "$checkout/swbuild" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk" "$check_piece"
 )
 
 # check_tree (swbuild check): CHECK on the tree a deferred build left,
@@ -1085,7 +1113,7 @@ check_tree() {
     }
     run_phase TREE mount_tree
     cd "$src_dir"
-    lockdown CHECK
+    run_checks
     # Out of the tree, which is unmounted next.
     cd "$work_dir"
     (
@@ -1254,7 +1282,7 @@ build_single_pkg() {
         # SOURCE_DATE_EPOCH, to which mksquashfs would clamp every time.
         if test "$ci_mode" != defer
         then
-            lockdown CHECK
+            run_checks
         elif test "$(type -t CHECK)" == function
         then
             run_phase TREE squashfs_exec squash_tree
@@ -1317,7 +1345,7 @@ format_recipe_mime() {
 
 # The plan (plan_pkgs), one per process, as global arrays by package name:
 # targets and order; pkg_dir, pkg_img, pkg_bneeds (SWBUILD_NEEDS and
-# BUILD_NEEDS), pkg_needs, pkg_keep, pkg_sourced and pkg_has_check; pkg_mounts
+# BUILD_NEEDS), pkg_needs, pkg_keep, pkg_sourced, pkg_has_check and pkg_checks; pkg_mounts
 # (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk and
 # plan_state.
 #
@@ -1331,7 +1359,7 @@ format_recipe_mime() {
 # waits on what it mounts but by rule 2.
 plan_native="" native_1="" cross_world=""
 declare -a targets=() order=()
-declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_keep=() pkg_sourced=() pkg_has_check=()
+declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_keep=() pkg_sourced=() pkg_has_check=() pkg_checks=()
 declare -A pkg_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
@@ -1341,7 +1369,7 @@ declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
 # there.
 plan_load() {
     local -a targets=() order=() root_nodes=()
-    local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_keep=() pkg_bneeds=() pkg_sourced=() pkg_has_check=()
+    local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_keep=() pkg_bneeds=() pkg_sourced=() pkg_has_check=() pkg_checks=()
 
     # in_dir PKG DIR: PKG's recipe is DIR/PKG; fatal if it was another's.
     in_dir() {
@@ -1370,6 +1398,7 @@ plan_load() {
         image_path "pkg_img[$pkg_name]" "$pkg_name" "$VERSION"
         pkg_needs["$pkg_name"]="${NEEDS[*]}"
         pkg_keep["$pkg_name"]="${KEEP:-}"
+        pkg_checks["$pkg_name"]="${CHECKS[*]}"
         pkg_has_check["$pkg_name"]=0
         test "$(type -t CHECK)" != function || pkg_has_check["$pkg_name"]=1
 
@@ -1410,7 +1439,7 @@ plan_load() {
         [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
     done
     order=("${pkgs[@]}")
-    declare -p targets order pkg_dir pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_keep pkg_has_check
+    declare -p targets order pkg_dir pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_keep pkg_has_check pkg_checks
 }
 
 # plan_pkgs RECIPE...: the plan (plan_load) as globals, with each
@@ -1589,12 +1618,12 @@ cache_get() {
 # A CI step's mode: defer, check or fetch; empty in a local build.
 ci_mode=""
 
-# swbuild build-one MODE RECIPE PROGRESS CHECKSUM: build_in_root's swbuild,
+# swbuild build-one MODE RECIPE PROGRESS CHECKSUM PIECE: build_in_root's swbuild,
 # in FLUFFY's root, building RECIPE's package in ci_mode MODE.
 cmd_build_one() {
-    test $# -eq 4 || fatal "Usage: $0 build-one <mode> <recipe> <progress> <recipe-checksum>"
-    ci_mode="$1"
-    build_single_pkg "${@:2}"
+    test $# -eq 5 || fatal "Usage: $0 build-one <mode> <recipe> <progress> <recipe-checksum> <check-piece>"
+    ci_mode="$1" check_piece="$5"
+    build_single_pkg "${@:2:3}"
 }
 
 # lower_priority: this process and its children at nice 9 and the idle I/O
@@ -1848,12 +1877,14 @@ cmd_check() {
         shift 2
     done
     test -v CROSS || plan_native=1
-    test $# -eq 1 || fatal "Usage: $0 check [--native-1 FSTAB --cross FSTAB] <recipe>"
-    ci_mode=check
-    build_start "$@"
+    (( $# == 1 || $# == 2 )) || fatal "Usage: $0 check [--native-1 FSTAB --cross FSTAB] <recipe> [<piece>]"
+    ci_mode=check check_piece="${2:-}"
+    build_start "$1"
     root_recipes
     test -z "$plan_native" || native_targets check
     local target="${targets[0]}"
+    test -z "$check_piece" || [[ " ${pkg_checks[$target]:-} " == *" $check_piece "* ]] ||
+        fatal "check $target: no piece $check_piece in its CHECKS (${pkg_checks[$target]:-none})"
     local -a need=()
     plan_lines
     plan_mounts "$target"
@@ -2078,8 +2109,8 @@ plan_native_from() {
 # recipes alone (see NOTES, "swbuild plan").  Tab-separated records, lists
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
-#   pkg   NAME  file=PATH  check=0|1  keep=system|-  mounts=...  [from=...]
-#   step  ID  kind=build|check  pkg=NAME  after=ID,...
+#   pkg   NAME  file=PATH  check=0|1  checks=PIECE,...  keep=system|-  mounts=...  [from=...]
+#   step  ID  kind=build|check|checked  pkg=NAME  [piece=PIECE]  after=ID,...
 # file is the image's path, by which CI finds its line.
 #
 # Natively, swbuild plan [--native-1 FSTAB] --cross FSTAB RECIPE...: every
@@ -2098,7 +2129,7 @@ cmd_plan() {
     test -v CROSS || plan_native=1
     plan_pkgs "$@"
 
-    local mode=native pkg m a f x t="${targets[*]}"
+    local mode=native pkg m a f c x t="${targets[*]}"
     local -a steps=()
     test ! -v CROSS || mode=cross
     if test -n "$plan_native"
@@ -2124,9 +2155,22 @@ cmd_plan() {
             f="${f#,}" a="${a#,}"
             f="	from=${f:--}"
         fi
-        printf 'pkg\t%s\tfile=%s\tcheck=%s\tkeep=%s\tmounts=%s%s\n' "$pkg" "${pkg_img[$pkg]}" "${pkg_has_check[$pkg]}" "${pkg_keep[$pkg]:--}" "${m:--}" "$f"
+        c="${pkg_checks[$pkg]:-}" x="${pkg_checks[$pkg]:--}"
+        printf 'pkg\t%s\tfile=%s\tcheck=%s\tchecks=%s\tkeep=%s\tmounts=%s%s\n' "$pkg" "${pkg_img[$pkg]}" "${pkg_has_check[$pkg]}" "${x// /,}" "${pkg_keep[$pkg]:--}" "${m:--}" "$f"
         steps+=("step	build:$pkg	kind=build	pkg=$pkg	after=${a:--}")
-        test "${pkg_has_check[$pkg]}" == 0 || steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
+        if test -n "$c"
+        then
+            # A piece of CHECKS a step, and checked once they all passed.
+            for x in $c
+            do
+                steps+=("step	check:$pkg:$x	kind=check	pkg=$pkg	piece=$x	after=build:$pkg")
+            done
+            x="check:$pkg:" c="${c// /,check:$pkg:}"
+            steps+=("step	check:$pkg	kind=checked	pkg=$pkg	after=$x$c")
+        elif test "${pkg_has_check[$pkg]}" != 0
+        then
+            steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
+        fi
     done
     printf '%s\n' "${steps[@]}"
 }

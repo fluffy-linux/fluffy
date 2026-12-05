@@ -5,7 +5,7 @@ import sys
 
 from . import REPO, fatal
 
-LISTS = {"targets", "mounts", "after", "from"}
+LISTS = {"targets", "mounts", "after", "from", "checks"}
 
 
 def start(targets, worlds=()):

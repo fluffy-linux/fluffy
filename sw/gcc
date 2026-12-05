@@ -117,13 +117,32 @@ MAKE() {
     CONFIG_SITE=/sw/glibc/share/config.site make
 }
 
+# In two pieces, each its own CI step (CHECK PIECE): c, gcc's C testsuite,
+# which is most of the time (35 of 47 minutes), and other, all the rest
+# make check runs.  Both by gcc's own make targets, with gcc/'s
+# CHECK_TARGETS (configure's list of language checks, read from the
+# build's gcc/Makefile) cut to check-c, or to the rest of it: a command
+# line variable reaches the recursive makes.
+CHECKS=(c other)
+
 CHECK() {
+    local targets
     cd build
     ulimit -s -H unlimited
-    COLUMNS=1024 make -k check || true
+    targets="$(sed -n 's/^CHECK_TARGETS = //p' gcc/Makefile)"
+    [[ " $targets " == *" check-c "* ]]
+    case "$1" in
+        c)
+            COLUMNS=1024 make -k check-gcc CHECK_TARGETS=check-c || true
+            grep -q '=== gcc Summary ===' gcc/testsuite/gcc/gcc.sum
+            ;;
+        other)
+            targets=" $targets "
+            COLUMNS=1024 make -k check CHECK_TARGETS="${targets/ check-c / }" || true
+            grep -q '=== g++ Summary ===' gcc/testsuite/g++/g++.sum
+            ;;
+    esac
     ../contrib/test_summary -t
-    grep -q '=== gcc Summary ===' gcc/testsuite/gcc/gcc.sum
-    grep -q '=== g++ Summary ===' gcc/testsuite/g++/g++.sum
     ! grep -E '^(FAIL|XPASS|UNRESOLVED|ERROR):' $(find . -name '*.sum')
 }
 

@@ -14,7 +14,9 @@ Each plan step becomes a Buildkite step, which ci/step runs, given the
 recipe of its package (in the targets' directory, as swbuild finds it):
   build-<pkg>   with the rows of the build steps its line of the cover
                 names
-  check-<pkg>   after build-<pkg>
+  check-<pkg>   after build-<pkg>; for a package with CHECKS, a step
+                check-<pkg>:<piece> per piece, after build-<pkg>, and
+                check-<pkg>, after them all, which marks it checked
 then CI's own policy, which the plan doesn't carry, for world's recipe
 alone (promote.py promotes it alone, and refuses anything else):
   boot-test     after every build: world's images booted under KVM
@@ -143,7 +145,12 @@ def main(args):
             cmd = f"{step_cmd} build {p}"
             builds.append(key(s["id"]))
         elif s["kind"] == "check":
-            cmd = f"{step_cmd} check {p}"
+            # A piece of the package's CHECKS (CHECK PIECE), or its CHECK.
+            cmd = f"{step_cmd} check {p}" + (" " + shlex.quote(s["piece"]) if "piece" in s else "")
+            checks.append(key(s["id"]))
+        elif s["kind"] == "checked":
+            # Once every piece of its CHECKS passed: the package checked.
+            cmd = f"{step_cmd} checked {p}"
             checks.append(key(s["id"]))
         else:
             fatal(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")

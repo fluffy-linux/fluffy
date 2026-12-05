@@ -19,7 +19,11 @@
 #                       build steps that cover what it mounts (its line
 #                       of the build's cover); its own rows, the root's
 #                       fstab then, stored as fstab:PKG
-#   check RECIPE        ci/cache.py check RECIPE, with build-PKG's rows
+#   check RECIPE [PIECE]
+#                       ci/cache.py check RECIPE [PIECE], with build-PKG's
+#                       rows: CHECK, or the piece of its CHECKS
+#   checked RECIPE      ci/cache.py checked RECIPE, with build-PKG's rows:
+#                       once every piece of its CHECKS passed
 #   boot-test [--analyze] RECIPE...
 #                       swbuild fetch of the targets, with their rows
 #                       (the images they need to run), then boot-test.sh
@@ -66,7 +70,7 @@
 # key (FLUFFY_WORLD_KEY_FILE).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-kind="${1:?Usage: ci/step plan|build|check|boot-test|promote ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|boot-test|promote ARG...}"
 shift
 env=() wargs=()
 test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
@@ -242,8 +246,13 @@ build)
     took "meta-data set"
     echo "ci/step: $spent"
     ;;
-check)
-    test $# -eq 1 || { echo "Usage: ci/step check RECIPE" >&2; exit 2; }
+check|checked)
+    if test "$kind" == check
+    then
+        (( $# == 1 || $# == 2 )) || { echo "Usage: ci/step check RECIPE [PIECE]" >&2; exit 2; }
+    else
+        test $# -eq 1 || { echo "Usage: ci/step checked RECIPE" >&2; exit 2; }
+    fi
     recipe="$1"
     enter_build
     rows "${recipe##*/}"
@@ -253,7 +262,7 @@ check)
     took bootstrap
     as_fstab
     took fstab
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py check "${wargs[@]}" "$recipe"
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py "$kind" "${wargs[@]}" "$@"
     took cache.py
     echo "ci/step: $spent"
     ;;
