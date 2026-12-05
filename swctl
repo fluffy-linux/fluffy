@@ -153,18 +153,30 @@ print_line() {
 # The world read (world_read): its lines by package (the name of their
 # mount point, /sw/NAME): w_fs (the line), w_needs, w_keep (system, or
 # none), w_img (the image's sha256), w_src (the image's file, as the
-# world names it).
+# world names it).  A cross world's -passN builds, the bootstrap's stages
+# mounted where their final is, are no package to install (NOTES: they
+# are never distributed): their lines are passed over, and a NEED of one
+# is read as the final there (libgcc NEEDS glibc-pass1, which is glibc),
+# as swbuild deploy and bootstrap.sh read them.
 declare -A w_fs=() w_needs=() w_keep=() w_img=() w_src=()
 world_table="$NULL"
 world_line() {
-    local tgt name v
+    local tgt name v n
+    local -a needs=()
+    fs_str "$1" source v
+    [[ "${v##*/}" != *-pass+([0-9])-*.squashfs ]] || return 0
     fs_str "$1" target tgt
     [[ "$tgt" == /sw/+([a-zA-Z0-9._+-]) ]] || fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
     name="${tgt#/sw/}"
     test -z "${w_fs[$name]:-}" || fatal "swctl: two lines of $name in the world"
     w_fs["$name"]="$1"
     get_fs_opt "$1" X-fluffy.needs v || v=""
-    w_needs["$name"]="${v//,/ }"
+    needs=()
+    for n in ${v//,/ }
+    do
+        needs+=("${n%-pass+([0-9])}")
+    done
+    w_needs["$name"]="${needs[*]}"
     get_fs_opt "$1" X-fluffy.keep v || v=""
     w_keep["$name"]="$v"
     get_fs_opt "$1" X-fluffy.image-checksum v || fatal "swctl: the world's line of $name names no image checksum"
