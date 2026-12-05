@@ -114,8 +114,9 @@ then
             NF { if ($2 in line) { print line[$2]; done[$2] = 1 } else print }
             END { for (i = 1; i <= n; i++) if (!(mp[i] in done)) print line[mp[i]] }' > "$FLUFFY/etc/sw/fstab"
     rm -f "$FLUFFY/etc/sw/fstab.deployed"
-    # Their mount points, for the same reason as the kernel file systems':
-    # /init mounts the packages on the read-only root.
+    # Their mount points, on the root: /init makes /sw a tree of its own
+    # (sw/init.c), but an /init before it mounted the packages on the
+    # read-only root's.
     while read -r _ mp _
     do
         test -z "$mp" || mkdir -p "$FLUFFY$mp"

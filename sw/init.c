@@ -14,6 +14,9 @@
 #include <linux/loop.h>
 
 #define FLUFFY_FSTAB "/etc/sw/fstab"
+/* The packages' tree, and where init makes it before moving it there. */
+#define SW_DIR "/sw"
+#define SW_STAGING "/run/sw.boot"
 #define SYSTEMD_PATH "/sw/systemd/lib/systemd/systemd"
 #define EMERGENCY_SHELL "/sw/bash/bin/bash"
 
@@ -124,8 +127,6 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
 
     close(file_fd);
 
-    /* target_dir is the root's (bootstrap.sh makes it): a root without
-     * it fails here, as PID 1 and in a chroot alike. */
     /* Keep loop_fd open across mount() so LO_FLAGS_AUTOCLEAR does not detach
      * the loop device before the filesystem opens it. */
     if (mount(loop_dev, target_dir, "squashfs", MS_RDONLY, NULL) < 0) {
@@ -138,8 +139,14 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
     return 0;
 }
 
-/* mount_fluffy_packages: the packages of the fstab, each named when it
- * isn't mounted; how many weren't (-1: no fstab). */
+/* mount_fluffy_packages: /sw, a tmpfs of its own holding the packages of
+ * the fstab, each line's on /sw/NAME, each named when it isn't mounted;
+ * how many weren't (-1: no fstab, or no /sw made).  The tree is made
+ * aside (SW_STAGING), its mount points its own, made read-only, then
+ * moved onto the root's /sw whole: the boot's generation, which swctl
+ * can replace whole on a running system (NOTES, "Applying installs to a
+ * running system").  Nothing is written to the root, as PID 1 and in a
+ * chroot alike; the root's /sw lies beneath, as it is. */
 static int mount_fluffy_packages(const char *fluffy_fstab_path)
 {
     FILE *fp = setmntent(fluffy_fstab_path, "r");
@@ -148,10 +155,30 @@ static int mount_fluffy_packages(const char *fluffy_fstab_path)
         return -1;
     }
 
+    const unsigned long tree_flags = MS_NODEV | MS_NOSUID | MS_NOEXEC;
+    if (mkdir(SW_STAGING, 0755) < 0 ||
+        mount("tmpfs", SW_STAGING, "tmpfs", tree_flags, "mode=0755") < 0) {
+        fprintf(stderr, "init: no tmpfs on %s: %s\n", SW_STAGING, strerror(errno));
+        endmntent(fp);
+        return -1;
+    }
+
     struct mntent *ent;
     int count = 0, failed = 0;
     while ((ent = getmntent(fp)) != NULL) {
-        if (loop_mount_squashfs(ent->mnt_fsname, ent->mnt_dir) == 0) {
+        /* NAME: one component, not . or .. */
+        const char *name = ent->mnt_dir + strlen(SW_DIR "/");
+        char target[4096];
+        if (strncmp(ent->mnt_dir, SW_DIR "/", strlen(SW_DIR "/")) != 0 || !*name ||
+            strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
+            fprintf(stderr, "init: not mounted: %s on %s, which is no %s/NAME\n",
+                    ent->mnt_fsname, ent->mnt_dir, SW_DIR);
+            failed++;
+            continue;
+        }
+        snprintf(target, sizeof(target), "%s/%s", SW_STAGING, name);
+        if ((mkdir(target, 0755) == 0 || errno == EEXIST) &&
+            loop_mount_squashfs(ent->mnt_fsname, target) == 0) {
             count++;
         } else {
             fprintf(stderr, "init: not mounted: %s on %s\n", ent->mnt_fsname, ent->mnt_dir);
@@ -159,6 +186,13 @@ static int mount_fluffy_packages(const char *fluffy_fstab_path)
         }
     }
     endmntent(fp);
+
+    if (mount(NULL, SW_STAGING, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | tree_flags, NULL) < 0 ||
+        mount(SW_STAGING, SW_DIR, NULL, MS_MOVE, NULL) < 0) {
+        fprintf(stderr, "init: %s not made from %s: %s\n", SW_DIR, SW_STAGING, strerror(errno));
+        return -1;
+    }
+    rmdir(SW_STAGING);
     fprintf(stderr, "init: mounted %d fluffy squashfs packages\n", count);
     return failed;
 }
@@ -207,10 +241,10 @@ int main(int argc, char *argv[])
     mount_pseudo("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
 
     /* 2. Mount fluffy squashfs packages from /etc/sw/fstab (swctl's, or
-     * bootstrap.sh's in a build root), on the root as the kernel mounted
-     * it, read-only: their mount points are the root's (swctl,
-     * bootstrap.sh).  /etc/fstab is systemd's (its fstab
-     * generator and systemd-remount-fs). */
+     * bootstrap.sh's in a build root) in a tree of their own on /sw
+     * (mount_fluffy_packages), the root as the kernel mounted it,
+     * read-only.  /etc/fstab is systemd's (its fstab generator and
+     * systemd-remount-fs). */
     int failed = mount_fluffy_packages(FLUFFY_FSTAB);
 
     /* 3. Prepare environment and forward arguments to systemd.  What this
