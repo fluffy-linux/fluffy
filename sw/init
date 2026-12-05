@@ -42,4 +42,29 @@ MAKE() {
 INSTALL() {
     mkdir -p $DESTDIR/sw/init/bin
     cp -v init $DESTDIR/sw/init/bin/init
+
+    # Every service in a mount namespace of its own, a copy of PID 1's
+    # taken when it starts, so that it keeps the /sw tree it found when
+    # swctl switches PID 1's (NOTES, "Applying installs to a running
+    # system"): a drop-in for all services, among the units systemd reads
+    # from /sw/*/lib/systemd/system.  Not for the units whose work is the
+    # system's mounts (their mounts would stay in their namespace):
+    # remount-fs, machine-id-commit, user-runtime-dir@ (a login's
+    # /run/user/UID), sysext and confext, nspawn@, machined, portabled and
+    # mountfsd (mounts for containers and clients), volatile-root.  Nor,
+    # until a login joins PID 1's namespace itself, for the gettys and
+    # the emergency and rescue shells: a user's session sees /sw as the
+    # system has it, and what it mounts reaches the system.  60- after
+    # 50-, so these win.
+    local d=$DESTDIR/sw/init/lib/systemd/system u
+    mkdir -p $d/service.d
+    printf '[Service]\nPrivateMounts=yes\n' > $d/service.d/50-fluffy-sw.conf
+    for u in systemd-remount-fs systemd-machine-id-commit user-runtime-dir@ \
+        systemd-sysext systemd-confext systemd-nspawn@ systemd-machined \
+        systemd-portabled systemd-mountfsd systemd-volatile-root \
+        getty@ serial-getty@ console-getty container-getty@ emergency rescue
+    do
+        mkdir -p $d/$u.service.d
+        printf '[Service]\nPrivateMounts=no\n' > $d/$u.service.d/60-fluffy-sw.conf
+    done
 }
