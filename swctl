@@ -3,7 +3,25 @@
 # (mnt_table, FSTAB and the other fstab state are common.sh's.)
 # shellcheck disable=SC2154,SC2034
 # swctl - Fluffy's package manager: what a system mounts, from the worlds
-# it trusts (see NOTES, "The installer").  So far, verify alone.
+# it trusts (see NOTES, "The installer").
+#
+#   swctl verify FSTAB   a world manifest checked, its lines printed
+#   swctl upgrade        the newest world of the system's source installed
+#   swctl add PKG...     PKGs kept, and all they need installed
+#   swctl remove PKG...  PKGs no longer kept, and what nothing kept needs
+#                        no longer installed
+#
+# The system's state (FLUFFY=ROOT: a root's, not the running system's):
+#   /etc/sw/<source>.fstab.pub    the key a source's worlds are signed with
+#   /etc/sw/<source>.fstab.image  where its newest world is: REGISTRY:TAG
+#   /etc/sw/fstab                 the lines the system mounts, at boot
+#   /var/sw/fstab, fstab.sig      the world installed from, as signed
+#   /var/sw/*.squashfs            the images, named by their sha256
+# A line of /etc/sw/fstab is kept (X-fluffy.keep): keep=system, as its
+# world says (a package a system has from the start), or keep=user, by
+# swctl add.  The installed set is every kept line and all they NEED.
+# So far, changes take effect at the next boot: nothing is mounted or
+# unmounted now, and images no longer named stay.
 
 set -euo pipefail
 
@@ -14,18 +32,22 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 builtin source "$here/common.sh"
 shopt -u sourcepath
 
+# The root swctl works on: FLUFFY's, else the running system's.
+root="${FLUFFY:-}"
+root="${root%/}"
+
 # A world manifest's first line (ci/fluffyci/world.py writes it).
 world_format="# fluffy-world 1"
 
 # trusted_keys VAR: into VAR, the signify public keys of the worlds the
-# user trusts, /etc/sw/*.fstab.pub (bootstrap writes them, never a
-# package); on a system with none, as a CI agent, the checkout's
+# user trusts, the root's /etc/sw/*.fstab.pub (bootstrap writes them,
+# never a package); on a system with none, as a CI agent, the checkout's
 # etc/sw/*.fstab.pub, as ci/fluffyci/world.py takes them.  Fatal without.
 trusted_keys() {
     local -n __tk="$1"
-    __tk=(/etc/sw/*.fstab.pub)
+    __tk=("$root"/etc/sw/*.fstab.pub)
     test -e "${__tk[0]}" || __tk=("$here"/etc/sw/*.fstab.pub)
-    test -e "${__tk[0]}" || fatal "swctl: no trusted keys (/etc/sw/*.fstab.pub)"
+    test -e "${__tk[0]}" || fatal "swctl: no trusted keys ($root/etc/sw/*.fstab.pub)"
 }
 
 # signify_cmd VAR: into VAR, OpenBSD's signify: signify-openbsd first,
@@ -46,57 +68,33 @@ signify_cmd() {
     fatal "swctl: no signify"
 }
 
-# world_header FSTAB: whether FSTAB is a world manifest of this format: its
-# first line, then a header of "# KEY VALUE" lines with a commit (SHA-1),
-# a creation time (ISO 8601, UTC), a branch and a mode (cross or native),
-# as ci/fluffyci/world.py's verify checks it.
+# world_header FSTAB VAR: into the associative array VAR, the header of the
+# world manifest FSTAB ("# KEY VALUE" lines after its first); 1 unless it
+# is one of this format: a commit (SHA-1), a creation time (ISO 8601,
+# UTC), a branch and a mode (cross or native), as ci/fluffyci/world.py's
+# verify checks it.
 world_header() {
-    local line key value
-    local -A head=()
+    local -n __wh="$2"
+    local line
+    __wh=()
     {
         IFS= read -r line && test "$line" == "$world_format" || return 1
         while IFS= read -r line && [[ "$line" == "#"* ]]
         do
             [[ "$line" =~ ^\#\ ([a-z0-9-]+)\ (.*)$ ]] || continue
-            key="${BASH_REMATCH[1]}" value="${BASH_REMATCH[2]}"
-            head["$key"]="$value"
+            __wh["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
         done
     } < "$1"
-    [[ "${head[commit]:-}" =~ ^[0-9a-f]{40}$ ]] &&
-        [[ "${head[created]:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
-        [[ "${head[mode]:-}" == @(cross|native) ]] &&
-        test -n "${head[branch]:-}"
+    [[ "${__wh[commit]:-}" =~ ^[0-9a-f]{40}$ ]] &&
+        [[ "${__wh[created]:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+        [[ "${__wh[mode]:-}" == @(cross|native) ]] &&
+        test -n "${__wh[branch]:-}"
 }
 
-# print_lines: the lines of the table read (reload_fstab), one a line,
-# as libmount reads them: SOURCE TARGET FSTYPE OPTIONS.
-print_lines() {
-    local itr p_fs ret src tgt type opts
-    local -a val=(pointer:0)
-    call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
-    call_ptr p_fs malloc "ulong:8"
-    pack "$p_fs" val
-    while dlcall -r int -n ret mnt_table_next_fs "$mnt_table" "$itr" "$p_fs" && test "$ret" == "int:0"
-    do
-        unpack "$p_fs" val
-        fs_str "${val[0]}" source src
-        fs_str "${val[0]}" target tgt
-        fs_str "${val[0]}" fstype type
-        fs_str "${val[0]}" options opts
-        printf '%s %s %s %s 0 0\n' "$src" "$tgt" "$type" "$opts"
-    done
-    dlcall free "$p_fs"
-    dlcall mnt_free_iter "$itr"
-}
-
-# swctl verify FSTAB: FSTAB checked, as swctl upgrade will check a world
-# it downloads, and its lines printed: FSTAB.sig, beside it, a good
-# signature of it by a trusted key (trusted_keys), and FSTAB a world
-# manifest (world_header).  Its lines, read through libmount, go to
-# stdout, and which key signed it to stderr.  Needs no root, and changes
-# nothing.
-cmd_verify() {
-    test $# -eq 1 || fatal "Usage: $0 verify <fstab>"
+# world_check FSTAB VAR: FSTAB.sig a good signature of FSTAB by a trusted
+# key, and FSTAB a world manifest, its header into VAR (world_header);
+# fatal otherwise.  Which key signed it goes to stderr.
+world_check() {
     local key signify
     local -a keys=()
     test -f "$1" || fatal "swctl: no file $1"
@@ -107,11 +105,7 @@ cmd_verify() {
     do
         if "$signify" -V -q -p "$key" -m "$1" -x "$1.sig" 2> /dev/null
         then
-            world_header "$1" || fatal "swctl: $1 is signed by $key but is no world manifest"
-            FSTAB="$1"
-            load_libmount
-            reload_fstab
-            print_lines
+            world_header "$1" "$2" || fatal "swctl: $1 is signed by $key but is no world manifest"
             log "swctl: $1 verified, signed by $key"
             return 0
         fi
@@ -119,6 +113,324 @@ cmd_verify() {
     fatal "swctl: $1 is not signed by a trusted key (${keys[*]})"
 }
 
-test $# -ge 1 || fatal "Usage: $0 verify <fstab>"
+# table_load VAR FILE: into VAR, a new libmount table of FILE's lines
+# (comments kept); an empty one if there is no FILE.
+table_load() {
+    local -n __tl="$1"
+    call_ptr __tl mnt_new_table
+    call mnt_table_set_parser_errcb "$__tl" "$NULL"
+    call mnt_table_enable_comments "$__tl" "int:1"
+    test ! -f "$2" || call mnt_table_parse_fstab "$__tl" "string:$2"
+}
+
+# table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in order.
+table_each() {
+    local itr p_fs ret
+    local -a val=(pointer:0)
+    call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
+    call_ptr p_fs malloc "ulong:8"
+    pack "$p_fs" val
+    while dlcall -r int -n ret mnt_table_next_fs "$1" "$itr" "$p_fs" && test "$ret" == "int:0"
+    do
+        unpack "$p_fs" val
+        "$2" "${val[0]}"
+    done
+    dlcall free "$p_fs"
+    dlcall mnt_free_iter "$itr"
+}
+
+# print_line FS: the line FS as libmount reads it: SOURCE TARGET FSTYPE
+# OPTIONS 0 0.
+print_line() {
+    local src tgt type opts
+    fs_str "$1" source src
+    fs_str "$1" target tgt
+    fs_str "$1" fstype type
+    fs_str "$1" options opts
+    printf '%s %s %s %s 0 0\n' "$src" "$tgt" "$type" "$opts"
+}
+
+# The world read (world_read): its lines by package (the name of their
+# mount point, /sw/NAME): w_fs (the line), w_needs, w_keep (system, or
+# none), w_img (the image's sha256), w_src (the image's file, as the
+# world names it).
+declare -A w_fs=() w_needs=() w_keep=() w_img=() w_src=()
+world_table="$NULL"
+world_line() {
+    local tgt name v
+    fs_str "$1" target tgt
+    [[ "$tgt" == /sw/+([a-zA-Z0-9._+-]) ]] || fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
+    name="${tgt#/sw/}"
+    test -z "${w_fs[$name]:-}" || fatal "swctl: two lines of $name in the world"
+    w_fs["$name"]="$1"
+    get_fs_opt "$1" X-fluffy.needs v || v=""
+    w_needs["$name"]="${v//,/ }"
+    get_fs_opt "$1" X-fluffy.keep v || v=""
+    w_keep["$name"]="$v"
+    get_fs_opt "$1" X-fluffy.image-checksum v || fatal "swctl: the world's line of $name names no image checksum"
+    [[ "$v" =~ ^[0-9a-f]{64}$ ]] || fatal "swctl: the world's line of $name: no sha256: $v"
+    w_img["$name"]="$v"
+    fs_str "$1" source v
+    w_src["$name"]="$v"
+}
+world_read() {
+    table_load world_table "$1"
+    table_each "$world_table" world_line
+}
+
+# The kept packages of the root's /etc/sw/fstab (kept_read): by name,
+# system or user.
+declare -A kept=()
+kept_line() {
+    local tgt v
+    fs_str "$1" target tgt
+    get_fs_opt "$1" X-fluffy.keep v || return 0
+    kept["${tgt#/sw/}"]="$v"
+}
+kept_read() {
+    local t
+    table_load t "$root/etc/sw/fstab"
+    table_each "$t" kept_line
+    dlcall mnt_free_table "$t"
+}
+
+# install_set VAR USER...: into the associative array VAR, the packages
+# installed from the world read: those it keeps (keep=system), the USER
+# ones (keep=user), and all they NEED, recursively; fatal on a NEED the
+# world has no line of.  VAR[NAME] is system, user or needed.
+install_set() {
+    local -n __is="$1"
+    local name need
+    local -a todo=()
+    __is=()
+    for name in "${!w_keep[@]}"
+    do
+        test "${w_keep[$name]}" != system || { __is["$name"]=system; todo+=("$name"); }
+    done
+    for name in "${@:2}"
+    do
+        test -n "${w_fs[$name]:-}" || fatal "swctl: the world has no package $name"
+        test -n "${__is[$name]:-}" || { __is["$name"]=user; todo+=("$name"); }
+    done
+    while (( ${#todo[@]} > 0 ))
+    do
+        name="${todo[-1]}"
+        unset 'todo[-1]'
+        for need in ${w_needs[$name]:-}
+        do
+            test -n "${w_fs[$need]:-}" || fatal "swctl: $name NEEDS $need, which the world has no line of"
+            test -n "${__is[$need]:-}" || { __is["$need"]=needed; todo+=("$need"); }
+        done
+    done
+}
+
+# image_file NAME VAR: into VAR, where the root keeps NAME's image: in
+# /var/sw, by the file the world names and its sha256, so that another
+# build of the same version goes beside it.
+image_file() {
+    local base="${w_src[$1]##*/}"
+    printf -v "$2" '/var/sw/%s.%s.squashfs' "${base%.squashfs}" "${w_img[$1]}"
+}
+
+# install SET VAR: the images of SET (install_set's VAR's name) fetched
+# into the root's /var/sw from the registry, unless there; then the root's
+# /etc/sw/fstab replaced, at once (a rename), with SET's lines: the
+# world's, each naming its image there, keep=user on the user's; and a
+# mount point for each.  The registry is the world's source's
+# (registry_use, before).
+install() {
+    local -n __set="$1"
+    local name file t fs
+    local -a get=()
+    mkdir -p "$root/var/sw" "$root/etc/sw"
+    for name in "${!__set[@]}"
+    do
+        image_file "$name" file
+        get+=("$root$file" "${w_img[$name]}")
+    done
+    reg_get "${get[@]}"
+    call_ptr t mnt_new_table
+    call mnt_table_enable_comments "$t" "int:1"
+    call mnt_table_set_intro_comment "$t" "string:# generated by swctl: edit it with swctl (add, remove, upgrade) unless you know what you are doing
+"
+    for name in $(printf '%s\n' "${!__set[@]}" | LC_ALL=C sort)
+    do
+        call_ptr fs mnt_copy_fs "$NULL" "${w_fs[$name]}"
+        image_file "$name" file
+        call mnt_fs_set_source "$fs" "string:$file"
+        test "${__set[$name]}" != user || call mnt_fs_append_options "$fs" "string:X-fluffy.keep=user"
+        call mnt_table_add_fs "$t" "$fs"
+        dlcall mnt_unref_fs "$fs"
+        mkdir -p "$root/sw/$name"
+    done
+    call mnt_table_replace_file "$t" "string:$root/etc/sw/fstab"
+    chmod 0644 "$root/etc/sw/fstab"
+    dlcall mnt_free_table "$t"
+}
+
+# source_ref VAR: into VAR, where the root's one source's newest world
+# is, REGISTRY:TAG (its /etc/sw/<source>.fstab.image); fatal on none, or
+# more than one (several sources are an open question: NOTES).
+source_ref() {
+    local -n __sr="$1"
+    local -a f=("$root"/etc/sw/*.fstab.image)
+    test -e "${f[0]}" || fatal "swctl: no source ($root/etc/sw/*.fstab.image)"
+    (( ${#f[@]} == 1 )) || fatal "swctl: more than one source (${f[*]}): not yet"
+    __sr="$(< "${f[0]}")"
+    [[ "$__sr" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$ ]] ||
+        fatal "swctl: ${f[0]} names no REGISTRY:TAG: $__sr"
+}
+
+# installed_world: the root's installed world (/var/sw/fstab) checked
+# again (world_check) and read (world_read), and its source's registry
+# used for images; fatal without one.
+installed_world() {
+    local ref
+    local -A head=()
+    test -f "$root/var/sw/fstab" || fatal "swctl: no world installed ($root/var/sw/fstab): swctl upgrade first"
+    world_check "$root/var/sw/fstab" head
+    source_ref ref
+    registry_use "${ref%:*}"
+    world_read "$root/var/sw/fstab"
+}
+
+# swctl verify FSTAB: FSTAB checked (world_check), and its lines, read
+# through libmount, printed.  Needs no root, and changes nothing.
+cmd_verify() {
+    test $# -eq 1 || fatal "Usage: $0 verify <fstab>"
+    local -A head=()
+    load_libmount
+    world_check "$1" head
+    table_load world_table "$1"
+    table_each "$world_table" print_line
+}
+
+# swctl upgrade: the newest world of the root's source (source_ref)
+# fetched and checked; refused if it is older than the one installed (a
+# registry serving an old signed world) or lacks a package the user
+# keeps (remove it first); then installed: its images fetched, the world
+# kept as /var/sw/fstab, and /etc/sw/fstab its lines for every package it
+# keeps, the user keeps, and all they need (install).
+cmd_upgrade() {
+    test $# -eq 0 || fatal "Usage: $0 upgrade"
+    local ref tag fstab sig name new="$root/var/sw/fstab.new"
+    local -a users=()
+    local -A head=() old=() set=()
+    load_libmount
+    source_ref ref
+    tag="${ref##*:}"
+    registry_use "${ref%:*}"
+    reg_layer "$tag" application/vnd.fluffy.fstab fstab || fatal "swctl: no world $ref"
+    reg_layer "$tag" application/vnd.fluffy.signify sig || fatal "swctl: no signature of the world $ref"
+    mkdir -p "$root/var/sw"
+    rm -f "$new" "$new.sig"
+    # (A world refused leaves nothing behind; one installed was moved.  The
+    # paths now: the trap runs after this function's locals are gone.)
+    # shellcheck disable=SC2064
+    trap "rm -f -- $(printf '%q ' "$new" "$new.sig")" EXIT
+    reg_get "$new" "$fstab" "$new.sig" "$sig"
+    world_check "$new" head
+    if test -f "$root/var/sw/fstab"
+    then
+        world_header "$root/var/sw/fstab" old || fatal "swctl: the installed world is no world manifest"
+        [[ ! "${head[created]}" < "${old[created]}" ]] ||
+            fatal "swctl: $ref is older (${head[created]}) than the world installed (${old[created]})"
+    fi
+    world_read "$new"
+    kept_read
+    for name in "${!kept[@]}"
+    do
+        test "${kept[$name]}" != user || users+=("$name")
+    done
+    for name in "${users[@]}"
+    do
+        test -n "${w_fs[$name]:-}" || fatal "swctl: $ref has no $name, which you keep: swctl remove $name first"
+    done
+    install_set set "${users[@]}"
+    install set
+    mv -f "$new.sig" "$root/var/sw/fstab.sig"
+    mv -f "$new" "$root/var/sw/fstab"
+    trap - EXIT
+    log "swctl: upgraded to ${head[commit]} (${head[created]}): ${#set[@]} packages; they are mounted at the next boot"
+}
+
+# swctl add PKG...: PKGs kept (keep=user), and all they need installed
+# from the installed world (install); a package the system keeps already
+# is left as it is.
+cmd_add() {
+    test $# -ge 1 || fatal "Usage: $0 add <package>..."
+    local name
+    local -a users=()
+    local -A set=()
+    load_libmount
+    installed_world
+    kept_read
+    for name in "${!kept[@]}"
+    do
+        test "${kept[$name]}" != user || users+=("$name")
+    done
+    for name
+    do
+        test -n "${w_fs[$name]:-}" || fatal "swctl: the installed world has no package $name"
+        case "${kept[$name]:-}" in
+            system) log "swctl: $name is kept by the system already" ;;
+            user) log "swctl: $name is kept already" ;;
+            *) users+=("$name") ;;
+        esac
+    done
+    install_set set "${users[@]}"
+    install set
+    log "swctl: ${#set[@]} packages installed; they are mounted at the next boot"
+}
+
+# swctl remove PKG...: PKGs no longer kept (keep=user taken off), and
+# what nothing kept needs then no longer installed (install).  A package
+# the system keeps (keep=system) is refused, and so is one that isn't
+# kept, naming what needs it.
+cmd_remove() {
+    test $# -ge 1 || fatal "Usage: $0 remove <package>..."
+    local name p need
+    local -a users=() all=() by=()
+    local -A set=() now=() gone=()
+    load_libmount
+    installed_world
+    kept_read
+    for name in "${!kept[@]}"
+    do
+        test "${kept[$name]}" != user || all+=("$name")
+    done
+    install_set now "${all[@]}"
+    for name
+    do
+        case "${kept[$name]:-}" in
+            user) gone["$name"]=1 ;;
+            system) fatal "swctl: $name is kept by the system: not removed" ;;
+            *)
+                by=()
+                for p in "${!now[@]}"
+                do
+                    for need in ${w_needs[$p]}
+                    do
+                        test "$need" != "$name" || by+=("$p")
+                    done
+                done
+                fatal "swctl: $name is not kept${by[*]:+; it is needed by $(printf '%s\n' "${by[@]}" | LC_ALL=C sort | tr '\n' ' ')}"
+                ;;
+        esac
+    done
+    for name in "${!kept[@]}"
+    do
+        test "${kept[$name]}" != user || test -n "${gone[$name]:-}" || users+=("$name")
+    done
+    install_set set "${users[@]}"
+    for name in "${!gone[@]}"
+    do
+        test -z "${set[$name]:-}" || log "swctl: $name stays: ${set[$name]} by what is kept"
+    done
+    install set
+    log "swctl: ${#set[@]} packages installed; the rest are not mounted at the next boot"
+}
+
+test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove ..."
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
 "cmd_${1//-/_}" "${@:2}"

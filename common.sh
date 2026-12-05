@@ -304,6 +304,26 @@ reg_image_digest() {
     __digest_out="${BASH_REMATCH[1]}"
 }
 
+# reg_layer TAG MEDIATYPE VAR: into VAR, the checksum of the tag's layer of
+# MEDIATYPE (a world manifest's fstab or signature); 0 found, 1 not there,
+# 2 on failure.
+reg_layer() {
+    local tag="$1" type="$2" out code
+    local -n __layer_out="$3"
+    reg_auth || { log "registry: no registry token"; return 2; }
+    out="$(reg_curl "" -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
+        -H "Accept: application/vnd.oci.image.manifest.v1+json" "$reg_v2/manifests/$tag")" || out=$'\n000'
+    code="${out##*$'\n'}"
+    case "$code" in
+        200) ;;
+        404) return 1 ;;
+        *) log "registry: GET manifest $tag: HTTP $code"; return 2 ;;
+    esac
+    [[ "$out" =~ \"mediaType\":\"${type//./\\.}\",\"digest\":\"sha256:([0-9a-f]{64})\" ]] ||
+        { log "registry: $tag has no $type layer"; return 2; }
+    __layer_out="${BASH_REMATCH[1]}"
+}
+
 # reg_get FILE SHA256...: each FILE, unless here, fetched by its SHA256,
 # every transfer started at once (up to curl's 300: one big image is the
 # wait, and must not queue behind small ones), each checked and given its
