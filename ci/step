@@ -30,6 +30,10 @@
 #                       of them (--analyze: with systemd-analyze's
 #                       report, which needs bash, coreutils and gzip),
 #                       its annotation posted pass or fail
+#   install-test        install-test.sh of this build's world, once
+#                       promoted (world.<commit>, .cross for a cross
+#                       world): swctl's upgrade, add world and remove
+#                       world, each booted; each boot's annotation posted
 #   promote RECIPE...   ci/promote.py, with the targets' rows (a file, not
 #                       the fstab: promote builds nothing, and uses no
 #                       root); it promotes world's recipe alone
@@ -70,7 +74,7 @@
 # key (FLUFFY_WORLD_KEY_FILE).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-kind="${1:?Usage: ci/step plan|build|check|checked|boot-test|promote ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|boot-test|install-test|promote ARG...}"
 shift
 env=() wargs=()
 test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
@@ -294,6 +298,20 @@ boot-test)
     then
         buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-boot-test}" --style "$(cat boot-test/annotation-style)" < boot-test/annotation.md || true
     fi
+    exit "$rc"
+    ;;
+install-test)
+    test $# -eq 0 || { echo "Usage: ci/step install-test" >&2; exit 2; }
+    tag="world.${BUILDKITE_COMMIT:?}"
+    test ! -v CROSS || tag+=.cross
+    rc=0
+    sudo --preserve-env=BUILDKITE ./install-test.sh --out install-test "$tag" || rc=$?
+    for phase in install-test/*/
+    do
+        test -s "$phase/annotation.md" || continue
+        buildkite-agent annotate --context "install-test-$(basename "$phase")" \
+            --style "$(cat "$phase/annotation-style")" < "$phase/annotation.md" || true
+    done
     exit "$rc"
     ;;
 promote)
