@@ -252,3 +252,98 @@ fs_set() {
     call mnt_fs_set_fstype "$fs" "string:squashfs"
     call mnt_fs_set_options "$fs" "string:$3"
 }
+
+# The OCI registry images and worlds are fetched from, as HOST/REPOSITORY
+# (ghcr.io/fluffy-linux/sw), read anonymously or, given a file holding a
+# token, as its user: registry_use NAME [TOKEN-FILE].
+reg_name="" reg_host="" reg_repo="" reg_v2="" reg_token_file="" reg_bearer=""
+registry_use() {
+    reg_name="$1" reg_token_file="${2:-}" reg_bearer=""
+    reg_host="${1%%/*}" reg_repo="${1#*/}"
+    reg_v2="https://$reg_host/v2/$reg_repo"
+}
+
+# reg_auth: a bearer token for pulling from the registry, once, as the
+# token file's user or anonymously; 1 without one.
+reg_auth() {
+    test -z "$reg_bearer" || return 0
+    local json
+    local auth=""
+    if test -n "$reg_token_file" && test -r "$reg_token_file"
+    then
+        auth="user = \"fluffy:$(< "$reg_token_file")\""
+    fi
+    json="$(printf '%s\n' "$auth" | curl -fsS --retry 3 --retry-all-errors -K - \
+        "https://$reg_host/token?scope=repository:$reg_repo:pull&service=$reg_host")" || return 1
+    [[ "$json" =~ \"token\":\"([^\"]+)\" ]] || return 1
+    reg_bearer="${BASH_REMATCH[1]}"
+}
+
+# reg_curl CONFIG ARG...: curl with ARGs, the bearer token and CONFIG
+# read from stdin, so the token is never in a command line (/proc).
+reg_curl() {
+    printf 'header = "Authorization: Bearer %s"\n%s' "$reg_bearer" "$1" | curl -K - "${@:2}"
+}
+
+# reg_image_digest TAG VAR: the tag's one layer's checksum into VAR;
+# 0 found, 1 not there, 2 on failure.
+reg_image_digest() {
+    local tag="$1" out code
+    local -n __digest_out="$2"
+    reg_auth || { log "registry: no registry token"; return 2; }
+    out="$(reg_curl "" -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
+        -H "Accept: application/vnd.oci.image.manifest.v1+json" "$reg_v2/manifests/$tag")" || out=$'\n000'
+    code="${out##*$'\n'}"
+    case "$code" in
+        200) ;;
+        404) return 1 ;;
+        *) log "registry: GET manifest $tag: HTTP $code"; return 2 ;;
+    esac
+    out="${out#*\"layers\"}"
+    [[ "$out" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]] || { log "registry: $tag has no layer"; return 2; }
+    __digest_out="${BASH_REMATCH[1]}"
+}
+
+# reg_get FILE SHA256...: each FILE, unless here, fetched by its SHA256,
+# every transfer started at once (up to curl's 300: one big image is the
+# wait, and must not queue behind small ones), each checked and given its
+# xattr; fatal on any that fails or isn't its image.
+reg_get() {
+    local -A want=()
+    while (( $# > 0 ))
+    do
+        check_sha256 "$1" "$2" || want["$1.new"]="$2"
+        shift 2
+    done
+    (( ${#want[@]} > 0 )) || return 0
+    reg_auth || fatal "registry: no registry token"
+    local file get config=""
+    for file in "${!want[@]}"
+    do
+        rm -f "$file"
+        printf -v get 'url = "%s/blobs/sha256:%s"\noutput = "%s"\n' "$reg_v2" "${want[$file]}" "$file"
+        config+="$get"
+    done
+    local n="${#want[@]}" start="${EPOCHREALTIME/./}" bytes
+    (( n <= 300 )) || n=300
+    bytes="$(reg_curl "$config" -sS -L --fail --retry 3 --retry-all-errors --parallel --parallel-max "$n" \
+        -w '%{size_download}\n' | awk '{ b += $1 } END { print b + 0 }')" || true
+    log "registry: ${#want[@]} images, $(( ${bytes:-0} >> 20 )) MiB, in $(( (${EPOCHREALTIME/./} - start) / 1000 )) ms"
+    local sum
+    while read -r sum file
+    do
+        if test "$sum" == "${want[$file]:-}"
+        then
+            sha256_keep "$file" "$sum"
+            mv -f "$file" "${file%.new}"
+            unset 'want[$file]'
+        fi
+    done < <(for file in "${!want[@]}"; do test -f "$file" && printf '%s\0' "$file"; done |
+        xargs -0 -r -n 1 -P "$(nproc)" sha256sum)
+    local -a bad=("${!want[@]}")
+    if (( ${#bad[@]} > 0 ))
+    then
+        rm -f "${bad[@]}"
+        fatal "registry: could not fetch ${bad[*]%.new} from $reg_name"
+    fi
+}
