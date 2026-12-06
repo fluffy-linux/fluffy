@@ -26,7 +26,10 @@
 # packages, a new tree, replace the old one whole (sw_switch); a running
 # process keeps every file it has open, and one in a mount namespace of
 # its own the old tree whole, as long as it lives.  Elsewhere, at the next
-# boot.  Images no longer named stay until swctl clean.
+# boot.  Images no longer named stay until swctl clean.  Before a change
+# to the running system whose / is a btrfs subvolume, / is snapshotted
+# read-only into /.snapshots, the newest five of swctl's kept
+# (snapshot_before).
 
 set -euo pipefail
 
@@ -457,6 +460,80 @@ applied() {
     fi
 }
 
+# btrfs's ioctls (linux/btrfs.h): _IOW(0x94, 14, struct btrfs_ioctl_vol_args)
+# SUBVOL_CREATE and 15 SNAP_DESTROY, the struct a __s64 fd and the name at
+# 8; _IOW(0x94, 23, struct btrfs_ioctl_vol_args_v2) SNAP_CREATE_V2, the
+# struct a __s64 fd, transid, flags, 32 bytes of union, and the name at
+# 56; each struct 4096 bytes.
+BTRFS_IOC_SUBVOL_CREATE=0x5000940e
+BTRFS_IOC_SNAP_DESTROY=0x5000940f
+BTRFS_IOC_SNAP_CREATE_V2=0x50009417
+BTRFS_SUBVOL_RDONLY=2
+# Where snapshots go, a subvolume of its own (so a snapshot of / leaves it
+# out), and how many of swctl's it keeps (NOTES: "the last five are
+# offered in grub").
+snapshots=/.snapshots
+snapshots_kept=5
+
+# btrfs_ioctl DIR REQUEST NAME [FD FLAGS]: the ioctl REQUEST on DIR with
+# NAME, FD and FLAGS in its args: struct btrfs_ioctl_vol_args without FD
+# (SUBVOL_CREATE, SNAP_DESTROY), btrfs_ioctl_vol_args_v2 with them
+# (SNAP_CREATE_V2); fatal, naming errno, on failure.
+btrfs_ioctl() {
+    local d args r off=8
+    local -a vals=(long:0)
+    if (( $# > 3 ))
+    then
+        vals=("long:$4" long:0 "long:$5")
+        off=56
+    fi
+    exec {d}< "$1"
+    call_ptr args calloc ulong:1 ulong:4096
+    pack "$args" vals
+    dlcall strcpy "pointer:$(printf '0x%x' $(( ${args#pointer:} + off )))" "string:$3"
+    sys r ioctl "int:$d" "ulong:$(( $2 ))" "$args"
+    dlcall free "$args"
+    exec {d}<&-
+}
+
+# snapshot_before WHAT: on the running system (no FLUFFY) whose / is a
+# btrfs subvolume (its root's inode 256), / snapshotted read-only before
+# swctl WHAT changes it, whole, /etc and /var/sw with it (NOTES,
+# "Rollback is holistic"), as /.snapshots/<UTC time>.swctl-WHAT; then
+# swctl's snapshots but the newest snapshots_kept deleted.  /.snapshots
+# is made, a subvolume, the first time; fatal if it is something else.
+# Elsewhere, nothing.
+snapshot_before() {
+    local snap s src
+    local -a mine=()
+    test -z "$root" || return 0
+    if test "$(stat -f -c %T /)" != btrfs || test "$(stat -c %i /)" != 256
+    then
+        log "swctl: no snapshot: / is no btrfs subvolume"
+        return 0
+    fi
+    test -e "$snapshots" || btrfs_ioctl / "$BTRFS_IOC_SUBVOL_CREATE" "${snapshots#/}"
+    test "$(stat -c %i "$snapshots")" == 256 ||
+        fatal "swctl: $snapshots is no btrfs subvolume: no snapshot taken, nothing changed"
+    snap="$(date -u +%Y%m%dT%H%M%SZ).swctl-$1"
+    for (( s = 2; ; s++ ))
+    do
+        test -e "$snapshots/$snap" || break
+        snap="${snap%-[0-9]*}-$s"
+    done
+    exec {src}< /
+    btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_CREATE_V2" "$snap" "$src" "$BTRFS_SUBVOL_RDONLY"
+    exec {src}<&-
+    log "swctl: / snapshotted read-only as $snapshots/$snap"
+    mine=("$snapshots"/*.swctl-*)
+    test -e "${mine[0]}" || return 0
+    for (( s = 0; s + snapshots_kept < ${#mine[@]}; s++ ))
+    do
+        btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_DESTROY" "${mine[s]##*/}"
+        log "swctl: snapshot ${mine[s]} deleted ($snapshots_kept kept)"
+    done
+}
+
 # swctl verify FSTAB: FSTAB checked (world_check), and its lines, read
 # through libmount, printed.  Needs no root, and changes nothing.
 cmd_verify() {
@@ -510,6 +587,7 @@ cmd_upgrade() {
         test -n "${w_fs[$name]:-}" || fatal "swctl: $ref has no $name, which you keep: swctl remove $name first"
     done
     install_set set "${users[@]}"
+    snapshot_before upgrade
     install set
     mv -f "$new.sig" "$root/var/sw/fstab.sig"
     mv -f "$new" "$root/var/sw/fstab"
@@ -543,6 +621,7 @@ cmd_add() {
         esac
     done
     install_set set "${users[@]}"
+    snapshot_before add
     install set
     applied how
     log "swctl: ${#set[@]} packages installed; $how"
@@ -592,6 +671,7 @@ cmd_remove() {
     do
         test -z "${set[$name]:-}" || log "swctl: $name stays: ${set[$name]} by what is kept"
     done
+    snapshot_before remove
     install set
     applied how
     log "swctl: ${#set[@]} packages installed; $how"

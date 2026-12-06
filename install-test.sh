@@ -11,8 +11,9 @@
 # at the boot.  Then on the running system (boot-test.sh --guest), with
 # swctl's own tools kept: swctl add world and swctl remove world, each
 # taking effect at once (a new /sw tree, systemd re-executed from it), the
-# system still running, and its /etc/sw/fstab what it was; then swctl
-# clean, world's images deleted and every line's kept.
+# system still running, and its /etc/sw/fstab what it was; a read-only
+# snapshot of / before each change, five kept; then swctl clean, world's
+# images deleted and every line's kept, the snapshot's own kept.
 #
 # Usage: sudo ./install-test.sh [--out DIR] TAG
 #
@@ -165,6 +166,24 @@ new_sees /sw/gcc && fail "a service started after swctl remove world sees /sw/gc
 test "$(packages)" = "$before" || fail "$(packages) packages after swctl remove world, $before before swctl add world"
 pid1_new || fail "PID 1 runs $(readlink /proc/1/exe) after swctl remove world"
 running "after swctl remove world"
+# A read-only snapshot of / before each change (the image's root is the
+# btrfs subvolume @): the one before add world has no world line, the
+# one before remove world has it.
+# source_of FSTAB MOUNTPOINT: the image FSTAB's line of MOUNTPOINT names.
+source_of() {
+    local src mp
+    while read -r src mp _
+    do
+        test "$mp" != "$2" || { echo "$src"; return 0; }
+    done < "$1"
+    return 1
+}
+snaps=(/.snapshots/*.swctl-*)
+test "${#snaps[@]}" = 2 || fail "${#snaps[@]} snapshots after add world and remove world: ${snaps[*]}"
+[[ "${snaps[0]}" == *.swctl-add && "${snaps[1]}" == *.swctl-remove ]] || fail "snapshots ${snaps[*]}"
+source_of "${snaps[0]}/etc/sw/fstab" /sw/world > /dev/null && fail "${snaps[0]}, before add world, has world"
+source_of "${snaps[1]}/etc/sw/fstab" /sw/world > /dev/null || fail "${snaps[1]}, before remove world, has no world"
+{ : > "${snaps[1]}/etc/sw/written"; } 2> /dev/null && fail "${snaps[1]} is writable"
 # world's images, named by no line now, deleted on the running system:
 # every line's image still there, the system still running.
 images() { local i=(/var/sw/*.squashfs); echo "${#i[@]}"; }
@@ -177,8 +196,22 @@ do
 done < /etc/sw/fstab
 test "$(images)" = "$before" || fail "$(images) images after swctl clean, for $before packages"
 running "after swctl clean"
+# The snapshot keeps its own: world's images, deleted from /var/sw, are
+# still in the one before remove world.
+test -f "${snaps[1]}$(source_of "${snaps[1]}/etc/sw/fstab" /sw/gcc)" ||
+    fail "${snaps[1]} lost gcc's image to swctl clean"
+# Five snapshots kept: four more changes (vim, kept already, added again)
+# make six, the oldest deleted.
+for _ in 1 2 3 4
+do
+    "$swctl" add vim > /dev/null 2>&1 || fail "swctl add vim: status $?"
+done
+kept=(/.snapshots/*.swctl-*)
+test "${#kept[@]}" = 5 || fail "${#kept[@]} snapshots after six changes, not 5: ${kept[*]}"
+test ! -e "${snaps[0]}" || fail "the oldest snapshot, ${snaps[0]}, is still there"
+running "after six changes"
 findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
-echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; $held images, $(images) after swctl clean; running"
+echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; $held images, $(images) after swctl clean; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
 cmp -s "$OUT/4-tools.fstab" <(on_image) ||
