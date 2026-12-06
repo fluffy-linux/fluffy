@@ -180,18 +180,38 @@ worlds() {
     test ! -e "$tmp/worlds/cross.fstab" || wargs+=(--cross "$tmp/worlds/cross.fstab")
 }
 
-# every_pkg [all]: into pkgs, natively (with all, in either mode), every
-# package of the build (the first word of each line of the meta-data
-# cover), whose build steps' rows promote takes natively (a native world
-# is all of them) and the boot tests always: a package's build rows cover
-# what its build mounts, not what it NEEDS, so the targets' alone may
-# lack what deploy installs with them (the kept set's swctl NEEDS
-# ctypes-sh, which none of their cross builds mounts).  Its own returns,
-# as worlds'.
+# every_pkg: into pkgs, natively, every package of the build (the first
+# word of each line of the meta-data cover), whose build steps' rows
+# promote takes: a native world is all of them.  Its own returns, as
+# worlds'.
 every_pkg() {
-    test "${1:-}" == all || ! test -v CROSS || return 0
+    test ! -v CROSS || return 0
     buildkite-agent meta-data get "${ns}cover" > "$tmp/every" || return
     mapfile -t pkgs < <(awk 'NF { print $1 }' "$tmp/every")
+}
+
+# needs_rows PKG...: the rows of PKGs' build steps, then of every package
+# their lines NEED and have no line of (ci/needs.py, from the lines'
+# X-fluffy.needs: a -passN NEED read as its final), again until none is
+# missing: a boot test's targets and all they NEED, transitively, by the
+# lines themselves (a package's own build rows cover what its build
+# mounts, not what it NEEDS).  A package asked for twice is fatal: its
+# build step's rows lack its own line.  Its own returns, as rows'.
+needs_rows() {
+    local -a want=("$@")
+    local -A asked=()
+    local p
+    while (( ${#want[@]} > 0 ))
+    do
+        for p in "${want[@]}"
+        do
+            test -z "${asked[$p]:-}" || { echo "ci/step: ${ns}fstab:$p has no line of $p" >&2; return 1; }
+            asked["$p"]=1
+        done
+        rows "${want[@]}" || return
+        python3 -I ci/needs.py "$tmp/in" > "$tmp/missing" || return
+        mapfile -t want < "$tmp/missing"
+    done
 }
 
 # A step can land on a fresh agent: bootstrap its root first
@@ -289,22 +309,21 @@ boot-test)
     analyze=()
     test "${1:-}" != --analyze || { analyze=(--analyze); shift; }
     (( $# > 0 )) || { echo "Usage: ci/step boot-test [--analyze] RECIPE..." >&2; exit 2; }
-    # Every build step's rows (every_pkg all: the targets', the lines of
-    # their builds, needn't have their NEEDS') are the root's fstab:
-    # swbuild fetch finds every package by its line and fetches the images
-    # the targets need to run, all at once, as swctl add will install a
-    # signed manifest's lines (not the -passN builds, which boot-test.sh,
-    # deploying the targets, leaves out of the image).  (Those of this
-    # build's steps aren't vetted yet: promote comes after this.)  The annotation (the
-    # result, systemd-analyze's times and plot) is posted whether the boot
+    # The rows of the targets and all they NEED (needs_rows) are the
+    # root's fstab: swbuild fetch finds every package by its line and
+    # fetches the images the targets need to run, all at once, as swctl
+    # add will install a signed manifest's lines (not the -passN builds,
+    # which boot-test.sh, deploying the targets, leaves out of the image).
+    # (Those of this build's steps aren't vetted yet: promote comes after
+    # this.)  The annotation (the result, systemd-analyze's times and
+    # plot) is posted whether the boot
     # passed or not, under the step's key: the world's boot and the kept
     # set's (KEEP=system) each have their own.
     # (One && chain: errexit doesn't hold in front of ||.)
     pkgs=("${@##*/}")
     rc=0
-    every_pkg all &&
-        worlds &&
-        rows "${pkgs[@]}" &&
+    worlds &&
+        needs_rows "${pkgs[@]}" &&
         bootstrap &&
         as_fstab &&
         sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "${wargs[@]}" "$@" &&

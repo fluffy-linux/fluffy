@@ -18,6 +18,7 @@ for _name, _res, _args in (
         ("mnt_new_iter", _P, [ctypes.c_int]),
         ("mnt_table_next_fs", ctypes.c_int, [_P, _P, ctypes.POINTER(_P)]),
         ("mnt_fs_get_source", ctypes.c_char_p, [_P]),
+        ("mnt_fs_get_target", ctypes.c_char_p, [_P]),
         ("mnt_fs_get_option", ctypes.c_int,
          [_P, ctypes.c_char_p, ctypes.POINTER(ctypes.POINTER(ctypes.c_char)), ctypes.POINTER(ctypes.c_size_t)]),
         ("mnt_free_iter", None, [_P]),
@@ -47,8 +48,9 @@ def _checksum(path, fs, key):
 
 def lines(path):
     """The lines of the fstab path, in order, each {"line" (as the file
-    has it), "source", "recipe", "image"}: recipe and image its
-    X-fluffy.recipe-checksum and .image-checksum (None without one)."""
+    has it), "source", "target", "recipe", "image", "needs"}: recipe and
+    image its X-fluffy.recipe-checksum and .image-checksum (None without
+    one), needs its X-fluffy.needs, a list."""
     with open(path, encoding="utf-8") as f:
         text = [l for l in f.read().split("\n") if l.strip() and not l.lstrip().startswith("#")]
     bad = []
@@ -64,9 +66,12 @@ def lines(path):
             fatal(f"fstab: {path}: libmount could not parse it" + (f" (line {bad[0]})" if bad else f" ({rc})"))
         it, fs, out = _lib.mnt_new_iter(0), _P(), []
         while _lib.mnt_table_next_fs(tb, it, ctypes.byref(fs)) == 0:
+            needs = _option(fs, "X-fluffy.needs")
             out.append({"source": _lib.mnt_fs_get_source(fs).decode(),
+                        "target": _lib.mnt_fs_get_target(fs).decode(),
                         "recipe": _checksum(path, fs, "X-fluffy.recipe-checksum"),
-                        "image": _checksum(path, fs, "X-fluffy.image-checksum")})
+                        "image": _checksum(path, fs, "X-fluffy.image-checksum"),
+                        "needs": needs.split(",") if needs else []})
     finally:
         if it:
             _lib.mnt_free_iter(it)
