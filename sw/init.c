@@ -176,6 +176,14 @@ static int mount_fluffy_packages(const char *fluffy_fstab_path)
             failed++;
             continue;
         }
+        /* A package's line, as libmount wrote it: a squashfs.  (getmntent
+         * skips no line: one it can't use fails here, by name.) */
+        if (strcmp(ent->mnt_type, "squashfs") != 0) {
+            fprintf(stderr, "init: not mounted: %s on %s, of type '%s', not squashfs\n",
+                    ent->mnt_fsname, ent->mnt_dir, ent->mnt_type);
+            failed++;
+            continue;
+        }
         snprintf(target, sizeof(target), "%s/%s", SW_STAGING, name);
         if ((mkdir(target, 0755) == 0 || errno == EEXIST) &&
             loop_mount_squashfs(ent->mnt_fsname, target) == 0) {

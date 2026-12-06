@@ -76,23 +76,26 @@ signify_cmd() {
     fatal "swctl: no signify"
 }
 
-# world_header FSTAB VAR: into the associative array VAR, the header of the
-# world manifest FSTAB ("# KEY VALUE" lines after its first); 1 unless it
-# is one of this format: a commit (SHA-1), a creation time (ISO 8601,
-# UTC), a branch and a mode (cross or native), as ci/fluffyci/world.py's
-# verify checks it.
+# world_header TABLE VAR: into the associative array VAR, the header of
+# the world manifest TABLE, libmount's intro comment ("# KEY VALUE" lines
+# after its first), as ci/fluffyci/world.py reads it; 1 unless it is one
+# of this format: a commit (SHA-1), a creation time (ISO 8601, UTC), a
+# branch and a mode (cross or native), as world.py's verify checks it.
 world_header() {
     local -n __wh="$2"
-    local line
+    local p ic line
     __wh=()
+    dlcall -r pointer -n p mnt_table_get_intro_comment "$1"
+    test "$p" != "$NULL" || return 1
+    dlcall -r string -n ic mnt_table_get_intro_comment "$1"
     {
         IFS= read -r line && test "$line" == "$world_format" || return 1
-        while IFS= read -r line && [[ "$line" == "#"* ]]
+        while IFS= read -r line
         do
             [[ "$line" =~ ^\#\ ([a-z0-9-]+)\ (.*)$ ]] || continue
             __wh["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
         done
-    } < "$1"
+    } <<< "${ic#string:}"
     [[ "${__wh[commit]:-}" =~ ^[0-9a-f]{40}$ ]] &&
         [[ "${__wh[created]:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
         [[ "${__wh[mode]:-}" == @(cross|native) ]] &&
@@ -100,8 +103,9 @@ world_header() {
 }
 
 # world_check FSTAB VAR: FSTAB.sig a good signature of FSTAB by a trusted
-# key, and FSTAB a world manifest, its header into VAR (world_header);
-# fatal otherwise.  Which key signed it goes to stderr.
+# key (signify, on its bytes), and FSTAB a world manifest, its lines
+# world_table (read once, by libmount) and its header into VAR
+# (world_header); fatal otherwise.  Which key signed it goes to stderr.
 world_check() {
     local key signify
     local -a keys=()
@@ -113,23 +117,14 @@ world_check() {
     do
         if "$signify" -V -q -p "$key" -m "$1" -x "$1.sig" 2> /dev/null
         then
-            world_header "$1" "$2" || fatal "swctl: $1 is signed by $key but is no world manifest"
+            test "$world_table" == "$NULL" || dlcall mnt_free_table "$world_table"
+            table_load world_table "$1"
+            world_header "$world_table" "$2" || fatal "swctl: $1 is signed by $key but is no world manifest"
             log "swctl: $1 verified, signed by $key"
             return 0
         fi
     done
     fatal "swctl: $1 is not signed by a trusted key (${keys[*]})"
-}
-
-# print_line FS: the line FS as libmount reads it: SOURCE TARGET FSTYPE
-# OPTIONS 0 0.
-print_line() {
-    local src tgt type opts
-    fs_str "$1" source src
-    fs_str "$1" target tgt
-    fs_str "$1" fstype type
-    fs_str "$1" options opts
-    printf '%s %s %s %s 0 0\n' "$src" "$tgt" "$type" "$opts"
 }
 
 # The world read (world_read): its lines by package (the name of their
@@ -146,7 +141,7 @@ world_line() {
     local tgt name v n
     local -a needs=()
     fs_str "$1" source v
-    [[ "${v##*/}" != *-pass+([0-9])-*.squashfs ]] || return 0
+    ! fs_is_pass "$1" || return 0
     fs_str "$1" target tgt
     name="${tgt##*/}"
     test "$tgt" == "/sw/$name" || fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
@@ -157,7 +152,8 @@ world_line() {
     needs=()
     for n in ${v//,/ }
     do
-        needs+=("${n%-pass+([0-9])}")
+        mount_name n "$n"
+        needs+=("$n")
     done
     w_needs["$name"]="${needs[*]}"
     get_fs_opt "$1" X-fluffy.keep v || v=""
@@ -169,7 +165,6 @@ world_line() {
     w_src["$name"]="$v"
 }
 world_read() {
-    table_load world_table "$1"
     table_each "$world_table" world_line
 }
 
@@ -244,22 +239,20 @@ table_mounts() {
 # install SET VAR: the images of SET (install_set's VAR's name) fetched
 # into the root's /var/sw from the registry, unless there; then the root's
 # /etc/sw/fstab replaced, at once (a rename), with SET's lines: the
-# world's, each naming its image there, keep=user on the user's; and a
-# mount point for each on the root, unless /sw is a tree of its own now
-# (sw_is_tree; for an /init from before it was: sw/init.c).  The registry
+# world's, each naming its image there, keep=user on the user's; the
+# root's /sw made, where init puts its tree (sw/init.c).  The registry
 # is the world's source's (registry_use, before).  mounts_changed says
 # whether what is mounted changed (an image, or a mount point, added or
 # gone), not only a keep mark: only then is /sw switched (applied).
 mounts_changed=""
 install() {
     local -n __set="$1"
-    local name file t fs tree="" old new
+    local name file t fs old new
     local -a get=()
-    sw_is_tree && tree=1
     table_load t "$root/etc/sw/fstab"
     table_mounts old "$t"
     dlcall mnt_free_table "$t"
-    mkdir -p "$root/var/sw" "$root/etc/sw"
+    mkdir -p "$root/var/sw" "$root/etc/sw" "$root/sw"
     for name in "${!__set[@]}"
     do
         image_file "$name" file
@@ -271,24 +264,18 @@ install() {
 "
     for name in $(printf '%s\n' "${!__set[@]}" | LC_ALL=C sort)
     do
-        call -n fs -r pointer mnt_copy_fs "$NULL" "${w_fs[$name]}"
+        table_add_system fs "$t" "${w_fs[$name]}"
         image_file "$name" file
         call mnt_fs_set_source "$fs" "string:$file"
         test "${__set[$name]}" != user || call mnt_fs_append_options "$fs" "string:X-fluffy.keep=user"
-        call mnt_table_add_fs "$t" "$fs"
-        dlcall mnt_unref_fs "$fs"
-        test -n "$tree" || mkdir -p "$root/sw/$name"
     done
     table_mounts new "$t"
     mounts_changed=""
     test "$new" == "$old" || mounts_changed=1
+    table_source file "$t" /sw/init
     table_save "$t" "$root/etc/sw/fstab"
     dlcall mnt_free_table "$t"
-    if test -n "${__set[init]:-}"
-    then
-        image_file init file
-        install_init "$root$file"
-    fi
+    test -z "$file" || install_init "$root" "$root$file"
     write_grub
 }
 
@@ -297,16 +284,6 @@ install() {
 # options added to every entry (a serial console); each optional.
 grub_head=/etc/sw/grub.head
 grub_cmdline=/etc/sw/cmdline
-
-# linux_version IMAGE VAR: into VAR, the version of the kernel the linux
-# image IMAGE (/var/sw/linux-VERSION.<sha256>.squashfs) holds, whose
-# boot/vmlinuz-VERSION grub boots.
-linux_version() {
-    local -n __lv="$2"
-    __lv="${1##*/linux-}"
-    __lv="${__lv%.squashfs}"
-    [[ ! "$__lv" =~ \.[0-9a-f]{64}$ ]] || __lv="${__lv%.*}"
-}
 
 # grub_entry TITLE IMAGE SUBVOL OPTIONS: a menu entry booting the kernel in
 # IMAGE (its path from the file system's top) with / the subvolume
@@ -333,7 +310,9 @@ g_partuuid=""
 write_grub() {
     local uuid fsroot top subvol linux cfg="$root/boot/grub/grub.cfg" opts="" snap s src when what n
     local -a snaps=()
-    read -r g_partuuid uuid fsroot < <(findmnt -n -o PARTUUID,UUID,FSROOT --target "$root/") || true
+    mount_field g_partuuid "$root/" PARTUUID
+    mount_field uuid "$root/" UUID
+    mount_field fsroot "$root/" FSROOT
     if test -z "$g_partuuid" || test -z "$uuid"
     then
         log "swctl: $root/ has no partition UUID or file system UUID: $cfg left as it is"
@@ -378,34 +357,6 @@ write_grub() {
     mv -f "$cfg.new" "$cfg"
 }
 
-# install_init IMAGE: the root's /init made IMAGE's bin/init, at once (a
-# rename), when it differs.  init runs from the root itself, before
-# anything is mounted, so a new init image takes effect at boot only
-# through /init: the kernel special case's twin (NOTES, the road to v1).
-# bootstrap.sh does the same on a root it prepares.  IMAGE is mounted in
-# a mount namespace of a subshell's own, gone with it.
-install_init() {
-    local tmp new="$root/init.new" sum_new sum_old=""
-    tmp="$(mktemp -d)"
-    (
-        call unshare "int:$(( CLONE_NEWNS ))"
-        call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
-        mount_image "$1" "$tmp" ro
-        cp "$tmp/bin/init" "$new"
-    ) || { rmdir "$tmp"; rm -f "$new"; fatal "swctl: no bin/init from $1: /init left as it is"; }
-    rmdir "$tmp"
-    read -r sum_new _ < <(sha256sum "$new")
-    test ! -f "$root/init" || read -r sum_old _ < <(sha256sum "$root/init")
-    if test "$sum_new" == "$sum_old"
-    then
-        rm -f "$new"
-        return 0
-    fi
-    chmod 0755 "$new"
-    mv -f "$new" "$root/init"
-    log "swctl: $root/init replaced by ${1##*/}'s bin/init"
-}
-
 # source_ref VAR: into VAR, where the root's one source's newest world
 # is, REGISTRY:TAG (its /etc/sw/<source>.fstab.image); fatal on none, or
 # more than one (several sources are an open question: NOTES).
@@ -429,7 +380,7 @@ installed_world() {
     world_check "$root/var/sw/fstab" head
     source_ref ref
     registry_use "${ref%:*}"
-    world_read "$root/var/sw/fstab"
+    world_read
 }
 
 # Linux's mount API, through glibc's wrappers (2.36 on): open_tree's,
@@ -512,7 +463,7 @@ sw_tree_line() {
     local src tgt
     fs_str "$1" source src
     fs_str "$1" target tgt
-    mount_image "$src" "$tgt" ro,X-mount.mkdir
+    mount_squashfs "$src" "$tgt" ro,X-mount.mkdir
 }
 
 # sw_switch: when swctl works on the running system (no FLUFFY) and its
@@ -667,14 +618,13 @@ snapshot_before() {
     done
 }
 
-# swctl verify FSTAB: FSTAB checked (world_check), and its lines, read
-# through libmount, printed.  Needs no root, and changes nothing.
+# swctl verify FSTAB: FSTAB checked (world_check), and printed as
+# libmount reads it (table_print).  Needs no root, and changes nothing.
 cmd_verify() {
     test $# -eq 1 || fatal "Usage: $0 verify <fstab>"
     local -A head=()
     world_check "$1" head
-    table_load world_table "$1"
-    table_each "$world_table" print_line
+    table_print "$world_table"
 }
 
 # swctl upgrade: the newest world of the root's source (source_ref)
@@ -686,7 +636,7 @@ cmd_verify() {
 cmd_upgrade() {
     test $# -eq 0 || fatal "Usage: $0 upgrade"
     lock
-    local ref tag fstab sig name how new="$root/var/sw/fstab.new"
+    local ref tag fstab sig name how t new="$root/var/sw/fstab.new"
     local -A head=() old=() set=()
     source_ref ref
     tag="${ref##*:}"
@@ -699,14 +649,16 @@ cmd_upgrade() {
     # paths now: the trap runs after this function's locals are gone.)
     trap "rm -f -- $(printf '%q ' "$new" "$new.sig")" EXIT
     reg_get "$new" "$fstab" "$new.sig" "$sig"
-    world_check "$new" head
     if test -f "$root/var/sw/fstab"
     then
-        world_header "$root/var/sw/fstab" old || fatal "swctl: the installed world is no world manifest"
-        [[ ! "${head[created]}" < "${old[created]}" ]] ||
-            fatal "swctl: $ref is older (${head[created]}) than the world installed (${old[created]})"
+        table_load t "$root/var/sw/fstab"
+        world_header "$t" old || fatal "swctl: the installed world is no world manifest"
+        dlcall mnt_free_table "$t"
     fi
-    world_read "$new"
+    world_check "$new" head
+    test -z "${old[created]:-}" || [[ ! "${head[created]}" < "${old[created]}" ]] ||
+        fatal "swctl: $ref is older (${head[created]}) than the world installed (${old[created]})"
+    world_read
     kept_read
     for name in "${kept_user[@]}"
     do
@@ -870,7 +822,7 @@ cmd_undo() {
     mv -f /var/sw/fstab.new /var/sw/fstab
     table_save "$t" /etc/sw/fstab
     dlcall mnt_free_table "$t"
-    test -z "$init_src" || install_init "$init_src"
+    test -z "$init_src" || install_init "$root" "$root$init_src"
     write_grub
     applied how
     log "swctl: undone to ${snap##*/} (${head[commit]}): $how"

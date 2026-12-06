@@ -209,11 +209,8 @@ def advance_branch(reg, btag, name, commit):
 def plan_rows(rows, the_plan):
     """The plan's packages, each with its row (fluffyci.fstab's line, its
     recipe and image checksums among it): the row naming its image's
-    file."""
-    by_file = {}
-    for row in fstab.lines(rows):
-        if by_file.setdefault(row["source"], row) != row:
-            fatal(f"promote: two rows of {row['source']}")
+    file, one each (ci/rows.py made them)."""
+    by_file = {row["source"]: row for row in fstab.lines(rows)}
     packages = []
     for p in the_plan["packages"]:
         row = by_file.get(p["file"])

@@ -55,19 +55,11 @@ UseDomains=true
 NET_EOF
 fi
 
-# root_mnt FIELD: FIELD of the file system mounted on $FLUFFY, one line: the
-# topmost mount there, the one $FLUFFY shows.  findmnt can list more than
-# one: under a shared bind mount of a directory on itself (CI's /mnt/ci),
-# a mount below it is listed twice, and an over-mounted $FLUFFY lists the
-# hidden file system first.
-root_mnt() {
-    findmnt -f -d backward -M "$FLUFFY" -no "$1" 2>/dev/null || true
-}
-
-root_uuid="$(root_mnt UUID)"
-root_fstype="$(root_mnt FSTYPE)"
-root_fsroot="$(root_mnt FSROOT)"
-root_src="$(root_mnt SOURCE)"
+# The file system FLUFFY is (mount_field: the one it shows).
+mount_field root_uuid "$FLUFFY" UUID
+mount_field root_fstype "$FLUFFY" FSTYPE
+mount_field root_fsroot "$FLUFFY" FSROOT
+mount_field root_src "$FLUFFY" SOURCE
 root_dev="${root_src%%\[*}"
 if test -z "$root_uuid" && test -n "$root_dev" && test -b "$root_dev"
 then
@@ -85,13 +77,11 @@ then
             root_opts="defaults"
         fi
         table_new t "$FLUFFY/etc/fstab"
-        call -n fs -r pointer mnt_new_fs
+        table_add fs "$t"
         call mnt_fs_set_source "$fs" "string:UUID=$root_uuid"
         call mnt_fs_set_target "$fs" string:/
         call mnt_fs_set_fstype "$fs" "string:$root_fstype"
         call mnt_fs_set_options "$fs" "string:$root_opts"
-        call mnt_table_add_fs "$t" "$fs"
-        dlcall mnt_unref_fs "$fs"
         table_save "$t" "$FLUFFY/etc/fstab"
         dlcall mnt_free_table "$t"
     fi
@@ -107,46 +97,28 @@ fi
 # leaves it alone (NOTES, "The installer").  Interim, as is ci/gc.py's
 # reading of rows.
 system_fstab() {
-    local t sys_t tgt sys_root="$1"
+    local t sys_t tgt fs
     local -a dep_order=()
     local -A dep_fs=() dep_done=()
-    # sys_add FS: a copy of FS into sys_t, as a system mounts it: no
-    # comment, -passN dropped from its options (its NEEDS).
-    sys_add() {
-        local fs opts
-        call -n fs -r pointer mnt_copy_fs "$NULL" "$1"
-        dlcall mnt_fs_set_comment "$fs" "$NULL"
-        fs_str "$1" options opts
-        call mnt_fs_set_options "$fs" "string:${opts//-pass+([0-9])/}"
-        call mnt_table_add_fs "$sys_t" "$fs"
-        dlcall mnt_unref_fs "$fs"
-    }
-    # sys_pass FS: whether FS is a -passN build's, which no system mounts.
-    sys_pass() {
-        local src
-        fs_str "$1" source src
-        [[ "${src##*/}" == *-pass+([0-9])-*.squashfs ]]
-    }
+    # (No -passN build's line: fs_is_pass; each as a system mounts it:
+    # table_add_system.)
     deployed_line() {
-        ! sys_pass "$1" || return 0
+        ! fs_is_pass "$1" || return 0
         fs_str "$1" target tgt
         dep_fs["$tgt"]="$1"
         dep_order+=("$tgt")
     }
     build_line() {
-        ! sys_pass "$1" || return 0
+        local fs
+        ! fs_is_pass "$1" || return 0
         fs_str "$1" target tgt
         if test -n "${dep_fs[$tgt]:-}"
         then
-            sys_add "${dep_fs[$tgt]}"
+            table_add_system fs "$sys_t" "${dep_fs[$tgt]}"
             dep_done["$tgt"]=1
         else
-            sys_add "$1"
+            table_add_system fs "$sys_t" "$1"
         fi
-    }
-    mount_point() {
-        fs_str "$1" target tgt
-        mkdir -p "$sys_root$tgt"
     }
     table_new sys_t "$1/etc/sw/fstab"
     table_load t "$1/etc/swbuild/fstab"
@@ -156,13 +128,9 @@ system_fstab() {
     table_each "$t2" build_line
     for tgt in "${dep_order[@]}"
     do
-        test -n "${dep_done[$tgt]:-}" || sys_add "${dep_fs[$tgt]}"
+        test -n "${dep_done[$tgt]:-}" || table_add_system fs "$sys_t" "${dep_fs[$tgt]}"
     done
     table_save "$sys_t" "$1/etc/sw/fstab"
-    # Their mount points, on the root: /init makes /sw a tree of its own
-    # (sw/init.c), but an /init before it mounted the packages on the
-    # read-only root's.
-    table_each "$sys_t" mount_point
     dlcall mnt_free_table "$t"
     dlcall mnt_free_table "$t2"
     dlcall mnt_free_table "$sys_t"
@@ -193,14 +161,7 @@ fi
 fstab_source init_img "$FLUFFY/etc/sw/fstab" /sw/init
 if test -n "$init_img" && test -f "$FLUFFY$init_img"
 then
-    unsquashfs -cat "$FLUFFY$init_img" bin/init > "$FLUFFY/init.new"
-    if cmp -s "$FLUFFY/init.new" "$FLUFFY/init"
-    then
-        rm -f "$FLUFFY/init.new"
-    else
-        chmod 0755 "$FLUFFY/init.new"
-        mv -fv "$FLUFFY/init.new" "$FLUFFY/init"
-    fi
+    install_init "$FLUFFY" "$FLUFFY$init_img"
 fi
 
 if test ! -f "$FLUFFY/etc/shadow"

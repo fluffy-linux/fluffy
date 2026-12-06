@@ -71,7 +71,7 @@
 # the loop device and the mounts are released, however it ends.
 #
 # Needs: root, /dev/kvm, chroot, qemu-system-x86_64,
-# timeout, sgdisk, losetup, mkfs.btrfs, btrfs, unsquashfs, unshare.
+# timeout, sgdisk, losetup, mkfs.btrfs, btrfs, unshare, ctypes.sh (common.sh).
 set -euo pipefail
 RECIPES=()
 
@@ -223,13 +223,7 @@ EOF
 if test -n "$IMAGE" && test -n "$GUEST"
 then
     section "guest script"
-    LOOP="$(losetup -f --show -P "$IMG")"
-    udevadm settle 2>/dev/null || true
-    for _ in $(seq 50)
-    do
-        test -b "${LOOP}p2" && break
-        sleep 0.1
-    done
+    attach_image LOOP "$IMG"
     MNT="$(mktemp -d "$OUT/root.XXXXXX")"
     mount -o subvol=@ "${LOOP}p2" "$MNT"
     put_guest "$MNT"
@@ -260,14 +254,7 @@ sgdisk -o \
     -n 1:0:+1M -t 1:ef02 -c 1:bios \
     -n 2:0:0   -t 2:8304 -c 2:fluffy -u "2:$part_uuid" \
     "$IMG" > /dev/null
-LOOP="$(losetup -f --show -P "$IMG")"
-udevadm settle 2>/dev/null || true
-for _ in $(seq 50)
-do
-    test -b "${LOOP}p2" && break
-    sleep 0.1
-done
-test -b "${LOOP}p2" || die "${LOOP}p2 did not appear"
+attach_image LOOP "$IMG"
 mkfs.btrfs -q -f -L fluffy -U "$fs_uuid" "${LOOP}p2"
 
 MNT="$(mktemp -d "$OUT/root.XXXXXX")"
@@ -311,9 +298,7 @@ fi
 # (its /etc/sw/fstab), whose version must be the cfg's vmlinuz's.
 fstab_source linux_src "$MNT/etc/sw/fstab" /sw/linux
 test -n "$linux_src" || die "the image mounts no /sw/linux"
-linux_ver="${linux_src##*/linux-}"
-linux_ver="${linux_ver%.squashfs}"
-[[ ! "$linux_ver" =~ \.[0-9a-f]{64}$ ]] || linux_ver="${linux_ver%.*}"
+linux_version "$linux_src" linux_ver
 grep -qF "vmlinuz-$linux_ver " "$ci_cfg" || die "$ci_cfg doesn't boot linux $linux_ver, the image's ($linux_src): update it"
 cfg="$MNT/boot/grub/grub.cfg"
 mkdir -p "$MNT/boot/grub"

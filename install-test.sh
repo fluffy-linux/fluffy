@@ -84,15 +84,9 @@ repo="$1" img="$2" out="$3" grub_ci=""
 shift 3
 source "$repo/common.sh"
 test "${1:-}" != --grub-ci || { grub_ci=1; shift; }
-loop="$(losetup -f --show -P "$img")"
-mnt="$(mktemp -d)"
-trap 'mountpoint -q "$mnt" && umount "$mnt"; rmdir "$mnt"; losetup -d "$loop"' EXIT
-udevadm settle 2> /dev/null || true
-for _ in $(seq 50)
-do
-    test -b "${loop}p2" && break
-    sleep 0.1
-done
+loop="" mnt="$(mktemp -d)"
+trap 'mountpoint -q "$mnt" && umount "$mnt"; rmdir "$mnt"; test -z "$loop" || losetup -d "$loop"' EXIT
+attach_image loop "$img"
 mount -o subvol=@ "${loop}p2" "$mnt"
 if test -n "$grub_ci"
 then

@@ -1,7 +1,9 @@
-# common.sh: the bash both swbuild and swctl source: logging, calls
-# through ctypes.sh, sha256s, and fstabs through libmount.  Each tool's
-# package carries its own copy, beside the tool (see NOTES, "swctl and
-# swbuild as packages"); in the checkout, swbuild sources this one.  For
+# common.sh: the bash swbuild, swctl, bootstrap.sh and the tests source:
+# logging, calls through ctypes.sh, sha256s, fstabs through libmount and
+# the NEEDS walk on them (dfs, needs_closure), mounting images, /init, and
+# the registry.  Each tool's package carries its own copy, beside the tool
+# (see NOTES, "swctl and swbuild as packages"); in the checkout, the tools
+# and scripts source this one.  For
 # scripts under set -euo pipefail.  It sets extglob, which its own
 # patterns need, and loads ctypes.sh from PATH, so it is sourced before
 # sourcepath is turned off.
@@ -61,22 +63,30 @@ call() {
             *) break ;;
         esac
     done
+    # (errno zeroed just before and read at once: a failure that sets none
+    # reads 0, not an earlier call's; bash's own expansions reset it.)
+    pack "$errno_ptr" __errno
     dlcall -n "$__var" -r "$__type" "$@"
-    # (errno read at once: bash's own expansions reset it.)
     unpack "$errno_ptr" __errno
     case "${!__var}" in
         "$NULL"|int:-1) __e="${__errno[0]#int:}" ;;
         int:-*) __e="${!__var#int:-}" ;;
         *) return 0 ;;
     esac
-    dlcall -r string -n __e strerror "int:$__e"
-    fatal "$1 failed: ${__e#string:} (${*:2})"
+    if test "$__e" == "0"
+    then
+        __e="unknown error"
+    else
+        dlcall -r string -n __e strerror "int:$__e"
+        __e="${__e#string:}"
+    fi
+    fatal "$1 failed: $__e (${*:2})"
 }
 
-# mount_image SRC TGT OPTIONS: the squashfs SRC mounted on TGT by libmount
+# mount_squashfs SRC TGT OPTIONS: SRC mounted on TGT by libmount
 # with OPTIONS, fstab's (ro, nodev, X-mount.mkdir to make TGT, ...); with
 # no mount command (a phase's /sw may have none; a minimal system has none).
-mount_image() {
+mount_squashfs() {
     local cxt rc errno
     call -n cxt -r pointer mnt_new_context
     call mnt_context_set_source "$cxt" "string:$1"
@@ -92,13 +102,7 @@ mount_image() {
     dlcall mnt_free_context "$cxt"
 }
 
-# A file swbuild fetched or made carries its sha256 in the xattr
-# user.fluffy.sha256 once hashed, so checking it again needs no hashing (a
-# gcc image is 700 MB).  Such files are only ever replaced by a rename,
-# never rewritten, so the xattr can't go stale; a new file is always
-# hashed, or, as deploy's copy, given the checksum of the file it was
-# copied from, which was just checked.  Through libc, with no process.
-sha256_xattr=user.fluffy.sha256
+sha256_xattr=user.fluffy.sha256 # a file's sha256, hashed once (never stale: files are renamed in, not rewritten)
 
 # sha256_keep FILE SHA256: SHA256, just worked out from FILE, into its xattr.
 sha256_keep() {
@@ -118,16 +122,12 @@ sha256_hash() {
 # sha256_of FILE VAR: FILE's sha256 into VAR, from the xattr if it has one.
 sha256_of() {
     local -n __so_out="$2"
-    local __so_buf __so_len __so_val
+    local __so_buf __so_val
     dlcall -r pointer -n __so_buf calloc ulong:1 ulong:65
-    dlcall -r long -n __so_len getxattr "string:$1" "string:$sha256_xattr" "$__so_buf" ulong:64
-    __so_val=""
-    if (( ${__so_len#*:} == 64 ))
-    then
-        dlcall -r string -n __so_val strstr "$__so_buf" string:
-        __so_val="${__so_val#string:}"
-    fi
+    dlcall -r long getxattr "string:$1" "string:$sha256_xattr" "$__so_buf" ulong:64
+    dlcall -r string -n __so_val strstr "$__so_buf" string:
     dlcall free "$__so_buf"
+    __so_val="${__so_val#string:}"
     if [[ "$__so_val" =~ ^[0-9a-f]{64}$ ]]
     then
         __so_out="$__so_val"
@@ -143,8 +143,6 @@ check_sha256() {
     sha256_of "$1" actual
     test "$actual" == "$2"
 }
-
-mnt_table="$NULL"
 
 # table_errcb RET TABLE FILE LINE: libmount's parser error callback; a line
 # it cannot parse is fatal (as ci/fluffyci/fstab.py's), not skipped.
@@ -182,6 +180,32 @@ table_save() {
     chmod 0644 "$2"
 }
 
+# table_add VAR TABLE [FS]: into VAR, a line added to TABLE (which holds
+# it): a copy of the line FS, its comment left out, or without FS a new
+# one; the caller sets what differs.
+table_add() {
+    local -n __ta="$1"
+    if test $# -ge 3
+    then
+        call -n __ta -r pointer mnt_copy_fs "$NULL" "$3"
+        dlcall mnt_fs_set_comment "$__ta" "$NULL"
+    else
+        call -n __ta -r pointer mnt_new_fs
+    fi
+    call mnt_table_add_fs "$2" "$__ta"
+    dlcall mnt_unref_fs "$__ta"
+}
+
+# table_print TABLE: TABLE written to stdout by libmount, its comments as
+# read.
+table_print() {
+    local fd f
+    call -n fd dup int:1
+    call -n f -r pointer fdopen "$fd" string:w
+    call mnt_table_write_file "$1" "$f"
+    call fclose "$f"
+}
+
 # table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in
 # order, until FUNCTION returns non-zero.
 table_each() {
@@ -197,16 +221,6 @@ table_each() {
     done
     dlcall free "$p_fs"
     dlcall mnt_free_iter "$itr"
-}
-
-# reload_fstab: mnt_table, the lines the fstab layer below works on,
-# FSTAB's again (table_load).
-reload_fstab() {
-    if test -n "${mnt_table:-}" && test "$mnt_table" != "$NULL"
-    then
-        dlcall mnt_free_table "$mnt_table"
-    fi
-    table_load mnt_table "$FSTAB"
 }
 
 fs_str() {
@@ -358,7 +372,13 @@ needs_closure() {
         needs_line["$1"]="$fs"
         get_fs_opt "$fs" X-fluffy.needs v || v=""
         IFS=, read -ra step_deps <<< "$v"
-        test -z "$__final" || step_deps=("${step_deps[@]%-pass+([0-9])}")
+        if test -n "$__final"
+        then
+            for d in "${!step_deps[@]}"
+            do
+                mount_name "step_deps[$d]" "${step_deps[d]}"
+            done
+        fi
         for d in "${step_deps[@]}"
         do
             test -n "${__by[$d]:-}" || __by["$d"]="$1"
@@ -372,6 +392,69 @@ needs_closure() {
     fi
 }
 
+# attach_image VAR IMAGE: into VAR, a loop device of the disk image
+# IMAGE, its partitions scanned; fatal unless its root partition (p2)
+# appears within five seconds.
+attach_image() {
+    local -n __ai="$1"
+    __ai="$(losetup -f --show -P "$2")" || fatal "$2: no loop device"
+    udevadm settle 2> /dev/null || true
+    for _ in $(seq 50)
+    do
+        test -b "${__ai}p2" && return 0
+        sleep 0.1
+    done
+    fatal "${__ai}p2 did not appear ($2)"
+}
+
+# mount_field VAR DIR FIELD: into VAR, findmnt's FIELD (UUID, FSROOT...)
+# of the file system DIR shows: the topmost mount there.  findmnt can list
+# more than one: an over-mounted DIR lists the hidden file system first,
+# and under a shared bind mount of a directory on itself (CI's /mnt/ci) a
+# mount below it is listed twice.  Empty without one.
+mount_field() {
+    local -n __mf="$1"
+    __mf="$(findmnt -f -d backward -n -o "$3" --target "$2" 2> /dev/null)" || __mf=""
+}
+
+# linux_version IMAGE VAR: into VAR, the version of the kernel the linux
+# image IMAGE holds (linux-VERSION.squashfs, or linux-VERSION.<sha256>.squashfs
+# as /var/sw and deploy name it), whose boot/vmlinuz-VERSION grub boots.
+linux_version() {
+    local -n __lv="$2"
+    __lv="${1##*/linux-}"
+    __lv="${__lv%.squashfs}"
+    [[ ! "$__lv" =~ \.[0-9a-f]{64}$ ]] || __lv="${__lv%.*}"
+}
+
+# install_init ROOT IMAGE: ROOT's /init made IMAGE's bin/init, at once (a
+# rename), when it differs: swctl's after a change, bootstrap.sh's on a
+# root it prepares.  init runs from the root itself, before anything is
+# mounted, so a new init image takes effect at boot only through /init:
+# the kernel special case's twin (NOTES, the road to v1).  IMAGE is
+# mounted in a mount namespace of a subshell's own, gone with it.
+install_init() {
+    local tmp new="$1/init.new" sum_new sum_old=""
+    tmp="$(mktemp -d)"
+    (
+        call unshare "int:$(( CLONE_NEWNS ))"
+        call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+        mount_squashfs "$2" "$tmp" ro
+        cp "$tmp/bin/init" "$new"
+    ) || { rmdir "$tmp"; rm -f "$new"; fatal "no bin/init from $2: $1/init left as it is"; }
+    rmdir "$tmp"
+    read -r sum_new _ < <(sha256sum "$new")
+    test ! -f "$1/init" || read -r sum_old _ < <(sha256sum "$1/init")
+    if test "$sum_new" == "$sum_old"
+    then
+        rm -f "$new"
+        return 0
+    fi
+    chmod 0755 "$new"
+    mv -f "$new" "$1/init"
+    log "$1/init replaced by ${2##*/}'s bin/init"
+}
+
 # A package's image is /sw/PKG-VERSION.squashfs (image_path VAR PKG VERSION),
 # mounted at /sw/NAME, NAME being PKG less any -passN (mount_name VAR PKG):
 # a pass's image stands in for the package it comes before.
@@ -382,34 +465,43 @@ mount_name() {
     printf -v "$1" '%s' "${2%-pass+([0-9])}"
 }
 
-# fstab_get PKG IMAGE: PKG's line, by its image's path, else by its name
-# (an earlier version's), into fs (NULL without one), and its source, image
-# and recipe checksums into fs_src, fs_img and fs_chk.
-fs="$NULL" fs_src="" fs_img="" fs_chk=""
-fstab_get() {
-    fs="$NULL" fs_src="" fs_img="" fs_chk=""
-    dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:$2" "int:$MNT_ITER_FORWARD"
-    test "$fs" != "$NULL" || fs_by_name fs "$mnt_table" "$1"
-    test "$fs" != "$NULL" || return 1
-    fs_str "$fs" source fs_src
-    get_fs_opt "$fs" X-fluffy.image-checksum fs_img || true
-    get_fs_opt "$fs" X-fluffy.recipe-checksum fs_chk || true
+# fs_is_pass FS: whether the line FS is a -passN build's, its image
+# /sw/PKG-passN-VERSION.squashfs: a stage of the bootstrap, which no
+# system mounts.
+fs_is_pass() {
+    local src
+    fs_str "$1" source src
+    [[ "${src##*/}" == *-pass+([0-9])-*.squashfs ]]
 }
 
-
-# fs_set SRC NAME OPTIONS: the line fs (a new one, added to the table,
-# if NULL) made the image SRC's at /sw/NAME, with OPTIONS.
-fs_set() {
-    if test "$fs" == "$NULL"
-    then
-        call -n fs -r pointer mnt_new_fs
-        call mnt_table_add_fs "$mnt_table" "$fs"
-        dlcall mnt_unref_fs "$fs"
-    fi
-    call mnt_fs_set_source "$fs" "string:$1"
-    call mnt_fs_set_target "$fs" "string:/sw/$2"
-    call mnt_fs_set_fstype "$fs" "string:squashfs"
-    call mnt_fs_set_options "$fs" "string:$3"
+# table_add_system VAR TABLE FS: into VAR, a copy of the line FS added to
+# TABLE (table_add) as a system mounts it: each -passN NEED read as its
+# final (mount_name: libgcc NEEDS glibc-pass1, which is glibc there), by
+# libmount's own option setter.
+table_add_system() {
+    local -n __tas="$1"
+    local v n str pp
+    local -a needs=() at=()
+    table_add __tas "$2" "$3"
+    get_fs_opt "$3" X-fluffy.needs v || return 0
+    IFS=, read -ra needs <<< "$v"
+    v=""
+    for n in "${needs[@]}"
+    do
+        mount_name n "$n"
+        v+=",$n"
+    done
+    # (mnt_optstr_set_option takes the options as a char **, malloc'd.)
+    fs_str "$__tas" options n
+    call -n str -r pointer strdup "string:$n"
+    call -n pp -r pointer malloc ulong:8
+    at=("$str")
+    pack "$pp" at
+    call mnt_optstr_set_option "$pp" string:X-fluffy.needs "string:\"${v#,}\""
+    unpack "$pp" at
+    call mnt_fs_set_options "$__tas" "${at[0]}"
+    dlcall free "${at[0]}"
+    dlcall free "$pp"
 }
 
 # The OCI registry images and worlds are fetched from, as HOST/REPOSITORY
