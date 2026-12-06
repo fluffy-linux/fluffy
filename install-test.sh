@@ -9,7 +9,8 @@
 # boot is boot-test.sh's: login: and systemd running.  These steps are
 # made on the image, from here, and the image booted again, taking effect
 # at the boot.  Then on the running system (boot-test.sh --guest), with
-# swctl's own tools kept: swctl add world and swctl remove world, each
+# the world's own swctl (a package the system keeps): swctl add world
+# and swctl remove world, each
 # taking effect at once (a new /sw tree, systemd re-executed from it), the
 # system still running, and its /etc/sw/fstab what it was; a read-only
 # snapshot of / before each change, five kept; swctl status naming the
@@ -64,21 +65,19 @@ give_back() {
 }
 trap give_back EXIT
 
-# on_image [--copy-swctl] [ARG...]: swctl ARGs run on the image's root,
+# on_image [--grub-ci] [ARG...]: swctl ARGs run on the image's root,
 # then bootstrap.sh there (for /init, if the root now mounts another init
 # image); without ARGs, neither; then the root's /etc/sw/fstab printed.
-# With --copy-swctl, first the checkout's swctl and common.sh copied into
-# the root's /var/lib/install-test, for the guest to run (swctl is no
-# package yet), and the boot test's terminal and console (grub-ci.cfg's)
-# made the root's /etc/sw/grub.head and /etc/sw/cmdline, for the
-# grub.cfg swctl writes on the running system.  In a mount namespace of
-# their own, so nothing they mount reaches any other.
+# With --grub-ci, first the boot test's terminal and console
+# (grub-ci.cfg's) made the root's /etc/sw/grub.head and /etc/sw/cmdline,
+# for the grub.cfg swctl writes on the running system.  In a mount
+# namespace of their own, so nothing they mount reaches any other.
 on_image() {
     unshare -m --propagation private bash -s "$REPO" "$IMG" "$@" << "EOF"
 set -euo pipefail
-repo="$1" img="$2" copy=""
+repo="$1" img="$2" grub_ci=""
 shift 2
-test "${1:-}" != --copy-swctl || { copy=1; shift; }
+test "${1:-}" != --grub-ci || { grub_ci=1; shift; }
 loop="$(losetup -f --show -P "$img")"
 mnt="$(mktemp -d)"
 trap 'mountpoint -q "$mnt" && umount "$mnt"; rmdir "$mnt"; losetup -d "$loop"' EXIT
@@ -89,11 +88,8 @@ do
     sleep 0.1
 done
 mount -o subvol=@ "${loop}p2" "$mnt"
-if test -n "$copy"
+if test -n "$grub_ci"
 then
-    mkdir -p "$mnt/var/lib/install-test"
-    install -m 0755 "$repo/swctl" "$mnt/var/lib/install-test/swctl"
-    install -m 0644 "$repo/common.sh" "$mnt/var/lib/install-test/common.sh"
     grep -E '^(set |serial |terminal_)' "$repo/boot/grub/grub-ci.cfg" > "$mnt/etc/sw/grub.head"
     sed -n 's/.* init=\/init ro //p' "$repo/boot/grub/grub-ci.cfg" > "$mnt/etc/sw/cmdline"
 fi
@@ -134,10 +130,10 @@ cmp -s "$OUT/2-add-vim.fstab" "$OUT/3-remove-world.fstab" ||
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/3-remove-world"
 
 say "4: on the running system, swctl add world, then swctl remove world"
-# swctl's own tools kept, as swctl's package will NEED them once it is
-# one (the least set has no coreutils, curl or ctypes.sh), and swctl in
-# the image; world's images are in its /var/sw since step 2.
-on_image --copy-swctl add coreutils ctypes-sh curl findutils gawk signify > "$OUT/4-tools.fstab"
+# The image keeps the world's swctl (keep=system) and all it needs;
+# world's images are in its /var/sw since step 2.  Its lines now:
+on_image --grub-ci > "$OUT/4-before.fstab"
+grep -q ' /sw/swctl squashfs .*X-fluffy\.keep=system' "$OUT/4-before.fstab" || die "the image keeps no swctl package"
 # The guest's script (boot-test.sh --guest; itself a service, so in a
 # namespace of its own): each change takes effect at once (swctl's
 # sw_switch) in PID 1's /sw (read through /proc/1/root), and for a
@@ -148,7 +144,7 @@ on_image --copy-swctl add coreutils ctypes-sh curl findutils gawk signify > "$OU
 cat > "$OUT/4-guest.sh" << "EOF"
 #!/sw/bash/bin/bash
 set -u
-swctl=/var/lib/install-test/swctl
+swctl=/sw/swctl/bin/swctl
 sw=/proc/1/root/sw
 fail() { echo "FAIL: $*"; exit 1; }
 packages() { local d=("$sw"/*); echo "${#d[@]}"; }
@@ -285,8 +281,8 @@ cfg="$(< /boot/grub/grub.cfg)"
 echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; undo and redo; $held images, $cleaned after swctl clean; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
-cmp -s "$OUT/4-tools.fstab" <(on_image) ||
-    die "/etc/sw/fstab after swctl add world and swctl remove world on the running system is not what it was before (4-tools.fstab)"
+cmp -s "$OUT/4-before.fstab" <(on_image) ||
+    die "/etc/sw/fstab after swctl add world and swctl remove world on the running system is not what it was before (4-before.fstab)"
 
 say "5: boot the newest snapshot from the grub.cfg swctl wrote"
 # grub's default its first snapshot entry (phase 4's last step): the
@@ -294,4 +290,4 @@ say "5: boot the newest snapshot from the grub.cfg swctl wrote"
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/5-snapshot"
 grep -aq '^init: booting a snapshot' "$OUT/5-snapshot/serial.log" ||
     die "the boot from grub's default entry was not a snapshot's on an overlay (5-snapshot/serial.log)"
-say "PASS: upgrade ($(grep -vc '^#' "$OUT/1-upgrade.fstab") packages), add vim ($(grep -vc '^#' "$OUT/2-add-vim.fstab")), add world ($(grep -vc '^#' "$OUT/2-add-world.fstab")), remove world (vim kept), each booted; add world and remove world on the running system ($(grep -vc '^#' "$OUT/4-tools.fstab") packages, swctl's tools kept); the newest snapshot booted from swctl's grub.cfg"
+say "PASS: upgrade ($(grep -vc '^#' "$OUT/1-upgrade.fstab") packages), add vim ($(grep -vc '^#' "$OUT/2-add-vim.fstab")), add world ($(grep -vc '^#' "$OUT/2-add-world.fstab")), remove world (vim kept), each booted; add world and remove world on the running system with its own swctl ($(grep -vc '^#' "$OUT/4-before.fstab") packages); the newest snapshot booted from swctl's grub.cfg"
