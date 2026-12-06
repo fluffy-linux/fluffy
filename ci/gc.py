@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ci/gc.py [--apply] [--keep N] [--grace-days D] [--branch NAME]
-         [--max-minutes M] [--pipeline ORG/SLUG]
+         [--max-minutes M]
 
 The binary cache's garbage collector.  It keeps:
   - the roots: for each mode (cross, native), the N (10) newest world
@@ -29,12 +29,12 @@ the fluffy repository being an admin of the package.  Without a token, a
 dry run lists the registry's tags anonymously instead: versions with no
 tag can't be seen that way, and none can be deleted.
 
-It never deletes while the pipeline (fluffy-linux/fluffy) has a build
-running or scheduled, as the public pipeline's page says: it stops at
-once, and --apply exits without deleting when it can't tell.  It looks
-again every 5 minutes while deleting.  Deletes are paced (one a second at
-most), and wait out GitHub's rate limits; a version already gone counts as
-deleted, so a run cut short (--max-minutes) or failed is simply run again.
+No build runs while it does: its step holds the builds' lock
+(.buildkite/gc.yml, concurrency group fluffy/ci), so it starts once the
+build running is done, and a build pushed meanwhile waits for it.
+Deletes are paced (one a second at most), and wait out GitHub's rate
+limits; a version already gone counts as deleted, so a run cut short
+(--max-minutes) or failed is simply run again.
 It refuses to delete anything when it finds no world manifest of the
 branch at all: that would keep only the last few days.
 """
@@ -58,20 +58,6 @@ from fluffyci import fstab, registry, world  # noqa: E402
 
 # A recipe's tag: vetted, or CI's own.
 RECIPE_TAG = re.compile(r"([0-9a-f]{64})(?:\.(" + "|".join(registry.TAG_KINDS) + "))?")
-
-
-def busy(pipeline):
-    """0 when the pipeline has no build running or scheduled, 10 when it
-    has, 2 when its page doesn't say."""
-    status, _, body = registry.request(f"https://buildkite.com/{pipeline}.json", {"Accept": "application/json"}, what="gc")
-    try:
-        d = json.loads(body) if status == 200 else {}
-        running, scheduled = int(d["running_builds_count"]), int(d["scheduled_builds_count"])
-    except (ValueError, KeyError, TypeError):
-        log(f"gc: {pipeline}'s page (HTTP {status}) doesn't say what it is running")
-        return 2
-    log(f"gc: {pipeline}: {running} builds running, {scheduled} scheduled")
-    return 10 if running or scheduled else 0
 
 
 def package_path(reg):
@@ -153,22 +139,14 @@ def worlds(reg, vers, manifests, tmp):
     return out
 
 
-def delete(reg, ids, deadline, pipeline):
-    """Delete the versions ids: 0, or 10 when the pipeline starts a build,
-    2 when that can't be told, 1 when a delete failed."""
+def delete(reg, ids, deadline):
+    """Delete the versions ids: 0, or 1 when a delete failed."""
     base = package_path(reg) + "/versions"
     done = gone = failed = 0
-    checked = 0
     for i, vid in enumerate(ids):
         if deadline and time.time() >= deadline:
             log(f"gc: out of time: {len(ids) - i} versions left for the next run")
             break
-        if time.time() - checked >= 300:
-            b = busy(pipeline)
-            if b:
-                log(f"gc: stopping, {len(ids) - i} versions left")
-                return b
-            checked = time.time()
         started = time.time()
         status, _, body = reg.github(f"{base}/{vid}", "DELETE")
         if status == 204:
@@ -189,15 +167,13 @@ def delete(reg, ids, deadline, pipeline):
 
 def options():
     """The command line's options, checked; the numbers as ints."""
-    usage = ("Usage: ci/gc.py [--apply] [--keep N] [--grace-days D] [--branch NAME] "
-             "[--max-minutes M] [--pipeline ORG/SLUG]")
+    usage = "Usage: ci/gc.py [--apply] [--keep N] [--grace-days D] [--branch NAME] [--max-minutes M]"
     ap = argparse.ArgumentParser(usage=usage)
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--keep", default="10")
     ap.add_argument("--grace-days", default="3")
     ap.add_argument("--branch", default="🐶")
     ap.add_argument("--max-minutes", default="0")
-    ap.add_argument("--pipeline", default="fluffy-linux/fluffy")
     a = ap.parse_args()
     if not re.fullmatch(r"[0-9]+", a.keep) or int(a.keep) < 1:
         fatal("gc: --keep needs a number of worlds, at least 1")
@@ -205,8 +181,6 @@ def options():
         fatal("gc: --grace-days needs a number of days")
     if not re.fullmatch(r"[0-9]+", a.max_minutes):
         fatal("gc: --max-minutes needs a number of minutes (0: no limit)")
-    if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", a.pipeline):
-        fatal("gc: --pipeline needs ORG/SLUG")
     if not a.branch:
         fatal("gc: --branch needs a name")
     a.keep, a.grace_days, a.max_minutes = int(a.keep), int(a.grace_days), int(a.max_minutes)
@@ -317,18 +291,6 @@ def main():
     elif a.apply:
         fatal("gc: --apply needs FLUFFY_CACHE_TOKEN_FILE, a token that can delete the package's versions")
 
-    section("BUILDS")
-    b = busy(a.pipeline)
-    if b == 10:
-        if a.apply:
-            log(f"gc: skipped: {a.pipeline} has a build running or scheduled")
-            return
-        log(f"gc: {a.pipeline} has a build running or scheduled: --apply would stop here")
-    elif b:
-        if a.apply:
-            fatal(f"gc: can't tell whether {a.pipeline} has a build running")
-        log(f"gc: can't tell whether {a.pipeline} has a build running: --apply would stop here")
-
     reg = registry.Registry(name, token_file, what="gc")
     with tempfile.TemporaryDirectory() as tmp:
         section("LIST")
@@ -346,12 +308,7 @@ def main():
         return
     section("DELETE")
     deadline = int(time.time()) + a.max_minutes * 60 if a.max_minutes else 0
-    rc = delete(reg, todo, deadline, a.pipeline)
-    if rc == 10:
-        log(f"gc: stopped: {a.pipeline} has a build running or scheduled")
-    elif rc == 2:
-        fatal(f"gc: stopped: can't tell whether {a.pipeline} has a build running")
-    elif rc:
+    if delete(reg, todo, deadline):
         fatal("gc: some deletes failed (run it again)")
 
 

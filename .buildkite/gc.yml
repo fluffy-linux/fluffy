@@ -2,10 +2,14 @@
 # the infra repository's terraform/buildkite.tf, pipeline gc).  On
 # the gha queue: its agents' FLUFFY_CACHE_TOKEN_FILE is the job's
 # GITHUB_TOKEN, which may delete the package's versions (the fluffy
-# repository is an admin of ghcr.io/fluffy-linux/sw).  It does nothing
-# while the fluffy pipeline has a build running or scheduled, and stops if
-# one starts; what a run leaves (GitHub's rate limit allows about 1000
-# deletes an hour with that token) the next one finishes.  It checks each
+# repository is an admin of ghcr.io/fluffy-linux/sw).  It holds the
+# builds' lock (the fluffy pipeline's concurrency group fluffy/ci, as its
+# lock and unlock steps: a group runs its jobs in the order they were
+# made), so it starts once the build running is done, and a build pushed
+# meanwhile waits for it: no build ever runs beside it.  A weekly run
+# took 17 minutes (982 deletes, 2026-12-06; the first, a backlog of
+# 4681, 82); 60 at most, so a run that goes wrong can't hold the builds
+# for long, and what one leaves the next finishes.  It checks each
 # world manifest's signature with signify, which provisioning installs on
 # every agent (the infra repository's provision/provision.sh).
 agents:
@@ -15,7 +19,7 @@ steps:
   - label: "gc"
     command: |
       set -euo pipefail
-      sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE python3 -I ci/gc.py --apply --max-minutes 300
-    timeout_in_minutes: 330
+      sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE python3 -I ci/gc.py --apply --max-minutes 60
+    timeout_in_minutes: 75
     concurrency: 1
-    concurrency_group: fluffy-cache-gc
+    concurrency_group: "fluffy/ci"
