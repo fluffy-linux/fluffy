@@ -523,6 +523,25 @@ sw_anchor() {
     dlcall close "int:$fs"
 }
 
+# lock: this swctl the only one changing the root: an exclusive lock
+# (flock) on the root's /var/sw/swctl.lock, held until swctl exits,
+# waited for, said so, while another swctl holds it.  Taken by every
+# command that changes anything (upgrade, add, remove, undo, clean),
+# before it reads what it changes: two at once could each write an
+# /etc/sw/fstab from the same old one, one's change lost, or switch /sw
+# and snapshot / in each other's midst.
+LOCK_EX=2
+LOCK_NB=4
+lock() {
+    local fd r
+    mkdir -p "$root/var/sw"
+    exec {fd}>> "$root/var/sw/swctl.lock"
+    dlcall -n r -r int flock "int:$fd" "int:$(( LOCK_EX | LOCK_NB ))"
+    test "$r" != "int:0" || return 0
+    log "swctl: waiting for another swctl to finish ($root/var/sw/swctl.lock)"
+    sys r flock "int:$fd" "int:$LOCK_EX"
+}
+
 # sw_is_tree: whether swctl works on the running system (no FLUFFY), and
 # its /sw, PID 1's, is a tree of its own (a tmpfs: sw/init.c), whose
 # mount points are its own.
@@ -715,6 +734,7 @@ cmd_verify() {
 # keeps, the user keeps, and all they need (install).
 cmd_upgrade() {
     test $# -eq 0 || fatal "Usage: $0 upgrade"
+    lock
     local ref tag fstab sig name how new="$root/var/sw/fstab.new"
     local -a users=()
     local -A head=() old=() set=()
@@ -763,6 +783,7 @@ cmd_upgrade() {
 # is left as it is.
 cmd_add() {
     test $# -ge 1 || fatal "Usage: $0 add <package>..."
+    lock
     local name how
     local -a users=()
     local -A set=()
@@ -795,6 +816,7 @@ cmd_add() {
 # kept, naming what needs it.
 cmd_remove() {
     test $# -ge 1 || fatal "Usage: $0 remove <package>..."
+    lock
     local name p need how
     local -a users=() all=() by=()
     local -A set=() now=() gone=()
@@ -876,6 +898,7 @@ undo_line() {
 cmd_undo() {
     test $# -le 1 || fatal "Usage: $0 undo [snapshot]"
     test -z "$root" || fatal "swctl: undo is the running system's (no FLUFFY)"
+    lock
     local snap t how old new linux_old="" linux_new="" fs init_src
     local -a snaps=() mounts_old=() mounts_new=()
     local -A head=()
@@ -940,6 +963,7 @@ cmd_undo() {
 # the old image.
 cmd_clean() {
     test $# -eq 0 || fatal "Usage: $0 clean"
+    lock
     local t f n=0 bytes=0 size cfg=""
     load_libmount
     test -f "$root/etc/sw/fstab" || fatal "swctl: no $root/etc/sw/fstab"
