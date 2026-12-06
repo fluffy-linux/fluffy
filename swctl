@@ -355,7 +355,7 @@ grub_entry() {
 # without a /sw/linux line, keeps the grub.cfg it has, said so.
 g_partuuid=""
 write_grub() {
-    local uuid fsroot top subvol linux="" t fs cfg="$root/boot/grub/grub.cfg" opts="" snap s src when
+    local uuid fsroot top subvol linux="" t fs cfg="$root/boot/grub/grub.cfg" opts="" snap s src when what n
     local -a snaps=()
     read -r g_partuuid uuid fsroot < <(findmnt -n -o PARTUUID,UUID,FSROOT --target "$root/") || true
     if test -z "$g_partuuid" || test -z "$uuid"
@@ -399,8 +399,10 @@ write_grub() {
             dlcall mnt_free_table "$t"
             test -n "$src" || continue
             when="${snap%%.*}"
-            when="${when:0:4}-${when:4:2}-${when:6:2} ${when:9:2}:${when:11:2} UTC"
-            grub_entry "Fluffy Linux, as before swctl ${snap#*.swctl-} at $when" \
+            when="${when:0:4}-${when:4:2}-${when:6:2} ${when:9:2}:${when:11:2}:${when:13:2} UTC"
+            what="${snap#*.swctl-}"
+            n="${what##"${what%-+([0-9])}"}"
+            grub_entry "Fluffy Linux, as before swctl ${what%-+([0-9])} at $when${n:+ (${n#-})}" \
                 "$top${snapshots}/$snap$src" "$subvol${snapshots}/$snap" "${opts:+$opts }fluffy.snapshot"
         done
     } > "$cfg.new"
