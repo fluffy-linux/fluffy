@@ -1,18 +1,16 @@
 #!/sw/bash/bin/bash
 
-# (mnt_table, FSTAB and the other fstab state are common.sh's.)
-# shellcheck disable=SC2154,SC2034
 # swctl - Fluffy's package manager: what a system mounts, from the worlds
 # it trusts (see NOTES, "The installer").
 #
 #   swctl verify FSTAB   a world manifest checked, its lines printed
-#   swctl upgrade        the newest world of the system's source installed
+#   swctl upgrade        the newest world of the system's source installed,
+#                        the images no line names any more deleted
 #   swctl add PKG...     PKGs kept, and all they need installed
 #   swctl remove PKG...  PKGs no longer kept, and what nothing kept needs
 #                        no longer installed
 #   swctl undo [SNAP]    the packages as they were at a snapshot (the
 #                        newest: the last change undone)
-#   swctl clean          the images no line of /etc/sw/fstab names deleted
 #   swctl status         the units whose processes run on an older /sw
 #
 # The system's state (FLUFFY=ROOT: a root's, not the running system's):
@@ -29,7 +27,7 @@
 # packages, a new tree, replace the old one whole (sw_switch); a running
 # process keeps every file it has open, and one in a mount namespace of
 # its own the old tree whole, as long as it lives.  Elsewhere, at the next
-# boot.  Images no longer named stay until swctl clean.  Before a change
+# boot.  Images no longer named stay until the next upgrade.  Before a change
 # to the running system whose / is a btrfs subvolume, / is snapshotted
 # read-only into /.snapshots, the newest five of swctl's kept
 # (snapshot_before).
@@ -39,8 +37,7 @@ set -euo pipefail
 # swctl's directory, which holds common.sh (in the checkout; in its
 # package, the copy beside it).
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=common.sh disable=SC2218
-builtin source "$here/common.sh"
+source "$here/common.sh"
 shopt -u sourcepath
 
 # The root swctl works on: FLUFFY's, else the running system's.
@@ -151,8 +148,9 @@ world_line() {
     fs_str "$1" source v
     [[ "${v##*/}" != *-pass+([0-9])-*.squashfs ]] || return 0
     fs_str "$1" target tgt
-    [[ "$tgt" == /sw/+([a-zA-Z0-9._+-]) ]] || fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
-    name="${tgt#/sw/}"
+    name="${tgt##*/}"
+    test "$tgt" == "/sw/$name" || fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
+    require_plain_name "$name" "swctl: a world's line mounts no /sw/NAME: $tgt"
     test -z "${w_fs[$name]:-}" || fatal "swctl: two lines of $name in the world"
     w_fs["$name"]="$1"
     get_fs_opt "$1" X-fluffy.needs v || v=""
@@ -176,13 +174,15 @@ world_read() {
 }
 
 # The kept packages of the root's /etc/sw/fstab (kept_read): by name,
-# system or user.
+# system or user; kept_user, the names the user keeps.
 declare -A kept=()
+kept_user=()
 kept_line() {
     local tgt v
     fs_str "$1" target tgt
     get_fs_opt "$1" X-fluffy.keep v || return 0
     kept["${tgt#/sw/}"]="$v"
+    test "$v" != user || kept_user+=("${tgt#/sw/}")
 }
 kept_read() {
     local t
@@ -197,7 +197,7 @@ kept_read() {
 # world has no line of.  VAR[NAME] is system, user or needed.
 install_set() {
     local -n __is="$1"
-    local name mnt_table="$world_table" FSTAB="swctl: the world"
+    local name
     local -a roots=() all=()
     __is=()
     for name in "${!w_keep[@]}"
@@ -211,7 +211,7 @@ install_set() {
     done
     # (common.sh's needs_closure, by the world's lines, as a system mounts
     # them: -f, a -passN NEED read as its final.)
-    needs_closure all -f "${roots[@]}"
+    needs_closure all "$world_table" -f "${roots[@]}"
     for name in "${all[@]}"
     do
         test -n "${__is[$name]:-}" || __is["$name"]=needed
@@ -226,6 +226,21 @@ image_file() {
     printf -v "$2" '/var/sw/%s.%s.squashfs' "${base%.squashfs}" "${w_img[$1]}"
 }
 
+# table_mounts VAR TABLE: into VAR, TABLE's mounts, "SOURCE TARGET" a
+# line, sorted: what mounts_changed compares.
+mount_pair() {
+    local src tgt
+    fs_str "$1" source src
+    fs_str "$1" target tgt
+    __tm_pairs+=("$src $tgt")
+}
+table_mounts() {
+    local -n __tm="$1"
+    local -a __tm_pairs=()
+    table_each "$2" mount_pair
+    __tm="$(printf '%s\n' "${__tm_pairs[@]}" | LC_ALL=C sort)"
+}
+
 # install SET VAR: the images of SET (install_set's VAR's name) fetched
 # into the root's /var/sw from the registry, unless there; then the root's
 # /etc/sw/fstab replaced, at once (a rename), with SET's lines: the
@@ -236,21 +251,14 @@ image_file() {
 # whether what is mounted changed (an image, or a mount point, added or
 # gone), not only a keep mark: only then is /sw switched (applied).
 mounts_changed=""
-mount_pair() {
-    local src tgt
-    fs_str "$1" source src
-    fs_str "$1" target tgt
-    mounts_old+=("$src $tgt")
-}
 install() {
     local -n __set="$1"
     local name file t fs tree="" old new
-    local -a get=() mounts_old=() mounts_new=()
+    local -a get=()
     sw_is_tree && tree=1
     table_load t "$root/etc/sw/fstab"
-    table_each "$t" mount_pair
+    table_mounts old "$t"
     dlcall mnt_free_table "$t"
-    old="$(printf '%s\n' "${mounts_old[@]}" | LC_ALL=C sort)"
     mkdir -p "$root/var/sw" "$root/etc/sw"
     for name in "${!__set[@]}"
     do
@@ -258,26 +266,23 @@ install() {
         get+=("$root$file" "${w_img[$name]}")
     done
     reg_get "${get[@]}"
-    call_ptr t mnt_new_table
-    call mnt_table_enable_comments "$t" "int:1"
+    table_new t "$root/etc/sw/fstab"
     call mnt_table_set_intro_comment "$t" "string:# generated by swctl: edit it with swctl (add, remove, upgrade) unless you know what you are doing
 "
     for name in $(printf '%s\n' "${!__set[@]}" | LC_ALL=C sort)
     do
-        call_ptr fs mnt_copy_fs "$NULL" "${w_fs[$name]}"
+        call -n fs -r pointer mnt_copy_fs "$NULL" "${w_fs[$name]}"
         image_file "$name" file
         call mnt_fs_set_source "$fs" "string:$file"
         test "${__set[$name]}" != user || call mnt_fs_append_options "$fs" "string:X-fluffy.keep=user"
         call mnt_table_add_fs "$t" "$fs"
         dlcall mnt_unref_fs "$fs"
         test -n "$tree" || mkdir -p "$root/sw/$name"
-        mounts_new+=("$file /sw/$name")
     done
-    new="$(printf '%s\n' "${mounts_new[@]}" | LC_ALL=C sort)"
+    table_mounts new "$t"
     mounts_changed=""
     test "$new" == "$old" || mounts_changed=1
-    call mnt_table_replace_file "$t" "string:$root/etc/sw/fstab"
-    chmod 0644 "$root/etc/sw/fstab"
+    table_save "$t" "$root/etc/sw/fstab"
     dlcall mnt_free_table "$t"
     if test -n "${__set[init]:-}"
     then
@@ -326,7 +331,7 @@ grub_entry() {
 # without a /sw/linux line, keeps the grub.cfg it has, said so.
 g_partuuid=""
 write_grub() {
-    local uuid fsroot top subvol linux="" t fs cfg="$root/boot/grub/grub.cfg" opts="" snap s src when what n
+    local uuid fsroot top subvol linux cfg="$root/boot/grub/grub.cfg" opts="" snap s src when what n
     local -a snaps=()
     read -r g_partuuid uuid fsroot < <(findmnt -n -o PARTUUID,UUID,FSROOT --target "$root/") || true
     if test -z "$g_partuuid" || test -z "$uuid"
@@ -336,10 +341,7 @@ write_grub() {
     fi
     subvol="${fsroot#/}"
     top="${fsroot%/}"
-    table_load t "$root/etc/sw/fstab"
-    dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
-    test "$fs" == "$NULL" || fs_str "$fs" source linux
-    dlcall mnt_free_table "$t"
+    fstab_source linux "$root/etc/sw/fstab" /sw/linux
     if test -z "$linux"
     then
         log "swctl: no /sw/linux in $root/etc/sw/fstab: $cfg left as it is"
@@ -363,11 +365,7 @@ write_grub() {
         for (( s = ${#snaps[@]} - 1; s >= 0; s-- ))
         do
             snap="${snaps[s]##*/}"
-            src=""
-            table_load t "${snaps[s]}/etc/sw/fstab"
-            dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
-            test "$fs" == "$NULL" || fs_str "$fs" source src
-            dlcall mnt_free_table "$t"
+            fstab_source src "${snaps[s]}/etc/sw/fstab" /sw/linux
             test -n "$src" || continue
             when="${snap%%.*}"
             when="${when:0:4}-${when:4:2}-${when:6:2} ${when:9:2}:${when:11:2}:${when:13:2} UTC"
@@ -390,9 +388,9 @@ install_init() {
     local tmp new="$root/init.new" sum_new sum_old=""
     tmp="$(mktemp -d)"
     (
-        sys r unshare "int:$(( CLONE_NEWNS ))"
-        sys r mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
-        mount_image "$1" "$tmp" ro || exit 1
+        call unshare "int:$(( CLONE_NEWNS ))"
+        call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+        mount_image "$1" "$tmp" ro
         cp "$tmp/bin/init" "$new"
     ) || { rmdir "$tmp"; rm -f "$new"; fatal "swctl: no bin/init from $1: /init left as it is"; }
     rmdir "$tmp"
@@ -452,23 +450,6 @@ MOUNT_ATTR_NOSUID=0x2
 MOUNT_ATTR_NODEV=0x4
 MOUNT_ATTR_NOEXEC=0x8
 
-# sys VAR FUNCTION ARG...: FUNCTION called through libc, its int result
-# into VAR; fatal on -1, naming errno.
-sys() {
-    local -n __sy="$1"
-    local __r __p __e
-    local -a __v=(int:0)
-    dlcall -n __r -r int "${@:2}"
-    __sy="${__r#int:}"
-    if (( __sy == -1 ))
-    then
-        dlcall -r pointer -n __p __errno_location
-        unpack "$__p" __v
-        dlcall -r string -n __e strerror "${__v[0]}"
-        fatal "swctl: $2 failed: ${__e#string:} (${*:3})"
-    fi
-}
-
 # sw_anchor: an empty tmpfs, private, put beneath the running system's
 # /sw (once: sw_switch), so that what is put beneath /sw later is put
 # on it and propagates nowhere (NOTES, "Applying installs to a running
@@ -477,27 +458,27 @@ sys() {
 # changes /sw under the ones that started on it).  It is covered, so it
 # is made private through its fd, which no path reaches.
 sw_anchor() {
-    local fs m r attr
+    local fs m attr
     local -a a=(ulong:0 ulong:0 "ulong:$(( MS_PRIVATE ))" ulong:0)
-    sys fs fsopen string:tmpfs "uint32:$(( FSOPEN_CLOEXEC ))"
-    sys r fsconfig "int:$fs" "uint32:$(( FSCONFIG_SET_STRING ))" string:source string:sw-anchor int:0
-    sys r fsconfig "int:$fs" "uint32:$(( FSCONFIG_SET_STRING ))" string:mode string:0755 int:0
-    sys r fsconfig "int:$fs" "uint32:$(( FSCONFIG_SET_STRING ))" string:size string:64k int:0
-    sys r fsconfig "int:$fs" "uint32:$(( FSCONFIG_CMD_CREATE ))" "$NULL" "$NULL" int:0
-    sys m fsmount "int:$fs" "uint32:$(( FSMOUNT_CLOEXEC ))" "uint32:$(( MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC ))"
-    sys r move_mount "int:$m" string: "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_BENEATH ))"
-    call_ptr attr calloc ulong:1 ulong:32
+    call -n fs fsopen string:tmpfs "uint32:$(( FSOPEN_CLOEXEC ))"
+    call fsconfig "$fs" "uint32:$(( FSCONFIG_SET_STRING ))" string:source string:sw-anchor int:0
+    call fsconfig "$fs" "uint32:$(( FSCONFIG_SET_STRING ))" string:mode string:0755 int:0
+    call fsconfig "$fs" "uint32:$(( FSCONFIG_SET_STRING ))" string:size string:64k int:0
+    call fsconfig "$fs" "uint32:$(( FSCONFIG_CMD_CREATE ))" "$NULL" "$NULL" int:0
+    call -n m fsmount "$fs" "uint32:$(( FSMOUNT_CLOEXEC ))" "uint32:$(( MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC ))"
+    call move_mount "$m" string: "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_BENEATH ))"
+    call -n attr -r pointer calloc ulong:1 ulong:32
     pack "$attr" a
-    sys r mount_setattr "int:$m" string: "uint32:$(( AT_EMPTY_PATH ))" "$attr" ulong:32
+    call mount_setattr "$m" string: "uint32:$(( AT_EMPTY_PATH ))" "$attr" ulong:32
     dlcall free "$attr"
-    dlcall close "int:$m"
-    dlcall close "int:$fs"
+    dlcall close "$m"
+    dlcall close "$fs"
 }
 
 # lock: this swctl the only one changing the root: an exclusive lock
 # (flock) on the root's /var/sw/swctl.lock, held until swctl exits,
 # waited for, said so, while another swctl holds it.  Taken by every
-# command that changes anything (upgrade, add, remove, undo, clean),
+# command that changes anything (upgrade, add, remove, undo),
 # before it reads what it changes: two at once could each write an
 # /etc/sw/fstab from the same old one, one's change lost, or switch /sw
 # and snapshot / in each other's midst.
@@ -510,7 +491,7 @@ lock() {
     dlcall -n r -r int flock "int:$fd" "int:$(( LOCK_EX | LOCK_NB ))"
     test "$r" != "int:0" || return 0
     log "swctl: waiting for another swctl to finish ($root/var/sw/swctl.lock)"
-    sys r flock "int:$fd" "int:$LOCK_EX"
+    call flock "int:$fd" "int:$LOCK_EX"
 }
 
 # sw_is_tree: whether swctl works on the running system (no FLUFFY), and
@@ -519,7 +500,7 @@ lock() {
 sw_is_tree() {
     local t fs type=""
     test -z "$root" || return 1
-    call_ptr t mnt_new_table_from_file string:/proc/1/mountinfo
+    call -n t -r pointer mnt_new_table_from_file string:/proc/1/mountinfo
     dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw int:1
     test "$fs" == "$NULL" || fs_str "$fs" fstype type
     dlcall mnt_free_table "$t"
@@ -531,7 +512,7 @@ sw_tree_line() {
     local src tgt
     fs_str "$1" source src
     fs_str "$1" target tgt
-    mount_image "$src" "$tgt" ro,X-mount.mkdir || fatal "swctl: $src not mounted on $tgt"
+    mount_image "$src" "$tgt" ro,X-mount.mkdir
 }
 
 # sw_switch: when swctl works on the running system (no FLUFFY) and its
@@ -548,35 +529,35 @@ sw_tree_line() {
 # boot makes the boot's tree private and puts the anchor beneath it
 # (sw_anchor) first: systemd made every mount shared when it started.
 sw_switch() {
-    local t ns tree r t0="${EPOCHREALTIME/./}" anchored=/run/swctl/anchored
+    local t ns tree t0="${EPOCHREALTIME/./}" anchored=/run/swctl/anchored
     sw_is_tree || return 1
     exec {ns}< /proc/1/ns/mnt
-    sys r setns "int:$ns" "int:$(( CLONE_NEWNS ))"
+    call setns "int:$ns" "int:$(( CLONE_NEWNS ))"
     exec {ns}<&-
     if test ! -e "$anchored"
     then
-        sys r mount "$NULL" string:/sw "$NULL" "ulong:$(( MS_PRIVATE ))" "$NULL"
+        call mount "$NULL" string:/sw "$NULL" "ulong:$(( MS_PRIVATE ))" "$NULL"
         sw_anchor
         mkdir -p "${anchored%/*}"
         : > "$anchored"
     fi
     exec {ns}< /proc/self/ns/mnt
-    sys r unshare "int:$(( CLONE_NEWNS ))"
-    sys r mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+    call unshare "int:$(( CLONE_NEWNS ))"
+    call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
     # (The old tree detached here first: libmount refuses an image it
     # finds already mounted on the same path, under the new tree.)
-    sys r umount2 string:/sw "int:$(( MNT_DETACH ))"
-    sys r mount string:tmpfs string:/sw string:tmpfs "ulong:$(( MS_NODEV | MS_NOSUID | MS_NOEXEC ))" string:mode=0755
+    call umount2 string:/sw "int:$(( MNT_DETACH ))"
+    call mount string:tmpfs string:/sw string:tmpfs "ulong:$(( MS_NODEV | MS_NOSUID | MS_NOEXEC ))" string:mode=0755
     table_load t /etc/sw/fstab
     table_each "$t" sw_tree_line
     dlcall mnt_free_table "$t"
-    sys r mount "$NULL" string:/sw "$NULL" "ulong:$(( MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC ))" "$NULL"
-    sys tree open_tree "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE ))"
-    sys r setns "int:$ns" "int:$(( CLONE_NEWNS ))"
+    call mount "$NULL" string:/sw "$NULL" "ulong:$(( MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC ))" "$NULL"
+    call -n tree open_tree "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE ))"
+    call setns "int:$ns" "int:$(( CLONE_NEWNS ))"
     exec {ns}<&-
-    sys r move_mount "int:$tree" string: "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_BENEATH ))"
-    sys r umount2 string:/sw "int:$(( MNT_DETACH ))"
-    dlcall close "int:$tree"
+    call move_mount "$tree" string: "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_BENEATH ))"
+    call umount2 string:/sw "int:$(( MNT_DETACH ))"
+    dlcall close "$tree"
     log "swctl: /sw switched in $(( (${EPOCHREALTIME/./} - t0) / 1000 )) ms"
     if test -d /run/systemd/system
     then
@@ -592,9 +573,9 @@ sw_switch() {
 # next commit: a machine that stops right after swctl (btrfs commits
 # every 30 s) would boot what was before, its grub.cfg too.
 sync_root() {
-    local d r
+    local d
     exec {d}< "$root/"
-    sys r syncfs "int:$d"
+    call syncfs "int:$d"
     exec {d}<&-
 }
 
@@ -632,7 +613,7 @@ snapshots_kept=5
 # (SUBVOL_CREATE, SNAP_DESTROY), btrfs_ioctl_vol_args_v2 with them
 # (SNAP_CREATE_V2); fatal, naming errno, on failure.
 btrfs_ioctl() {
-    local d args r off=8
+    local d args off=8
     local -a vals=(long:0)
     if (( $# > 3 ))
     then
@@ -640,10 +621,10 @@ btrfs_ioctl() {
         off=56
     fi
     exec {d}< "$1"
-    call_ptr args calloc ulong:1 ulong:4096
+    call -n args -r pointer calloc ulong:1 ulong:4096
     pack "$args" vals
     dlcall strcpy "pointer:$(printf '0x%x' $(( ${args#pointer:} + off )))" "string:$3"
-    sys r ioctl "int:$d" "ulong:$(( $2 ))" "$args"
+    call ioctl "int:$d" "ulong:$(( $2 ))" "$args"
     dlcall free "$args"
     exec {d}<&-
 }
@@ -691,7 +672,6 @@ snapshot_before() {
 cmd_verify() {
     test $# -eq 1 || fatal "Usage: $0 verify <fstab>"
     local -A head=()
-    load_libmount
     world_check "$1" head
     table_load world_table "$1"
     table_each "$world_table" print_line
@@ -707,9 +687,7 @@ cmd_upgrade() {
     test $# -eq 0 || fatal "Usage: $0 upgrade"
     lock
     local ref tag fstab sig name how new="$root/var/sw/fstab.new"
-    local -a users=()
     local -A head=() old=() set=()
-    load_libmount
     source_ref ref
     tag="${ref##*:}"
     registry_use "${ref%:*}"
@@ -719,7 +697,6 @@ cmd_upgrade() {
     rm -f "$new" "$new.sig"
     # (A world refused leaves nothing behind; one installed was moved.  The
     # paths now: the trap runs after this function's locals are gone.)
-    # shellcheck disable=SC2064
     trap "rm -f -- $(printf '%q ' "$new" "$new.sig")" EXIT
     reg_get "$new" "$fstab" "$new.sig" "$sig"
     world_check "$new" head
@@ -731,15 +708,11 @@ cmd_upgrade() {
     fi
     world_read "$new"
     kept_read
-    for name in "${!kept[@]}"
-    do
-        test "${kept[$name]}" != user || users+=("$name")
-    done
-    for name in "${users[@]}"
+    for name in "${kept_user[@]}"
     do
         test -n "${w_fs[$name]:-}" || fatal "swctl: $ref has no $name, which you keep: swctl remove $name first"
     done
-    install_set set "${users[@]}"
+    install_set set "${kept_user[@]}"
     snapshot_before upgrade
     install set
     mv -f "$new.sig" "$root/var/sw/fstab.sig"
@@ -747,6 +720,7 @@ cmd_upgrade() {
     trap - EXIT
     applied how
     log "swctl: upgraded to ${head[commit]} (${head[created]}): ${#set[@]} packages; $how"
+    clean_images
 }
 
 # swctl add PKG...: PKGs kept (keep=user), and all they need installed
@@ -758,13 +732,9 @@ cmd_add() {
     local name how
     local -a users=()
     local -A set=()
-    load_libmount
     installed_world
     kept_read
-    for name in "${!kept[@]}"
-    do
-        test "${kept[$name]}" != user || users+=("$name")
-    done
+    users=("${kept_user[@]}")
     for name
     do
         test -n "${w_fs[$name]:-}" || fatal "swctl: the installed world has no package $name"
@@ -789,16 +759,11 @@ cmd_remove() {
     test $# -ge 1 || fatal "Usage: $0 remove <package>..."
     lock
     local name p need how
-    local -a users=() all=() by=()
+    local -a users=() by=()
     local -A set=() now=() gone=()
-    load_libmount
     installed_world
     kept_read
-    for name in "${!kept[@]}"
-    do
-        test "${kept[$name]}" != user || all+=("$name")
-    done
-    install_set now "${all[@]}"
+    install_set now "${kept_user[@]}"
     for name
     do
         case "${kept[$name]:-}" in
@@ -817,9 +782,9 @@ cmd_remove() {
                 ;;
         esac
     done
-    for name in "${!kept[@]}"
+    for name in "${kept_user[@]}"
     do
-        test "${kept[$name]}" != user || test -n "${gone[$name]:-}" || users+=("$name")
+        test -n "${gone[$name]:-}" || users+=("$name")
     done
     install_set set "${users[@]}"
     for name in "${!gone[@]}"
@@ -841,13 +806,12 @@ clean_line() {
 }
 
 # The lines undo puts back (undo_line): each one's image there, from the
-# snapshot's /var/sw if not, and its mount for mounts_changed.
+# snapshot's /var/sw if not.
 undo_snap=""
 undo_line() {
     local src tgt sum
     fs_str "$1" source src
     fs_str "$1" target tgt
-    mounts_new+=("$src $tgt")
     get_fs_opt "$1" X-fluffy.image-checksum sum || fatal "swctl: $undo_snap/etc/sw/fstab's $tgt names no image checksum"
     check_sha256 "$src" "$sum" && return 0
     test -f "$undo_snap$src" || fatal "swctl: $src is neither in /var/sw nor in $undo_snap: nothing changed"
@@ -860,7 +824,7 @@ undo_line() {
 # SNAPSHOT (one of /.snapshots' swctl made, by its name; the newest by
 # default) was taken, put back, at once: its /etc/sw/fstab and the world
 # it installed from (/var/sw/fstab, checked again), each image from
-# /var/sw or, if swctl clean took it since, copied from the snapshot's
+# /var/sw or, if an upgrade deleted it since, copied from the snapshot's
 # own (reflinked, checked by its sha256).  A snapshot is taken first, as
 # before any change, so undo again is redo.  Only the packages go back:
 # the rest of / (/var's data) is as it is; booting the snapshot from
@@ -870,10 +834,9 @@ cmd_undo() {
     test $# -le 1 || fatal "Usage: $0 undo [snapshot]"
     test -z "$root" || fatal "swctl: undo is the running system's (no FLUFFY)"
     lock
-    local snap t how old new linux_old="" linux_new="" fs init_src
-    local -a snaps=() mounts_old=() mounts_new=()
+    local snap t how old new linux_old linux_new init_src
+    local -a snaps=()
     local -A head=()
-    load_libmount
     snaps=("$snapshots"/*.swctl-*)
     test -e "${snaps[0]}" || fatal "swctl: no snapshot of swctl's in $snapshots"
     snap="${snaps[-1]}"
@@ -888,32 +851,26 @@ cmd_undo() {
     fi
     world_check "$snap/var/sw/fstab" head
     table_load t /etc/sw/fstab
-    table_each "$t" mount_pair
-    dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
-    test "$fs" == "$NULL" || fs_str "$fs" source linux_old
+    table_mounts old "$t"
+    table_source linux_old "$t" /sw/linux
     dlcall mnt_free_table "$t"
-    old="$(printf '%s\n' "${mounts_old[@]}" | LC_ALL=C sort)"
     undo_snap="$snap"
     table_load t "$snap/etc/sw/fstab"
     table_each "$t" undo_line
-    dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
-    test "$fs" == "$NULL" || fs_str "$fs" source linux_new
-    dlcall mnt_free_table "$t"
-    new="$(printf '%s\n' "${mounts_new[@]}" | LC_ALL=C sort)"
+    table_mounts new "$t"
+    table_source linux_new "$t" /sw/linux
+    table_source init_src "$t" /sw/init
     mounts_changed=""
     test "$new" == "$old" || mounts_changed=1
     snapshot_before undo
+    # (The world as signed, its bytes; the snapshot's lines, by libmount.)
     cp "$snap/var/sw/fstab" /var/sw/fstab.new
     cp "$snap/var/sw/fstab.sig" /var/sw/fstab.sig.new
-    cp "$snap/etc/sw/fstab" /etc/sw/fstab.new
-    chmod 0644 /etc/sw/fstab.new
     mv -f /var/sw/fstab.sig.new /var/sw/fstab.sig
     mv -f /var/sw/fstab.new /var/sw/fstab
-    mv -f /etc/sw/fstab.new /etc/sw/fstab
-    table_load t /etc/sw/fstab
-    dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/init int:0
-    test "$fs" == "$NULL" || { fs_str "$fs" source init_src; install_init "$init_src"; }
+    table_save "$t" /etc/sw/fstab
     dlcall mnt_free_table "$t"
+    test -z "$init_src" || install_init "$init_src"
     write_grub
     applied how
     log "swctl: undone to ${snap##*/} (${head[commit]}): $how"
@@ -921,32 +878,22 @@ cmd_undo() {
         log "swctl: linux changes from ${linux_old##*/} to ${linux_new##*/}: restart to boot it"
 }
 
-# swctl clean: every image in the root's /var/sw that no line of its
-# /etc/sw/fstab names deleted, as apt clean empties its cache: what was
-# fetched for a package since removed, or for a world since upgraded
-# from.  Never on its own: removing world and adding it again needs no
-# fetch until the user cleans.  Safe on the running system: a mounted
-# image is held open, by the tree a running process still has, until
-# the last such process exits; and a snapshot of the root (NOTES,
-# rollback) keeps its own /var/sw.  Nor an image the root's
-# /boot/grub/grub.cfg names (its kernel's, by a loopback): grub.cfg is
-# not swctl's yet, and after an upgrade to a new kernel it still boots
-# the old image.
-cmd_clean() {
-    test $# -eq 0 || fatal "Usage: $0 clean"
-    lock
-    local t f n=0 bytes=0 size cfg=""
-    load_libmount
+# clean_images: every image in the root's /var/sw that no line of its
+# /etc/sw/fstab names deleted: what was fetched for a package since
+# removed, or for a world since upgraded from.  Safe on the running
+# system: a mounted image is held open, by the tree a running process (a
+# service, a login: sw-login) still has, until it restarts or the system
+# does; a snapshot of the root keeps its own /var/sw, for undo; and grub
+# boots /etc/sw/fstab's kernel image, a snapshot's from the snapshot
+# (write_grub).  After every upgrade, never by hand (user, 2026-12-06:
+# "it's not something a user should ever have to worry about").
+clean_images() {
+    local t f n=0 bytes=0 size
+    named=()
     test -f "$root/etc/sw/fstab" || fatal "swctl: no $root/etc/sw/fstab"
     table_load t "$root/etc/sw/fstab"
     table_each "$t" clean_line
     dlcall mnt_free_table "$t"
-    test ! -f "$root/boot/grub/grub.cfg" || cfg="$(< "$root/boot/grub/grub.cfg")"
-    while [[ "$cfg" =~ (/var/sw/[^[:space:]\"\']+\.squashfs) ]]
-    do
-        named["${BASH_REMATCH[1]}"]=1
-        cfg="${cfg#*"${BASH_REMATCH[1]}"}"
-    done
     for f in "$root"/var/sw/*.squashfs
     do
         test -f "$f" || continue
@@ -956,7 +903,7 @@ cmd_clean() {
         n=$(( n + 1 ))
         bytes=$(( bytes + size ))
     done
-    log "swctl: $n images deleted, $(( bytes >> 20 )) MiB; ${#named[@]} named by $root/etc/sw/fstab or $root/boot/grub/grub.cfg kept"
+    log "swctl: $n images deleted, $(( bytes >> 20 )) MiB; ${#named[@]} named by $root/etc/sw/fstab kept"
 }
 
 # swctl status: the running system's processes on a /sw tree other than
@@ -1006,6 +953,6 @@ cmd_status() {
     return 1
 }
 
-test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove|undo|clean|status ..."
+test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove|undo|status ..."
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
 "cmd_${1//-/_}" "${@:2}"

@@ -173,8 +173,9 @@ ls -l /dev/kvm
 echo "--- root"
 sudo mkdir -p /mnt/ci /mnt/buildkite/builds
 sudo chown "$(id -u):$(id -g)" /mnt/buildkite /mnt/buildkite/builds
-grep -q ' /mnt/ci ' /etc/fstab || echo '/mnt/ci /mnt/ci none bind 0 0' | sudo tee -a /etc/fstab > /dev/null
-mountpoint -q /mnt/ci || sudo mount /mnt/ci
+# A mount of its own (bootstrap.sh's FLUFFY must be one), bound on itself:
+# no /etc/fstab line, the runner never rebooting.
+mountpoint -q /mnt/ci || sudo mount --bind /mnt/ci /mnt/ci
 sudo install -d -m 700 /run/fluffy-ci
 printf '%s' "$GHCR_TOKEN" | sudo tee /run/fluffy-ci/ghcr-token > /dev/null
 sudo chmod 600 /run/fluffy-ci/ghcr-token

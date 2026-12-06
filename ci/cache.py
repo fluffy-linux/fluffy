@@ -172,7 +172,7 @@ def found(cache, l, tag):
     """Whether the cache has tag, which must then be l's image."""
     d = cache.digest(tag)
     if d and d != l["image"]:
-        fatal(f"cache: {tag} is not the image of the line {l['line']}")
+        fatal(f"cache: {tag} is not the image of {l['source']}'s line, {l['image']}")
     return bool(d)
 
 
@@ -222,18 +222,35 @@ def verify(cache, p, l, vetted):
     fatal(f"NOT REPRODUCED: {p['name']} built as {l['image']}, but {vetted} is {want}; the image built is {kept}")
 
 
+def settled(cache, l):
+    """Whether l's image is vetted or .checked already (logged which):
+    nothing left to check."""
+    vetted, checked_ = (registry.recipe_tag(l["recipe"], k) for k in (None, "checked"))
+    if found(cache, l, vetted):
+        log(f"VETTED({vetted})")
+        return True
+    if found(cache, l, checked_):
+        log(f"CHECKED({checked_}, earlier)")
+        return True
+    return False
+
+
+def need_built(cache, l, p, what):
+    """l's image's .built tag, which what (check, checked) of p needs:
+    fatal unless the cache has it."""
+    built = registry.recipe_tag(l["recipe"], "built")
+    if not found(cache, l, built):
+        fatal(f"{what} {p['name']}: the cache has no {built} (build-{p['name']} publishes it)")
+    return built
+
+
 def check(cache, worlds, recipe, piece=None):
     p = target(recipe, worlds)
     l = line(p)
-    vetted, built, checked, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "checked", "tree"))
-    if found(cache, l, vetted):
-        log(f"VETTED({vetted})")
+    if settled(cache, l):
         return
-    if found(cache, l, checked):
-        log(f"CHECKED({checked}, earlier)")
-        return
-    if not found(cache, l, built):
-        fatal(f"check {p['name']}: the cache has no {built} (build-{p['name']} publishes it)")
+    built = need_built(cache, l, p, "check")
+    checked, tree = (registry.recipe_tag(l["recipe"], k) for k in ("checked", "tree"))
     d = cache.digest(tree)
     if not d:
         fatal(f"check {p['name']}: the cache has no {tree}")
@@ -255,15 +272,10 @@ def checked(cache, worlds, recipe):
     check-<pkg>, after its pieces'): its image tagged .checked."""
     p = target(recipe, worlds)
     l = line(p)
-    vetted, built, checked_ = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "checked"))
-    if found(cache, l, vetted):
-        log(f"VETTED({vetted})")
+    if settled(cache, l):
         return
-    if found(cache, l, checked_):
-        log(f"CHECKED({checked_}, earlier)")
-        return
-    if not found(cache, l, built):
-        fatal(f"checked {p['name']}: the cache has no {built}")
+    built = need_built(cache, l, p, "checked")
+    checked_ = registry.recipe_tag(l["recipe"], "checked")
     section("PUBLISH")
     if not cache.tag(built, checked_, l["image"]):
         fatal(f"cache: could not tag {checked_}")

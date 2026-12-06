@@ -122,6 +122,8 @@ fi
 
 (( ${#RECIPES[@]} == 0 )) || FLUFFY="$(realpath "${FLUFFY:?set FLUFFY to the built Fluffy root}")"
 REPO="$(dirname "$(realpath "$0")")"
+# (fstabs read by libmount: common.sh.)
+source "$REPO/common.sh"
 OUT="$(realpath -m "$OUT")"
 SIZE="${SIZE:-5G}"
 MEM="${MEM:-2048}"
@@ -135,7 +137,7 @@ test -c /dev/kvm || die "no /dev/kvm"
 
 # On Buildkite, each part's output in a collapsed section of its own.
 section() {
-    if test "${BUILDKITE:-}" = true
+    if test -v BUILDKITE
     then
         echo "--- $1"
     fi
@@ -174,7 +176,7 @@ cleanup() {
     then
         chown -R "$SUDO_UID:$SUDO_GID" "$OUT" 2>/dev/null
     fi
-    if test "$rc" != 0 && test "${BUILDKITE:-}" = true
+    if test "$rc" != 0 && test -v BUILDKITE
     then
         echo "^^^ +++"
     fi
@@ -307,11 +309,11 @@ else
 fi
 # grub-ci.cfg, its kernel's image the one the root mounts at /sw/linux
 # (its /etc/sw/fstab), whose version must be the cfg's vmlinuz's.
-linux_src="$(awk '$2 == "/sw/linux" { print $1; exit }' "$MNT/etc/sw/fstab" 2>/dev/null || true)"
+fstab_source linux_src "$MNT/etc/sw/fstab" /sw/linux
 test -n "$linux_src" || die "the image mounts no /sw/linux"
 linux_ver="${linux_src##*/linux-}"
 linux_ver="${linux_ver%.squashfs}"
-[[ ! "$linux_ver" =~ \.[0-9a-f]{12,64}$ ]] || linux_ver="${linux_ver%.*}"
+[[ ! "$linux_ver" =~ \.[0-9a-f]{64}$ ]] || linux_ver="${linux_ver%.*}"
 grep -qF "vmlinuz-$linux_ver " "$ci_cfg" || die "$ci_cfg doesn't boot linux $linux_ver, the image's ($linux_src): update it"
 cfg="$MNT/boot/grub/grub.cfg"
 mkdir -p "$MNT/boot/grub"

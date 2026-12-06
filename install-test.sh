@@ -14,18 +14,20 @@
 # taking effect at once (a new /sw tree, systemd re-executed from it), the
 # system still running, and its /etc/sw/fstab what it was; a read-only
 # snapshot of / before each change, five kept; swctl status naming the
-# services started before a change until they restart; then swctl
-# clean, world's images deleted and every line's kept, the snapshot's
-# own kept; undo and redo.  Last, the image booted from the grub.cfg swctl
-# wrote, grub's default the newest snapshot: its own kernel and init, on
-# an overlay of it.
+# services started before a change until they restart; the snapshot's
+# own images kept; undo and redo.  Then the image booted from the
+# grub.cfg swctl wrote, grub's default the newest snapshot: its own
+# kernel and init, on an overlay of it.  Last, swctl upgrade again, to
+# the same world, on the image: the images no line names (world's)
+# deleted, every line's kept.
 #
 # Usage: sudo ./install-test.sh [--out DIR] TAG
 #
 # Outputs, in DIR (default ./install-test): a directory per boot,
-# 1-upgrade, 2-add-world, 3-remove-world and 4-live, each boot-test.sh's
-# (4-live's guest.log the guest's own checks), each step's /etc/sw/fstab
-# (N-STEP.fstab), the guest's script (4-guest.sh), and the image,
+# 1-upgrade, 2-add-world, 3-remove-world, 4-live and 5-snapshot, each
+# boot-test.sh's (4-live's guest.log the guest's own checks), each step's
+# /etc/sw/fstab (N-STEP.fstab) and its /var/sw's images
+# (N-STEP.fstab.images), the guest's script (4-guest.sh), and the image,
 # 1-upgrade/disk.img, kept after a failure.
 #
 # Environment: SIZE (the image's size, default 16G: world's images too),
@@ -50,6 +52,8 @@ test $# -eq 1 || usage
 TAG="$1"
 test "$(id -u)" = 0 || die "must run as root (sudo)"
 REPO="$(dirname "$(realpath "$0")")"
+# (fstabs read and written by libmount: common.sh.)
+source "$REPO/common.sh"
 OUT="$(realpath -m "$OUT")"
 export SIZE="${SIZE:-16G}"
 mkdir -p "$OUT"
@@ -65,9 +69,10 @@ give_back() {
 }
 trap give_back EXIT
 
-# on_image [--grub-ci] [ARG...]: swctl ARGs run on the image's root,
+# on_image FILE [--grub-ci] [ARG...]: swctl ARGs run on the image's root,
 # then bootstrap.sh there (for /init, if the root now mounts another init
-# image); without ARGs, neither; then the root's /etc/sw/fstab printed.
+# image); without ARGs, neither; then the root's /etc/sw/fstab written as
+# FILE (by libmount), and its /var/sw's images named in FILE.images.
 # With --grub-ci, first the boot test's terminal and console
 # (grub-ci.cfg's) made the root's /etc/sw/grub.head and /etc/sw/cmdline,
 # for the grub.cfg swctl writes on the running system.  In a mount
@@ -75,8 +80,9 @@ trap give_back EXIT
 on_image() {
     unshare -m --propagation private bash -s "$REPO" "$IMG" "$@" << "EOF"
 set -euo pipefail
-repo="$1" img="$2" grub_ci=""
-shift 2
+repo="$1" img="$2" out="$3" grub_ci=""
+shift 3
+source "$repo/common.sh"
 test "${1:-}" != --grub-ci || { grub_ci=1; shift; }
 loop="$(losetup -f --show -P "$img")"
 mnt="$(mktemp -d)"
@@ -106,23 +112,47 @@ then
     mv -f "$mnt/boot/grub/grub.cfg.test" "$mnt/boot/grub/grub.cfg"
     rm -f "$mnt/boot/grub/grub.cfg.old"
 fi
-cat "$mnt/etc/sw/fstab"
+table_load t "$mnt/etc/sw/fstab"
+table_save "$t" "$out"
+images=("$mnt"/var/sw/*.squashfs)
+test -e "${images[0]}" || images=()
+printf '%s\n' "${images[@]##*/}" > "$out.images"
 EOF
+}
+
+# kept_as FSTAB NAME HOW: whether FSTAB's line of /sw/NAME is kept HOW
+# (X-fluffy.keep: system or user).
+kept_as() {
+    local t fs how=""
+    table_load t "$1"
+    dlcall -r pointer -n fs mnt_table_find_target "$t" "string:/sw/$2" int:0
+    test "$fs" == "$NULL" || get_fs_opt "$fs" X-fluffy.keep how || true
+    dlcall mnt_free_table "$t"
+    test "$how" == "$3"
+}
+# lines_of FSTAB: how many lines FSTAB has.
+count_line() { n=$(( n + 1 )); }
+lines_of() {
+    local t n=0
+    table_load t "$1"
+    table_each "$t" count_line
+    dlcall mnt_free_table "$t"
+    echo "$n"
 }
 
 say "1: swctl upgrade to $TAG, on a bare image"
 "$REPO/boot-test.sh" --install "$TAG" --keep --out "$OUT/1-upgrade"
-on_image > "$OUT/1-upgrade.fstab"
+on_image "$OUT/1-upgrade.fstab"
 
 say "2: swctl add vim, then swctl add world"
-on_image add vim > "$OUT/2-add-vim.fstab"
-grep -q ' /sw/vim squashfs .*X-fluffy\.keep=user' "$OUT/2-add-vim.fstab" || die "vim isn't kept after swctl add vim"
-on_image add world > "$OUT/2-add-world.fstab"
-grep -q ' /sw/world squashfs .*X-fluffy\.keep=user' "$OUT/2-add-world.fstab" || die "world isn't kept after swctl add world"
+on_image "$OUT/2-add-vim.fstab" add vim
+kept_as "$OUT/2-add-vim.fstab" vim user || die "vim isn't kept after swctl add vim"
+on_image "$OUT/2-add-world.fstab" add world
+kept_as "$OUT/2-add-world.fstab" world user || die "world isn't kept after swctl add world"
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/2-add-world"
 
 say "3: swctl remove world"
-on_image remove world > "$OUT/3-remove-world.fstab"
+on_image "$OUT/3-remove-world.fstab" remove world
 # "swctl add world followed by swctl remove world needs to be safe": the
 # system's lines what they were before, vim kept by hand still.
 cmp -s "$OUT/2-add-vim.fstab" "$OUT/3-remove-world.fstab" ||
@@ -132,8 +162,8 @@ cmp -s "$OUT/2-add-vim.fstab" "$OUT/3-remove-world.fstab" ||
 say "4: on the running system, swctl add world, then swctl remove world"
 # The image keeps the world's swctl (keep=system) and all it needs;
 # world's images are in its /var/sw since step 2.  Its lines now:
-on_image --grub-ci > "$OUT/4-before.fstab"
-grep -q ' /sw/swctl squashfs .*X-fluffy\.keep=system' "$OUT/4-before.fstab" || die "the image keeps no swctl package"
+on_image "$OUT/4-before.fstab" --grub-ci
+kept_as "$OUT/4-before.fstab" swctl system || die "the image keeps no swctl package"
 # The guest's script (boot-test.sh --guest; itself a service, so in a
 # namespace of its own): each change takes effect at once (swctl's
 # sw_switch) in PID 1's /sw (read through /proc/1/root), and for a
@@ -145,6 +175,8 @@ cat > "$OUT/4-guest.sh" << "EOF"
 #!/sw/bash/bin/bash
 set -u
 swctl=/sw/swctl/bin/swctl
+# (fstabs read by libmount: the swctl package's common.sh, fstab_source.)
+source /sw/swctl/bin/common.sh
 sw=/proc/1/root/sw
 fail() { echo "FAIL: $*"; exit 1; }
 packages() { local d=("$sw"/*); echo "${#d[@]}"; }
@@ -211,14 +243,12 @@ running "after swctl remove world"
 # A read-only snapshot of / before each change (the image's root is the
 # btrfs subvolume @): the one before add world has no world line, the
 # one before remove world has it.
-# source_of FSTAB MOUNTPOINT: the image FSTAB's line of MOUNTPOINT names.
+# source_of FSTAB MOUNTPOINT: the image FSTAB's line of MOUNTPOINT names
+# (fstab_source); 1 without one.
 source_of() {
-    local src mp
-    while read -r src mp _
-    do
-        test "$mp" != "$2" || { echo "$src"; return 0; }
-    done < "$1"
-    return 1
+    local src
+    fstab_source src "$1" "$2"
+    test -n "$src" && echo "$src"
 }
 snaps=(/.snapshots/*.swctl-*)
 test "${#snaps[@]}" = 2 || fail "${#snaps[@]} snapshots after add world and remove world: ${snaps[*]}"
@@ -226,26 +256,13 @@ test "${#snaps[@]}" = 2 || fail "${#snaps[@]} snapshots after add world and remo
 source_of "${snaps[0]}/etc/sw/fstab" /sw/world > /dev/null && fail "${snaps[0]}, before add world, has world"
 source_of "${snaps[1]}/etc/sw/fstab" /sw/world > /dev/null || fail "${snaps[1]}, before remove world, has no world"
 { : > "${snaps[1]}/etc/sw/written"; } 2> /dev/null && fail "${snaps[1]} is writable"
-# world's images, named by no line now, deleted on the running system:
-# every line's image still there, the system still running.
-images() { local i=(/var/sw/*.squashfs); echo "${#i[@]}"; }
-held="$(images)"
-"$swctl" clean || fail "swctl clean: status $?"
-while read -r src _
-do
-    case "$src" in \#*|"") continue ;; esac
-    test -f "$src" || fail "swctl clean deleted $src, which /etc/sw/fstab names"
-done < /etc/sw/fstab
-test "$(images)" = "$before" || fail "$(images) images after swctl clean, for $before packages"
-cleaned="$(images)"
-running "after swctl clean"
-# The snapshot keeps its own: world's images, deleted from /var/sw, are
-# still in the one before remove world.
+# The snapshot keeps its own images: world's, in the one before remove
+# world (an upgrade deletes /var/sw's; undo copies them back from it).
 test -f "${snaps[1]}$(source_of "${snaps[1]}/etc/sw/fstab" /sw/gcc)" ||
-    fail "${snaps[1]} lost gcc's image to swctl clean"
-# swctl undo to the snapshot before remove world: world back at once, its
-# images copied from the snapshot (swctl clean deleted /var/sw's); then
-# undo again (the newest snapshot, the one undo took): world gone again.
+    fail "${snaps[1]} has no gcc image of its own"
+# swctl undo to the snapshot before remove world: world back at once;
+# then undo again (the newest snapshot, the one undo took): world gone
+# again.
 "$swctl" undo "${snaps[1]##*/}" || fail "swctl undo ${snaps[1]##*/}: status $?"
 test "$(packages)" = "$added" || fail "$(packages) packages after swctl undo, $added with world"
 new_sees /sw/gcc/bin || fail "a service started after swctl undo sees no /sw/gcc/bin"
@@ -278,10 +295,11 @@ printf '%s\n' "${head//set default=0/set default=1}" > /etc/sw/grub.head
 "$swctl" add vim > /dev/null 2>&1 || fail "swctl add vim, the last: status $?"
 cfg="$(< /boot/grub/grub.cfg)"
 [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]] || fail "grub.cfg has no snapshot entry made the default"
-echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; undo and redo; $held images, $cleaned after swctl clean; running"
+echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; undo and redo; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
-cmp -s "$OUT/4-before.fstab" <(on_image) ||
+on_image "$OUT/4-after.fstab"
+cmp -s "$OUT/4-before.fstab" "$OUT/4-after.fstab" ||
     die "/etc/sw/fstab after swctl add world and swctl remove world on the running system is not what it was before (4-before.fstab)"
 
 say "5: boot the newest snapshot from the grub.cfg swctl wrote"
@@ -290,4 +308,24 @@ say "5: boot the newest snapshot from the grub.cfg swctl wrote"
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/5-snapshot"
 grep -aq '^init: booting a snapshot' "$OUT/5-snapshot/serial.log" ||
     die "the boot from grub's default entry was not a snapshot's on an overlay (5-snapshot/serial.log)"
-say "PASS: upgrade ($(grep -vc '^#' "$OUT/1-upgrade.fstab") packages), add vim ($(grep -vc '^#' "$OUT/2-add-vim.fstab")), add world ($(grep -vc '^#' "$OUT/2-add-world.fstab")), remove world (vim kept), each booted; add world and remove world on the running system with its own swctl ($(grep -vc '^#' "$OUT/4-before.fstab") packages); the newest snapshot booted from swctl's grub.cfg"
+say "6: swctl upgrade again (the same world): the images no line names deleted"
+# On the image (the guest has no network to fetch a world by): world's
+# images, in its /var/sw since step 2, named by no line now, deleted;
+# every line's image kept, the lines as before.
+on_image "$OUT/6-upgrade.fstab" upgrade
+cmp -s "$OUT/4-before.fstab" "$OUT/6-upgrade.fstab" ||
+    die "/etc/sw/fstab after swctl upgrade to the same world is not what it was (4-before.fstab, 6-upgrade.fstab)"
+grep -qx 'gcc-.*\.squashfs' "$OUT/4-after.fstab.images" || die "world's images weren't in /var/sw before the upgrade"
+! grep -qx 'gcc-.*\.squashfs' "$OUT/6-upgrade.fstab.images" || die "gcc's image, named by no line, is in /var/sw after swctl upgrade"
+image_named() {
+    local src
+    fs_str "$1" source src
+    grep -qxF "${src##*/}" "$OUT/6-upgrade.fstab.images" || die "swctl upgrade deleted $src, which /etc/sw/fstab names"
+}
+table_load t "$OUT/6-upgrade.fstab"
+table_each "$t" image_named
+dlcall mnt_free_table "$t"
+test "$(wc -l < "$OUT/6-upgrade.fstab.images")" = "$(lines_of "$OUT/6-upgrade.fstab")" ||
+    die "$(wc -l < "$OUT/6-upgrade.fstab.images") images after swctl upgrade, for $(lines_of "$OUT/6-upgrade.fstab") lines"
+
+say "PASS: upgrade ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), remove world (vim kept), each booted; add world and remove world on the running system with its own swctl ($(lines_of "$OUT/4-before.fstab") packages); the newest snapshot booted from swctl's grub.cfg; upgrade again, the images no line names deleted ($(wc -l < "$OUT/6-upgrade.fstab.images") kept)"

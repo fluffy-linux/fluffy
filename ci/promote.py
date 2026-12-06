@@ -18,8 +18,9 @@ anything is vetted.  Vetting tags the .built version <recipe-checksum>,
 the tag local builds look up; images vetted already are left as they are
 (a vetted tag never moves, and must be the row's image).
 
-The world manifest is the plan's fstab, one row per package in plan order,
-after a header of "# KEY VALUE" lines:
+The world manifest is the plan's fstab, written through libmount
+(fluffyci.fstab), one row per package in plan order, after a header of
+"# KEY VALUE" lines, its intro comment:
 
   # fluffy-world 1
   # commit <the commit built, in full>
@@ -161,8 +162,7 @@ def publish_world(reg, name, key, packages, the_plan, commit, branch, native):
     created = created.stdout.strip()
     with tempfile.TemporaryDirectory() as d:
         f = os.path.join(d, "world.fstab")
-        with open(f, "w", encoding="utf-8") as fh:
-            fh.write(world.manifest([p["line"] for p in packages], commit, created, branch, mode, targets, native))
+        world.write(f, packages, commit, created, branch, mode, targets, native)
         if subprocess.run([world.signify(), "-S", "-s", key, "-m", f, "-x", f + ".sig"]).returncode:
             fatal(f"world: could not sign {name}")
         if world.verify(f, f + ".sig") is None:
@@ -207,11 +207,12 @@ def advance_branch(reg, btag, name, commit):
 
 
 def plan_rows(rows, the_plan):
-    """The plan's packages, each with its row's line, recipe and image
-    checksums: the row naming its image's file."""
+    """The plan's packages, each with its row (fluffyci.fstab's line, its
+    recipe and image checksums among it): the row naming its image's
+    file."""
     by_file = {}
     for row in fstab.lines(rows):
-        if by_file.setdefault(row["source"], row)["line"] != row["line"]:
+        if by_file.setdefault(row["source"], row) != row:
             fatal(f"promote: two rows of {row['source']}")
     packages = []
     for p in the_plan["packages"]:

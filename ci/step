@@ -151,23 +151,25 @@ cover() {
 }
 
 # rows PKG...: the rows of the build steps of PKGs, each into a file of
-# its own, at once, then all of them as $tmp/in, the rows the step takes.
-# Its own returns, not errexit: boot-test calls it in front of ||.
+# its own, at once, then all of them as $tmp/in, the rows the step takes,
+# each once, sorted (ci/rows.py: by libmount, as every fstab here).  Its
+# own returns, not errexit: boot-test calls it in front of ||.
 rows() {
-    touch "$tmp/in"
+    local -a got=()
     echo "ci/step: rows from: ${*/#/${ns}fstab:}"
-    (( $# > 0 )) || return 0
-    printf "${ns}fstab:%s\n" "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
-    cat "$tmp/${ns}fstab:"* > "$tmp/in"
+    if (( $# > 0 ))
+    then
+        printf "${ns}fstab:%s\n" "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
+        got=("$tmp/${ns}fstab:"*)
+    fi
+    python3 -I ci/rows.py "$tmp/in" "${got[@]}"
 }
 
-# as_fstab: the rows the step takes as its root's fstab, replaced whole,
-# sorted and each once, so that the step's rows out (the fstab, with its
-# line) are the same whatever order the rows came in.  meta-data get ends
-# a value with a newline of its own, after the rows' last one: the empty
-# lines that makes aren't rows.
+# as_fstab: the rows the step takes as its root's fstab, replaced whole
+# (ci/rows.py, as root): sorted and each once, so that the step's rows out
+# (the fstab, with its line) are the same whatever order the rows came in.
 as_fstab() {
-    sed '/^[[:space:]]*$/d' "$tmp/in" | LC_ALL=C sort -u | sudo tee "$fstab" > /dev/null
+    sudo python3 -I ci/rows.py "$fstab" "$tmp/in"
 }
 
 # worlds: natively, or in a verify build, the build's pinned worlds (the
@@ -214,7 +216,7 @@ world_rows() {
 # of ||.
 bootstrap() {
     local rc=0
-    if test "${BUILDKITE:-}" != true
+    if ! test -v BUILDKITE
     then
         sudo --preserve-env=BUILDKITE "${env[@]}" ./bootstrap.sh
         return
@@ -256,7 +258,7 @@ build)
     then
         # The world verified, whole, as the rows.
         worlds
-        grep -v '^[[:space:]]*#' "$tmp/worlds/own.fstab" > "$tmp/in"
+        python3 -I ci/rows.py "$tmp/in" "$tmp/worlds/own.fstab"
     else
         cover "${recipe##*/}"
         rows "${deps[@]}"
@@ -271,8 +273,8 @@ build)
     took cache.py
     test -z "$verify" || { echo "ci/step: $spent"; exit 0; }
     # Its own rows: the root's fstab, the rows it was given and its line.
-    sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$fstab" | LC_ALL=C sort -u |
-        buildkite-agent meta-data set "${ns}fstab:${recipe##*/}"
+    python3 -I ci/rows.py "$tmp/out" "$fstab"
+    buildkite-agent meta-data set "${ns}fstab:${recipe##*/}" < "$tmp/out"
     took "meta-data set"
     echo "ci/step: $spent"
     ;;
@@ -303,22 +305,20 @@ boot-test)
     (( $# > 0 )) || { echo "Usage: ci/step boot-test [--analyze] [--of WORLD] RECIPE..." >&2; exit 2; }
     (( ${#of[@]} > 0 )) || of=("$@")
     # The world's rows (world_rows: every line, as promote takes them)
-    # are the root's fstab: swbuild fetch finds every package by its line
-    # and fetches the images the targets need to run, all at once, as
-    # swctl add will install a signed manifest's lines, and boot-test.sh
-    # deploys the targets and all they NEED (not the -passN builds,
-    # which it leaves out of the image).  (Those of this build's steps
+    # are the root's fstab: swbuild fetch and boot-test.sh's deploy take
+    # the targets and all they NEED by its lines, as a system mounts them
+    # (the -passN builds left out), fetch the images not here, all at
+    # once, as swctl add installs a signed manifest's lines.  (Those of this build's steps
     # aren't vetted yet: promote comes after this.)  The annotation (the
     # result, systemd-analyze's times and plot) is posted whether the boot
     # passed or not, under the step's key: the world's boot and the kept
     # set's (KEEP=system) each have their own.
     # (One && chain: errexit doesn't hold in front of ||.)
     rc=0
-    worlds &&
-        world_rows "${of[@]##*/}" &&
+    world_rows "${of[@]##*/}" &&
         bootstrap &&
         as_fstab &&
-        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "${wargs[@]}" "$@" &&
+        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "$@" &&
         sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test "${analyze[@]}" "$@" ||
         rc=$?
     if test -s boot-test/annotation.md

@@ -122,19 +122,12 @@ def worlds(reg, vers, manifests, tmp):
     for vid, digest, t, ts in vers:
         if not any(world.TAG.fullmatch(x) for x in ts):
             continue
-        m = manifests.get(digest) or reg.manifest(digest)[1]
-        layer = {l.get("mediaType"): l.get("digest", "") for l in m.get("layers") or []}
-        rows, sig = layer.get("application/vnd.fluffy.fstab"), layer.get("application/vnd.fluffy.signify")
-        if m.get("artifactType") != "application/vnd.fluffy.world.v1" or not rows or not sig:
-            log(f"gc: {digest} has a world tag, but isn't a world manifest: not one of the roots")
-            continue
         f = os.path.join(tmp, "world-" + digest.removeprefix("sha256:"))
-        reg.blob(rows, f)
-        reg.blob(sig, f + ".sig")
-        head = world.verify(f, f + ".sig")
-        if head is None:
-            log(f"gc: {digest} is no world manifest signed by a trusted key: not one of the roots")
+        got = world.get(reg, digest, f, manifests.get(digest))
+        if not got:
+            log(f"gc: {digest} has a world tag, but is no world manifest signed by a trusted key: not one of the roots")
             continue
+        head = got[1]
         out.append((digest, registry.epoch(head["created"]), head["mode"], head["branch"], head["commit"], f))
     return out
 
@@ -219,9 +212,9 @@ def recipes_of(roots):
         what, rows = f"world.{rev} ({mode})", fstab.lines(f)
         for row in rows:
             if not row["recipe"]:
-                fatal(f"gc: {what} has a row without a recipe checksum: {row['line']}")
+                fatal(f"gc: {what} has a row without a recipe checksum: {row['source']}")
             if not row["image"]:
-                fatal(f"gc: {what} has a row without an image checksum: {row['line']}")
+                fatal(f"gc: {what} has a row without an image checksum: {row['source']}")
             keep_chk.add(row["recipe"])
             keep_img.add(row["image"])
         if not rows:

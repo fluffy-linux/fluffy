@@ -1,15 +1,17 @@
 """World manifests: the signed fstab of a promoted plan (see ci/promote.py),
-written (manifest), read (verify), fetched from the registry and verified
-(fetch), and their tags (commit_tag, branch_tag, TAG).  Trusted keys are
-/etc/sw/<source>.fstab.pub, or on a system with none (a CI agent) the
-checkout's etc/sw/*.fstab.pub."""
+written (write), read (verify), fetched from the registry and verified
+(get, fetch), and their tags (commit_tag, branch_tag, TAG).  A manifest
+is read and written through libmount (fluffyci.fstab), its header as the
+intro comment; only signify reads its bytes, to check the signature.
+Trusted keys are /etc/sw/<source>.fstab.pub, or on a system with none (a
+CI agent) the checkout's etc/sw/*.fstab.pub."""
 import glob
 import os
 import re
 import shutil
 import subprocess
 
-from . import REPO, fatal
+from . import REPO, fatal, fstab
 
 # The format: its first line, then "# KEY VALUE" lines of these keys, in
 # this order, then the rows; a native world's header goes on with
@@ -23,13 +25,14 @@ NATIVE_KEYS = ("native-1", "cross", "from-native-1", "from-here", "from-cross")
 TAG = re.compile(r"world\.([0-9a-f]{40}|branch-[0-9a-f]+)(\.cross)?")
 
 
-def manifest(rows, commit, created, branch, mode, targets, native=None):
-    """The world manifest of rows (fstab lines), the plan of targets
-    built at commit, of that date, on branch, in mode; native, a native
-    world's NATIVE_KEYS' values."""
+def write(path, rows, commit, created, branch, mode, targets, native=None):
+    """The world manifest of rows (fstab lines, as fluffyci.fstab reads
+    them), the plan of targets built at commit, of that date, on branch,
+    in mode, written to path; native, a native world's NATIVE_KEYS'
+    values."""
     head = dict(zip(KEYS, (commit, created, branch, mode, " ".join(targets))))
     more = [f"# {k} {native[k]}\n" for k in NATIVE_KEYS] if native else []
-    return "".join([FORMAT + "\n", *(f"# {k} {head[k]}\n" for k in KEYS), *more, *(r + "\n" for r in rows)])
+    fstab.write(path, rows, "".join([FORMAT + "\n", *(f"# {k} {head[k]}\n" for k in KEYS), *more]))
 
 
 def commit_tag(commit, mode):
@@ -58,17 +61,18 @@ def keys():
     return k
 
 
-def verify(fstab, sig):
-    """The header of the world manifest fstab ({"commit", "created",
+def verify(path, sig):
+    """The header of the world manifest path ({"commit", "created",
     "mode", "branch", "targets"}, and a native world's NATIVE_KEYS), if sig
     is a good signature of it by a trusted key and it is a world manifest
     of format 1; else None."""
     s = signify()
-    if not any(subprocess.run([s, "-V", "-q", "-p", k, "-m", fstab, "-x", sig],
+    if not any(subprocess.run([s, "-V", "-q", "-p", k, "-m", path, "-x", sig],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 for k in keys()):
         return None
-    with open(fstab, encoding="utf-8") as f:
-        lines = f.read().split("\n")
+    # The header, the intro comment: its "#" lines before the rows, up to
+    # a blank line.
+    lines = fstab.read(path)[0].split("\n")
     if lines[0] != FORMAT:
         return None
     head = {}
@@ -85,22 +89,31 @@ def verify(fstab, sig):
     return head
 
 
-def fetch(reg, ref, path, want):
-    """The world manifest ref (a tag, or its manifest's digest) names,
-    fetched from the registry reg into path, its signature into path.sig,
-    and verified (verify), its header's values those of want ({key:
-    value}); (its manifest's digest, its header).  Fatal on anything else:
-    a world is used only when signed."""
-    digest, m = reg.manifest(ref)
+def get(reg, ref, path, manifest=None):
+    """The world manifest ref (a tag, or its manifest's digest; manifest,
+    its manifest read already) names, fetched from the registry reg into
+    path, its signature into path.sig, and verified (verify): (its
+    manifest's digest, its header); None if it is no world manifest
+    signed by a trusted key."""
+    digest, m = (ref, manifest) if manifest else reg.manifest(ref)
     layer = {l.get("mediaType"): l.get("digest", "") for l in m.get("layers") or []}
     rows, sig = layer.get("application/vnd.fluffy.fstab"), layer.get("application/vnd.fluffy.signify")
     if m.get("artifactType") != "application/vnd.fluffy.world.v1" or not rows or not sig:
-        fatal(f"world: {ref} is not a world manifest")
+        return None
     reg.blob(rows, path)
     reg.blob(sig, path + ".sig")
     head = verify(path, path + ".sig")
-    if head is None:
+    return (digest, head) if head else None
+
+
+def fetch(reg, ref, path, want):
+    """The world manifest ref names, as get gives it, its header's values
+    those of want ({key: value}).  Fatal on anything else: a world is used
+    only when signed."""
+    got = get(reg, ref, path)
+    if not got:
         fatal(f"world: {ref} is not a world manifest signed by a trusted key")
+    digest, head = got
     for k, v in want.items():
         if head.get(k) != v:
             fatal(f"world: {ref}'s {k} is {head.get(k)}, not {v}")

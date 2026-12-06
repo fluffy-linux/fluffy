@@ -1,6 +1,5 @@
 #!/sw/bash/bin/bash
 
-# shellcheck disable=SC2154
 # swbuild - build Fluffy Linux packages as squashfs images, and mount them
 
 set -euo pipefail
@@ -8,8 +7,7 @@ set -euo pipefail
 # swbuild's own directory, which holds the common.sh it sources: the
 # checkout's, or, as a package (swbuild-pass1, swbuild), the copy beside it.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=common.sh disable=SC2218
-builtin source "$here/common.sh"
+source "$here/common.sh"
 # The checkout: where the recipes, work/ and the build's state are, bound
 # into a build's root at its own path.  swbuild's own directory, run from
 # the checkout; the package's swbuild in a root is told it (build-one).
@@ -30,7 +28,7 @@ IFREQ_SIZE=40
 IFR_FLAGS=16
 IFF_UP=0x1
 
-# On Buildkite (bk_log, common.sh's) each phase's output goes in full
+# On Buildkite (BUILDKITE set) each phase's output goes in full
 # under a collapsed section named after it, opened on a failure; elsewhere,
 # one line per package with each phase's time, the phase's log shown only
 # on failure.
@@ -39,7 +37,7 @@ IFF_UP=0x1
 # which must not start it a second time.
 bk_current="${FLUFFY_BK_SECTION:-}"
 bk_section() {
-    (( bk_log )) || return 0
+    test -v BUILDKITE || return 0
     test "$bk_current" != "$1" || return 0
     log "--- $1"
     bk_current="$1"
@@ -80,7 +78,7 @@ recipe_arg() {
     [[ "$1" == */* ]] || fatal "not a recipe's path: $1 (a path to the recipe file, with a /)"
     recipe_name="${1##*/}" recipe_dir="${1%/*}"
     recipe_dir="${recipe_dir:-/}"
-    plain_name package "$recipe_name"
+    require_plain_name "$recipe_name" "invalid package name: $recipe_name"
     test -f "$1" || fatal "recipe file not found: $1"
 }
 
@@ -98,7 +96,6 @@ recipe_eval() {
     unset KEEP
     VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() CHECKS=()
     cd "$1"
-    # shellcheck disable=SC1090
     builtin source "./$2"
     cd "$back"
     # VERSION names the image, by which a line is known as PKG's
@@ -111,17 +108,16 @@ recipe_eval() {
     local piece
     for piece in "${CHECKS[@]}"
     do
-        is_plain_name "$piece" || fatal "invalid piece in $2's CHECKS: '$piece'"
+        require_plain_name "$piece" "invalid piece in $2's CHECKS: '$piece'"
     done
     (( ${#CHECKS[@]} == 0 )) || test "$(type -t CHECK)" == function || fatal "$2 has CHECKS but no CHECK"
     # (SWBUILD is set by what the recipe sources: the build tool, a
     # package, whose environment the phases get (tool_env); or empty, the
     # host's tools, and then SWBUILD_ENV is the phases'.)
-    # shellcheck disable=SC2153
     test -v SWBUILD || fatal "$2 sources no build environment (a file that sets SWBUILD)"
     if test -n "$SWBUILD"
     then
-        plain_name package "$SWBUILD"
+        require_plain_name "$SWBUILD" "invalid package name: $SWBUILD"
         test "$(type -t SWBUILD_ENV)" != function ||
             fatal "$2's build environment names a build tool ($SWBUILD) and defines SWBUILD_ENV: the tool's is the phases'"
     else
@@ -160,7 +156,6 @@ setup() {
         call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
         call mount "$FLUFFY/sw" /sw $NULL $(( MS_BIND | MS_REC )) $NULL
     fi
-    load_libmount
     reload_fstab
 }
 
@@ -200,8 +195,7 @@ parse_archives() {
         if (( i < n )) && ! is_checksum "${ARCHIVES[i]}"
         then
             (( e > 1 )) || fatal "ARCHIVES of $pkg: the first entry is the source; it takes no DIRECTORY"
-            is_plain_name "${ARCHIVES[i]}" ||
-                fatal "ARCHIVES of $pkg: entry $e's DIRECTORY '${ARCHIVES[i]}' is not a plain name"
+            require_plain_name "${ARCHIVES[i]}" "ARCHIVES of $pkg: entry $e's DIRECTORY '${ARCHIVES[i]}' is not a plain name"
             dest="${ARCHIVES[i]}"
             i=$(( i + 1 ))
         fi
@@ -213,7 +207,7 @@ parse_archives() {
         else
             name="${url##*/}"
         fi
-        plain_name archive "$name"
+        require_plain_name "$name" "invalid archive name: $name"
         arc_name+=("$name")
         if (( e == 1 )) && { is_git_url "$url" || is_tarball "$name"; }
         then
@@ -350,7 +344,6 @@ sparse_paths() {
     local commit="$1" tmp tag path n=0
     shift
     tmp="$(mktemp -d)"
-    # shellcheck disable=SC2064
     trap "rm -rf -- '$tmp'" EXIT
     iso_git init --quiet --bare "$tmp/git"
     printf '%s\n' "$work_dir/git/objects" > "$tmp/git/objects/info/alternates"
@@ -448,22 +441,19 @@ tar_git() {
 }
 
 bring_up_lo() {
-    local ptr flags sock fd
+    local ptr flags fd
     local -a arr=(short)
 
-    dlcall -r int -n sock socket int:$AF_INET int:$SOCK_DGRAM int:0
-    fd="${sock#*:}"
-    (( fd != -1 )) || fatal "call failed: socket"
-    dlcall -r pointer -n ptr malloc $IFREQ_SIZE
-    dlcall memset "$ptr" int:0 ulong:$IFREQ_SIZE
+    call -n fd socket int:$AF_INET int:$SOCK_DGRAM int:0
+    call -n ptr -r pointer calloc ulong:1 ulong:$IFREQ_SIZE
     dlcall strcpy "$ptr" string:lo
-    call ioctl int:$fd ulong:$(( SIOCGIFFLAGS )) "$ptr"
+    call ioctl "$fd" ulong:$(( SIOCGIFFLAGS )) "$ptr"
     printf -v flags "pointer:0x%x" $(( ${ptr#*:} + IFR_FLAGS ))
     unpack "$flags" arr
     arr=(short:$(( ${arr[0]#*:} | IFF_UP )))
     pack "$flags" arr
-    call ioctl int:$fd ulong:$(( SIOCSIFFLAGS )) "$ptr"
-    call close int:$fd
+    call ioctl "$fd" ulong:$(( SIOCSIFFLAGS )) "$ptr"
+    call close "$fd"
     dlcall free "$ptr"
 }
 
@@ -620,7 +610,7 @@ fstab_register() {
     fstab_get "$1" "$2" || true
     mount_name name "$1"
     fs_set "$2" "$name" "X-fluffy.image-checksum=$3${6:+,X-fluffy.keep=$6}${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$5"
-    save_fstab
+    table_save "$mnt_table" "$FSTAB"
     test -z "$fs_src" || test "$fs_src" == "$2" || rm -f "$fs_src"
 }
 
@@ -628,23 +618,22 @@ fstab_register() {
 # read-only at its line's mount point.  Natively, by the lines of the
 # build's inputs (native_inputs), one per mount point, each NEED read as
 # its mount point's (a cross image's -pass1 NEEDS are finals' there).
-# Always in a subshell: natively the table is the inputs' after it.
 mount_pkgs() {
     local -a order=()
-    local name src
-    test -v CROSS || { local FSTAB=/sw/.build/inputs; reload_fstab; }
+    local name src t="$mnt_table"
+    test -v CROSS || table_load t /sw/.build/inputs
 
     # (needs_closure: natively as a system mounts them, -f, a -passN NEED
     # its final and NEEDS looping, glibc and libgcc each other's.)
     for name
     do
-        plain_name package "$name"
+        require_plain_name "$name" "invalid package name: $name"
     done
     if test -v CROSS
     then
-        needs_closure order "$@"
+        needs_closure order "$t" "$@"
     else
-        needs_closure order -f "$@"
+        needs_closure order "$t" -f "$@"
     fi
     for name in "${order[@]}"
     do
@@ -687,9 +676,10 @@ mount_pkgs() {
         fs_str "$fs" source src
         # X-mount.mkdir makes $tgt: no external mkdir, which a phase whose
         # /sw holds only its BUILD_NEEDS may not have.
-        mount_image "$src" "$tgt" ro,X-mount.mkdir || fatal "failed to mount $src on $tgt"
+        mount_image "$src" "$tgt" ro,X-mount.mkdir
         log "mounted $src on $tgt"
     done
+    test -v CROSS || dlcall mnt_free_table "$t"
 }
 
 # report_phase_err PHASE: run_phase's ERR trap, on build_single_pkg's pkg,
@@ -698,7 +688,7 @@ report_phase_err() {
     local rc=$?
     # On Buildkite the output is in the phase's section already, which
     # fatal opens.
-    if (( ! bk_log ))
+    if ! test -v BUILDKITE
     then
         log ""
         cat "$phase_log" >&2 || true
@@ -733,7 +723,7 @@ run_phase() {
     local phase_name="$1" start_sec=$SECONDS
     shift
     trap 'report_phase_err "$phase_name"' ERR
-    if (( bk_log ))
+    if test -v BUILDKITE
     then
         bk_section "$phase_name"
         ( "$@" ) >&2
@@ -1055,8 +1045,7 @@ check_tree() {
         as_root
         clear_work
         mkdir -p "$work_dir/src"
-        mount_image "$tree_file" "$work_dir/src" ro,nodev,nosuid ||
-            fatal "failed to mount $tree_file on $work_dir/src"
+        mount_image "$tree_file" "$work_dir/src" ro,nodev,nosuid
     }
     run_phase TREE mount_tree
     cd "$src_dir"
@@ -1214,7 +1203,7 @@ build_single_pkg() {
 
         # The package's line, which its phases continue (on Buildkite,
         # sections instead).
-        (( bk_log )) || log -n "$pkg${progress:+ $progress}:"
+        test -v BUILDKITE || log -n "$pkg${progress:+ $progress}:"
         if test "$ci_mode" == check
         then
             check_tree
@@ -1297,7 +1286,7 @@ format_recipe_mime() {
 # plan_state.
 #
 # Natively (plan_native set; no CROSS): the two worlds pinned at plan time
-# (world_opt), native_1 and cross_world, fstabs' paths, whose lines of
+# (world_opts), native_1 and cross_world, fstabs' paths, whose lines of
 # finals are, by mount point's name, in world_n1 and world_cross
 # ("IMAGE-CHECKSUM SOURCE OPTIONS"); and plan_native_from's mount_from,
 # by package, where every build mounting it takes it from (NAME:native-1,
@@ -1371,7 +1360,7 @@ plan_load() {
         for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}" ${SWBUILD:+"SWBUILD:$SWBUILD"}
         do
             kind="${need%%:*}" need="${need#*:}"
-            is_plain_name "$need" || fatal "invalid package name: $need (in $kind of $pkg_name)"
+            require_plain_name "$need" "invalid package name: $need (in $kind of $pkg_name)"
             test -f "$dir/$need" || fatal "recipe file not found: $dir/$need (in $kind of $pkg_name)"
             in_dir "$need" "$dir"
         done
@@ -1448,6 +1437,11 @@ plan_label() {
     printf '[%d/%d]' "$(( plan_at[$1] + 1 ))" "${#order[@]}"
 }
 
+# plan_needs_step PKG: dfs's step over the plan's NEEDS.
+plan_needs_step() {
+    read -ra step_deps <<< "${pkg_needs[$1]:-}"
+}
+
 # plan_mounts PKG: pkg_mounts[PKG], what PKG's build mounts (its
 # BUILD_NEEDS and all they NEED, in plan order), worked out once.
 plan_mounts() {
@@ -1456,17 +1450,9 @@ plan_mounts() {
     # run_set P: plan_run[P], P and all it NEEDS (which may loop natively).
     run_set() {
         test -z "${plan_run[$1]+x}" || return 0
-        local -a todo=("$1")
-        local -A u=(["$1"]=1)
-        local i n
-        for (( i = 0; i < ${#todo[@]}; i++ ))
-        do
-            for n in ${pkg_needs[${todo[i]}]:-}
-            do
-                test -n "${u[$n]:-}" || { u["$n"]=1; todo+=("$n"); }
-            done
-        done
-        plan_run["$1"]="${!u[*]}"
+        local -a r=()
+        dfs -s r plan_needs_step "$1"
+        plan_run["$1"]="${r[*]}"
     }
     local -a m=()
     for b in ${pkg_bneeds[$1]:-}
@@ -1588,16 +1574,12 @@ cmd_build() {
         case "${1:-}" in
             --defer-check) ci_mode=defer ;;
             --resolve-unvetted) cache_unvetted=1 ;;
-            --native-1|--cross)
-                ! test -v CROSS || break
-                world_opt "$1" "${2:-}"
-                shift
-                ;;
             *) break ;;
         esac
         shift
     done
-    test -v CROSS || plan_native=1
+    world_opts "$@"
+    shift "$world_n"
     if test "$ci_mode" == defer
     then
         test $# -eq 1 || fatal "Usage: $0 build --defer-check [--resolve-unvetted] <recipe>"
@@ -1629,26 +1611,34 @@ cmd_build() {
     done
 }
 
+# built_here_step PKG: dfs's step, what PKG mounts from a build here
+# (mount_from's :build:), by pkg_mounts, worked out (plan_mounts).
+built_here_step() {
+    local m
+    for m in ${pkg_mounts[$1]}
+    do
+        [[ "${mount_from[$m]}" != *:build:* ]] || step_deps+=("$m")
+    done
+}
+
 # native_targets CMD: natively, the packages to build (or check): the
 # targets, and those built here by rule 2 that they mount, recursively;
 # every other package of the plan an input (plan_state).  An image native-1 or cross names, if it
 # is here, is linked under its checksum's name first (input_line), so that
 # no build here can replace it.
 native_targets() {
-    local pkg m i name chk src img opts
-    local -a todo=("${targets[@]}")
+    local pkg m name chk src img opts
+    local -a want_l=()
     local -A want=()
     plan_native_from "$1"
-    for (( i = 0; i < ${#todo[@]}; i++ ))
+    for pkg in "${order[@]}"
     do
-        pkg="${todo[i]}"
-        test -z "${want[$pkg]:-}" || continue
-        want["$pkg"]=1
         plan_mounts "$pkg"
-        for m in ${pkg_mounts[$pkg]}
-        do
-            [[ "${mount_from[$m]}" != *:build:* ]] || todo+=("$m")
-        done
+    done
+    dfs want_l built_here_step "${targets[@]}"
+    for pkg in "${want_l[@]}"
+    do
+        want["$pkg"]=1
     done
     for pkg in "${order[@]}"
     do
@@ -1666,7 +1656,7 @@ native_targets() {
 # point, image checksum, image and options of the line a build mounts PKG
 # by (mount_from), and the image mounted: built here, the fstab's line and
 # its image; else native-1's or cross's, its image by its checksum,
-# NAME-VERSION.<its first 12 digits>.squashfs.
+# NAME-VERSION.<its sha256>.squashfs.
 input_line() {
     name="${mount_from[$1]%%:*}"
     case "${mount_from[$1]}" in
@@ -1679,7 +1669,7 @@ input_line() {
         *:native-1) read -r chk src opts <<< "${world_n1[$name]}" ;;
         *) read -r chk src opts <<< "${world_cross[$name]}" ;;
     esac
-    img="${src%.squashfs}.${chk:0:12}.squashfs"
+    img="${src%.squashfs}.$chk.squashfs"
 }
 
 # native_inputs PKG: the lines PKG's build mounts (input_line), as
@@ -1707,7 +1697,7 @@ native_inputs() {
             fs="$NULL"
             fs_set "$img" "$name" "$opts"
         done
-        save_fstab
+        table_save "$mnt_table" "$FSTAB"
     )
 }
 
@@ -1768,12 +1758,8 @@ plan_lines() {
 # RECIPE and what it mounts from this build, the rest by rule A
 # (native_targets, native_inputs).
 cmd_check() {
-    while ! test -v CROSS && [[ "${1:-}" == --@(native-1|cross) ]]
-    do
-        world_opt "$1" "${2:-}"
-        shift 2
-    done
-    test -v CROSS || plan_native=1
+    world_opts "$@"
+    shift "$world_n"
     (( $# == 1 || $# == 2 )) || fatal "Usage: $0 check [--native-1 FSTAB --cross FSTAB] <recipe> [<piece>]"
     ci_mode=check check_piece="${2:-}"
     build_start "$1"
@@ -1793,32 +1779,37 @@ cmd_check() {
     rm -f "$tree_file"
 }
 
-# swbuild fetch RECIPE... (CI's boot test): the images a running system
-# mounts, by their lines, fetched if not here: all but the -passN builds,
-# whose lines are only resolved.  bootstrap.sh's filter, interim until the
-# installer writes /etc/sw/fstab (the targets' NEEDS give the set only with
-# each -passN read as its final, as deploy reads them: libgcc NEEDS
-# glibc-pass1).  Natively, fetch [--native-1 FSTAB] --cross FSTAB
-# RECIPE...: every package by its line, its recipe checksum made by rule A.
+# system_set CMD RECIPE...: into sys_set, the targets and all they NEED,
+# as a system mounts them (needs_closure -f: a -passN NEED read as its
+# final), by the fstab's lines (needs_line): what deploy and fetch take.
+system_set() {
+    local cmd="$1" arg
+    local -a todo=()
+    shift
+    for arg
+    do
+        recipe_arg "$arg"
+        [[ "$recipe_name" != *-pass+([0-9]) ]] || fatal "$cmd: $recipe_name is a -passN build, which no system mounts"
+        todo+=("$recipe_name")
+    done
+    needs_closure sys_set "$mnt_table" -f "${todo[@]}"
+}
+
+# swbuild fetch RECIPE... (CI's boot test): the images of system_set,
+# each fetched by its line's image checksum if it is not here.
 cmd_fetch() {
-    while ! test -v CROSS && [[ "${1:-}" == --@(native-1|cross) ]]
+    test $# -ge 1 || fatal "Usage: $0 fetch <recipe...>"
+    local name src img
+    local -a sys_set=() get=()
+    system_set fetch "$@"
+    for name in "${sys_set[@]}"
     do
-        world_opt "$1" "${2:-}"
-        shift 2
+        fs_str "${needs_line[$name]}" source src
+        get_fs_opt "${needs_line[$name]}" X-fluffy.image-checksum img || fatal "fetch: $name's line names no image checksum"
+        get+=("$src" "$img")
     done
-    test -v CROSS || plan_native=1
-    test $# -ge 1 || fatal "Usage: $0 fetch [--native-1 FSTAB --cross FSTAB] <recipe...>"
-    ci_mode=fetch
-    build_start "$@"
-    test -z "$plan_native" || plan_native_from fetch
-    local pkg
-    local -a need=()
-    plan_lines
-    for pkg in "${order[@]}"
-    do
-        [[ "$pkg" =~ -pass[0-9]+$ ]] || need+=("$pkg")
-    done
-    plan_fetch "${need[@]}"
+    reg_get "${get[@]}"
+    log "fetch: ${#sys_set[@]} images here"
 }
 
 # plan_fetch PKG...: the images of PKGs resolved line or cache made here:
@@ -1899,19 +1890,24 @@ plan_resolve() {
     done
 }
 
-# world_opt OPT FILE: a native plan's or build's pinned world, --native-1
-# or --cross, its fstab FILE.
-world_opt() {
-    case "$1" in
-        --native-1|--cross) ;;
-        *) fatal "unknown option $1" ;;
-    esac
-    test -n "${2:-}" || fatal "$1 takes a file"
-    test -f "$2" || fatal "$1 $2: no such file"
-    case "$1" in
-        --native-1) native_1="$2" ;;
-        --cross) cross_world="$2" ;;
-    esac
+# world_opts ARG...: natively (no CROSS), plan_native set and the leading
+# --native-1 FSTAB and --cross FSTAB taken, a native plan's or build's
+# pinned worlds (native_1, cross_world); world_n, how many words they are.
+world_opts() {
+    world_n=0
+    test ! -v CROSS || return 0
+    plan_native=1
+    while [[ "${1:-}" == --@(native-1|cross) ]]
+    do
+        test -n "${2:-}" || fatal "$1 takes a file"
+        test -f "$2" || fatal "$1 $2: no such file"
+        case "$1" in
+            --native-1) native_1="$2" ;;
+            --cross) cross_world="$2" ;;
+        esac
+        shift 2
+        world_n=$(( world_n + 2 ))
+    done
 }
 
 # world_finals VAR FSTAB: into VAR, by mount point's name, the line of
@@ -1919,18 +1915,19 @@ world_opt() {
 # glibc-2.44's, never glibc-pass1's), as "IMAGE-CHECKSUM SOURCE OPTIONS".
 world_finals() {
     local -n __wf="$1"
-    local FSTAB="$2" pkg name fs chk src opts
-    reload_fstab
+    local t pkg name fs chk src opts
+    table_load t "$2"
     for pkg in "${order[@]}"
     do
         mount_name name "$pkg"
-        fs_by_name fs "$name"
+        fs_by_name fs "$t" "$name"
         test "$fs" != "$NULL" || continue
-        get_fs_opt "$fs" X-fluffy.image-checksum chk || fatal "$FSTAB: the line of $name names no image checksum"
+        get_fs_opt "$fs" X-fluffy.image-checksum chk || fatal "$2: the line of $name names no image checksum"
         fs_str "$fs" source src
         fs_str "$fs" options opts
         __wf["$name"]="$chk $src $opts"
     done
+    dlcall mnt_free_table "$t"
 }
 
 # plan_native_from CMD: natively, each mount point a build of the plan
@@ -1946,8 +1943,6 @@ plan_native_from() {
     test -n "$cross_world" || fatal "$1: a native $1 takes the cross world's fstab (--cross FSTAB)"
     test -z "$native_1" || world_finals world_n1 "$native_1"
     world_finals world_cross "$cross_world"
-    # The root's own fstab again (a plan has none).
-    test "$1" == plan || reload_fstab
     # Rule 2's packages: none at first, then those whose every mount
     # point is in native-1 or theirs, until no more join.
     while test -n "$grew"
@@ -1987,14 +1982,7 @@ plan_native_from() {
         done
     done
     # Each package after what it mounts from this build.
-    nat_step() {
-        local m
-        for m in ${pkg_mounts[$1]}
-        do
-            [[ "${mount_from[$m]}" != *:build:* ]] || step_deps+=("$m")
-        done
-    }
-    dfs order nat_step "${order[@]}"
+    dfs order built_here_step "${order[@]}"
     plan_at=() pkg_mounts=()
     for pkg in "${order[@]}"
     do
@@ -2016,14 +2004,9 @@ plan_native_from() {
 # MOUNT:native-1, MOUNT:build:PKG or MOUNT:cross; only builds here order
 # steps.
 cmd_plan() {
-    test -v CROSS || while [[ "${1:-}" == --* ]]
-    do
-        world_opt "$1" "${2:-}"
-        shift 2
-    done
+    world_opts "$@"
+    shift "$world_n"
     test $# -ge 1 || fatal "Usage: $0 plan [--native-1 FSTAB] --cross FSTAB <recipe...> (CROSS: $0 plan <recipe...>)"
-    test -v CROSS || test -n "$cross_world" || fatal "plan: a native plan takes the cross world's fstab (--cross FSTAB)"
-    test -v CROSS || plan_native=1
     plan_pkgs "$@"
 
     local mode=native pkg m a f c x t="${targets[*]}"
@@ -2031,7 +2014,6 @@ cmd_plan() {
     test ! -v CROSS || mode=cross
     if test -n "$plan_native"
     then
-        load_libmount
         plan_native_from plan
     fi
     printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "${t// /,}"
@@ -2082,48 +2064,48 @@ cmd_plan() {
 # the system's lines (NOTES, "swbuild deploy").
 cmd_deploy() {
     test $# -ge 2 || fatal "Usage: $0 deploy <target> <recipe...>"
-    local target="$1" arg recipe_dir recipe_name name src img line
-    local -a deployed=() todo=()
+    local target="$1" name src img t
+    local -a sys_set=()
+    local -A dst_of=()
     shift
     test -d "$target" || fatal "deploy: no directory $target"
-    for arg
-    do
-        recipe_arg "$arg"
-        [[ "$recipe_name" != *-pass+([0-9]) ]] || fatal "deploy: $recipe_name is a -passN build, which no system mounts"
-        todo+=("$recipe_name")
-    done
-    # The targets and all they NEED, as a system mounts them (needs_closure
-    # -f: a -passN NEED read as its final).
-    needs_closure deployed -f "${todo[@]}"
+    system_set deploy "$@"
     # Each image under its own name, unless TARGET has another image of
     # that name (a dev build of the same VERSION): then under its name with
-    # its sha256's first 12 digits, its line naming that, so the image
-    # TARGET's own lines name stays, and removing the deploy undoes it.
+    # its sha256, its line naming that, so the image TARGET's own lines
+    # name stays, and removing the deploy undoes it.
     mkdir -p "$target/sw" "$target/etc/swbuild"
-    local -A as=()
     local dst
-    for name in "${deployed[@]}"
+    for name in "${sys_set[@]}"
     do
         fs_str "${needs_line[$name]}" source src
         get_fs_opt "${needs_line[$name]}" X-fluffy.image-checksum img || fatal "deploy: $name's line names no image checksum"
         test -f "${FLUFFY:-}$src" || fatal "deploy: ${FLUFFY:-}$src, the image $name's line names, is missing"
         check_sha256 "${FLUFFY:-}$src" "$img" || fatal "deploy: ${FLUFFY:-}$src is not the image $name's line names"
         dst="$src"
-        test ! -e "$target$dst" || check_sha256 "$target$dst" "$img" || dst="${src%.squashfs}.${img:0:12}.squashfs"
+        test ! -e "$target$dst" || check_sha256 "$target$dst" "$img" || dst="${src%.squashfs}.$img.squashfs"
         if ! check_sha256 "$target$dst" "$img"
         then
             cp --reflink=auto -- "${FLUFFY:-}$src" "$target$dst.new"
             sha256_keep "$target$dst.new" "$img"
             mv -f -- "$target$dst.new" "$target$dst"
         fi
-        as["$src"]="$dst"
+        dst_of["${needs_line[$name]}"]="$dst"
     done
-    while read -r src line
-    do
-        test -z "${as[$src]:-}" || printf '%s %s\n' "${as[$src]}" "$line"
-    done < "$FSTAB" > "$target/etc/swbuild/fstab.new"
-    mv -f -- "$target/etc/swbuild/fstab.new" "$target/etc/swbuild/fstab"
-    log "deploy: ${#deployed[@]} images in $target/sw, their lines in $target/etc/swbuild/fstab; FLUFFY=$target ./bootstrap.sh merges them"
+    # Their lines, in the fstab's order, each naming its image's path.
+    table_new t "$target/etc/swbuild/fstab"
+    deploy_line() {
+        local fs
+        test -n "${dst_of[$1]:-}" || return 0
+        call -n fs -r pointer mnt_copy_fs "$NULL" "$1"
+        call mnt_fs_set_source "$fs" "string:${dst_of[$1]}"
+        call mnt_table_add_fs "$t" "$fs"
+        dlcall mnt_unref_fs "$fs"
+    }
+    table_each "$mnt_table" deploy_line
+    table_save "$t" "$target/etc/swbuild/fstab"
+    dlcall mnt_free_table "$t"
+    log "deploy: ${#sys_set[@]} images in $target/sw, their lines in $target/etc/swbuild/fstab; FLUFFY=$target ./bootstrap.sh merges them"
 }
 
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"

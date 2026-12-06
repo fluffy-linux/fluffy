@@ -112,6 +112,9 @@ def main(args):
     def recipe(pkg):
         return os.path.join(os.path.dirname(recipes[0]), pkg)
 
+    # The targets, as the steps that take them all pass them on.
+    tq = "".join(" " + shlex.quote(r) for r in recipes)
+
     # The build's FLUFFY and CROSS, for ci/step to pass on.
     env = ""
     if os.environ.get("FLUFFY"):
@@ -175,7 +178,6 @@ def main(args):
             fatal(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")
         step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
-    tq = "".join(" " + shlex.quote(r) for r in recipes)
     if verify and plan["mode"] == "cross":
         native_plan([])
     elif not verify and targets == ["world"]:

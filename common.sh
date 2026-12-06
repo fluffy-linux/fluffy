@@ -6,86 +6,79 @@
 # patterns need, and loads ctypes.sh from PATH, so it is sourced before
 # sourcepath is turned off.
 
-# shellcheck shell=bash
-# Its variables are its callers' to read (SC2034).
-# shellcheck disable=SC2034
-
 shopt -s extglob
-# shellcheck disable=SC1091,SC2218
-builtin source ctypes.sh
+source ctypes.sh
+dlopen libmount.so.1
 
-MNT_ITER_FORWARD=0
+# libmount
+MNT_ITER_FORWARD=0 # walk a table first line to last
 
-# Linux's: unshare's CLONE_NEWNS, mount's flags, umount2's MNT_DETACH.
-CLONE_NEWNS=0x00020000
-MS_RDONLY=0x00000001
-MS_NOSUID=0x00000002
-MS_NODEV=0x00000004
-MS_NOEXEC=0x00000008
-MS_REMOUNT=0x00000020
-MS_BIND=0x00001000
-MS_REC=0x00004000
-MS_PRIVATE=0x00040000
-MNT_DETACH=2
-
-# On Buildkite (BUILDKITE=true), fatal opens the section the failure is in.
-bk_log=0
-test "${BUILDKITE:-}" != true || bk_log=1
+# Linux
+CLONE_NEWNS=0x00020000 # unshare: a mount namespace of our own
+MS_RDONLY=0x00000001 # mount: read-only
+MS_NOSUID=0x00000002 # mount: setuid/setgid bits ignored
+MS_NODEV=0x00000004 # mount: device files can't be opened
+MS_NOEXEC=0x00000008 # mount: nothing on it runs
+MS_REMOUNT=0x00000020 # mount: change an existing mount's flags
+MS_BIND=0x00001000 # mount: a tree seen again at a second place
+MS_REC=0x00004000 # mount: with BIND or PRIVATE, every mount below too
+MS_PRIVATE=0x00040000 # mount: mounts and unmounts don't propagate
+MNT_DETACH=2 # umount2: unmount now, free once no longer in use
 
 log() {
     echo "$@" >&2
 }
 
 fatal() {
-    (( ! bk_log )) || log "^^^ +++"
+    if test -v BUILDKITE
+    then
+        log "^^^ +++" # Buildkite: open the section the failure is in
+    fi
     log "$@"
     exit 1
 }
 
-# is_plain_name NAME: whether NAME is one path component not starting with
-# . or -.  plain_name KIND NAME: fatal unless it is.
-is_plain_name() {
-    [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]
-}
-plain_name() {
-    is_plain_name "$2" || fatal "invalid $1 name: $2"
+# require_plain_name NAME MESSAGE: fatal MESSAGE unless NAME is one path
+# component, not starting with . or -.
+require_plain_name() {
+    [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || fatal "$2"
 }
 
+# errno's address, this thread's (call reads it).
+dlcall -r pointer -n errno_ptr __errno_location
+
+# call [-n VAR] [-r TYPE] FUNCTION ARG...: dlcall's, its result (of TYPE,
+# int by default) into VAR; fatal on a failure, naming it: a NULL pointer
+# or libc's -1 (errno), or libmount's -errno.
 call() {
-    local ret
-    dlcall -n ret -r int "$@"
-    if (( ${ret#*:} == -1 ))
-    then
-        fatal "call failed: $*"
-    fi
+    local __ret __var=__ret __type=int __e
+    local -a __errno=(int:0)
+    while true
+    do
+        case "$1" in
+            -n) __var="$2"; shift 2 ;;
+            -r) __type="$2"; shift 2 ;;
+            *) break ;;
+        esac
+    done
+    dlcall -n "$__var" -r "$__type" "$@"
+    # (errno read at once: bash's own expansions reset it.)
+    unpack "$errno_ptr" __errno
+    case "${!__var}" in
+        "$NULL"|int:-1) __e="${__errno[0]#int:}" ;;
+        int:-*) __e="${!__var#int:-}" ;;
+        *) return 0 ;;
+    esac
+    dlcall -r string -n __e strerror "int:$__e"
+    fatal "$1 failed: ${__e#string:} (${*:2})"
 }
 
-call_ptr() {
-    local var="$1"
-    shift
-    dlcall -n "$var" -r pointer "$@"
-    if test "${!var}" == "$NULL"
-    then
-        fatal "call failed: $*"
-    fi
-}
-
-# load_libmount: /sw's libmount, else the host's.
-load_libmount() {
-    if test -f /sw/util-linux/lib/libmount.so.1
-    then
-        dlopen /sw/util-linux/lib/libmount.so.1
-    else
-        dlopen libmount.so.1
-    fi
-}
-
-# mount_image SRC TGT OPTIONS: the squashfs SRC mounted read-only on TGT by
-# libmount, with no mount command (a phase's /sw may have none; a minimal
-# system has none); 1, logged, on failure.
+# mount_image SRC TGT OPTIONS: the squashfs SRC mounted on TGT by libmount
+# with OPTIONS, fstab's (ro, nodev, X-mount.mkdir to make TGT, ...); with
+# no mount command (a phase's /sw may have none; a minimal system has none).
 mount_image() {
     local cxt rc errno
-    call_ptr cxt mnt_new_context
+    call -n cxt -r pointer mnt_new_context
     call mnt_context_set_source "$cxt" "string:$1"
     call mnt_context_set_target "$cxt" "string:$2"
     call mnt_context_set_fstype "$cxt" "string:squashfs"
@@ -94,10 +87,9 @@ mount_image() {
     if test "$rc" != "int:0"
     then
         dlcall -r int -n errno mnt_context_get_syscall_errno "$cxt"
-        log "mount $1 on $2: libmount rc=${rc#*:} errno=${errno#*:}"
+        fatal "mount $1 on $2: libmount rc=${rc#int:} errno=${errno#int:}"
     fi
     dlcall mnt_free_context "$cxt"
-    test "$rc" == "int:0"
 }
 
 # A file swbuild fetched or made carries its sha256 in the xattr
@@ -154,27 +146,54 @@ check_sha256() {
 
 mnt_table="$NULL"
 
-# table_load VAR FILE: into VAR, a new libmount table of FILE's lines
-# (comments kept); an empty one if there is no FILE.
+# table_errcb RET TABLE FILE LINE: libmount's parser error callback; a line
+# it cannot parse is fatal (as ci/fluffyci/fstab.py's), not skipped.
+table_errcb() {
+    local -a r=(int:-22)
+    log "${3#string:}: line ${4#int:}: libmount cannot parse it"
+    pack "$1" r
+}
+callback -n table_errcb_ptr table_errcb int pointer string int
+
+# table_new VAR FILE: into VAR, a new libmount table, empty, comments
+# kept; FILE, the file it is of, its name in messages (table_file[TABLE]).
+declare -A table_file=()
+table_new() {
+    local -n __tn="$1"
+    call -n __tn -r pointer mnt_new_table
+    call mnt_table_set_parser_errcb "$__tn" "$table_errcb_ptr"
+    dlcall mnt_table_enable_comments "$__tn" "int:1"
+    table_file["$__tn"]="$2"
+}
+
+# table_load VAR FILE: into VAR, a new table of FILE's lines (table_new);
+# an empty one if there is no FILE.
 table_load() {
     local -n __tl="$1"
-    call_ptr __tl mnt_new_table
-    call mnt_table_set_parser_errcb "$__tl" "$NULL"
-    call mnt_table_enable_comments "$__tl" "int:1"
+    table_new __tl "$2"
     test ! -f "$2" || call mnt_table_parse_fstab "$__tl" "string:$2"
 }
 
-# table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in order.
+# table_save TABLE FILE: TABLE's lines written as FILE, at once (a
+# rename), its directory made if missing; mode 0644.
+table_save() {
+    mkdir -p "${2%/*}"
+    call mnt_table_replace_file "$1" "string:$2"
+    chmod 0644 "$2"
+}
+
+# table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in
+# order, until FUNCTION returns non-zero.
 table_each() {
     local itr p_fs ret
     local -a val=(pointer:0)
-    call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
-    call_ptr p_fs malloc "ulong:8"
+    call -n itr -r pointer mnt_new_iter "int:$MNT_ITER_FORWARD"
+    call -n p_fs -r pointer malloc "ulong:8"
     pack "$p_fs" val
     while dlcall -r int -n ret mnt_table_next_fs "$1" "$itr" "$p_fs" && test "$ret" == "int:0"
     do
         unpack "$p_fs" val
-        "$2" "${val[0]}"
+        "$2" "${val[0]}" || break
     done
     dlcall free "$p_fs"
     dlcall mnt_free_iter "$itr"
@@ -206,7 +225,7 @@ get_fs_opt() {
     local __p __p_len __rc
     local -a __v=(pointer ulong) __s=(string)
     __opt_out=""
-    call_ptr __p malloc "ulong:16"
+    call -n __p -r pointer malloc "ulong:16"
     printf -v __p_len 'pointer:0x%x' $(( ${__p#pointer:} + 8 ))
     dlcall -r int -n __rc mnt_fs_get_option "$1" "string:$2" "$__p" "$__p_len"
     if test "$__rc" == int:0
@@ -237,28 +256,20 @@ src_matches_pkg() {
     [[ "${ver%.squashfs}" != *-* ]]
 }
 
-# fs_by_name VAR PKG: into VAR, the first line whose image is PKG's, of any
-# VERSION; NULL without one.
+# fs_by_name VAR TABLE PKG: into VAR, TABLE's first line whose image is
+# PKG's, of any VERSION; NULL without one.
 fs_by_name() {
     local -n __fbn="$1"
-    local itr p_fs ret src
-    local -a val=(pointer:0)
+    local __fbn_pkg="$3"
     __fbn="$NULL"
-    call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
-    call_ptr p_fs malloc "ulong:8"
-    pack "$p_fs" val
-    while dlcall -r int -n ret mnt_table_next_fs "$mnt_table" "$itr" "$p_fs" && test "$ret" == "int:0"
-    do
-        unpack "$p_fs" val
-        fs_str "${val[0]}" source src
-        if src_matches_pkg "$src" "$2"
-        then
-            __fbn="${val[0]}"
-            break
-        fi
-    done
-    dlcall free "$p_fs"
-    dlcall mnt_free_iter "$itr"
+    table_each "$2" fs_by_name_match
+}
+fs_by_name_match() {
+    local src
+    fs_str "$1" source src
+    src_matches_pkg "$src" "$__fbn_pkg" || return 0
+    __fbn="$1"
+    return 1
 }
 
 # dfs [-s] VAR STEP NODE...: into VAR, NODEs and all they lead to, depth
@@ -300,8 +311,27 @@ dfs() {
     done
 }
 
-# needs_closure VAR [-f] ROOT...: into VAR, ROOTs and all they NEED,
-# transitively, by mnt_table's lines (fs_by_name, X-fluffy.needs), each
+# table_source VAR TABLE TARGET: into VAR, the source of TABLE's line
+# mounted at TARGET; empty without one.
+table_source() {
+    local -n __ts="$1"
+    local __f
+    __ts=""
+    dlcall -r pointer -n __f mnt_table_find_target "$2" "string:$3" int:0
+    test "$__f" == "$NULL" || fs_str "$__f" source __ts
+}
+
+# fstab_source VAR FILE TARGET: into VAR, the source of the fstab FILE's
+# line mounted at TARGET (table_source); empty without one.
+fstab_source() {
+    local __t
+    table_load __t "$2"
+    table_source "$1" "$__t" "$3"
+    dlcall mnt_free_table "$__t"
+}
+
+# needs_closure VAR TABLE [-f] ROOT...: into VAR, ROOTs and all they NEED,
+# transitively, by TABLE's lines (fs_by_name, X-fluffy.needs), each
 # after what it NEEDS, and each one's line into needs_line[NAME].  The one
 # walk of NEEDS: what a build mounts (swbuild's mount_pkgs), what goes on
 # a disk (swbuild deploy) and what a system installs (swctl install_set).
@@ -314,16 +344,17 @@ dfs() {
 declare -A needs_line=()
 needs_closure() {
     local -n __nc="$1"
-    shift
+    local __table="$2"
+    shift 2
     local __final=""
     test "${1:-}" != -f || { __final=1; shift; }
     local -A __by=()
     needs_line=()
     needs_step() {
         local fs v d
-        fs_by_name fs "$1"
+        fs_by_name fs "$__table" "$1"
         test "$fs" != "$NULL" ||
-            fatal "${FSTAB:-the fstab} has no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"
+            fatal "${table_file[$__table]} has no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"
         needs_line["$1"]="$fs"
         get_fs_opt "$fs" X-fluffy.needs v || v=""
         IFS=, read -ra step_deps <<< "$v"
@@ -358,25 +389,20 @@ fs="$NULL" fs_src="" fs_img="" fs_chk=""
 fstab_get() {
     fs="$NULL" fs_src="" fs_img="" fs_chk=""
     dlcall -r pointer -n fs mnt_table_find_source "$mnt_table" "string:$2" "int:$MNT_ITER_FORWARD"
-    test "$fs" != "$NULL" || fs_by_name fs "$1"
+    test "$fs" != "$NULL" || fs_by_name fs "$mnt_table" "$1"
     test "$fs" != "$NULL" || return 1
     fs_str "$fs" source fs_src
     get_fs_opt "$fs" X-fluffy.image-checksum fs_img || true
     get_fs_opt "$fs" X-fluffy.recipe-checksum fs_chk || true
 }
 
-save_fstab() {
-    mkdir -p "${FSTAB%/*}"
-    call mnt_table_replace_file "$mnt_table" "string:$FSTAB"
-    chmod 0644 "$FSTAB"
-}
 
 # fs_set SRC NAME OPTIONS: the line fs (a new one, added to the table,
 # if NULL) made the image SRC's at /sw/NAME, with OPTIONS.
 fs_set() {
     if test "$fs" == "$NULL"
     then
-        call_ptr fs mnt_new_fs
+        call -n fs -r pointer mnt_new_fs
         call mnt_table_add_fs "$mnt_table" "$fs"
         dlcall mnt_unref_fs "$fs"
     fi
@@ -418,22 +444,31 @@ reg_curl() {
     printf 'header = "Authorization: Bearer %s"\n%s' "$reg_bearer" "$1" | curl -K - "${@:2}"
 }
 
-# reg_image_digest TAG VAR: the tag's one layer's checksum into VAR;
-# 0 found, 1 not there, 2 on failure.
-reg_image_digest() {
-    local tag="$1" out code
-    local -n __digest_out="$2"
+# reg_manifest TAG VAR: into VAR, the tag's manifest; 0 found, 1 not
+# there, 2 on failure.
+reg_manifest() {
+    local out code
+    local -n __manifest_out="$2"
     reg_auth || { log "registry: no registry token"; return 2; }
     out="$(reg_curl "" -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
-        -H "Accept: application/vnd.oci.image.manifest.v1+json" "$reg_v2/manifests/$tag")" || out=$'\n000'
+        -H "Accept: application/vnd.oci.image.manifest.v1+json" "$reg_v2/manifests/$1")" || out=$'\n000'
     code="${out##*$'\n'}"
     case "$code" in
         200) ;;
         404) return 1 ;;
-        *) log "registry: GET manifest $tag: HTTP $code"; return 2 ;;
+        *) log "registry: GET manifest $1: HTTP $code"; return 2 ;;
     esac
-    out="${out#*\"layers\"}"
-    [[ "$out" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]] || { log "registry: $tag has no layer"; return 2; }
+    __manifest_out="${out%$'\n'*}"
+}
+
+# reg_image_digest TAG VAR: the tag's one layer's checksum into VAR;
+# 0 found, 1 not there, 2 on failure.
+reg_image_digest() {
+    local m
+    local -n __digest_out="$2"
+    reg_manifest "$1" m || return
+    m="${m#*\"layers\"}"
+    [[ "$m" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]] || { log "registry: $1 has no layer"; return 2; }
     __digest_out="${BASH_REMATCH[1]}"
 }
 
@@ -441,19 +476,11 @@ reg_image_digest() {
 # MEDIATYPE (a world manifest's fstab or signature); 0 found, 1 not there,
 # 2 on failure.
 reg_layer() {
-    local tag="$1" type="$2" out code
+    local m
     local -n __layer_out="$3"
-    reg_auth || { log "registry: no registry token"; return 2; }
-    out="$(reg_curl "" -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
-        -H "Accept: application/vnd.oci.image.manifest.v1+json" "$reg_v2/manifests/$tag")" || out=$'\n000'
-    code="${out##*$'\n'}"
-    case "$code" in
-        200) ;;
-        404) return 1 ;;
-        *) log "registry: GET manifest $tag: HTTP $code"; return 2 ;;
-    esac
-    [[ "$out" =~ \"mediaType\":\"${type//./\\.}\",\"digest\":\"sha256:([0-9a-f]{64})\" ]] ||
-        { log "registry: $tag has no $type layer"; return 2; }
+    reg_manifest "$1" m || return
+    [[ "$m" =~ \"mediaType\":\"${2//./\\.}\",\"digest\":\"sha256:([0-9a-f]{64})\" ]] ||
+        { log "registry: $1 has no $2 layer"; return 2; }
     __layer_out="${BASH_REMATCH[1]}"
 }
 
