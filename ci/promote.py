@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
-"""ci/promote.py --rows FILE [WORLDS] RECIPE: the last step of a CI build, after
-every check step and the boot test passed: every image of the plan of
-RECIPE (a recipe file's path, as swbuild takes it) is vetted, all at
-once (a commit is all or nothing), then the world's manifest is
+"""ci/promote.py [--hold] --rows FILE [WORLDS] RECIPE: the last step of a CI
+build, after every check step and the boot test passed: every image of the
+plan of RECIPE (a recipe file's path, as swbuild takes it) is vetted, all
+at once (a commit is all or nothing), then the world's manifest is
 published.  RECIPE must be a recipe named world, alone: a world's tags
 mean the whole world, so nothing else is promoted.  WORLDS, natively:
 --native-1 FSTAB (not at bootstrap) --cross FSTAB, the build's pinned
 worlds (ci/worlds.py), whose plan it is.
+
+--hold (a native world's, before its install test, which installs it by
+its commit's tag): every image checked as for vetting, and the world's
+manifest published as world.<commit> alone; nothing vetted, the branch's
+tag not moved.  Nothing follows a commit's tag but that build's own
+install test, so a world whose install test fails is never anyone's: the
+same promote without --hold, once the install test has passed, vets it
+and moves the branch's tag (its world.<commit> published already).  So
+nothing of a half of a build is vetted until all of that half's tests
+have passed (the user, 2026-12-06: no torn world).
 
 The rows (FILE: the targets' build steps' rows, see ci/step)
 name each image: each package of the plan (swbuild plan) has the row
@@ -118,10 +128,11 @@ def pinned(the_plan, worlds):
     return out
 
 
-def publish(reg, packages, the_plan, native):
+def publish(reg, packages, the_plan, native, hold):
     """The publish policy (see the module's doc): the vetted plan's world
-    manifest published, and the branch's tag moved to it, only for a build
-    of a branch, with a signing key, of the commit checked out."""
+    manifest published, and the branch's tag moved to it (not with hold),
+    only for a build of a branch, with a signing key, of the commit checked
+    out."""
     branch, pr = os.environ.get("BUILDKITE_BRANCH", ""), os.environ.get("BUILDKITE_PULL_REQUEST", "false")
     key = os.environ.get("FLUFFY_WORLD_KEY_FILE", "")
     if not branch or pr != "false":
@@ -145,6 +156,9 @@ def publish(reg, packages, the_plan, native):
         fatal(f"world: branch {branch}'s tag would be longer than 128 characters")
     section("WORLD")
     publish_world(reg, name, key, packages, the_plan, commit, branch, native)
+    if hold:
+        log(f"world: {btag} not moved: held for the install test")
+        return
     advance_branch(reg, btag, name, commit)
 
 
@@ -226,8 +240,11 @@ def plan_rows(rows, the_plan):
 
 
 def main(args):
+    hold = args[:1] == ["--hold"]
+    if hold:
+        args = args[1:]
     if len(args) < 3 or args[0] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} --rows FILE [--native-1 FSTAB] [--cross FSTAB] <recipe>")
+        fatal(f"Usage: {sys.argv[0]} [--hold] --rows FILE [--native-1 FSTAB] [--cross FSTAB] <recipe>")
     rows = args[1]
     worlds, targets = plan.world_args(args[2:])
     if [os.path.basename(t) for t in targets] != ["world"]:
@@ -259,12 +276,16 @@ def main(args):
                 fatal(f"promote: {tag} is not the image {p['name']}'s row names")
         todo.append(p)
     section("PUBLISH")
+    if hold:
+        log(f"promote: {len(todo)} images to vet once the install test passes, {n_vetted} vetted already, of {len(packages)}")
+        todo = []
     for p in todo:
         # The .built version tagged as vetted (a tag never moves).
         if not reg.tag(registry.recipe_tag(p["recipe"], "built"), registry.recipe_tag(p["recipe"]), p["image"]):
             fatal(f"cache: could not promote {p['name']}")
-    log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
-    publish(reg, packages, the_plan, native)
+    if not hold:
+        log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
+    publish(reg, packages, the_plan, native, hold)
 
 
 if __name__ == "__main__":

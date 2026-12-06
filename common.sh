@@ -272,17 +272,17 @@ fs_by_name() {
     local -n __fbn="$1"
     local __fbn_pkg="$3"
     __fbn="$NULL"
+    fs_by_name_match() {
+        local src pkg ver
+        fs_str "$1" source src
+        if ! image_parts "$src" pkg ver || test "$pkg" != "$__fbn_pkg"
+        then
+            return 0
+        fi
+        __fbn="$1"
+        return 1 # found: stops table_each
+    }
     table_each "$2" fs_by_name_match
-}
-fs_by_name_match() {
-    local __fbm_src __fbm_pkg __fbm_ver
-    fs_str "$1" source __fbm_src
-    if ! image_parts "$__fbm_src" __fbm_pkg __fbm_ver || test "$__fbm_pkg" != "$__fbn_pkg"
-    then
-        return 0
-    fi
-    __fbn="$1"
-    return 1
 }
 
 # dfs [-s] VAR STEP NODE...: into VAR, NODEs and all they lead to, depth
@@ -322,7 +322,7 @@ dfs() {
         do
             dfs_visit "$__dfs_dep"
         done
-        __dfs_stack=("${__dfs_stack[@]:0:${#__dfs_stack[@]}-1}")
+        unset '__dfs_stack[-1]'
         __dfs_state["$__dfs_node"]=2
         __dfs_out+=("$__dfs_node")
     }

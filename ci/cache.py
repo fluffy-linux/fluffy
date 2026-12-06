@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci/cache.py build|check [WORLDS] RECIPE: a CI build step's or check
+"""ci/cache.py build|check|checked|converge [WORLDS] RECIPE: a CI build step's or check
 step's dealings with the binary cache for PKG, the package of RECIPE (a
 recipe file's path, as swbuild takes it), around swbuild, which builds and
 checks and only ever reads the cache.  WORLDS, natively: --native-1
@@ -49,6 +49,18 @@ tags nothing.
 
 checked: for a package with CHECKS, once every piece passed (the
 pipeline's check-<pkg> waits for them): its image tagged .checked.
+
+converge (natively): round 2 of a native world, PKG built as build builds
+it, with WORLDS' native-1 round 1's world (this build's own native rows,
+every package's line: ci/step) and the root's fstab the same rows, so
+that every mount is round 1's image.  Converged: PKG's image is the one
+its round-1 line names.  Inputs that came out of round 1 as they went in
+give its round-1 recipe checksum, nothing built; others give another,
+whose image is built (or cached) and published as build publishes it.
+Another image: the step fails, the image kept as its artifact (converge/,
+as verify/), a world that needs more than one round to reach its fixed
+point being a failed build (the user, 2026-12-06: "converge failure =
+build failure").
 
 Tags found are remembered for the build in /sw/.build/cache-seen of the
 root (FLUFFY), one line "TAG DIGEST" each, swbuild's too (the build step's
@@ -178,7 +190,9 @@ def found(cache, l, tag):
     return bool(d)
 
 
-def build(cache, worlds, recipe):
+def build(cache, worlds, recipe, round_1=None):
+    """round_1, converge's: PKG's line in round 1's world, which its image
+    must be."""
     # Its plan, worked out while it builds: the build doesn't wait for it.
     planned = plan.start([recipe], worlds)
     swbuild("build", "--defer-check", "--resolve-unvetted", *worlds, recipe)
@@ -187,6 +201,17 @@ def build(cache, worlds, recipe):
     vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
     if VERIFY:
         verify(cache, p, l, vetted)
+        return
+    if round_1 and l["image"] != round_1["image"]:
+        if os.path.exists(TREE):
+            os.remove(TREE)
+        kept = keep(l, "converge")
+        fatal(f"NOT CONVERGED: {p['name']} built in round 2 (recipe {l['recipe']}) as {l['image']}, "
+              f"but round 1 (recipe {round_1['recipe']}) as {round_1['image']}; the image built is {kept}")
+    if round_1 and l["recipe"] == round_1["recipe"]:
+        log(f"CONVERGED: {p['name']}'s inputs came out of round 1 as they went in")
+        if os.path.exists(TREE):
+            os.remove(TREE)
         return
     cached = next((t for t in (vetted, built) if found(cache, l, t)), None)
     if cached:
@@ -202,6 +227,21 @@ def build(cache, worlds, recipe):
         cache.push(ROOT + l["source"], built, "application/vnd.fluffy.image.v1", l["image"])
     if os.path.exists(TREE):
         os.remove(TREE)
+    if round_1:
+        log(f"CONVERGED: {p['name']} built in round 2 as round 1's image, {l['image']}")
+
+
+def keep(l, d):
+    """l's image copied into d (in the checkout, the agent's user's), as
+    the step's artifact; its path."""
+    kept = os.path.join(d, os.path.basename(l["source"]))
+    os.makedirs(d, exist_ok=True)
+    shutil.copyfile(ROOT + l["source"], kept)
+    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
+    if uid and gid:
+        for f in (d, kept):
+            os.chown(f, int(uid), int(gid))
+    return kept
 
 
 def verify(cache, p, l, vetted):
@@ -214,13 +254,7 @@ def verify(cache, p, l, vetted):
     if l["image"] == want:
         log(f"REPRODUCED({vetted}): {want}")
         return
-    kept = os.path.join("verify", os.path.basename(l["source"]))
-    os.makedirs("verify", exist_ok=True)
-    shutil.copyfile(ROOT + l["source"], kept)
-    uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
-    if uid and gid:
-        for f in ("verify", kept):
-            os.chown(f, int(uid), int(gid))
+    kept = keep(l, "verify")
     fatal(f"NOT REPRODUCED: {p['name']} built as {l['image']}, but {vetted} is {want}; the image built is {kept}")
 
 
@@ -284,11 +318,24 @@ def checked(cache, worlds, recipe):
     log(f"CHECKED({checked_}: every piece of {', '.join(p['checks'])})")
 
 
+def round_1_line(worlds, recipe):
+    """converge's: RECIPE's package's line in its native-1, round 1's
+    world."""
+    files = dict(zip(worlds[::2], worlds[1::2]))
+    if "--native-1" not in files or "CROSS" in os.environ:
+        fatal("converge is native, and takes round 1's world as --native-1")
+    name = os.path.basename(recipe)
+    for l in fstab.lines(files["--native-1"]):
+        if l["package"] == name and l["recipe"] and l["image"]:
+            return l
+    fatal(f"converge {name}: round 1's world has no line of its image")
+
+
 def main(args):
     worlds, rest = plan.world_args(args[1:])
     kind = args[0] if args else ""
-    if kind not in ("build", "check", "checked") or not 1 <= len(rest) <= (2 if kind == "check" else 1):
-        fatal(f"Usage: {sys.argv[0]} build|check|checked [--native-1 FSTAB] [--cross FSTAB] <recipe> (check: [<piece>])")
+    if kind not in ("build", "check", "checked", "converge") or not 1 <= len(rest) <= (2 if kind == "check" else 1):
+        fatal(f"Usage: {sys.argv[0]} build|check|checked|converge [--native-1 FSTAB] [--cross FSTAB] <recipe> (check: [<piece>])")
     recipe = rest[0]
     name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not token_file or not os.access(token_file, os.R_OK):
@@ -297,6 +344,8 @@ def main(args):
     cache = Cache(name, token_file)
     if kind == "check":
         check(cache, worlds, *rest)
+    elif kind == "converge":
+        build(cache, worlds, recipe, round_1_line(worlds, recipe))
     else:
         (build if kind == "build" else checked)(cache, worlds, recipe)
 

@@ -27,8 +27,17 @@ alone (promote.py promotes it alone, and refuses anything else):
                 vetted at once, and the world's manifest published (a
                 commit is all or nothing)
 and, for a native world:
+  converge-<pkg>
+                round 2, after every build: the package built again
+                with round 1's world as native-1, every mount round 1's
+                image, which must give round 1's image (ci/cache.py
+                converge); promote waits for them all
+  promote       --hold: the world published as world.<commit> alone,
+                nothing vetted, the branch's tag not moved
   install-test  once promote has passed: swctl installs the world on a
                 bare VM, adds world and removes it, each booted
+  advance       once the install test has passed: promote again, without
+                --hold: the plan vetted, the branch's tag moved
 and, for a cross world:
   native-plan   once promote has passed, the native half of the same
                 build planned (ci/step plan with no CROSS: a world without
@@ -199,20 +208,38 @@ def main(args):
             step(label, step_cmd + " boot-test" + args, builds, timeout_in_minutes=15,
                  artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
                                  "boot-test/boot-plot.svg"])
-        # promote: the whole plan vetted at once, after every build and
-        # check and both boot tests.
-        promote = step("promote", step_cmd + " promote" + tq, builds + checks + list(boots))
-        # install-test: once a native world is promoted, swctl installs it
-        # on a bare VM (the world's kept packages), adds world, removes it,
-        # each booted, then adds and removes world on the running system;
-        # the installer installs native worlds.  A short limit, for each
-        # boot's own is 3 minutes.
+        # converge: natively, round 2, a step per package, after every
+        # build (round 1's world is all of their rows): a world that
+        # doesn't reach its fixed point in one round fails (the user,
+        # 2026-12-06: "converge failure = build failure").
+        converges = []
         if plan["mode"] == "native":
+            for p in plan["packages"]:
+                converges.append(f"converge-{p['name']}")
+                step(converges[-1], f"{step_cmd} converge {shlex.quote(recipe(p['name']))}", builds,
+                     artifact_paths=["converge/*.squashfs"])
+        # promote: the whole plan vetted at once, after every build and
+        # check and both boot tests (and natively every converge step).
+        # Natively it holds (--hold: world.<commit> published alone) for
+        # the install test, which installs it by that tag: swctl installs
+        # it on a bare VM (the world's kept packages), adds world, removes
+        # it, each booted, then adds and removes world on the running
+        # system; the installer installs native worlds.  A short limit, for
+        # each boot's own is 3 minutes.  Then advance vets it and moves
+        # the branch's tag: nothing of a half is vetted before all its
+        # tests pass.
+        promoters = []
+        if plan["mode"] == "native":
+            promoters.append(step("promote", step_cmd + " promote --hold" + tq, builds + checks + list(boots) + converges))
             step("install-test", step_cmd + " install-test", ["promote"], timeout_in_minutes=45,
                  artifact_paths=["install-test/*.fstab", "install-test/*.sh", "install-test/*/*.log",
                                  "install-test/*/grub.cfg"])
+            promoters.append(step("advance", step_cmd + " promote" + tq, ["install-test"]))
+        else:
+            promoters.append(step("promote", step_cmd + " promote" + tq, builds + checks + list(boots)))
         if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
-            promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
+            for s in promoters:
+                s["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
         # The native half: once the cross world is promoted (it pins it),
         # in this build, under its lock.
         if plan["mode"] == "cross":

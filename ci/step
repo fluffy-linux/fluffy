@@ -33,13 +33,22 @@
 #                       systemd-analyze's report, which needs bash,
 #                       coreutils and gzip), its annotation posted pass or
 #                       fail
+#   converge RECIPE     natively, round 2: ci/cache.py converge RECIPE,
+#                       with round 1's world, every native build step's
+#                       rows (world_rows), as the root's fstab and as
+#                       --native-1 (the cross world pinned as ever): every
+#                       mount round 1's image, and RECIPE's image must be
+#                       round 1's
 #   install-test        install-test.sh of this build's world, once
 #                       promoted (world.<commit>, .cross for a cross
 #                       world): swctl's upgrade, add world and remove
 #                       world, each booted; each boot's annotation posted
-#   promote RECIPE...   ci/promote.py, with the targets' rows (a file, not
+#   promote [--hold] RECIPE...
+#                       ci/promote.py, with the targets' rows (a file, not
 #                       the fstab: promote builds nothing, and uses no
-#                       root); it promotes world's recipe alone
+#                       root); it promotes world's recipe alone; --hold,
+#                       world.<commit> published alone, for the install
+#                       test
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
 # name (the file's), names the meta-data: build-PKG's rows are fstab:PKG.
@@ -84,7 +93,7 @@
 # key (FLUFFY_WORLD_KEY_FILE).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-kind="${1:?Usage: ci/step plan|build|check|checked|boot-test|install-test|promote ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|converge|boot-test|install-test|promote ARG...}"
 shift
 env=() wargs=()
 test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
@@ -298,6 +307,26 @@ check|checked)
     took cache.py
     echo "ci/step: $spent"
     ;;
+converge)
+    test $# -eq 1 || { echo "Usage: ci/step converge RECIPE" >&2; exit 2; }
+    ! test -v CROSS || { echo "ci/step: converge is native" >&2; exit 2; }
+    recipe="$1"
+    enter_build
+    worlds
+    world_rows "${recipe##*/}"
+    took rows
+    # Round 1's world as native-1, in place of the pinned one; the cross
+    # world as pinned.
+    cp "$tmp/in" "$tmp/round-1.fstab"
+    wargs=(--native-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
+    bootstrap
+    took bootstrap
+    as_fstab
+    took fstab
+    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py converge "${wargs[@]}" "$recipe"
+    took cache.py
+    echo "ci/step: $spent"
+    ;;
 boot-test)
     analyze=() of=()
     test "${1:-}" != --analyze || { analyze=(--analyze); shift; }
@@ -343,11 +372,17 @@ install-test)
     exit "$rc"
     ;;
 promote)
-    (( $# > 0 )) || { echo "Usage: ci/step promote RECIPE..." >&2; exit 2; }
+    hold=()
+    if test "${1:-}" == --hold
+    then
+        hold=(--hold)
+        shift
+    fi
+    (( $# > 0 )) || { echo "Usage: ci/step promote [--hold] RECIPE..." >&2; exit 2; }
     worlds
     world_rows "${@##*/}"
     sudo --preserve-env="$cache,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
-        python3 -I ci/promote.py --rows "$tmp/in" "${wargs[@]}" "$@"
+        python3 -I ci/promote.py "${hold[@]}" --rows "$tmp/in" "${wargs[@]}" "$@"
     ;;
 *)
     echo "ci/step: no such step: $kind" >&2
