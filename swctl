@@ -10,6 +10,8 @@
 #   swctl add PKG...     PKGs kept, and all they need installed
 #   swctl remove PKG...  PKGs no longer kept, and what nothing kept needs
 #                        no longer installed
+#   swctl undo [SNAP]    the packages as they were at a snapshot (the
+#                        newest: the last change undone)
 #   swctl clean          the images no line of /etc/sw/fstab names deleted
 #   swctl status         the units whose processes run on an older /sw
 #
@@ -763,6 +765,85 @@ clean_line() {
     named["$src"]=1
 }
 
+# The lines undo puts back (undo_line): each one's image there, from the
+# snapshot's /var/sw if not, and its mount for mounts_changed.
+undo_snap=""
+undo_line() {
+    local src tgt sum
+    fs_str "$1" source src
+    fs_str "$1" target tgt
+    mounts_new+=("$src $tgt")
+    get_fs_opt "$1" X-fluffy.image-checksum sum || fatal "swctl: $undo_snap/etc/sw/fstab's $tgt names no image checksum"
+    check_sha256 "$src" "$sum" && return 0
+    test -f "$undo_snap$src" || fatal "swctl: $src is neither in /var/sw nor in $undo_snap: nothing changed"
+    cp --reflink=auto "$undo_snap$src" "$src.new"
+    check_sha256 "$src.new" "$sum" || { rm -f "$src.new"; fatal "swctl: $undo_snap$src is not its image: nothing changed"; }
+    mv -f "$src.new" "$src"
+}
+
+# swctl undo [SNAPSHOT]: the packages the running system had when
+# SNAPSHOT (one of /.snapshots' swctl made, by its name; the newest by
+# default) was taken, put back, at once: its /etc/sw/fstab and the world
+# it installed from (/var/sw/fstab, checked again), each image from
+# /var/sw or, if swctl clean took it since, copied from the snapshot's
+# own (reflinked, checked by its sha256).  A snapshot is taken first, as
+# before any change, so undo again is redo.  Only the packages go back:
+# the rest of / (/var's data) is as it is; booting the snapshot from
+# grub is going back whole.  A kernel can't change on a running system:
+# undo says so when linux differs, and the next boot has it (grub.cfg).
+cmd_undo() {
+    test $# -le 1 || fatal "Usage: $0 undo [snapshot]"
+    test -z "$root" || fatal "swctl: undo is the running system's (no FLUFFY)"
+    local snap t how old new linux_old="" linux_new="" fs init_src
+    local -a snaps=() mounts_old=() mounts_new=()
+    local -A head=()
+    load_libmount
+    snaps=("$snapshots"/*.swctl-*)
+    test -e "${snaps[0]}" || fatal "swctl: no snapshot of swctl's in $snapshots"
+    snap="${snaps[-1]}"
+    if test $# -eq 1
+    then
+        snap="$snapshots/${1##*/}"
+        test -d "$snap" || fatal "swctl: no snapshot $1 (ls $snapshots)"
+    fi
+    if test ! -f "$snap/etc/sw/fstab" || test ! -f "$snap/var/sw/fstab"
+    then
+        fatal "swctl: $snap has no /etc/sw/fstab or /var/sw/fstab: nothing to put back"
+    fi
+    world_check "$snap/var/sw/fstab" head
+    table_load t /etc/sw/fstab
+    table_each "$t" mount_pair
+    dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
+    test "$fs" == "$NULL" || fs_str "$fs" source linux_old
+    dlcall mnt_free_table "$t"
+    old="$(printf '%s\n' "${mounts_old[@]}" | LC_ALL=C sort)"
+    undo_snap="$snap"
+    table_load t "$snap/etc/sw/fstab"
+    table_each "$t" undo_line
+    dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
+    test "$fs" == "$NULL" || fs_str "$fs" source linux_new
+    dlcall mnt_free_table "$t"
+    new="$(printf '%s\n' "${mounts_new[@]}" | LC_ALL=C sort)"
+    mounts_changed=""
+    test "$new" == "$old" || mounts_changed=1
+    snapshot_before undo
+    cp "$snap/var/sw/fstab" /var/sw/fstab.new
+    cp "$snap/var/sw/fstab.sig" /var/sw/fstab.sig.new
+    cp "$snap/etc/sw/fstab" /etc/sw/fstab.new
+    chmod 0644 /etc/sw/fstab.new
+    mv -f /var/sw/fstab.sig.new /var/sw/fstab.sig
+    mv -f /var/sw/fstab.new /var/sw/fstab
+    mv -f /etc/sw/fstab.new /etc/sw/fstab
+    table_load t /etc/sw/fstab
+    dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/init int:0
+    test "$fs" == "$NULL" || { fs_str "$fs" source init_src; install_init "$init_src"; }
+    dlcall mnt_free_table "$t"
+    applied how
+    log "swctl: undone to ${snap##*/} (${head[commit]}): $how"
+    test "$linux_old" == "$linux_new" ||
+        log "swctl: linux changes from ${linux_old##*/} to ${linux_new##*/}: restart to boot it"
+}
+
 # swctl clean: every image in the root's /var/sw that no line of its
 # /etc/sw/fstab names deleted, as apt clean empties its cache: what was
 # fetched for a package since removed, or for a world since upgraded
@@ -847,6 +928,6 @@ cmd_status() {
     return 1
 }
 
-test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove|clean|status ..."
+test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove|undo|clean|status ..."
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
 "cmd_${1//-/_}" "${@:2}"

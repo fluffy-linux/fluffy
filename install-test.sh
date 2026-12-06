@@ -219,23 +219,37 @@ do
     test -f "$src" || fail "swctl clean deleted $src, which /etc/sw/fstab names"
 done < /etc/sw/fstab
 test "$(images)" = "$before" || fail "$(images) images after swctl clean, for $before packages"
+cleaned="$(images)"
 running "after swctl clean"
 # The snapshot keeps its own: world's images, deleted from /var/sw, are
 # still in the one before remove world.
 test -f "${snaps[1]}$(source_of "${snaps[1]}/etc/sw/fstab" /sw/gcc)" ||
     fail "${snaps[1]} lost gcc's image to swctl clean"
-# Five snapshots kept: four more changes (vim, kept already, added again)
-# make six, the oldest deleted.
+# swctl undo to the snapshot before remove world: world back at once, its
+# images copied from the snapshot (swctl clean deleted /var/sw's); then
+# undo again (the newest snapshot, the one undo took): world gone again.
+"$swctl" undo "${snaps[1]##*/}" || fail "swctl undo ${snaps[1]##*/}: status $?"
+test "$(packages)" = "$added" || fail "$(packages) packages after swctl undo, $added with world"
+new_sees /sw/gcc/bin || fail "a service started after swctl undo sees no /sw/gcc/bin"
+source_of /etc/sw/fstab /sw/world > /dev/null || fail "/etc/sw/fstab has no world after swctl undo"
+pid1_new || fail "PID 1 runs $(readlink /proc/1/exe) after swctl undo"
+running "after swctl undo"
+"$swctl" undo || fail "swctl undo (redo): status $?"
+test "$(packages)" = "$before" || fail "$(packages) packages after swctl undo again, $before before"
+test ! -e "$sw/gcc" || fail "PID 1 sees /sw/gcc after swctl undo again"
+running "after swctl undo again"
+# Five snapshots kept: more changes (vim, kept already, added again) make
+# more, the oldest deleted.
 for _ in 1 2 3 4
 do
     "$swctl" add vim > /dev/null 2>&1 || fail "swctl add vim: status $?"
 done
 kept=(/.snapshots/*.swctl-*)
-test "${#kept[@]}" = 5 || fail "${#kept[@]} snapshots after six changes, not 5: ${kept[*]}"
+test "${#kept[@]}" = 5 || fail "${#kept[@]} snapshots after eight changes, not 5: ${kept[*]}"
 test ! -e "${snaps[0]}" || fail "the oldest snapshot, ${snaps[0]}, is still there"
-running "after six changes"
+running "after eight changes"
 findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
-echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; $held images, $(images) after swctl clean; running"
+echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; undo and redo; $held images, $cleaned after swctl clean; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
 cmp -s "$OUT/4-tools.fstab" <(on_image) ||
