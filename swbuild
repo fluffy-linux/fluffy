@@ -624,45 +624,6 @@ fstab_register() {
     test -z "$fs_src" || test "$fs_src" == "$2" || rm -f "$fs_src"
 }
 
-# dfs [-s] VAR STEP NODE...: into VAR, NODEs and all they lead to, depth
-# first, each after what it leads to; STEP NODE sets step_deps.  A cycle is
-# fatal; with -s, its edge back is skipped.
-dfs() {
-    local skip=""
-    test "$1" != -s || { skip=1; shift; }
-    local -n __dfs_out="$1"
-    local step_fn="$2"
-    shift 2
-    local -A state=()
-    local -a call_stack=()
-    __dfs_out=()
-
-    dfs_visit() {
-        local node="$1" dep
-        case "${state[$node]:-0}" in
-            2) return 0 ;;
-            1) test -n "$skip" || fatal "circular dependency detected: ${call_stack[*]} -> $node"; return 0 ;;
-        esac
-        local -a step_deps=()
-        "$step_fn" "$node"
-        state["$node"]=1
-        call_stack+=("$node")
-        for dep in "${step_deps[@]}"
-        do
-            dfs_visit "$dep"
-        done
-        call_stack=("${call_stack[@]:0:${#call_stack[@]}-1}")
-        state["$node"]=2
-        __dfs_out+=("$node")
-    }
-
-    local node
-    for node in "$@"
-    do
-        dfs_visit "$node"
-    done
-}
-
 # mount_pkgs PKG...: PKGs and all they NEED, by their lines, each mounted
 # read-only at its line's mount point.  Natively, by the lines of the
 # build's inputs (native_inputs), one per mount point, each NEED read as
@@ -670,40 +631,26 @@ dfs() {
 # Always in a subshell: natively the table is the inputs' after it.
 mount_pkgs() {
     local -a order=()
-    local -A line=()
+    local name src
     test -v CROSS || { local FSTAB=/sw/.build/inputs; reload_fstab; }
 
-    line_step() {
-        local pkg_name="$1" fs src needs_str=""
-        plain_name package "$pkg_name"
-
-        fs_by_name fs "$pkg_name"
-        if test "$fs" == "$NULL"
-        then
-            fatal "package $pkg_name not found in $FSTAB"
-        fi
-
-        fs_str "$fs" source src
-        if test ! -f "$src"
-        then
-            fatal "squashfs file not found: $src"
-        fi
-
-        line["$pkg_name"]="$fs"
-        if get_fs_opt "$fs" "X-fluffy.needs" needs_str && test -n "$needs_str"
-        then
-            IFS=, read -ra step_deps <<< "$needs_str"
-        fi
-        test -v CROSS || step_deps=("${step_deps[@]%-pass+([0-9])}")
-    }
-
-    # Natively NEEDS may loop (glibc and libgcc NEED each other).
+    # (needs_closure: natively as a system mounts them, -f, a -passN NEED
+    # its final and NEEDS looping, glibc and libgcc each other's.)
+    for name
+    do
+        plain_name package "$name"
+    done
     if test -v CROSS
     then
-        dfs order line_step "$@"
+        needs_closure order "$@"
     else
-        dfs -s order line_step "$@"
+        needs_closure order -f "$@"
     fi
+    for name in "${order[@]}"
+    do
+        fs_str "${needs_line[$name]}" source src
+        test -f "$src" || fatal "squashfs file not found: $src"
+    done
 
     # One image per mount point: a final image takes its mount point from a
     # -passN's, which stands in for it until it is built (both are needed
@@ -713,7 +660,7 @@ mount_pkgs() {
     local name fs tgt src
     for name in "${order[@]}"
     do
-        fs="${line[$name]}"
+        fs="${needs_line[$name]}"
         fs_str "$fs" target tgt
         if test "$tgt" == "/sw/$name"
         then
@@ -734,7 +681,7 @@ mount_pkgs() {
 
     for name in "${order[@]}"
     do
-        fs="${line[$name]}"
+        fs="${needs_line[$name]}"
         fs_str "$fs" target tgt
         test "${target_fs[$tgt]}" == "$fs" || continue
         fs_str "$fs" source src
@@ -2137,7 +2084,6 @@ cmd_deploy() {
     test $# -ge 2 || fatal "Usage: $0 deploy <target> <recipe...>"
     local target="$1" arg recipe_dir recipe_name name src img line
     local -a deployed=() todo=()
-    local -A line_of=() pass_of=()
     shift
     test -d "$target" || fatal "deploy: no directory $target"
     for arg
@@ -2146,31 +2092,9 @@ cmd_deploy() {
         [[ "$recipe_name" != *-pass+([0-9]) ]] || fatal "deploy: $recipe_name is a -passN build, which no system mounts"
         todo+=("$recipe_name")
     done
-    # The closure, by a worklist: with each -passN read as its final, the
-    # NEEDS can loop (glibc NEEDS libgcc, which NEEDS glibc-pass1).
-    local fs needs need i=0
-    local -a deps=()
-    while (( i < ${#todo[@]} ))
-    do
-        name="${todo[i]}"
-        i=$(( i + 1 ))
-        test -z "${line_of[$name]:-}" || continue
-        fs_by_name fs "$name"
-        test "$fs" != "$NULL" ||
-            fatal "deploy: $FSTAB has no line of $name${pass_of[$name]:+, the final ${pass_of[$name]} (a NEED) stands in for}"
-        line_of["$name"]="$fs"
-        deployed+=("$name")
-        needs=""
-        get_fs_opt "$fs" X-fluffy.needs needs || true
-        test -n "$needs" || continue
-        IFS=, read -ra deps <<< "$needs"
-        for need in "${deps[@]}"
-        do
-            mount_name name "$need"
-            test "$name" == "$need" || pass_of["$name"]="$need"
-            todo+=("$name")
-        done
-    done
+    # The targets and all they NEED, as a system mounts them (needs_closure
+    # -f: a -passN NEED read as its final).
+    needs_closure deployed -f "${todo[@]}"
     # Each image under its own name, unless TARGET has another image of
     # that name (a dev build of the same VERSION): then under its name with
     # its sha256's first 12 digits, its line naming that, so the image
@@ -2180,8 +2104,8 @@ cmd_deploy() {
     local dst
     for name in "${deployed[@]}"
     do
-        fs_str "${line_of[$name]}" source src
-        get_fs_opt "${line_of[$name]}" X-fluffy.image-checksum img || fatal "deploy: $name's line names no image checksum"
+        fs_str "${needs_line[$name]}" source src
+        get_fs_opt "${needs_line[$name]}" X-fluffy.image-checksum img || fatal "deploy: $name's line names no image checksum"
         test -f "${FLUFFY:-}$src" || fatal "deploy: ${FLUFFY:-}$src, the image $name's line names, is missing"
         check_sha256 "${FLUFFY:-}$src" "$img" || fatal "deploy: ${FLUFFY:-}$src is not the image $name's line names"
         dst="$src"

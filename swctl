@@ -124,32 +124,6 @@ world_check() {
     fatal "swctl: $1 is not signed by a trusted key (${keys[*]})"
 }
 
-# table_load VAR FILE: into VAR, a new libmount table of FILE's lines
-# (comments kept); an empty one if there is no FILE.
-table_load() {
-    local -n __tl="$1"
-    call_ptr __tl mnt_new_table
-    call mnt_table_set_parser_errcb "$__tl" "$NULL"
-    call mnt_table_enable_comments "$__tl" "int:1"
-    test ! -f "$2" || call mnt_table_parse_fstab "$__tl" "string:$2"
-}
-
-# table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in order.
-table_each() {
-    local itr p_fs ret
-    local -a val=(pointer:0)
-    call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
-    call_ptr p_fs malloc "ulong:8"
-    pack "$p_fs" val
-    while dlcall -r int -n ret mnt_table_next_fs "$1" "$itr" "$p_fs" && test "$ret" == "int:0"
-    do
-        unpack "$p_fs" val
-        "$2" "${val[0]}"
-    done
-    dlcall free "$p_fs"
-    dlcall mnt_free_iter "$itr"
-}
-
 # print_line FS: the line FS as libmount reads it: SOURCE TARGET FSTYPE
 # OPTIONS 0 0.
 print_line() {
@@ -223,27 +197,24 @@ kept_read() {
 # world has no line of.  VAR[NAME] is system, user or needed.
 install_set() {
     local -n __is="$1"
-    local name need
-    local -a todo=()
+    local name mnt_table="$world_table" FSTAB="swctl: the world"
+    local -a roots=() all=()
     __is=()
     for name in "${!w_keep[@]}"
     do
-        test "${w_keep[$name]}" != system || { __is["$name"]=system; todo+=("$name"); }
+        test "${w_keep[$name]}" != system || { __is["$name"]=system; roots+=("$name"); }
     done
     for name in "${@:2}"
     do
         test -n "${w_fs[$name]:-}" || fatal "swctl: the world has no package $name"
-        test -n "${__is[$name]:-}" || { __is["$name"]=user; todo+=("$name"); }
+        test -n "${__is[$name]:-}" || { __is["$name"]=user; roots+=("$name"); }
     done
-    while (( ${#todo[@]} > 0 ))
+    # (common.sh's needs_closure, by the world's lines, as a system mounts
+    # them: -f, a -passN NEED read as its final.)
+    needs_closure all -f "${roots[@]}"
+    for name in "${all[@]}"
     do
-        name="${todo[-1]}"
-        unset 'todo[-1]'
-        for need in ${w_needs[$name]:-}
-        do
-            test -n "${w_fs[$need]:-}" || fatal "swctl: $name NEEDS $need, which the world has no line of"
-            test -n "${__is[$need]:-}" || { __is["$need"]=needed; todo+=("$need"); }
-        done
+        test -n "${__is[$name]:-}" || __is["$name"]=needed
     done
 }
 

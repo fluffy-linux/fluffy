@@ -154,19 +154,40 @@ check_sha256() {
 
 mnt_table="$NULL"
 
+# table_load VAR FILE: into VAR, a new libmount table of FILE's lines
+# (comments kept); an empty one if there is no FILE.
+table_load() {
+    local -n __tl="$1"
+    call_ptr __tl mnt_new_table
+    call mnt_table_set_parser_errcb "$__tl" "$NULL"
+    call mnt_table_enable_comments "$__tl" "int:1"
+    test ! -f "$2" || call mnt_table_parse_fstab "$__tl" "string:$2"
+}
+
+# table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in order.
+table_each() {
+    local itr p_fs ret
+    local -a val=(pointer:0)
+    call_ptr itr mnt_new_iter "int:$MNT_ITER_FORWARD"
+    call_ptr p_fs malloc "ulong:8"
+    pack "$p_fs" val
+    while dlcall -r int -n ret mnt_table_next_fs "$1" "$itr" "$p_fs" && test "$ret" == "int:0"
+    do
+        unpack "$p_fs" val
+        "$2" "${val[0]}"
+    done
+    dlcall free "$p_fs"
+    dlcall mnt_free_iter "$itr"
+}
+
+# reload_fstab: mnt_table, the lines the fstab layer below works on,
+# FSTAB's again (table_load).
 reload_fstab() {
     if test -n "${mnt_table:-}" && test "$mnt_table" != "$NULL"
     then
         dlcall mnt_free_table "$mnt_table"
     fi
-    call_ptr mnt_table mnt_new_table
-    call mnt_table_set_parser_errcb "$mnt_table" $NULL
-    call mnt_table_enable_comments "$mnt_table" "int:1"
-
-    if test -f "$FSTAB"
-    then
-        call mnt_table_parse_fstab "$mnt_table" "string:$FSTAB"
-    fi
+    table_load mnt_table "$FSTAB"
 }
 
 fs_str() {
@@ -238,6 +259,86 @@ fs_by_name() {
     done
     dlcall free "$p_fs"
     dlcall mnt_free_iter "$itr"
+}
+
+# dfs [-s] VAR STEP NODE...: into VAR, NODEs and all they lead to, depth
+# first, each after what it leads to; STEP NODE sets step_deps.  A cycle is
+# fatal; with -s, its edge back is skipped.
+dfs() {
+    local skip=""
+    test "$1" != -s || { skip=1; shift; }
+    local -n __dfs_out="$1"
+    local step_fn="$2"
+    shift 2
+    local -A state=()
+    local -a call_stack=()
+    __dfs_out=()
+
+    dfs_visit() {
+        local node="$1" dep
+        case "${state[$node]:-0}" in
+            2) return 0 ;;
+            1) test -n "$skip" || fatal "circular dependency detected: ${call_stack[*]} -> $node"; return 0 ;;
+        esac
+        local -a step_deps=()
+        "$step_fn" "$node"
+        state["$node"]=1
+        call_stack+=("$node")
+        for dep in "${step_deps[@]}"
+        do
+            dfs_visit "$dep"
+        done
+        call_stack=("${call_stack[@]:0:${#call_stack[@]}-1}")
+        state["$node"]=2
+        __dfs_out+=("$node")
+    }
+
+    local node
+    for node in "$@"
+    do
+        dfs_visit "$node"
+    done
+}
+
+# needs_closure VAR [-f] ROOT...: into VAR, ROOTs and all they NEED,
+# transitively, by mnt_table's lines (fs_by_name, X-fluffy.needs), each
+# after what it NEEDS, and each one's line into needs_line[NAME].  The one
+# walk of NEEDS: what a build mounts (swbuild's mount_pkgs), what goes on
+# a disk (swbuild deploy) and what a system installs (swctl install_set).
+# Without -f, NEEDS as their lines name them, a cycle fatal: a cross
+# build's mounts, whose -passN images stand in for finals not built yet.
+# With -f, as a system mounts them: a -passN NEED read as its final
+# (libgcc NEEDS glibc-pass1, which is glibc there), and the cycles that
+# makes passed over (glibc NEEDS libgcc).  Fatal on a name without a
+# line, naming what NEEDS it.
+declare -A needs_line=()
+needs_closure() {
+    local -n __nc="$1"
+    shift
+    local __final=""
+    test "${1:-}" != -f || { __final=1; shift; }
+    local -A __by=()
+    needs_line=()
+    needs_step() {
+        local fs v d
+        fs_by_name fs "$1"
+        test "$fs" != "$NULL" ||
+            fatal "${FSTAB:-the fstab} has no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"
+        needs_line["$1"]="$fs"
+        get_fs_opt "$fs" X-fluffy.needs v || v=""
+        IFS=, read -ra step_deps <<< "$v"
+        test -z "$__final" || step_deps=("${step_deps[@]%-pass+([0-9])}")
+        for d in "${step_deps[@]}"
+        do
+            test -n "${__by[$d]:-}" || __by["$d"]="$1"
+        done
+    }
+    if test -n "$__final"
+    then
+        dfs -s __nc needs_step "$@"
+    else
+        dfs __nc needs_step "$@"
+    fi
 }
 
 # A package's image is /sw/PKG-VERSION.squashfs (image_path VAR PKG VERSION),
