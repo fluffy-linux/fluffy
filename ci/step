@@ -24,12 +24,15 @@
 #                       rows: CHECK, or the piece of its CHECKS
 #   checked RECIPE      ci/cache.py checked RECIPE, with build-PKG's rows:
 #                       once every piece of its CHECKS passed
-#   boot-test [--analyze] RECIPE...
-#                       swbuild fetch of the targets, with their rows
-#                       (the images they need to run), then boot-test.sh
-#                       of them (--analyze: with systemd-analyze's
-#                       report, which needs bash, coreutils and gzip),
-#                       its annotation posted pass or fail
+#   boot-test [--analyze] [--of WORLD] RECIPE...
+#                       swbuild fetch of the targets, with the rows of
+#                       WORLD (the targets themselves without it), as
+#                       promote takes them (world_rows), the images they
+#                       need to run, then boot-test.sh of them, which
+#                       deploys them and all they NEED (--analyze: with
+#                       systemd-analyze's report, which needs bash,
+#                       coreutils and gzip), its annotation posted pass or
+#                       fail
 #   install-test        install-test.sh of this build's world, once
 #                       promoted (world.<commit>, .cross for a cross
 #                       world): swctl's upgrade, add world and remove
@@ -190,28 +193,16 @@ every_pkg() {
     mapfile -t pkgs < <(awk 'NF { print $1 }' "$tmp/every")
 }
 
-# needs_rows PKG...: the rows of PKGs' build steps, then of every package
-# their lines NEED and have no line of (ci/needs.py, from the lines'
-# X-fluffy.needs: a -passN NEED read as its final), again until none is
-# missing: a boot test's targets and all they NEED, transitively, by the
-# lines themselves (a package's own build rows cover what its build
-# mounts, not what it NEEDS).  A package asked for twice is fatal: its
-# build step's rows lack its own line.  Its own returns, as rows'.
-needs_rows() {
-    local -a want=("$@")
-    local -A asked=()
-    local p
-    while (( ${#want[@]} > 0 ))
-    do
-        for p in "${want[@]}"
-        do
-            test -z "${asked[$p]:-}" || { echo "ci/step: ${ns}fstab:$p has no line of $p" >&2; return 1; }
-            asked["$p"]=1
-        done
-        rows "${want[@]}" || return
-        python3 -I ci/needs.py "$tmp/in" > "$tmp/missing" || return
-        mapfile -t want < "$tmp/missing"
-    done
+# world_rows PKG...: the world's rows, its every line, as promote takes
+# them: the build steps' of PKGs, the world's targets (a cross world's own
+# build rows are its whole plan's lines), natively every build step's (a
+# native world is every package of the plan: every_pkg).  The boot tests
+# take them too, and swbuild deploy picks the targets and all they NEED.
+# Its own returns, as rows'.
+world_rows() {
+    pkgs=("$@")
+    every_pkg || return
+    rows "${pkgs[@]}"
 }
 
 # A step can land on a fresh agent: bootstrap its root first
@@ -306,24 +297,25 @@ check|checked)
     echo "ci/step: $spent"
     ;;
 boot-test)
-    analyze=()
+    analyze=() of=()
     test "${1:-}" != --analyze || { analyze=(--analyze); shift; }
-    (( $# > 0 )) || { echo "Usage: ci/step boot-test [--analyze] RECIPE..." >&2; exit 2; }
-    # The rows of the targets and all they NEED (needs_rows) are the
-    # root's fstab: swbuild fetch finds every package by its line and
-    # fetches the images the targets need to run, all at once, as swctl
-    # add will install a signed manifest's lines (not the -passN builds,
-    # which boot-test.sh, deploying the targets, leaves out of the image).
-    # (Those of this build's steps aren't vetted yet: promote comes after
-    # this.)  The annotation (the result, systemd-analyze's times and
-    # plot) is posted whether the boot
+    test "${1:-}" != --of || { of=("${2:?Usage: ci/step boot-test [--analyze] [--of WORLD] RECIPE...}"); shift 2; }
+    (( $# > 0 )) || { echo "Usage: ci/step boot-test [--analyze] [--of WORLD] RECIPE..." >&2; exit 2; }
+    (( ${#of[@]} > 0 )) || of=("$@")
+    # The world's rows (world_rows: every line, as promote takes them)
+    # are the root's fstab: swbuild fetch finds every package by its line
+    # and fetches the images the targets need to run, all at once, as
+    # swctl add will install a signed manifest's lines, and boot-test.sh
+    # deploys the targets and all they NEED (not the -passN builds,
+    # which it leaves out of the image).  (Those of this build's steps
+    # aren't vetted yet: promote comes after this.)  The annotation (the
+    # result, systemd-analyze's times and plot) is posted whether the boot
     # passed or not, under the step's key: the world's boot and the kept
     # set's (KEEP=system) each have their own.
     # (One && chain: errexit doesn't hold in front of ||.)
-    pkgs=("${@##*/}")
     rc=0
     worlds &&
-        needs_rows "${pkgs[@]}" &&
+        world_rows "${of[@]##*/}" &&
         bootstrap &&
         as_fstab &&
         sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "${wargs[@]}" "$@" &&
@@ -351,10 +343,8 @@ install-test)
     ;;
 promote)
     (( $# > 0 )) || { echo "Usage: ci/step promote RECIPE..." >&2; exit 2; }
-    pkgs=("${@##*/}")
-    every_pkg
     worlds
-    rows "${pkgs[@]}"
+    world_rows "${@##*/}"
     sudo --preserve-env="$cache,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
         python3 -I ci/promote.py --rows "$tmp/in" "${wargs[@]}" "$@"
     ;;

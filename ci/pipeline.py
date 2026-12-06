@@ -191,7 +191,10 @@ def main(args):
         kept = [recipe(p["name"]) for p in plan["packages"] if p["keep"] == "system"]
         if not kept:
             fatal("ci/pipeline.py: no package is kept (KEEP=system): nothing to boot the least system with")
-        boots = {"boot-test": " --analyze" + tq, "boot-test-system": "".join(" " + shlex.quote(r) for r in kept)}
+        # Each takes the world's lines (ci/step world_rows) and deploys
+        # its targets and all they NEED (swbuild deploy).
+        boots = {"boot-test": " --analyze" + tq,
+                 "boot-test-system": " --of" + tq + "".join(" " + shlex.quote(r) for r in kept)}
         for label, args in boots.items():
             step(label, step_cmd + " boot-test" + args, builds, timeout_in_minutes=15,
                  artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
