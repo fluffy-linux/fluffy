@@ -1,0 +1,42 @@
+source host-build
+
+VERSION=1.0
+
+# The cross build's build tool (cross-build's SWBUILD): the checkout's
+# swbuild and the common.sh it sources, as swctl's recipe takes them, run
+# with the pass1 builds.  Built with the host's tools, as those are: a
+# cross build's other packages are built by it, in FLUFFY's root.
+ARCHIVES=(
+    b1a9c9e9aceebcf56591f11e119f37c184cc0b29276dec2ea528270a540b4bb3 file://../swbuild
+    a1a3b2f86186a8262c27bd4d91a48fc163e778982d42f773c10f6c561f1e5835 file://../common.sh
+)
+
+# What swbuild runs, each named though another brings it: bash with
+# ctypes.sh, and its own steps' tools: fetching with curl and git (the
+# cache's downloads with findutils' xargs and gawk), unpacking with tar
+# and the compressors it calls (bzip2, gzip, xz), a root's /etc with
+# grep, making the image with squashfs-tools, mounting through
+# util-linux's libmount, and coreutils.
+NEEDS=(
+    bash-pass1
+    bzip2-pass1
+    coreutils-pass1
+    ctypes-sh-pass1
+    curl-pass1
+    findutils-pass1
+    gawk-pass1
+    git-pass1
+    grep-pass1
+    gzip-pass1
+    squashfs-tools-pass1
+    tar-pass1
+    util-linux-pass1
+    xz-pass1
+)
+
+# swbuild sources the common.sh beside it.
+INSTALL() {
+    mkdir -pv $DESTDIR/sw/swbuild/bin
+    install -v -m 0755 swbuild $DESTDIR/sw/swbuild/bin/swbuild
+    install -v -m 0644 common.sh $DESTDIR/sw/swbuild/bin/common.sh
+}

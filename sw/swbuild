@@ -1,0 +1,58 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0
+
+# The native build's build tool (fluffy-build's SWBUILD): the checkout's
+# swbuild and the common.sh it sources, as swbuild-pass1, run with the
+# final packages.  Built by swbuild-pass1 in a cross build, and natively
+# by an earlier generation of itself (NOTES: the native fixed point).
+ARCHIVES=(
+    b1a9c9e9aceebcf56591f11e119f37c184cc0b29276dec2ea528270a540b4bb3 file://../swbuild
+    a1a3b2f86186a8262c27bd4d91a48fc163e778982d42f773c10f6c561f1e5835 file://../common.sh
+)
+
+# What swbuild runs, each named though another brings it: as
+# swbuild-pass1's, the final packages.  (No zstd: swbuild runs no zstd,
+# mksquashfs compresses with its own library, and no recipe's archive is
+# a .tar.zst.)
+NEEDS=(
+    bash
+    bzip2
+    coreutils
+    ctypes-sh
+    curl
+    findutils
+    gawk
+    git
+    grep
+    gzip
+    squashfs-tools
+    tar
+    util-linux
+    xz
+)
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash
+        coreutils-pass1
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        coreutils
+    )
+fi
+
+# swbuild sources the common.sh beside it.
+INSTALL() {
+    mkdir -pv $DESTDIR/sw/swbuild/bin
+    install -v -m 0755 swbuild $DESTDIR/sw/swbuild/bin/swbuild
+    install -v -m 0644 common.sh $DESTDIR/sw/swbuild/bin/common.sh
+}

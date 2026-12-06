@@ -5,11 +5,15 @@
 
 set -euo pipefail
 
-# The checkout: swbuild's directory, which holds work/ and common.sh, and
-# is bound into a build's root at its own path.
-checkout="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# swbuild's own directory, which holds the common.sh it sources: the
+# checkout's, or, as a package (swbuild-pass1, swbuild), the copy beside it.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh disable=SC2218
-builtin source "$checkout/common.sh"
+builtin source "$here/common.sh"
+# The checkout: where the recipes, work/ and the build's state are, bound
+# into a build's root at its own path.  swbuild's own directory, run from
+# the checkout; the package's swbuild in a root is told it (build-one).
+checkout="$here"
 # A recipe's source X.common reads X.common beside it, never a file of PATH's.
 shopt -u sourcepath
 
@@ -82,14 +86,15 @@ recipe_arg() {
 
 # recipe_eval DIR PKG: the recipe DIR/PKG sourced in DIR, where its
 # includes are, over nothing of another recipe's; fatal without a valid
-# VERSION or a build environment (SWBUILD_NEEDS and SWBUILD_ENV, from a
-# file it sources: there is no default, on purpose), or with a KEEP but
+# VERSION or a build environment (SWBUILD, and SWBUILD_ENV when it is
+# empty, from a file it sources: there is no default, on purpose), or
+# with a KEEP but
 # KEEP=system (a package kept from the start, the set a system boots
 # with; swctl alone writes keep=user): a recipe says that, or nothing.
 recipe_eval() {
     local back="$PWD"
     unset -f MAKE CHECK INSTALL SWBUILD_ENV
-    unset SWBUILD_NEEDS
+    unset SWBUILD
     unset KEEP
     VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() CHECKS=()
     cd "$1"
@@ -109,10 +114,20 @@ recipe_eval() {
         is_plain_name "$piece" || fatal "invalid piece in $2's CHECKS: '$piece'"
     done
     (( ${#CHECKS[@]} == 0 )) || test "$(type -t CHECK)" == function || fatal "$2 has CHECKS but no CHECK"
-    # (SWBUILD_NEEDS is set by what the recipe sources.)
+    # (SWBUILD is set by what the recipe sources: the build tool, a
+    # package, whose environment the phases get (tool_env); or empty, the
+    # host's tools, and then SWBUILD_ENV is the phases'.)
     # shellcheck disable=SC2153
-    [[ "$(type -t SWBUILD_ENV)" == function && "$(declare -p SWBUILD_NEEDS 2> /dev/null)" == "declare -a"* ]] ||
-        fatal "$2 sources no build environment (a file that sets SWBUILD_NEEDS and defines SWBUILD_ENV)"
+    test -v SWBUILD || fatal "$2 sources no build environment (a file that sets SWBUILD)"
+    if test -n "$SWBUILD"
+    then
+        plain_name package "$SWBUILD"
+        test "$(type -t SWBUILD_ENV)" != function ||
+            fatal "$2's build environment names a build tool ($SWBUILD) and defines SWBUILD_ENV: the tool's is the phases'"
+    else
+        test "$(type -t SWBUILD_ENV)" == function ||
+            fatal "$2's build environment names no build tool (SWBUILD) and defines no SWBUILD_ENV"
+    fi
 }
 
 # as_root: root again (the saved uid), for one of swbuild's own steps in a
@@ -302,7 +317,7 @@ git_submodules() {
         name="${key#submodule.}"
         name="${name%.path}"
         # A path naming no gitlink is skipped, as git skips it.  (read, not
-        # awk: PREPARE has only SWBUILD_NEEDS' tools.)
+        # awk: PREPARE has only the build tool's.)
         type="" sub=""
         read -r mode type sub _ < <(store_git ls-tree "$commit" -- "$path") || true
         test "$type" == commit || continue
@@ -821,7 +836,7 @@ make_dirs() {
 #
 # sandbox_tools TOOL...: root again, in new network and mount namespaces,
 # lo up, / private, and an empty /sw with exactly TOOLs mounted (no
-# SWBUILD_NEEDS: the host's bash at /sw/bash/bin/bash).  Empty, because what
+# build tool, SWBUILD: the host's bash at /sw/bash/bin/bash).  Empty, because what
 # it would inherit can't be recognised (a loop device's backing file reads
 # as seen through a mount this namespace can't see), and mounting an image
 # again where it is mounted fails with EBUSY.
@@ -831,7 +846,7 @@ sandbox_tools() {
     bring_up_lo
     call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
     clear_sw
-    if (( ${#SWBUILD_NEEDS[@]} == 0 ))
+    if test -z "$SWBUILD"
     then
         mkdir -p /sw/bash/bin
         touch /sw/bash/bin/bash
@@ -858,7 +873,8 @@ sandbox_root() {
 
 # sandbox_env JOBS: an environment of nothing of swbuild's but TERM, JOBS
 # jobs (asked before sandbox_tools: a toolset may have no nproc), then the
-# build environment's own (SWBUILD_ENV).  SOURCE_DATE_EPOCH is 1 for every
+# build environment's own: the build tool's (tool_env), or, with the
+# host's tools, SWBUILD_ENV.  SOURCE_DATE_EPOCH is 1 for every
 # build, so a change that doesn't change the result gives the same image;
 # not 0, which makeinfo takes as unset.
 sandbox_env() {
@@ -873,7 +889,20 @@ sandbox_env() {
         fi
     done
     export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$1" TESTSUITEFLAGS="-j$1"
-    SWBUILD_ENV
+    if test -n "$SWBUILD"
+    then
+        tool_env
+    else
+        SWBUILD_ENV
+    fi
+}
+
+# tool_env: a phase's environment with a build tool (SWBUILD): /sw's
+# tools alone, its bash as every shell (cross-build's and fluffy-build's
+# until the tool was a package).
+tool_env() {
+    export MAKEFLAGS="$MAKEFLAGS SHELL=/sw/bash/bin/bash"
+    export PATH='/sw/*/bin' SHELL=/sw/bash/bin/bash CONFIG_SHELL=/sw/bash/bin/bash
 }
 
 # phase_mounts PHASE DIR SUB: what a phase sees: /sw read-only, its
@@ -953,12 +982,12 @@ lockdown_exec() (
     "$@"
 )
 
-# squashfs_exec STEP: STEP, as root, with SWBUILD_NEEDS' tools, /sw
-# writable.
+# squashfs_exec STEP: STEP, as root, with the build tool's tools (SWBUILD
+# and all it NEEDS), /sw writable.
 squashfs_exec() (
     local wd="$PWD" jobs
     jobs="$(nproc)"
-    sandbox_tools "${SWBUILD_NEEDS[@]}"
+    sandbox_tools ${SWBUILD:+"$SWBUILD"}
     sandbox_root "$wd"
     call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT )) $NULL
     sandbox_env "$jobs"
@@ -1055,7 +1084,7 @@ build_in_root() (
     root_mounts
     # In a subshell: mount_pkgs fails by fatal, whose exit would
     # otherwise end this one with its message still in the log.
-    if ! ( mount_pkgs "${SWBUILD_NEEDS[@]}" ) > "$phase_log" 2>&1
+    if ! ( mount_pkgs "$SWBUILD" ) > "$phase_log" 2>&1
     then
         cat "$phase_log" >&2 || true
         rm -f "$phase_log"
@@ -1066,7 +1095,9 @@ build_in_root() (
 
     unset FLUFFY
     export PATH='/sw/*/bin'
-    /sw/bash/bin/bash "$checkout/swbuild" build-one "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk" "$check_piece"
+    # The build tool, a package (its mount point /sw/swbuild, a -passN's
+    # too), builds: the checkout's swbuild only got it here.
+    /sw/bash/bin/bash /sw/swbuild/bin/swbuild build-one "$checkout" "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk" "$check_piece"
 )
 
 # check_tree (swbuild check): CHECK on the tree a deferred build left,
@@ -1224,11 +1255,11 @@ build_single_pkg() {
         src_dir="$work_dir/src${arc_into[0]:+/${arc_into[0]}}"
         image_path squashfs_file "$pkg" "$VERSION"
 
-        # On the host's tools (no SWBUILD_NEEDS), only into a root.
-        (( ${#SWBUILD_NEEDS[@]} > 0 )) || test -n "${FLUFFY:-}" ||
-            fatal "$pkg builds with the host's tools (no SWBUILD_NEEDS): only into a root (FLUFFY is not set)"
+        # On the host's tools (no build tool, SWBUILD), only into a root.
+        test -n "$SWBUILD" || test -n "${FLUFFY:-}" ||
+            fatal "$pkg builds with the host's tools (no SWBUILD): only into a root (FLUFFY is not set)"
         mkdir -p "$work_dir/archives"
-        if (( ${#SWBUILD_NEEDS[@]} > 0 )) && test -n "${FLUFFY:-}"
+        if test -n "$SWBUILD" && test -n "${FLUFFY:-}"
         then
             build_in_root
             exit 0
@@ -1313,7 +1344,7 @@ format_recipe_mime() {
 }
 
 # The plan (plan_pkgs), one per process, as global arrays by package name:
-# targets and order; pkg_dir, pkg_img, pkg_bneeds (SWBUILD_NEEDS and
+# targets and order; pkg_dir, pkg_img, pkg_bneeds (SWBUILD and
 # BUILD_NEEDS), pkg_needs, pkg_keep, pkg_sourced, pkg_has_check and pkg_checks; pkg_mounts
 # (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk and
 # plan_state.
@@ -1390,7 +1421,7 @@ plan_load() {
         done
 
         local need kind
-        for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}" "${SWBUILD_NEEDS[@]/#/SWBUILD_NEEDS:}"
+        for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}" ${SWBUILD:+"SWBUILD:$SWBUILD"}
         do
             kind="${need%%:*}" need="${need#*:}"
             is_plain_name "$need" || fatal "invalid package name: $need (in $kind of $pkg_name)"
@@ -1406,7 +1437,7 @@ plan_load() {
         pkg_has_check["$pkg_name"]=0
         test "$(type -t CHECK)" != function || pkg_has_check["$pkg_name"]=1
 
-        local -a bneeds=("${SWBUILD_NEEDS[@]}" "${BUILD_NEEDS[@]}")
+        local -a bneeds=(${SWBUILD:+"$SWBUILD"} "${BUILD_NEEDS[@]}")
         pkg_bneeds["$pkg_name"]="${bneeds[*]}"
     }
 
@@ -1536,12 +1567,13 @@ cache_fetch() {
 # A CI step's mode: defer, check or fetch; empty in a local build.
 ci_mode=""
 
-# swbuild build-one MODE RECIPE PROGRESS CHECKSUM PIECE: build_in_root's swbuild,
-# in FLUFFY's root, building RECIPE's package in ci_mode MODE.
+# swbuild build-one CHECKOUT MODE RECIPE PROGRESS CHECKSUM PIECE: the build
+# tool's swbuild (a package), run by build_in_root in FLUFFY's root,
+# building RECIPE's package in ci_mode MODE, CHECKOUT's work/ its own.
 cmd_build_one() {
-    test $# -eq 5 || fatal "Usage: $0 build-one <mode> <recipe> <progress> <recipe-checksum> <check-piece>"
-    ci_mode="$1" check_piece="$5"
-    build_single_pkg "${@:2:3}"
+    test $# -eq 6 || fatal "Usage: $0 build-one <checkout> <mode> <recipe> <progress> <recipe-checksum> <check-piece>"
+    checkout="$1" ci_mode="$2" check_piece="$6"
+    build_single_pkg "${@:3:3}"
 }
 
 # lower_priority: this process and its children at nice 9 and the idle I/O
