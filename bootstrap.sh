@@ -201,8 +201,12 @@ fi
 # bootstrap share that".  Its settings are the root's own
 # /etc/sw/grub.head, cmdline, grub.entries and grub.tail; a root without
 # them is given the checkout's boot/grub/grub.head and grub.entries (the
-# user's machine's: a 4K console, a libvirt entry).  A root without swctl (a build root
-# partway through a world) never boots, and gets none.
+# user's machine's: a 4K console, a libvirt entry).  Only for a root that
+# boots, one with grub installed (its /boot/grub/i386-pc or x86_64-efi,
+# grub-install's) and swctl: a CI step's build root never boots, and is
+# bootstrapped before its step fetches the images its fstab names, which
+# its /init would refuse (build 257); the boot test writes its image's
+# after installing grub.
 mkdir -p "$FLUFFY/etc/sw"
 for f in grub.head grub.entries
 do
@@ -216,7 +220,7 @@ if test -f "$FLUFFY/etc/sw/fstab"
 then
     fstab_source swctl_img "$FLUFFY/etc/sw/fstab" /sw/swctl
 fi
-if test -n "$swctl_img"
+if test -n "$swctl_img" && { test -d "$FLUFFY/boot/grub/i386-pc" || test -d "$FLUFFY/boot/grub/x86_64-efi"; }
 then
     unshare -m chroot "$FLUFFY" /init /sw/bash/bin/bash -c \
         'source /sw/swctl/bin/common.sh && write_grub ""'

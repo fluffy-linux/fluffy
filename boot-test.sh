@@ -349,13 +349,6 @@ else
         die "bootstrap.sh failed on the image"
     fi
 fi
-cfg="$MNT/boot/grub/grub.cfg"
-if ! test -f "$cfg"
-then
-    die "no grub.cfg was written on the image (the image mounts no /sw/linux, or no /sw/swctl)"
-fi
-cp "$cfg" "$OUT/grub.cfg"
-
 say "installing Fluffy's grub on $LOOP"
 if ! chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP" \
     > "$OUT/grub-install.log" 2>&1
@@ -363,6 +356,21 @@ then
     cat "$OUT/grub-install.log" >&2
     die "grub-install failed"
 fi
+# Its grub.cfg, now that it has a grub: write_grub, inside the image with
+# its own swctl's common.sh, as bootstrap.sh writes a booting root's.
+if ! chroot "$MNT" /init /sw/bash/bin/bash -c 'source /sw/swctl/bin/common.sh && write_grub ""' \
+    > "$OUT/grub-write.log" 2>&1
+then
+    cat "$OUT/grub-write.log" >&2
+    die "write_grub failed on the image"
+fi
+cfg="$MNT/boot/grub/grub.cfg"
+if ! test -f "$cfg"
+then
+    cat "$OUT/grub-write.log" >&2
+    die "no grub.cfg was written on the image (the image mounts no /sw/linux, or no /sw/swctl)"
+fi
+cp "$cfg" "$OUT/grub.cfg"
 
 # The system's state once boot has finished, on a third serial port, ttyS2
 # (QEMU writes it to state.log), with nothing but systemd, which every set
