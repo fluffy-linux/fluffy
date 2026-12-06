@@ -19,7 +19,7 @@ for _name, _res, _args in (
         ("mnt_new_table", _P, []),
         ("mnt_table_enable_comments", None, [_P, _I]),
         ("mnt_table_set_parser_errcb", _I, [_P, _ERRCB]),
-        ("mnt_table_parse_file", _I, [_P, _S]),
+        ("mnt_table_parse_fstab", _I, [_P, _S]),
         ("mnt_table_get_intro_comment", _S, [_P]),
         ("mnt_table_set_intro_comment", _I, [_P, _S]),
         ("mnt_table_add_fs", _I, [_P, _P]),
@@ -107,7 +107,7 @@ def read(path):
     it = None
     try:
         _lib.mnt_table_set_parser_errcb(tb, errcb)
-        rc = _lib.mnt_table_parse_file(tb, path.encode())
+        rc = _lib.mnt_table_parse_fstab(tb, path.encode())
         if rc or bad:
             fatal(f"fstab: {path}: libmount could not parse it" + (f" (line {bad[0]})" if bad else f" ({rc})"))
         intro = _text(_lib.mnt_table_get_intro_comment(tb)) or ""

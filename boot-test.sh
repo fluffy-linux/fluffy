@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# boot-test.sh: install the packages of RECIPEs from a built Fluffy root on
-# a fresh disk image and boot it under QEMU/KVM; it passes when a getty's
+# boot-test.sh: install the packages of RECIPEs (none: the packages its
+# fstab keeps) from a built Fluffy root on a fresh disk image and boot it
+# under QEMU/KVM; it passes when a getty's
 # "login:" prompt reaches the serial console and systemd says the system is
 # running (systemctl is-system-running: no unit failed).  Or a fresh image
 # given the world TAG by swctl (--install), or an image already made
 # (--image), booted so.
 #
-# Usage: sudo FLUFFY=/mnt/ci ./boot-test.sh [options] RECIPE...
+# Usage: sudo FLUFFY=/mnt/ci ./boot-test.sh [options] [RECIPE...]
 #        sudo ./boot-test.sh [options] --install TAG
 #        sudo ./boot-test.sh [options] --image FILE
 #
@@ -59,10 +60,11 @@
 # /boot/grub/grub.cfg...), and Fluffy's grub is installed by the image's
 # own /init, which mounts the image's packages as at boot, in a mount
 # namespace of its own, and runs grub-install there (sw/init.c), so
-# /init's mounts are tried before the boot.  The test only adds a serial
-# console to grub.cfg: grub's terminal, and console=ttyS0 for the kernel,
-# so systemd's getty generator starts a getty there.  The firmware is
-# QEMU's own (SeaBIOS).
+# /init's mounts are tried before the boot.  grub.cfg is write_grub's
+# (common.sh), as on any system, the test giving only its settings
+# (boot/grub/ci.head and ci.cmdline): grub's serial terminal, and
+# console=ttyS0 for the kernel, so systemd's getty generator starts a
+# getty there.  The firmware is QEMU's own (SeaBIOS).
 #
 # Exit status: 0 when "login:" appeared in time and the state is running; 1
 # otherwise (no login: within the timeout, QEMU exited, a kernel panic, a
@@ -97,10 +99,13 @@ do
     esac
 done
 INSTALL="${INSTALL:-}" IMAGE="${IMAGE:-}"
+# From FLUFFY (RECIPEs, or none: the kept set), unless --install or --image.
 case "${#RECIPES[@]}:${INSTALL:+i}:${IMAGE:+m}" in
-    [1-9]*::|0:i:|0::m) ;;
+    *::|0:i:|0::m) ;;
     *) usage ;;
 esac
+DEPLOY=""
+test -n "$INSTALL$IMAGE" || DEPLOY=1
 TIMEOUT="${TIMEOUT:-180}"
 OUT="${OUT:-$PWD/boot-test}"
 KEEP="${KEEP:-0}"
@@ -120,7 +125,7 @@ then
     BOOT_TEST_UNSHARED=1 exec unshare -m --propagation private "$0" "${RECIPES[@]}"
 fi
 
-(( ${#RECIPES[@]} == 0 )) || FLUFFY="$(realpath "${FLUFFY:?set FLUFFY to the built Fluffy root}")"
+test -z "$DEPLOY" || FLUFFY="$(realpath "${FLUFFY:?set FLUFFY to the built Fluffy root}")"
 REPO="$(dirname "$(realpath "$0")")"
 # (fstabs read by libmount: common.sh.)
 source "$REPO/common.sh"
@@ -132,7 +137,7 @@ SERIAL_TAIL="${SERIAL_TAIL:-30}"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "--timeout must be a whole number of seconds, not $TIMEOUT"
 
 test -x "$REPO/bootstrap.sh" || die "$REPO has no bootstrap.sh"
-(( ${#RECIPES[@]} == 0 )) || test -s "$FLUFFY/sw/.build/fstab" || die "$FLUFFY has no built world ($FLUFFY/sw/.build/fstab)"
+test -z "$DEPLOY" || test -s "$FLUFFY/sw/.build/fstab" || die "$FLUFFY has no built world ($FLUFFY/sw/.build/fstab)"
 test -c /dev/kvm || die "no /dev/kvm"
 
 # On Buildkite, each part's output in a collapsed section of its own.
@@ -238,15 +243,10 @@ if test -z "$IMAGE"
 then
 section "image"
 
-# The test's grub.cfg is boot/grub/grub-ci.cfg (bootstrap.sh copies the
-# user's machine's): the image is made with the IDs it names, the root's
-# btrfs UUID and its partition's PARTUUID; its kernel's image is the one
-# the root mounts at /sw/linux (below).
-ci_cfg="$REPO/boot/grub/grub-ci.cfg"
-test -f "$ci_cfg" || die "$ci_cfg is missing"
-fs_uuid="$(awk '$1 == "search" { print $NF; exit }' "$ci_cfg")"
-part_uuid="$(sed -nE 's/.* root=PARTUUID=([0-9a-f-]+).*/\1/p' "$ci_cfg" | head -n1)"
-test -n "$fs_uuid" && test -n "$part_uuid" || die "$ci_cfg names no file system UUID or PARTUUID"
+# The image's IDs, the root's btrfs UUID and its partition's PARTUUID,
+# the same every run (write_grub finds them on the image).
+fs_uuid=a3affbd1-ec89-426a-928b-0c82041ecc92
+part_uuid=85710030-2128-4c64-a2b3-03fb204ba1c2
 
 # GPT: a BIOS boot partition, where grub's i386-pc core goes, and the root.
 truncate -s "$SIZE" "$IMG"
@@ -263,16 +263,22 @@ btrfs -q subvolume create "$MNT/@"
 umount "$MNT"
 mount -o subvol=@ "${LOOP}p2" "$MNT"
 
+# grub.cfg's settings, the test's: a serial console (boot/grub/ci.head
+# and ci.cmdline), no entry of the user's own; whatever writes grub.cfg
+# (bootstrap.sh, swctl) writes it with them (write_grub).
+mkdir -p "$MNT/etc/sw"
+cp "$REPO/boot/grub/ci.head" "$MNT/etc/sw/grub.head"
+cp "$REPO/boot/grub/ci.cmdline" "$MNT/etc/sw/cmdline"
+: > "$MNT/etc/sw/grub.tail"
 # The images a running system of RECIPEs mounts, and their lines as the
 # image's /etc/swbuild/fstab, from FLUFFY's (swbuild deploy: only what
 # their lines name, no earlier build's image FLUFFY/sw may hold), the
 # recipes' paths the caller's; then bootstrap.sh makes the rest of the
-# root, its /etc/sw/fstab from those lines.
+# root: its /etc/sw/fstab from those lines, /init, grub.cfg.
 # Or, --install: what an installed system starts as: bootstrapped (its
 # trust), its one source pointed at the world TAG of the same registry,
-# swctl upgrade (the world's kept packages and all they need, into
-# /var/sw and /etc/sw/fstab), and bootstrap.sh again for /init, from the
-# image the root now mounts at /sw/init.
+# and swctl upgrade (the world's kept packages and all they need, into
+# /var/sw and /etc/sw/fstab; /init and grub.cfg from them).
 if test -n "$INSTALL"
 then
     (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
@@ -286,25 +292,14 @@ then
     printf '%s:%s\n' "${ref%:*}" "$INSTALL" > "${sources[0]}"
     FLUFFY="$MNT" bash "$REPO/swctl" upgrade > "$OUT/install.log" 2>&1 \
         || { cat "$OUT/install.log" >&2; die "swctl upgrade failed on the image"; }
-    (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) >> "$OUT/bootstrap.log" 2>&1 \
-        || { cat "$OUT/bootstrap.log" >&2; die "bootstrap.sh failed on the image"; }
 else
     FLUFFY="$FLUFFY" "$REPO/swbuild" deploy "$MNT" "${RECIPES[@]}" > "$OUT/deploy.log" 2>&1 \
         || { cat "$OUT/deploy.log" >&2; die "swbuild deploy failed on the image"; }
     (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
         || { cat "$OUT/bootstrap.log" >&2; die "bootstrap.sh failed on the image"; }
 fi
-# grub-ci.cfg, its kernel's image the one the root mounts at /sw/linux
-# (its /etc/sw/fstab), whose version must be the cfg's vmlinuz's.
-fstab_source linux_src "$MNT/etc/sw/fstab" /sw/linux
-test -n "$linux_src" || die "the image mounts no /sw/linux"
-linux_version "$linux_src" linux_ver
-grep -qF "vmlinuz-$linux_ver " "$ci_cfg" || die "$ci_cfg doesn't boot linux $linux_ver, the image's ($linux_src): update it"
 cfg="$MNT/boot/grub/grub.cfg"
-mkdir -p "$MNT/boot/grub"
-test ! -f "$cfg" || cp "$cfg" "$OUT/grub.cfg.bootstrap"
-sed "s|loopback loop0 /@/sw/linux-[^ ]*\.squashfs|loopback loop0 /@$linux_src|" "$ci_cfg" > "$cfg"
-grep -qF "loopback loop0 /@$linux_src" "$cfg" || die "$ci_cfg has no loopback of a /sw/linux image to point at $linux_src"
+test -f "$cfg" || die "no grub.cfg was written on the image (the image mounts no /sw/linux, or no /sw/swctl)"
 cp "$cfg" "$OUT/grub.cfg"
 
 say "installing Fluffy's grub on $LOOP"

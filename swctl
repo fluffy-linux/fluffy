@@ -3,7 +3,6 @@
 # swctl - Fluffy's package manager: what a system mounts, from the worlds
 # it trusts (see NOTES, "The installer").
 #
-#   swctl verify FSTAB   a world manifest checked, its lines printed
 #   swctl upgrade        the newest world of the system's source installed,
 #                        the images no line names any more deleted
 #   swctl add PKG...     PKGs kept, and all they need installed
@@ -102,10 +101,22 @@ world_header() {
         test -n "${__wh[branch]:-}"
 }
 
+# world_load FSTAB VAR: the world manifest FSTAB's lines as world_table
+# (by libmount, once) and its header into VAR (world_header); fatal
+# unless it is one.
+world_load() {
+    test "$world_table" == "$NULL" || dlcall mnt_free_table "$world_table"
+    table_load world_table "$1"
+    world_header "$world_table" "$2" || fatal "swctl: $1 is no world manifest"
+}
+
 # world_check FSTAB VAR: FSTAB.sig a good signature of FSTAB by a trusted
-# key (signify, on its bytes), and FSTAB a world manifest, its lines
-# world_table (read once, by libmount) and its header into VAR
-# (world_header); fatal otherwise.  Which key signed it goes to stderr.
+# key (signify, on its bytes), then FSTAB loaded (world_load); fatal
+# otherwise.  Which key signed it goes to stderr.  Only for a world
+# swctl upgrade has just fetched, the trust boundary of an upgrade over
+# the internet; once installed, a world is trusted as it is (the user:
+# "verify should only happen after upgrade pulls a new manifest and never
+# again").
 world_check() {
     local key signify
     local -a keys=()
@@ -117,10 +128,8 @@ world_check() {
     do
         if "$signify" -V -q -p "$key" -m "$1" -x "$1.sig" 2> /dev/null
         then
-            test "$world_table" == "$NULL" || dlcall mnt_free_table "$world_table"
-            table_load world_table "$1"
-            world_header "$world_table" "$2" || fatal "swctl: $1 is signed by $key but is no world manifest"
             log "swctl: $1 verified, signed by $key"
+            world_load "$1" "$2"
             return 0
         fi
     done
@@ -128,19 +137,17 @@ world_check() {
 }
 
 # The world read (world_read): its lines by package (the name of their
-# mount point, /sw/NAME): w_fs (the line), w_needs, w_keep (system, or
-# none), w_img (the image's sha256), w_src (the image's file, as the
-# world names it).  A cross world's -passN builds, the bootstrap's stages
+# mount point, /sw/NAME): w_fs (the line), w_needs (fs_needs -f), w_img
+# (the image's sha256), w_src (the image's file, as the world names it).  A cross world's -passN builds, the bootstrap's stages
 # mounted where their final is, are no package to install (NOTES: they
 # are never distributed): their lines are passed over, and a NEED of one
 # is read as the final there (libgcc NEEDS glibc-pass1, which is glibc),
 # as swbuild deploy and bootstrap.sh read them.
-declare -A w_fs=() w_needs=() w_keep=() w_img=() w_src=()
+declare -A w_fs=() w_needs=() w_img=() w_src=()
 world_table="$NULL"
 world_line() {
-    local tgt name v n
+    local tgt name v
     local -a needs=()
-    fs_str "$1" source v
     ! fs_is_pass "$1" || return 0
     fs_str "$1" target tgt
     name="${tgt##*/}"
@@ -148,16 +155,8 @@ world_line() {
     require_plain_name "$name" "swctl: a world's line mounts no /sw/NAME: $tgt"
     test -z "${w_fs[$name]:-}" || fatal "swctl: two lines of $name in the world"
     w_fs["$name"]="$1"
-    get_fs_opt "$1" X-fluffy.needs v || v=""
-    needs=()
-    for n in ${v//,/ }
-    do
-        mount_name n "$n"
-        needs+=("$n")
-    done
+    fs_needs needs "$1" -f
     w_needs["$name"]="${needs[*]}"
-    get_fs_opt "$1" X-fluffy.keep v || v=""
-    w_keep["$name"]="$v"
     get_fs_opt "$1" X-fluffy.image-checksum v || fatal "swctl: the world's line of $name names no image checksum"
     [[ "$v" =~ ^[0-9a-f]{64}$ ]] || fatal "swctl: the world's line of $name: no sha256: $v"
     w_img["$name"]="$v"
@@ -181,6 +180,8 @@ kept_line() {
 }
 kept_read() {
     local t
+    # (A bare root, its first upgrade, has none: nothing kept yet.)
+    test -f "$root/etc/sw/fstab" || return 0
     table_load t "$root/etc/sw/fstab"
     table_each "$t" kept_line
     dlcall mnt_free_table "$t"
@@ -195,9 +196,11 @@ install_set() {
     local name
     local -a roots=() all=()
     __is=()
-    for name in "${!w_keep[@]}"
+    # (kept_roots: the world's lines keep only keep=system packages.)
+    kept_roots roots "$world_table"
+    for name in "${roots[@]}"
     do
-        test "${w_keep[$name]}" != system || { __is["$name"]=system; roots+=("$name"); }
+        __is["$name"]=system
     done
     for name in "${@:2}"
     do
@@ -249,9 +252,13 @@ install() {
     local -n __set="$1"
     local name file t fs old new
     local -a get=()
-    table_load t "$root/etc/sw/fstab"
-    table_mounts old "$t"
-    dlcall mnt_free_table "$t"
+    old=""
+    if test -f "$root/etc/sw/fstab"
+    then
+        table_load t "$root/etc/sw/fstab"
+        table_mounts old "$t"
+        dlcall mnt_free_table "$t"
+    fi
     mkdir -p "$root/var/sw" "$root/etc/sw" "$root/sw"
     for name in "${!__set[@]}"
     do
@@ -259,7 +266,7 @@ install() {
         get+=("$root$file" "${w_img[$name]}")
     done
     reg_get "${get[@]}"
-    table_new t "$root/etc/sw/fstab"
+    table_new t
     call mnt_table_set_intro_comment "$t" "string:# generated by swctl: edit it with swctl (add, remove, upgrade) unless you know what you are doing
 "
     for name in $(printf '%s\n' "${!__set[@]}" | LC_ALL=C sort)
@@ -276,85 +283,7 @@ install() {
     table_save "$t" "$root/etc/sw/fstab"
     dlcall mnt_free_table "$t"
     test -z "$file" || install_init "$root" "$root$file"
-    write_grub
-}
-
-# grub.cfg's, the user's own: grub_head, put at its top as it is (video
-# mode, fonts, a serial terminal, the timeout), and grub_cmdline, kernel
-# options added to every entry (a serial console); each optional.
-grub_head=/etc/sw/grub.head
-grub_cmdline=/etc/sw/cmdline
-
-# grub_entry TITLE IMAGE SUBVOL OPTIONS: a menu entry booting the kernel in
-# IMAGE (its path from the file system's top) with / the subvolume
-# SUBVOL, init=/init, and OPTIONS.
-grub_entry() {
-    local ver
-    linux_version "$2" ver
-    printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s rootflags=subvol=%s init=/init ro%s\n}\n\n' \
-        "$1" "$2" "$ver" "$g_partuuid" "$3" "${4:+ $4}"
-}
-
-# write_grub: the root's /boot/grub/grub.cfg written anew (a rename), so
-# what grub boots is always what swctl installed (user, 2026-12-06: "it
-# writes grub after every change, with the ability to boot prior
-# snapshots up to five back"): grub_head; the root's file system found by
-# its UUID; the first entry the root's subvolume with the kernel of
-# /etc/sw/fstab's /sw/linux line, then one per snapshot of swctl's,
-# newest first, each its own kernel from its own /var/sw and its own
-# subvolume, with fluffy.snapshot (init boots it over a tmpfs: it is
-# read-only).  The root partition by its PARTUUID (the kernel boots with
-# no initramfs, so no root=UUID=); a root without one (not GPT), or
-# without a /sw/linux line, keeps the grub.cfg it has, said so.
-g_partuuid=""
-write_grub() {
-    local uuid fsroot top subvol linux cfg="$root/boot/grub/grub.cfg" opts="" snap s src when what n
-    local -a snaps=()
-    mount_field g_partuuid "$root/" PARTUUID
-    mount_field uuid "$root/" UUID
-    mount_field fsroot "$root/" FSROOT
-    if test -z "$g_partuuid" || test -z "$uuid"
-    then
-        log "swctl: $root/ has no partition UUID or file system UUID: $cfg left as it is"
-        return 0
-    fi
-    subvol="${fsroot#/}"
-    top="${fsroot%/}"
-    fstab_source linux "$root/etc/sw/fstab" /sw/linux
-    if test -z "$linux"
-    then
-        log "swctl: no /sw/linux in $root/etc/sw/fstab: $cfg left as it is"
-        return 0
-    fi
-    test ! -f "$root$grub_cmdline" || opts="$(< "$root$grub_cmdline")"
-    snaps=("$root$snapshots"/*.swctl-*)
-    test -e "${snaps[0]}" || snaps=()
-    mkdir -p "$root/boot/grub"
-    {
-        echo "# generated by swctl after every change: edit $grub_head and $grub_cmdline, not this"
-        if test -f "$root$grub_head"
-        then
-            cat "$root$grub_head"
-        else
-            printf 'set default=0\nset timeout=5\n'
-        fi
-        printf '\ninsmod btrfs\ninsmod part_gpt\nsearch --no-floppy --fs-uuid --set=root %s\n\n' "$uuid"
-        linux_version "$linux" s
-        grub_entry "Fluffy Linux $s" "$top$linux" "$subvol" "$opts"
-        for (( s = ${#snaps[@]} - 1; s >= 0; s-- ))
-        do
-            snap="${snaps[s]##*/}"
-            fstab_source src "${snaps[s]}/etc/sw/fstab" /sw/linux
-            test -n "$src" || continue
-            when="${snap%%.*}"
-            when="${when:0:4}-${when:4:2}-${when:6:2} ${when:9:2}:${when:11:2}:${when:13:2} UTC"
-            what="${snap#*.swctl-}"
-            n="${what##"${what%-+([0-9])}"}"
-            grub_entry "Fluffy Linux, as before swctl ${what%-+([0-9])} at $when${n:+ (${n#-})}" \
-                "$top${snapshots}/$snap$src" "$subvol${snapshots}/$snap" "${opts:+$opts }fluffy.snapshot"
-        done
-    } > "$cfg.new"
-    mv -f "$cfg.new" "$cfg"
+    write_grub "$root"
 }
 
 # source_ref VAR: into VAR, where the root's one source's newest world
@@ -370,14 +299,15 @@ source_ref() {
         fatal "swctl: ${f[0]} names no REGISTRY:TAG: $__sr"
 }
 
-# installed_world: the root's installed world (/var/sw/fstab) checked
-# again (world_check) and read (world_read), and its source's registry
-# used for images; fatal without one.
+# installed_world: the root's installed world (/var/sw/fstab) loaded
+# (world_load: checked once, when upgrade fetched it) and read
+# (world_read), and its source's registry used for images; fatal without
+# one.
 installed_world() {
     local ref
     local -A head=()
     test -f "$root/var/sw/fstab" || fatal "swctl: no world installed ($root/var/sw/fstab): swctl upgrade first"
-    world_check "$root/var/sw/fstab" head
+    world_load "$root/var/sw/fstab" head
     source_ref ref
     registry_use "${ref%:*}"
     world_read
@@ -553,10 +483,9 @@ BTRFS_IOC_SUBVOL_CREATE=0x5000940e
 BTRFS_IOC_SNAP_DESTROY=0x5000940f
 BTRFS_IOC_SNAP_CREATE_V2=0x50009417
 BTRFS_SUBVOL_RDONLY=2
-# Where snapshots go, a subvolume of its own (so a snapshot of / leaves it
-# out), and how many of swctl's it keeps (NOTES: "the last five are
-# offered in grub").
-snapshots=/.snapshots
+# Where snapshots go (common.sh's snapshots), a subvolume of its own (so
+# a snapshot of / leaves it out), and how many of swctl's it keeps (NOTES:
+# "the last five are offered in grub").
 snapshots_kept=5
 
 # btrfs_ioctl DIR REQUEST NAME [FD FLAGS]: the ioctl REQUEST on DIR with
@@ -616,15 +545,6 @@ snapshot_before() {
         btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_DESTROY" "${mine[s]##*/}"
         log "swctl: snapshot ${mine[s]} deleted ($snapshots_kept kept)"
     done
-}
-
-# swctl verify FSTAB: FSTAB checked (world_check), and printed as
-# libmount reads it (table_print).  Needs no root, and changes nothing.
-cmd_verify() {
-    test $# -eq 1 || fatal "Usage: $0 verify <fstab>"
-    local -A head=()
-    world_check "$1" head
-    table_print "$world_table"
 }
 
 # swctl upgrade: the newest world of the root's source (source_ref)
@@ -775,9 +695,10 @@ undo_line() {
 # swctl undo [SNAPSHOT]: the packages the running system had when
 # SNAPSHOT (one of /.snapshots' swctl made, by its name; the newest by
 # default) was taken, put back, at once: its /etc/sw/fstab and the world
-# it installed from (/var/sw/fstab, checked again), each image from
-# /var/sw or, if an upgrade deleted it since, copied from the snapshot's
-# own (reflinked, checked by its sha256).  A snapshot is taken first, as
+# it installed from (/var/sw/fstab, as it is: checked when upgrade
+# fetched it), each image from /var/sw or, if an upgrade deleted it
+# since, copied from the snapshot's own (reflinked, checked by its
+# sha256).  A snapshot is taken first, as
 # before any change, so undo again is redo.  Only the packages go back:
 # the rest of / (/var's data) is as it is; booting the snapshot from
 # grub is going back whole.  A kernel can't change on a running system:
@@ -801,7 +722,7 @@ cmd_undo() {
     then
         fatal "swctl: $snap has no /etc/sw/fstab or /var/sw/fstab: nothing to put back"
     fi
-    world_check "$snap/var/sw/fstab" head
+    world_load "$snap/var/sw/fstab" head
     table_load t /etc/sw/fstab
     table_mounts old "$t"
     table_source linux_old "$t" /sw/linux
@@ -823,7 +744,7 @@ cmd_undo() {
     table_save "$t" /etc/sw/fstab
     dlcall mnt_free_table "$t"
     test -z "$init_src" || install_init "$root" "$root$init_src"
-    write_grub
+    write_grub "$root"
     applied how
     log "swctl: undone to ${snap##*/} (${head[commit]}): $how"
     test "$linux_old" == "$linux_new" ||
@@ -905,6 +826,6 @@ cmd_status() {
     return 1
 }
 
-test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove|undo|status ..."
+test $# -ge 1 || fatal "Usage: $0 upgrade|add|remove|undo|status ..."
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
 "cmd_${1//-/_}" "${@:2}"

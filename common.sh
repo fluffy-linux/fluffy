@@ -3,10 +3,9 @@
 # the NEEDS walk on them (dfs, needs_closure), mounting images, /init, and
 # the registry.  Each tool's package carries its own copy, beside the tool
 # (see NOTES, "swctl and swbuild as packages"); in the checkout, the tools
-# and scripts source this one.  For
-# scripts under set -euo pipefail.  It sets extglob, which its own
-# patterns need, and loads ctypes.sh from PATH, so it is sourced before
-# sourcepath is turned off.
+# and scripts source this one.  For scripts under set -euo pipefail.  It
+# sets extglob, which its own patterns need, and loads ctypes.sh from
+# PATH, so it is sourced before sourcepath is turned off.
 
 shopt -s extglob
 source ctypes.sh
@@ -153,31 +152,27 @@ table_errcb() {
 }
 callback -n table_errcb_ptr table_errcb int pointer string int
 
-# table_new VAR FILE: into VAR, a new libmount table, empty, comments
-# kept; FILE, the file it is of, its name in messages (table_file[TABLE]).
-declare -A table_file=()
+# table_new VAR: into VAR, a new libmount table, empty, comments kept.
 table_new() {
     local -n __tn="$1"
     call -n __tn -r pointer mnt_new_table
     call mnt_table_set_parser_errcb "$__tn" "$table_errcb_ptr"
     dlcall mnt_table_enable_comments "$__tn" "int:1"
-    table_file["$__tn"]="$2"
 }
 
 # table_load VAR FILE: into VAR, a new table of FILE's lines (table_new);
-# an empty one if there is no FILE.
+# fatal if there is no FILE.
 table_load() {
     local -n __tl="$1"
-    table_new __tl "$2"
-    test ! -f "$2" || call mnt_table_parse_fstab "$__tl" "string:$2"
+    table_new __tl
+    call mnt_table_parse_fstab "$__tl" "string:$2"
 }
 
 # table_save TABLE FILE: TABLE's lines written as FILE, at once (a
-# rename), its directory made if missing; mode 0644.
+# rename: libmount's, mode 0644), its directory made if missing.
 table_save() {
-    mkdir -p "${2%/*}"
+    mkdir -p "$(dirname -- "$2")"
     call mnt_table_replace_file "$1" "string:$2"
-    chmod 0644 "$2"
 }
 
 # table_add VAR TABLE [FS]: into VAR, a line added to TABLE (which holds
@@ -194,16 +189,6 @@ table_add() {
     fi
     call mnt_table_add_fs "$2" "$__ta"
     dlcall mnt_unref_fs "$__ta"
-}
-
-# table_print TABLE: TABLE written to stdout by libmount, its comments as
-# read.
-table_print() {
-    local fd f
-    call -n fd dup int:1
-    call -n f -r pointer fdopen "$fd" string:w
-    call mnt_table_write_file "$1" "$f"
-    call fclose "$f"
 }
 
 # table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in
@@ -344,6 +329,40 @@ fstab_source() {
     dlcall mnt_free_table "$__t"
 }
 
+# fs_needs VAR FS [-f]: into the array VAR, the line FS's NEEDS
+# (X-fluffy.needs), as named; with -f, as a system mounts them, each
+# -passN NEED read as its final (mount_name).
+fs_needs() {
+    local -n __fn="$1"
+    local __fn_v __fn_i
+    __fn=()
+    get_fs_opt "$2" X-fluffy.needs __fn_v || return 0
+    IFS=, read -ra __fn <<< "$__fn_v"
+    test "${3:-}" == -f || return 0
+    for __fn_i in "${!__fn[@]}"
+    do
+        mount_name "__fn[$__fn_i]" "${__fn[__fn_i]}"
+    done
+}
+
+# kept_roots VAR TABLE: into VAR, the packages TABLE's lines keep
+# (X-fluffy.keep: system, as a recipe's KEEP says, or user, as swctl add
+# does), by their mount points' names: the roots of what a system
+# installs.  The fstab is the one place a package is kept (the user: "we
+# should not mark kept things outside fstab").
+kept_roots() {
+    local -n __kr="$1"
+    __kr=()
+    kept_root_line() {
+        local tgt v
+        ! fs_is_pass "$1" || return 0
+        get_fs_opt "$1" X-fluffy.keep v || return 0
+        fs_str "$1" target tgt
+        __kr+=("${tgt##*/}")
+    }
+    table_each "$2" kept_root_line
+}
+
 # needs_closure VAR TABLE [-f] ROOT...: into VAR, ROOTs and all they NEED,
 # transitively, by TABLE's lines (fs_by_name, X-fluffy.needs), each
 # after what it NEEDS, and each one's line into needs_line[NAME].  The one
@@ -365,20 +384,12 @@ needs_closure() {
     local -A __by=()
     needs_line=()
     needs_step() {
-        local fs v d
+        local fs d
         fs_by_name fs "$__table" "$1"
         test "$fs" != "$NULL" ||
-            fatal "${table_file[$__table]} has no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"
+            fatal "no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"
         needs_line["$1"]="$fs"
-        get_fs_opt "$fs" X-fluffy.needs v || v=""
-        IFS=, read -ra step_deps <<< "$v"
-        if test -n "$__final"
-        then
-            for d in "${!step_deps[@]}"
-            do
-                mount_name "step_deps[$d]" "${step_deps[d]}"
-            done
-        fi
+        fs_needs step_deps "$fs" ${__final:+-f}
         for d in "${step_deps[@]}"
         do
             test -n "${__by[$d]:-}" || __by["$d"]="$1"
@@ -483,12 +494,11 @@ table_add_system() {
     local v n str pp
     local -a needs=() at=()
     table_add __tas "$2" "$3"
-    get_fs_opt "$3" X-fluffy.needs v || return 0
-    IFS=, read -ra needs <<< "$v"
+    fs_needs needs "$3" -f
+    (( ${#needs[@]} > 0 )) || return 0
     v=""
     for n in "${needs[@]}"
     do
-        mount_name n "$n"
         v+=",$n"
     done
     # (mnt_optstr_set_option takes the options as a char **, malloc'd.)
@@ -502,6 +512,92 @@ table_add_system() {
     call mnt_fs_set_options "$__tas" "${at[0]}"
     dlcall free "${at[0]}"
     dlcall free "$pp"
+}
+
+# grub.cfg's, the user's own: grub_head, put at its top as it is (video
+# mode, fonts, a serial terminal, the timeout), grub_cmdline, kernel
+# options added to every entry (a serial console), and grub_tail, put at
+# its end as it is (the user's own entries: another OS, another root=);
+# each optional.  Where swctl's snapshots are (snapshots), each booted by
+# an entry of its own.
+grub_head=/etc/sw/grub.head
+grub_cmdline=/etc/sw/cmdline
+grub_tail=/etc/sw/grub.tail
+snapshots=/.snapshots
+
+# grub_entry TITLE IMAGE SUBVOL OPTIONS: a menu entry booting the kernel in
+# IMAGE (its path from the file system's top) with / the subvolume
+# SUBVOL, init=/init, and OPTIONS.
+grub_entry() {
+    local ver
+    linux_version "$2" ver
+    printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s rootflags=subvol=%s init=/init ro%s\n}\n\n' \
+        "$1" "$2" "$ver" "$g_partuuid" "$3" "${4:+ $4}"
+}
+
+# write_grub ROOT: ROOT's /boot/grub/grub.cfg written anew (a rename), so
+# what grub boots is always what ROOT's /etc/sw/fstab mounts: swctl's
+# after every change (user, 2026-12-06: "it writes grub after every
+# change, with the ability to boot prior snapshots up to five back"), and
+# bootstrap.sh's, through the root's own copy of this file (user: "swctl
+# and our bootstrap share that").  grub_head; the root's file system found by
+# its UUID; the first entry the root's subvolume with the kernel of
+# /etc/sw/fstab's /sw/linux line, then one per snapshot of swctl's,
+# newest first, each its own kernel from its own /var/sw and its own
+# subvolume, with fluffy.snapshot (init boots it over a tmpfs: it is
+# read-only); grub_tail.  The root partition by its PARTUUID (the kernel
+# boots with no initramfs, so no root=UUID=); a root without one (not
+# GPT), or without a /sw/linux line, keeps the grub.cfg it has, said so.
+g_partuuid=""
+write_grub() {
+    local root="$1" uuid fsroot top subvol linux cfg="$1/boot/grub/grub.cfg" opts="" snap s src when what n
+    local -a snaps=()
+    mount_field g_partuuid "$root/" PARTUUID
+    mount_field uuid "$root/" UUID
+    mount_field fsroot "$root/" FSROOT
+    if test -z "$g_partuuid" || test -z "$uuid"
+    then
+        log "grub: $root/ has no partition UUID or file system UUID: $cfg left as it is"
+        return 0
+    fi
+    subvol="${fsroot#/}"
+    top="${fsroot%/}"
+    fstab_source linux "$root/etc/sw/fstab" /sw/linux
+    if test -z "$linux"
+    then
+        log "grub: no /sw/linux in $root/etc/sw/fstab: $cfg left as it is"
+        return 0
+    fi
+    test ! -f "$root$grub_cmdline" || opts="$(< "$root$grub_cmdline")"
+    snaps=("$root$snapshots"/*.swctl-*)
+    test -e "${snaps[0]}" || snaps=()
+    mkdir -p "$root/boot/grub"
+    {
+        echo "# generated from /etc/sw/fstab (write_grub): edit $grub_head, $grub_cmdline and $grub_tail, not this"
+        if test -f "$root$grub_head"
+        then
+            cat "$root$grub_head"
+        else
+            printf 'set default=0\nset timeout=5\n'
+        fi
+        printf '\ninsmod btrfs\ninsmod part_gpt\nsearch --no-floppy --fs-uuid --set=root %s\n\n' "$uuid"
+        linux_version "$linux" s
+        grub_entry "Fluffy Linux $s" "$top$linux" "$subvol" "$opts"
+        for (( s = ${#snaps[@]} - 1; s >= 0; s-- ))
+        do
+            snap="${snaps[s]##*/}"
+            fstab_source src "${snaps[s]}/etc/sw/fstab" /sw/linux
+            test -n "$src" || continue
+            when="${snap%%.*}"
+            when="${when:0:4}-${when:4:2}-${when:6:2} ${when:9:2}:${when:11:2}:${when:13:2} UTC"
+            what="${snap#*.swctl-}"
+            n="${what##"${what%-+([0-9])}"}"
+            grub_entry "Fluffy Linux, as before swctl ${what%-+([0-9])} at $when${n:+ (${n#-})}" \
+                "$top${snapshots}/$snap$src" "$subvol${snapshots}/$snap" "${opts:+$opts }fluffy.snapshot"
+        done
+        test ! -f "$root$grub_tail" || cat "$root$grub_tail"
+    } > "$cfg.new"
+    mv -f "$cfg.new" "$cfg"
 }
 
 # The OCI registry images and worlds are fetched from, as HOST/REPOSITORY

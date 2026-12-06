@@ -185,18 +185,16 @@ def main(args):
         # build need not come last).  A short limit, so that a wedged boot
         # cannot hold an agent (boot-test.sh's own limit for the boot is
         # 3 minutes).
-        # Twice, the same steps on two sets: world, and the packages kept
-        # from the start (KEEP=system), the least a system boots with.
-        # Both must reach login: and systemd's running state; world's also
-        # sends systemd-analyze's report (--analyze: a script that needs
-        # bash, coreutils and gzip, which the least system needn't have).
-        kept = [recipe(p["name"]) for p in plan["packages"] if p["keep"] == "system"]
-        if not kept:
-            fatal("ci/pipeline.py: no package is kept (KEEP=system): nothing to boot the least system with")
-        # Each takes the world's lines (ci/step world_rows) and deploys
-        # its targets and all they NEED (swbuild deploy).
+        # Twice, the same steps on two sets: world, and the packages its
+        # lines keep (X-fluffy.keep, from the recipes' KEEP=system), the
+        # least a system boots with.  Both must reach login: and systemd's
+        # running state; world's also sends systemd-analyze's report
+        # (--analyze: a script that needs bash, coreutils and gzip, which
+        # the least system needn't have).  Each takes the world's lines
+        # (ci/step world_rows) and deploys its targets and all they NEED
+        # (swbuild deploy; with no target, the kept set: the fstab's).
         boots = {"boot-test": " --analyze" + tq,
-                 "boot-test-system": " --of" + tq + "".join(" " + shlex.quote(r) for r in kept)}
+                 "boot-test-system": " --of" + tq}
         for label, args in boots.items():
             step(label, step_cmd + " boot-test" + args, builds, timeout_in_minutes=15,
                  artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",

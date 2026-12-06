@@ -45,6 +45,8 @@ def load(targets, proc=None, worlds=()):
                 fatal(f"plan: format {fs[0]}, not 1: a swbuild this ci/ can't read")
             plan.update(rec)
         elif kind == "pkg":
+            if "keep" in rec:
+                fatal(f"plan: {fs[0]} has keep=: a package is kept by its fstab line (X-fluffy.keep), never by the plan")
             plan["packages"].append({"name": fs[0], **rec, "check": rec["check"] == "1"})
         elif kind == "step":
             plan["steps"].append({"id": fs[0], **rec})

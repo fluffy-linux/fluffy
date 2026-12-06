@@ -69,43 +69,22 @@ give_back() {
 }
 trap give_back EXIT
 
-# on_image FILE [--grub-ci] [ARG...]: swctl ARGs run on the image's root,
-# then bootstrap.sh there (for /init, if the root now mounts another init
-# image); without ARGs, neither; then the root's /etc/sw/fstab written as
-# FILE (by libmount), and its /var/sw's images named in FILE.images.
-# With --grub-ci, first the boot test's terminal and console
-# (grub-ci.cfg's) made the root's /etc/sw/grub.head and /etc/sw/cmdline,
-# for the grub.cfg swctl writes on the running system.  In a mount
-# namespace of their own, so nothing they mount reaches any other.
+# on_image FILE [ARG...]: swctl ARGs run on the image's root (which writes
+# its grub.cfg, by the boot test's settings, and its /init); then the
+# root's /etc/sw/fstab written as FILE (by libmount), and its /var/sw's
+# images named in FILE.images.  In a mount namespace of their own, so
+# nothing they mount reaches any other.
 on_image() {
     unshare -m --propagation private bash -s "$REPO" "$IMG" "$@" << "EOF"
 set -euo pipefail
-repo="$1" img="$2" out="$3" grub_ci=""
+repo="$1" img="$2" out="$3"
 shift 3
 source "$repo/common.sh"
-test "${1:-}" != --grub-ci || { grub_ci=1; shift; }
 loop="" mnt="$(mktemp -d)"
 trap 'mountpoint -q "$mnt" && umount "$mnt"; rmdir "$mnt"; test -z "$loop" || losetup -d "$loop"' EXIT
 attach_image loop "$img"
 mount -o subvol=@ "${loop}p2" "$mnt"
-if test -n "$grub_ci"
-then
-    grep -E '^(set |serial |terminal_)' "$repo/boot/grub/grub-ci.cfg" > "$mnt/etc/sw/grub.head"
-    sed -n 's/.* init=\/init ro //p' "$repo/boot/grub/grub-ci.cfg" > "$mnt/etc/sw/cmdline"
-fi
-if test $# -gt 0
-then
-    # The test's own grub.cfg (boot-test.sh's, its serial console) kept
-    # across both: swctl writes the root's from its /etc/sw/grub.head and
-    # cmdline, which phase 4 gives it only for the running system, and
-    # bootstrap.sh installs the checkout's, the user's machine's.  Kept
-    # from before swctl, which writes it.
-    cp "$mnt/boot/grub/grub.cfg" "$mnt/boot/grub/grub.cfg.test"
-    FLUFFY="$mnt" bash "$repo/swctl" "$@"
-    (cd "$repo" && FLUFFY="$mnt" ./bootstrap.sh) > /dev/null
-    mv -f "$mnt/boot/grub/grub.cfg.test" "$mnt/boot/grub/grub.cfg"
-    rm -f "$mnt/boot/grub/grub.cfg.old"
-fi
+test $# -eq 0 || FLUFFY="$mnt" bash "$repo/swctl" "$@"
 table_load t "$mnt/etc/sw/fstab"
 table_save "$t" "$out"
 images=("$mnt"/var/sw/*.squashfs)
@@ -156,7 +135,7 @@ cmp -s "$OUT/2-add-vim.fstab" "$OUT/3-remove-world.fstab" ||
 say "4: on the running system, swctl add world, then swctl remove world"
 # The image keeps the world's swctl (keep=system) and all it needs;
 # world's images are in its /var/sw since step 2.  Its lines now:
-on_image "$OUT/4-before.fstab" --grub-ci
+on_image "$OUT/4-before.fstab"
 kept_as "$OUT/4-before.fstab" swctl system || die "the image keeps no swctl package"
 # The guest's script (boot-test.sh --guest; itself a service, so in a
 # namespace of its own): each change takes effect at once (swctl's
