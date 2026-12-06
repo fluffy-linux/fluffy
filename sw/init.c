@@ -207,7 +207,7 @@ static int mount_fluffy_packages(const char *fluffy_fstab_path)
 
 /* snapshot_requested: whether the kernel's command line has
  * fluffy.snapshot, which grub's entries for swctl's snapshots give
- * (swctl's write_grub): the root is a read-only btrfs snapshot. */
+ * (common.sh's write_grub): the root is a read-only btrfs snapshot. */
 static int snapshot_requested(void)
 {
     char buf[4096];

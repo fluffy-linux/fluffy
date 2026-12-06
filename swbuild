@@ -37,8 +37,14 @@ IFF_UP=0x1
 # which must not start it a second time.
 bk_current="${FLUFFY_BK_SECTION:-}"
 bk_section() {
-    test -v BUILDKITE || return 0
-    test "$bk_current" != "$1" || return 0
+    if ! test -v BUILDKITE
+    then
+        return 0
+    fi
+    if test "$bk_current" == "$1"
+    then
+        return 0
+    fi
     log "--- $1"
     bk_current="$1"
     export FLUFFY_BK_SECTION="$1"
@@ -49,9 +55,15 @@ bk_section() {
 link_in_root() {
     local top="${FLUFFY%/}" path
     path="$(readlink "$top$1")"
-    [[ "$path" == /* ]] || path="${1%/*}/$path"
+    if [[ "$path" != /* ]]
+    then
+        path="${1%/*}/$path"
+    fi
     path="$(realpath -m "$top/${path#/}")"
-    [[ "$path" == "$top"/* ]] || fatal "chroot path escapes $top: $1 -> $path"
+    if ! [[ "$path" == "$top"/* ]]
+    then
+        fatal "chroot path escapes $top: $1 -> $path"
+    fi
     printf '%s' "$path"
 }
 
@@ -60,7 +72,10 @@ link_in_root() {
 declare -A sourced_sum=()
 source() {
     local path="$1" sum
-    [[ "$path" == /* ]] || path="$PWD/$path"
+    if ! [[ "$path" == /* ]]
+    then
+        path="$PWD/$path"
+    fi
     sum="${sourced_sum[$path]:-}"
     if test -z "$sum"
     then
@@ -75,11 +90,17 @@ source() {
 # with a /: ./bash, not bash), into recipe_dir and recipe_name.  The
 # recipes it names are its siblings, in recipe_dir.
 recipe_arg() {
-    [[ "$1" == */* ]] || fatal "not a recipe's path: $1 (a path to the recipe file, with a /)"
+    if ! [[ "$1" == */* ]]
+    then
+        fatal "not a recipe's path: $1 (a path to the recipe file, with a /)"
+    fi
     recipe_name="${1##*/}" recipe_dir="${1%/*}"
     recipe_dir="${recipe_dir:-/}"
     require_plain_name "$recipe_name" "invalid package name: $recipe_name"
-    test -f "$1" || fatal "recipe file not found: $1"
+    if ! test -f "$1"
+    then
+        fatal "recipe file not found: $1"
+    fi
 }
 
 # recipe_eval DIR PKG: the recipe DIR/PKG sourced in DIR, where its
@@ -99,10 +120,15 @@ recipe_eval() {
     builtin source "./$2"
     cd "$back"
     # VERSION names the image, by which a line is known as PKG's
-    # (src_matches_pkg): a digit first, and no -.
-    [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]] ||
+    # (image_parts, VERSION after the last -): a digit first, and no -.
+    if ! [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]]
+    then
         fatal "invalid VERSION in $2: '$VERSION' (a digit, then letters, digits, ., _ or +)"
-    ! test -v KEEP || test "$KEEP" == system || fatal "invalid KEEP in $2: '$KEEP' (its one value is system)"
+    fi
+    if test -v KEEP && test "$KEEP" != "system"
+    then
+        fatal "invalid KEEP in $2: '$KEEP' (its one value is system)"
+    fi
     # CHECKS: the pieces CHECK is run as, one at a time (CHECK PIECE), each
     # its own step in CI; none, CHECK alone.
     local piece
@@ -110,19 +136,29 @@ recipe_eval() {
     do
         require_plain_name "$piece" "invalid piece in $2's CHECKS: '$piece'"
     done
-    (( ${#CHECKS[@]} == 0 )) || test "$(type -t CHECK)" == function || fatal "$2 has CHECKS but no CHECK"
+    if (( ${#CHECKS[@]} > 0 )) && test "$(type -t CHECK)" != "function"
+    then
+        fatal "$2 has CHECKS but no CHECK"
+    fi
     # (SWBUILD is set by what the recipe sources: the build tool, a
     # package, whose environment the phases get (tool_env); or empty, the
     # host's tools, and then SWBUILD_ENV is the phases'.)
-    test -v SWBUILD || fatal "$2 sources no build environment (a file that sets SWBUILD)"
+    if ! test -v SWBUILD
+    then
+        fatal "$2 sources no build environment (a file that sets SWBUILD)"
+    fi
     if test -n "$SWBUILD"
     then
         require_plain_name "$SWBUILD" "invalid package name: $SWBUILD"
-        test "$(type -t SWBUILD_ENV)" != function ||
+        if test "$(type -t SWBUILD_ENV)" == "function"
+        then
             fatal "$2's build environment names a build tool ($SWBUILD) and defines SWBUILD_ENV: the tool's is the phases'"
+        fi
     else
-        test "$(type -t SWBUILD_ENV)" == function ||
+        if test "$(type -t SWBUILD_ENV)" != "function"
+        then
             fatal "$2's build environment names no build tool (SWBUILD) and defines no SWBUILD_ENV"
+        fi
     fi
 }
 
@@ -148,8 +184,11 @@ setup() {
     then
         fatal "must be run as root"
     fi
-    test "$1" != deploy || FSTAB="${FLUFFY:-}$FSTAB"
-    if test -n "${FLUFFY:-}" && test "$1" != deploy
+    if test "$1" == "deploy"
+    then
+        FSTAB="${FLUFFY:-}$FSTAB"
+    fi
+    if test -n "${FLUFFY:-}" && test "$1" != "deploy"
     then
         mkdir -p /sw
         call unshare $CLONE_NEWNS
@@ -157,7 +196,7 @@ setup() {
         call mount "$FLUFFY/sw" /sw $NULL $(( MS_BIND | MS_REC )) $NULL
     fi
     # (A fresh tree's fstab, empty: every command but deploy reads it.)
-    if test "$1" != deploy
+    if test "$1" != "deploy"
     then
         mkdir -p "${FSTAB%/*}"
         touch "$FSTAB"
@@ -190,8 +229,14 @@ parse_archives() {
     while (( i < n ))
     do
         e=$(( ${#arc_sum[@]} + 1 ))
-        is_checksum "${ARCHIVES[i]}" || fatal "ARCHIVES of $pkg: entry $e starts with '${ARCHIVES[i]}', not a checksum"
-        (( i + 1 < n )) && ! is_checksum "${ARCHIVES[i+1]}" || fatal "ARCHIVES of $pkg: entry $e has no URL"
+        if ! is_checksum "${ARCHIVES[i]}"
+        then
+            fatal "ARCHIVES of $pkg: entry $e starts with '${ARCHIVES[i]}', not a checksum"
+        fi
+        if (( i + 1 >= n )) || is_checksum "${ARCHIVES[i+1]}"
+        then
+            fatal "ARCHIVES of $pkg: entry $e has no URL"
+        fi
         url="${ARCHIVES[i+1]}"
         arc_sum+=("${ARCHIVES[i]}")
         arc_url+=("$url")
@@ -199,7 +244,10 @@ parse_archives() {
         dest=""
         if (( i < n )) && ! is_checksum "${ARCHIVES[i]}"
         then
-            (( e > 1 )) || fatal "ARCHIVES of $pkg: the first entry is the source; it takes no DIRECTORY"
+            if ! (( e > 1 ))
+            then
+                fatal "ARCHIVES of $pkg: the first entry is the source; it takes no DIRECTORY"
+            fi
             require_plain_name "${ARCHIVES[i]}" "ARCHIVES of $pkg: entry $e's DIRECTORY '${ARCHIVES[i]}' is not a plain name"
             dest="${ARCHIVES[i]}"
             i=$(( i + 1 ))
@@ -220,7 +268,10 @@ parse_archives() {
         fi
         arc_into+=("$dest")
         dest="${dest:-$name}"
-        test -z "${placed[$dest]:-}" || fatal "ARCHIVES of $pkg: two entries are placed as $dest; give one a DIRECTORY"
+        if test -n "${placed[$dest]:-}"
+        then
+            fatal "ARCHIVES of $pkg: two entries are placed as $dest; give one a DIRECTORY"
+        fi
         placed["$dest"]=1
     done
 }
@@ -229,7 +280,10 @@ arc_has_dirs() {
     local d
     for d in "${arc_into[@]:1}"
     do
-        test -z "$d" || return 0
+        if test -n "$d"
+        then
+            return 0
+        fi
     done
     return 1
 }
@@ -265,7 +319,10 @@ store_git() {
 store_ref() {
     local -n __sr="$1"
     __sr="refs/fluffy/${2#https://}/$3"
-    iso_git check-ref-format "$__sr" || fatal "invalid ref name: $__sr"
+    if ! iso_git check-ref-format "$__sr"
+    then
+        fatal "invalid ref name: $__sr"
+    fi
 }
 
 fetch_git() {
@@ -277,7 +334,10 @@ fetch_git() {
     repo="${url%%#*}"
     ref="${url#*#}"
     store_ref local_ref "$repo" "$ref"
-    test -d "$work_dir/git" || iso_git init --quiet --bare "$work_dir/git"
+    if ! test -d "$work_dir/git"
+    then
+        iso_git init --quiet --bare "$work_dir/git"
+    fi
 
     got="$(store_git rev-parse --quiet --verify "$local_ref" || true)"
     if test "$got" != "$want"
@@ -294,7 +354,10 @@ fetch_git() {
             fatal "$url is at $got, but the recipe pins $want"
         fi
     fi
-    store_git rev-parse --quiet --verify "$want^{commit}" > /dev/null || fatal "$url: $want is not a commit or a tag of one"
+    if ! store_git rev-parse --quiet --verify "$want^{commit}" > /dev/null
+    then
+        fatal "$url: $want is not a commit or a tag of one"
+    fi
     fetch_git_submodules "$repo" "$want"
 }
 
@@ -310,7 +373,10 @@ fetch_git() {
 #         fluffy-sparse = /PO-files/*/grep-*.po
 git_submodules() {
     local repo="$1" commit="$2" key name path mode type sub rel base url
-    store_git cat-file -e "$commit:.gitmodules" 2> /dev/null || return 0
+    if ! store_git cat-file -e "$commit:.gitmodules" 2> /dev/null
+    then
+        return 0
+    fi
     while read -r key path
     do
         name="${key#submodule.}"
@@ -319,11 +385,18 @@ git_submodules() {
         # awk: PREPARE has only the build tool's.)
         type="" sub=""
         read -r mode type sub _ < <(store_git ls-tree "$commit" -- "$path") || true
-        test "$type" == commit || continue
-        rel="$(store_git config --blob "$commit:.gitmodules" --get "submodule.$name.url")" ||
+        if test "$type" != "commit"
+        then
+            continue
+        fi
+        if ! rel="$(store_git config --blob "$commit:.gitmodules" --get "submodule.$name.url")"
+        then
             fatal "$repo: submodule $path has no URL"
-        [[ "$rel" == ../* || "$rel" == ./* ]] ||
+        fi
+        if ! [[ "$rel" == ../* || "$rel" == ./* ]]
+        then
             fatal "$repo: submodule $path has URL $rel; it must be relative, such as ../<name>.git"
+        fi
         base="$repo"
         while :
         do
@@ -334,8 +407,10 @@ git_submodules() {
             esac
         done
         url="$base/$rel"
-        [[ "$url" =~ ^$git_repo_re$ ]] ||
+        if ! [[ "$url" =~ ^$git_repo_re$ ]]
+        then
             fatal "$repo: submodule $path resolves to $url, not https://<host>/<path>.git"
+        fi
         echo "$sub $url $path $name"
     done < <(store_git config --blob "$commit:.gitmodules" --get-regexp '^submodule\..*\.path$' || true)
 }
@@ -358,8 +433,14 @@ sparse_paths() {
         GIT_INDEX_FILE="$tmp/index" iso_git -c core.sparseCheckout=true -c core.sparseCheckoutCone=false \
             --git-dir="$tmp/git" --work-tree="$tmp/wt" "$@"
     }
-    sparse_git read-tree -m -u "$commit" > /dev/null || fatal "sparse checkout of $commit: git read-tree failed"
-    sparse_git ls-files -t -z > "$tmp/ls" || fatal "sparse checkout of $commit: git ls-files failed"
+    if ! sparse_git read-tree -m -u "$commit" > /dev/null
+    then
+        fatal "sparse checkout of $commit: git read-tree failed"
+    fi
+    if ! sparse_git ls-files -t -z > "$tmp/ls"
+    then
+        fatal "sparse checkout of $commit: git ls-files failed"
+    fi
     while IFS= read -r -d '' tag
     do
         path="${tag#? }"
@@ -369,7 +450,10 @@ sparse_paths() {
             n=$(( n + 1 ))
         fi
     done < "$tmp/ls"
-    (( n > 0 )) || fatal "sparse checkout of $commit keeps nothing (patterns: $*)"
+    if ! (( n > 0 ))
+    then
+        fatal "sparse checkout of $commit keeps nothing (patterns: $*)"
+    fi
 }
 
 fetch_git_submodules() {
@@ -377,14 +461,19 @@ fetch_git_submodules() {
     list="$(git_submodules "$1" "$2")"
     while read -r sub url path _
     do
-        test -n "$sub" || continue
+        if test -z "$sub"
+        then
+            continue
+        fi
         store_ref local_ref "$url" "commits/$sub"
         if ! store_git rev-parse --quiet --verify "$local_ref" > /dev/null
         then
             store_git fetch --quiet --no-tags --depth=1 -- "$url" "+$sub:$local_ref"
         fi
-        test "$(store_git rev-parse --quiet --verify "$local_ref^{commit}")" == "$sub" ||
+        if test "$(store_git rev-parse --quiet --verify "$local_ref^{commit}")" != "$sub"
+        then
             fatal "$url: could not fetch $sub for $1's $path"
+        fi
     done <<< "$list"
 }
 
@@ -395,11 +484,17 @@ submodule_paths() {
     local __sp_patterns
     __sp_out=()
     __sp_patterns="$(store_git config --blob "$1:.gitmodules" --get-all "submodule.$2.fluffy-sparse" || true)"
-    test -n "$__sp_patterns" || return 0
+    if test -z "$__sp_patterns"
+    then
+        return 0
+    fi
     local -a __sp_pat=()
     local __sp_list
     mapfile -t __sp_pat <<< "$__sp_patterns"
-    __sp_list="$(sparse_paths "$3" "${__sp_pat[@]}")" || exit
+    if ! __sp_list="$(sparse_paths "$3" "${__sp_pat[@]}")"
+    then
+        exit
+    fi
     mapfile -t __sp_out <<< "$__sp_list"
 }
 
@@ -412,7 +507,10 @@ git_parts() {
     list="$(git_submodules "$repo" "$commit")"
     while read -r sub url path name
     do
-        test -n "$sub" || continue
+        if test -z "$sub"
+        then
+            continue
+        fi
         submodule_paths "$commit" "$name" "$sub" paths
         "$step" "$sub" "$path" "${paths[@]}"
     done <<< "$list"
@@ -467,7 +565,10 @@ has_id() {
     local _name _pw id _rest
     while IFS=: read -r _name _pw id _rest || test -n "$_name"
     do
-        test "$id" != "$2" || return 0
+        if test "$id" == "$2"
+        then
+            return 0
+        fi
     done < "$1"
     return 1
 }
@@ -484,36 +585,55 @@ mount_chroot_etc() {
 
     # add_entry FILE NAME ENTRY: ENTRY added to FILE unless it has NAME.
     add_entry() {
-        grep -q "^$2:" "$chroot_etc/$1" || printf '%s\n' "$3" >> "$chroot_etc/$1"
+        if ! grep -q "^$2:" "$chroot_etc/$1"
+        then
+            printf '%s\n' "$3" >> "$chroot_etc/$1"
+        fi
     }
     touch "$chroot_etc/passwd" "$chroot_etc/group"
     add_entry passwd root 'root:x:0:0:root:/root:/sw/bash/bin/bash'
     add_entry passwd nobody 'nobody:*:65534:65534:Unprivileged User:/dev/null:/sw/coreutils/bin/false'
-    has_id "$chroot_etc/passwd" "$SUDO_UID" ||
+    if ! has_id "$chroot_etc/passwd" "$SUDO_UID"
+    then
         printf 'builder:*:%s:%s:Builder:/tmp:/sw/bash/bin/bash\n' "$SUDO_UID" "$SUDO_GID" >> "$chroot_etc/passwd"
+    fi
     add_entry group root 'root:x:0:'
     add_entry group tty 'tty:x:5:'
     add_entry group nogroup 'nogroup:x:65534:'
-    has_id "$chroot_etc/group" "$SUDO_GID" || printf 'builder:x:%s:\n' "$SUDO_GID" >> "$chroot_etc/group"
+    if ! has_id "$chroot_etc/group" "$SUDO_GID"
+    then
+        printf 'builder:x:%s:\n' "$SUDO_GID" >> "$chroot_etc/group"
+    fi
 
     # has_file NAME: whether the root has /etc/NAME (a link too).
     has_file() {
-        test -e "$chroot_etc/$1" || test -L "$chroot_etc/$1"
+        if ! test -e "$chroot_etc/$1"
+        then
+            test -L "$chroot_etc/$1"
+        fi
     }
-    has_file hosts || cat << "EOF" > "$chroot_etc/hosts"
+    if ! has_file hosts
+    then
+        cat << "EOF" > "$chroot_etc/hosts"
 127.0.0.1 localhost
 ::1 localhost ip6-localhost ip6-loopback
 ff02::1 ip6-allnodes
 ff02::2 ip6-allrouters
 EOF
-    has_file protocols || cat << "EOF" > "$chroot_etc/protocols"
+    fi
+    if ! has_file protocols
+    then
+        cat << "EOF" > "$chroot_etc/protocols"
 ip      0       IP
 icmp    1       ICMP
 tcp     6       TCP
 udp     17      UDP
 ipv6    41      IPv6
 EOF
-    has_file services || cat << "EOF" > "$chroot_etc/services"
+    fi
+    if ! has_file services
+    then
+        cat << "EOF" > "$chroot_etc/services"
 echo            7/tcp
 echo            7/udp
 discard         9/tcp           sink null
@@ -545,6 +665,7 @@ snmp            161/udp
 https           443/tcp
 https           443/udp
 EOF
+    fi
 
     call mount "$chroot_etc" "$FLUFFY/etc" $NULL $(( MS_BIND | MS_REC )) $NULL
 }
@@ -555,7 +676,10 @@ EOF
 # /etc/resolv.conf is a link to resolved's stub, which the root keeps.
 mount_chroot_resolv() {
     local stub="$FLUFFY/run/systemd/resolve/stub-resolv.conf" dst="$FLUFFY/etc/resolv.conf"
-    test -f /etc/resolv.conf || return 0
+    if ! test -f /etc/resolv.conf
+    then
+        return 0
+    fi
     mkdir -p "${stub%/*}"
     touch "$stub"
     call mount /etc/resolv.conf "$stub" $NULL $MS_BIND $NULL
@@ -566,8 +690,14 @@ mount_chroot_resolv() {
     if test -L "$dst"
     then
         dst="$(link_in_root /etc/resolv.conf)"
-        test "$dst" != "$stub" || return 0
-        test ! -L "$dst" || fatal "refusing to follow nested symlink for resolv.conf target: $dst"
+        if test "$dst" == "$stub"
+        then
+            return 0
+        fi
+        if test -L "$dst"
+        then
+            fatal "refusing to follow nested symlink for resolv.conf target: $dst"
+        fi
         mkdir -p "${dst%/*}"
         touch "$dst"
     fi
@@ -600,47 +730,58 @@ root_enter() {
 # mount_chroot_shm: a tmpfs at the root's /dev/shm, wherever that leads.
 mount_chroot_shm() {
     local chroot_shm="$FLUFFY/dev/shm"
-    test ! -L "$chroot_shm" || chroot_shm="$(link_in_root /dev/shm)"
+    if test -L "$chroot_shm"
+    then
+        chroot_shm="$(link_in_root /dev/shm)"
+    fi
     mkdir -p "$chroot_shm"
     call mount tmpfs "$chroot_shm" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
 }
 
-# fstab_get TABLE PKG IMAGE: PKG's line of TABLE, by its image's path, else
-# by its name (an earlier version's), into fs (NULL without one), and its
-# source, image and recipe checksums into fs_src, fs_img and fs_chk.
+# fstab_get TABLE PKG: PKG's line of TABLE (fs_by_name: of any version),
+# into fs (NULL without one), and its source, image's sha256 (in its
+# name: image_sum) and recipe checksum into fs_src, fs_img and fs_chk.
 fs="$NULL" fs_src="" fs_img="" fs_chk=""
 fstab_get() {
     fs="$NULL" fs_src="" fs_img="" fs_chk=""
-    dlcall -r pointer -n fs mnt_table_find_source "$1" "string:$3" "int:$MNT_ITER_FORWARD"
-    test "$fs" != "$NULL" || fs_by_name fs "$1" "$2"
-    test "$fs" != "$NULL" || return 1
+    fs_by_name fs "$1" "$2"
+    if test "$fs" == "$NULL"
+    then
+        return 1
+    fi
     fs_str "$fs" source fs_src
-    get_fs_opt "$fs" X-fluffy.image-checksum fs_img || true
+    image_sum fs_img "$fs_src" || true
     get_fs_opt "$fs" X-fluffy.recipe-checksum fs_chk || true
 }
 
 # fs_set TABLE SRC NAME OPTIONS: the line fs (a new one, added to TABLE,
 # if NULL) made the image SRC's at /sw/NAME, with OPTIONS.
 fs_set() {
-    test "$fs" != "$NULL" || table_add fs "$1"
+    if test "$fs" == "$NULL"
+    then
+        table_add fs "$1"
+    fi
     call mnt_fs_set_source "$fs" "string:$2"
     call mnt_fs_set_target "$fs" "string:/sw/$3"
     call mnt_fs_set_fstype "$fs" "string:squashfs"
     call mnt_fs_set_options "$fs" "string:$4"
 }
 
-# fstab_register PKG SRC IMAGE NEEDS RECIPE KEEP: PKG's line set to the
-# image SRC, its checksum IMAGE, KEEP (system, or none), NEEDS and
-# RECIPE's checksum, and saved; an earlier version's image removed.  The
-# one place a line is made.
+# fstab_register PKG SRC NEEDS RECIPE KEEP: PKG's line set to the image
+# SRC (its sha256 in its name), KEEP (system, or none), NEEDS and
+# RECIPE's checksum, and saved; an earlier image of it removed.  The one
+# place a line is made.
 fstab_register() {
-    local name needs="${4// /,}" t
+    local name needs="${3// /,}" t
     table_load t "$FSTAB"
-    fstab_get "$t" "$1" "$2" || true
+    fstab_get "$t" "$1" || true
     mount_name name "$1"
-    fs_set "$t" "$2" "$name" "X-fluffy.image-checksum=$3${6:+,X-fluffy.keep=$6}${needs:+,X-fluffy.needs=\"$needs\"},X-fluffy.recipe-checksum=$5"
+    fs_set "$t" "$2" "$name" "${5:+X-fluffy.keep=$5,}${needs:+X-fluffy.needs=\"$needs\",}X-fluffy.recipe-checksum=$4"
     table_save "$t" "$FSTAB"
-    test -z "$fs_src" || test "$fs_src" == "$2" || rm -f "$fs_src"
+    if test -n "$fs_src" && test "$fs_src" != "$2"
+    then
+        rm -f "$fs_src"
+    fi
 }
 
 # mount_pkgs PKG...: PKGs and all they NEED, by their lines, each mounted
@@ -672,7 +813,10 @@ mount_pkgs() {
     for name in "${order[@]}"
     do
         fs_str "${needs_line[$name]}" source src
-        test -f "$src" || fatal "squashfs file not found: $src"
+        if ! test -f "$src"
+        then
+            fatal "squashfs file not found: $src"
+        fi
     done
 
     # One image per mount point: a final image takes its mount point from a
@@ -691,22 +835,30 @@ mount_pkgs() {
             target_is_final["$tgt"]=1
         elif test -z "${target_is_final[$tgt]:-}"
         then
-            test -z "${target_pass[$tgt]:-}" || target_pass["$tgt"]+=" and "
+            if test -n "${target_pass[$tgt]:-}"
+            then
+                target_pass["$tgt"]+=" and "
+            fi
             target_pass["$tgt"]+="$name"
             target_fs["$tgt"]="$fs"
         fi
     done
     for tgt in "${!target_pass[@]}"
     do
-        test -n "${target_is_final[$tgt]:-}" || [[ "${target_pass[$tgt]}" != *" and "* ]] ||
+        if test -z "${target_is_final[$tgt]:-}" && [[ "${target_pass[$tgt]}" == *" and "* ]]
+        then
             fatal "${target_pass[$tgt]} would both be mounted at $tgt, without ${tgt#/sw/}'s final image: one image per mount point"
+        fi
     done
 
     for name in "${order[@]}"
     do
         fs="${needs_line[$name]}"
         fs_str "$fs" target tgt
-        test "${target_fs[$tgt]}" == "$fs" || continue
+        if test "${target_fs[$tgt]}" != "$fs"
+        then
+            continue
+        fi
         fs_str "$fs" source src
         # X-mount.mkdir makes $tgt: no external mkdir, which a phase whose
         # /sw holds only its BUILD_NEEDS may not have.
@@ -802,7 +954,10 @@ make_dirs() {
     for part in "${parts[@]}"
     do
         path="$path/$part"
-        test -d "$path" || call mkdir "string:$path" "int:$(( 8#755 ))"
+        if ! test -d "$path"
+        then
+            call mkdir "string:$path" "int:$(( 8#755 ))"
+        fi
     done
 }
 
@@ -841,7 +996,10 @@ sandbox_root() {
     call mount tmpfs /tmp tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
     for d in /var/tmp /dev/shm
     do
-        test ! -d "$d" || call mount tmpfs "$d" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+        if test -d "$d"
+        then
+            call mount tmpfs "$d" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+        fi
     done
 }
 
@@ -889,7 +1047,7 @@ phase_mounts() {
     local phase="$1" wd="$2" sub="$3" src_root="$work_dir/src"
     make_dirs /sw/.build
     make_dirs /work
-    if test "$phase" == INSTALL
+    if test "$phase" == "INSTALL"
     then
         call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
         make_dirs "/sw/.build/destdir/sw/$mount_pkg"
@@ -902,19 +1060,22 @@ phase_mounts() {
     if test -n "$sub"
     then
         call mount "$src_root" /work $NULL $(( MS_BIND | MS_REC )) $NULL
-        if test "$phase" != MAKE || ! arc_has_dirs
+        if test "$phase" != "MAKE" || ! arc_has_dirs
         then
             call mount none /work $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
         fi
         dir="/work$sub"
     fi
-    if test "$phase" == CHECK
+    if test "$phase" == "CHECK"
     then
         # A deferred check's lower layer, the tree's squashfs, is another
         # file system than the upper one: only xino makes readdir's d_ino
         # and stat's st_ino agree (glibc's posix/tst-dir compares them).
         local xino=""
-        test "${ci_mode:-}" != check || xino=",xino=on"
+        if test "${ci_mode:-}" == "check"
+        then
+            xino=",xino=on"
+        fi
         call mount overlay "$dir" overlay 0 "lowerdir=$wd,upperdir=$work_dir/test-results,workdir=$work_dir/test-work$xino"
     else
         call mount "$wd" "$dir" $NULL $(( MS_BIND | MS_REC )) $NULL
@@ -949,7 +1110,7 @@ lockdown_exec() (
     call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
     call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
     sandbox_env "$jobs"
-    if test "$1" == INSTALL
+    if test "$1" == "INSTALL"
     then
         export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir" PATH="/sw/.build/destdir/sw/$mount_pkg/bin:$PATH"
     fi
@@ -976,14 +1137,20 @@ install_notices() {
     local f n
     for f in "$1"/{COPYING,LICENSE,LICENCE,COPYRIGHT,NOTICE,AUTHORS,README}*
     do
-        test -f "$f" || continue
+        if ! test -f "$f"
+        then
+            continue
+        fi
         n="${f##*/}"
-        test -e "$2/$n" || test -L "$2/$n" || cp -L -- "$f" "$2/$n"
+        if ! test -e "$2/$n" && ! test -L "$2/$n"
+        then
+            cp -L -- "$f" "$2/$n"
+        fi
     done
 }
 
 lockdown() {
-    if test "$(type -t "$1")" != function
+    if test "$(type -t "$1")" != "function"
     then
         return 0
     fi
@@ -1011,7 +1178,7 @@ run_checks() {
 }
 
 # Below, in build_single_pkg's subshell: its pkg, progress, recipe_chk,
-# mount_pkg, work_dir, phase_log, src_dir, squashfs_file, the archives and
+# mount_pkg, work_dir, phase_log, src_dir, squashfs_new, the archives and
 # ci_mode.
 
 # clear_work: the build's work area gone, as root: CHECK's overlay leaves
@@ -1038,9 +1205,9 @@ squash_image() {
     then
         log "no documentation: dropped ${dropped[*]}"
     fi
-    rm -f "$squashfs_file.new"
+    rm -f "$squashfs_new"
     # -e takes the rest of the command line: it comes last.
-    mksquashfs "$work_dir/installed" "$squashfs_file.new" -all-root -comp zstd -quiet -no-progress \
+    mksquashfs "$work_dir/installed" "$squashfs_new" -all-root -comp zstd -quiet -no-progress \
         ${dropped[@]:+-e "${dropped[@]}"}
 }
 
@@ -1114,7 +1281,10 @@ fetch_archive() {
     curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
         --proto '=https,http,file' --output "$file.part.$$" -- "$url"
     sha256_hash "$file.part.$$" got
-    test "$got" == "$sum" || fatal "checksum mismatch for ${arc_name[$1]}: $got != $sum"
+    if test "$got" != "$sum"
+    then
+        fatal "checksum mismatch for ${arc_name[$1]}: $got != $sum"
+    fi
     mv -f "$file.part.$$" "$file"
 }
 
@@ -1179,22 +1349,26 @@ squash_tree() {
 # the tree, with swbuild's tools: as root it would follow a source's
 # symlink to a file only root may read.
 package_image() {
-    local img_chk
+    local img_chk img
     # Out of the sources, which clear_work removes.
     cd "$work_dir"
-    test -z "${arc_into[0]:-}" || ( umask 022; install_notices "$src_dir" "$work_dir/installed" )
+    if test -n "${arc_into[0]:-}"
+    then
+        ( umask 022; install_notices "$src_dir" "$work_dir/installed" )
+    fi
     squashfs_exec squash_image
     (
         as_root
-        sha256_hash "$squashfs_file.new" img_chk
-        # The same image keeps its file (and the links to it).
-        if check_sha256 "$squashfs_file" "$img_chk"
+        # Named by its sha256 (image_path); the same image keeps its file.
+        sha256_hash "$squashfs_new" img_chk
+        image_path img "$pkg" "$VERSION" "$img_chk"
+        if check_sha256 "$img" "$img_chk"
         then
-            rm -f "$squashfs_file.new"
+            rm -f "$squashfs_new"
         else
-            mv -f "$squashfs_file.new" "$squashfs_file"
+            mv -f "$squashfs_new" "$img"
         fi
-        fstab_register "$pkg" "$squashfs_file" "$img_chk" "${NEEDS[*]}" "$recipe_chk" "${KEEP:-}"
+        fstab_register "$pkg" "$img" "${NEEDS[*]}" "$recipe_chk" "${KEEP:-}"
         clear_work
     )
     rm -f "$phase_log"
@@ -1209,7 +1383,10 @@ build_single_pkg() {
     local recipe_dir recipe_name progress="$2" recipe_chk="$3"
     recipe_arg "$1"
     local pkg="$recipe_name"
-    [[ "$recipe_dir" == /* ]] || recipe_dir="$PWD/$recipe_dir"
+    if ! [[ "$recipe_dir" == /* ]]
+    then
+        recipe_dir="$PWD/$recipe_dir"
+    fi
     (
         work_dir="$checkout/work"
         phase_log="$work_dir/phase.log"
@@ -1226,11 +1403,14 @@ build_single_pkg() {
         recipe_eval "$recipe_dir" "$pkg"
         parse_archives "$pkg" "$VERSION"
         src_dir="$work_dir/src${arc_into[0]:+/${arc_into[0]}}"
-        image_path squashfs_file "$pkg" "$VERSION"
+        # (The image, until its sha256 names it: package_image.)
+        squashfs_new="/sw/$pkg-$VERSION.squashfs.new"
 
         # On the host's tools (no build tool, SWBUILD), only into a root.
-        test -n "$SWBUILD" || test -n "${FLUFFY:-}" ||
+        if test -z "$SWBUILD" && test -z "${FLUFFY:-}"
+        then
             fatal "$pkg builds with the host's tools (no SWBUILD): only into a root (FLUFFY is not set)"
+        fi
         mkdir -p "$work_dir/archives"
         if test -n "$SWBUILD" && test -n "${FLUFFY:-}"
         then
@@ -1240,8 +1420,11 @@ build_single_pkg() {
 
         # The package's line, which its phases continue (on Buildkite,
         # sections instead).
-        test -v BUILDKITE || log -n "$pkg${progress:+ $progress}:"
-        if test "$ci_mode" == check
+        if ! test -v BUILDKITE
+        then
+            log -n "$pkg${progress:+ $progress}:"
+        fi
+        if test "$ci_mode" == "check"
         then
             check_tree
             exit 0
@@ -1253,10 +1436,10 @@ build_single_pkg() {
         # $work_dir/src as MAKE left it, before INSTALL can touch it.  Not
         # -all-root: CHECK runs as the build user through its overlay.  No
         # SOURCE_DATE_EPOCH, to which mksquashfs would clamp every time.
-        if test "$ci_mode" != defer
+        if test "$ci_mode" != "defer"
         then
             run_checks
-        elif test "$(type -t CHECK)" == function
+        elif test "$(type -t CHECK)" == "function"
         then
             run_phase TREE squashfs_exec squash_tree
         fi
@@ -1295,29 +1478,44 @@ format_recipe_mime() {
     # sha256s: lowercase hex, all as long, so bash's order is sort's.
     for sum in ${pkg_sourced[$pkg]:-}
     do
-        test -z "${seen[$sum]:-}" || continue
+        if test -n "${seen[$sum]:-}"
+        then
+            continue
+        fi
         seen["$sum"]=1
         for (( i = ${#sums[@]}; i > 0; i-- ))
         do
-            [[ "${sums[i-1]}" > "$sum" ]] || break
+            if ! [[ "${sums[i-1]}" > "$sum" ]]
+            then
+                break
+            fi
             sums[i]="${sums[i-1]}"
         done
         sums[i]="$sum"
     done
-    (( ${#sums[@]} == 0 )) || printf '%s\r\n' "${sums[@]}"
+    if (( ${#sums[@]} > 0 ))
+    then
+        printf '%s\r\n' "${sums[@]}"
+    fi
     mime_part text/plain manifest
     for dep in ${pkg_mounts[$pkg]}
     do
         chk="${pkg_in_chk[$dep]:-${pkg_img_chk[$dep]:-}}"
-        test -n "$chk" || fatal "missing image checksum for build dependency: $dep (required by $pkg)"
+        if test -z "$chk"
+        then
+            fatal "missing image checksum for build dependency: $dep (required by $pkg)"
+        fi
         deps[${mount_rank[$dep]}]="$dep:$chk"$'\r'
     done
-    (( ${#deps[@]} == 0 )) || printf '%s\n' "${deps[@]}"
+    if (( ${#deps[@]} > 0 ))
+    then
+        printf '%s\n' "${deps[@]}"
+    fi
     printf -- '--%s--\r\n' "$boundary"
 }
 
 # The plan (plan_pkgs), one per process, as global arrays by package name:
-# targets and order; pkg_dir, pkg_img, pkg_bneeds (SWBUILD and
+# targets and order; pkg_dir, pkg_ver (VERSION), pkg_bneeds (SWBUILD and
 # BUILD_NEEDS), pkg_needs, pkg_keep, pkg_sourced, pkg_has_check and pkg_checks; pkg_mounts
 # (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk and
 # plan_state.
@@ -1332,7 +1530,7 @@ format_recipe_mime() {
 # waits on what it mounts but by rule 2.
 plan_native="" native_1="" cross_world=""
 declare -a targets=() order=()
-declare -A pkg_dir=() pkg_img=() pkg_bneeds=() pkg_needs=() pkg_keep=() pkg_sourced=() pkg_has_check=() pkg_checks=()
+declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_keep=() pkg_sourced=() pkg_has_check=() pkg_checks=()
 declare -A pkg_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
@@ -1342,18 +1540,27 @@ declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
 # there.
 plan_load() {
     local -a targets=() order=() root_nodes=()
-    local -A pkg_dir=() pkg_img=() pkg_needs=() pkg_keep=() pkg_bneeds=() pkg_sourced=() pkg_has_check=() pkg_checks=() branch_pin=()
+    local -A pkg_dir=() pkg_ver=() pkg_needs=() pkg_keep=() pkg_bneeds=() pkg_sourced=() pkg_has_check=() pkg_checks=() branch_pin=()
 
     # in_dir PKG DIR: PKG's recipe is DIR/PKG; fatal if it was another's.
     in_dir() {
-        test "${pkg_dir[$1]-$2}" == "$2" || fatal "two recipes of $1: ${pkg_dir[$1]}/$1 and $2/$1"
+        if test "${pkg_dir[$1]-$2}" != "$2"
+        then
+            fatal "two recipes of $1: ${pkg_dir[$1]}/$1 and $2/$1"
+        fi
         pkg_dir["$1"]="$2"
     }
 
     load_pkg_meta() {
         local pkg_name="$1" dir="${pkg_dir[$1]}"
-        test -z "${pkg_img[$pkg_name]+x}" || return 0
-        test -f "$dir/$pkg_name" || fatal "recipe file not found: $dir/$pkg_name"
+        if test -n "${pkg_ver[$pkg_name]+x}"
+        then
+            return 0
+        fi
+        if ! test -f "$dir/$pkg_name"
+        then
+            fatal "recipe file not found: $dir/$pkg_name"
+        fi
 
         local -a recipe_sourced=()
         recipe_eval "$dir" "$pkg_name"
@@ -1368,13 +1575,24 @@ plan_load() {
         local a sum f
         for (( a = 0; a + 1 < ${#ARCHIVES[@]}; a++ ))
         do
-            is_checksum "${ARCHIVES[a]}" || continue
-            [[ "${ARCHIVES[a+1]}" == file://* && "${ARCHIVES[a+1]}" != file:///* ]] || continue
+            if ! is_checksum "${ARCHIVES[a]}"
+            then
+                continue
+            fi
+            if ! [[ "${ARCHIVES[a+1]}" == file://* && "${ARCHIVES[a+1]}" != file:///* ]]
+            then
+                continue
+            fi
             f="$dir/${ARCHIVES[a+1]#file://}"
-            test -f "$f" || fatal "$pkg_name: no $f, its ARCHIVES' ${ARCHIVES[a+1]}"
+            if ! test -f "$f"
+            then
+                fatal "$pkg_name: no $f, its ARCHIVES' ${ARCHIVES[a+1]}"
+            fi
             read -r sum _ < <(sha256sum "$f")
-            test "$sum" == "${ARCHIVES[a]}" ||
+            if test "$sum" != "${ARCHIVES[a]}"
+            then
                 fatal "$dir/$pkg_name: ${ARCHIVES[a+1]} is $sum now, but its ARCHIVES pin ${ARCHIVES[a]}: pin it anew"
+            fi
         done
 
         # A git branch has one tip, and a build fails unless the branch is
@@ -1385,11 +1603,19 @@ plan_load() {
         local prev
         for (( a = 0; a + 1 < ${#ARCHIVES[@]}; a++ ))
         do
-            is_checksum "${ARCHIVES[a]}" || continue
-            [[ "${ARCHIVES[a+1]}" == *.git#refs/heads/* ]] || continue
+            if ! is_checksum "${ARCHIVES[a]}"
+            then
+                continue
+            fi
+            if ! [[ "${ARCHIVES[a+1]}" == *.git#refs/heads/* ]]
+            then
+                continue
+            fi
             prev="${branch_pin[${ARCHIVES[a+1]}]:-}"
-            test -z "$prev" || test "${prev%% *}" == "${ARCHIVES[a]}" ||
+            if test -n "$prev" && test "${prev%% *}" != "${ARCHIVES[a]}"
+            then
                 fatal "$dir/$pkg_name pins ${ARCHIVES[a+1]} at ${ARCHIVES[a]}, but ${prev#* } at ${prev%% *}: a branch has one tip, pin both to it"
+            fi
             branch_pin["${ARCHIVES[a+1]}"]="${ARCHIVES[a]} $pkg_name"
         done
 
@@ -1398,17 +1624,23 @@ plan_load() {
         do
             kind="${need%%:*}" need="${need#*:}"
             require_plain_name "$need" "invalid package name: $need (in $kind of $pkg_name)"
-            test -f "$dir/$need" || fatal "recipe file not found: $dir/$need (in $kind of $pkg_name)"
+            if ! test -f "$dir/$need"
+            then
+                fatal "recipe file not found: $dir/$need (in $kind of $pkg_name)"
+            fi
             in_dir "$need" "$dir"
         done
 
         pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
-        image_path "pkg_img[$pkg_name]" "$pkg_name" "$VERSION"
+        pkg_ver["$pkg_name"]="$VERSION"
         pkg_needs["$pkg_name"]="${NEEDS[*]}"
         pkg_keep["$pkg_name"]="${KEEP:-}"
         pkg_checks["$pkg_name"]="${CHECKS[*]}"
         pkg_has_check["$pkg_name"]=0
-        test "$(type -t CHECK)" != function || pkg_has_check["$pkg_name"]=1
+        if test "$(type -t CHECK)" == "function"
+        then
+            pkg_has_check["$pkg_name"]=1
+        fi
 
         local -a bneeds=(${SWBUILD:+"$SWBUILD"} "${BUILD_NEEDS[@]}")
         pkg_bneeds["$pkg_name"]="${bneeds[*]}"
@@ -1444,10 +1676,13 @@ plan_load() {
     local -a pkgs=()
     for node in "${order[@]}"
     do
-        [[ "$node" != build:* ]] || pkgs+=("${node#build:}")
+        if [[ "$node" == build:* ]]
+        then
+            pkgs+=("${node#build:}")
+        fi
     done
     order=("${pkgs[@]}")
-    declare -p targets order pkg_dir pkg_img pkg_bneeds pkg_sourced pkg_needs pkg_keep pkg_has_check pkg_checks
+    declare -p targets order pkg_dir pkg_ver pkg_bneeds pkg_sourced pkg_needs pkg_keep pkg_has_check pkg_checks
 }
 
 # plan_pkgs RECIPE...: the plan (plan_load) as globals, with each
@@ -1455,7 +1690,10 @@ plan_load() {
 # orders them (mount_rank), so manifests are ordered by bash.
 plan_pkgs() {
     local plan p
-    plan="$(plan_load "$@")" || exit 1
+    if ! plan="$(plan_load "$@")"
+    then
+        exit 1
+    fi
     plan="${plan//$'\n'declare -/$'\n'declare -g}"
     eval "${plan/#declare -/declare -g}"
     plan_at=() mount_rank=()
@@ -1483,10 +1721,16 @@ plan_needs_step() {
 # BUILD_NEEDS and all they NEED, in plan order), worked out once.
 plan_mounts() {
     local n b
-    test -z "${pkg_mounts[$1]+x}" || return 0
+    if test -n "${pkg_mounts[$1]+x}"
+    then
+        return 0
+    fi
     # run_set P: plan_run[P], P and all it NEEDS (which may loop natively).
     run_set() {
-        test -z "${plan_run[$1]+x}" || return 0
+        if test -n "${plan_run[$1]+x}"
+        then
+            return 0
+        fi
         local -a r=()
         dfs -s r plan_needs_step "$1"
         plan_run["$1"]="${r[*]}"
@@ -1516,20 +1760,36 @@ registry_use "${FLUFFY_CACHE_REGISTRY:-/}" "${FLUFFY_CACHE_TOKEN_FILE:-}"
 # cache_seen TAG DIGEST: in a CI step, a tag found added to ci/cache.py's
 # memo of tags found (/sw/.build/cache-seen), which then doesn't ask again.
 cache_seen() {
-    test -n "$ci_mode" || return 0
-    test -e /sw/.build/cache-seen || install -m 0644 /dev/null /sw/.build/cache-seen
+    if test -z "$ci_mode"
+    then
+        return 0
+    fi
+    if ! test -e /sw/.build/cache-seen
+    then
+        install -m 0644 /dev/null /sw/.build/cache-seen
+    fi
     printf '%s %s\n' "$1" "$2" >> /sw/.build/cache-seen
+}
+
+# pkg_image VAR PKG: into VAR, PKG's image (image_path), by its version
+# and the sha256 its line or the cache gave (pkg_img_chk).
+pkg_image() {
+    image_path "$1" "$2" "${pkg_ver[$2]}" "${pkg_img_chk[$2]}"
 }
 
 # cache_fetch PKG...: the images of PKGs not here yet (reg_get).
 cache_fetch() {
-    local pkg digest
+    local pkg digest img
     local -a get=()
     for pkg
     do
         digest="${pkg_img_chk[$pkg]:-}"
-        [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fatal "cache: no image checksum for $pkg"
-        get+=("${pkg_img[$pkg]}" "$digest")
+        if ! [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+        then
+            fatal "cache: no image checksum for $pkg"
+        fi
+        pkg_image img "$pkg"
+        get+=("$img" "$digest")
     done
     reg_get "${get[@]}"
 }
@@ -1541,7 +1801,10 @@ ci_mode=""
 # tool's swbuild (a package), run by build_in_root in FLUFFY's root,
 # building RECIPE's package in ci_mode MODE, CHECKOUT's work/ its own.
 cmd_build_one() {
-    test $# -eq 6 || fatal "Usage: $0 build-one <checkout> <mode> <recipe> <progress> <recipe-checksum> <check-piece>"
+    if test $# -ne 6
+    then
+        fatal "Usage: $0 build-one <checkout> <mode> <recipe> <progress> <recipe-checksum> <check-piece>"
+    fi
     checkout="$1" ci_mode="$2" check_piece="$6"
     build_single_pkg "${@:3:3}"
 }
@@ -1557,7 +1820,10 @@ lower_priority() {
         x86_64) ioprio_set=251 ;;
         aarch64) ioprio_set=30 ;;
     esac
-    test -z "$ioprio_set" || dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
+    if test -n "$ioprio_set"
+    then
+        dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
+    fi
 }
 
 # build_start RECIPE...: build's, check's and fetch's start: fatal unless
@@ -1582,17 +1848,25 @@ build_start() {
 # called, where the root's swbuild (build-one) reads the recipe, its
 # includes and its file:// archives.
 root_recipes() {
-    test -n "${FLUFFY:-}" || return 0
+    if test -z "${FLUFFY:-}"
+    then
+        return 0
+    fi
     local pkg dir
     for pkg in "${order[@]}"
     do
         # As build_single_pkg names it (absolute from $PWD, links kept),
         # only with its .. taken out, as the root will.
         dir="${pkg_dir[$pkg]}"
-        [[ "$dir" == /* ]] || dir="$PWD/$dir"
+        if ! [[ "$dir" == /* ]]
+        then
+            dir="$PWD/$dir"
+        fi
         dir="$(realpath -m -s -- "$dir")"
-        [[ "$dir/" == "$checkout/"* ]] ||
+        if ! [[ "$dir/" == "$checkout/"* ]]
+        then
             fatal "$pkg's recipe, ${pkg_dir[$pkg]}/$pkg, is outside the checkout ($checkout): a build into a root (FLUFFY) finds its recipes only in the checkout"
+        fi
     done
 }
 
@@ -1617,16 +1891,25 @@ cmd_build() {
     done
     world_opts "$@"
     shift "$world_n"
-    if test "$ci_mode" == defer
+    if test "$ci_mode" == "defer"
     then
-        test $# -eq 1 || fatal "Usage: $0 build --defer-check [--resolve-unvetted] <recipe>"
+        if test $# -ne 1
+        then
+            fatal "Usage: $0 build --defer-check [--resolve-unvetted] <recipe>"
+        fi
         build_deferred "$1"
         return
     fi
-    test $# -ge 1 || fatal "Usage: $0 build [--resolve-unvetted] [--native-1 FSTAB --cross FSTAB] <recipe...>"
+    if test $# -lt 1
+    then
+        fatal "Usage: $0 build [--resolve-unvetted] [--native-1 FSTAB --cross FSTAB] <recipe...>"
+    fi
     build_start "$@"
     root_recipes
-    test -z "$plan_native" || native_targets build
+    if test -n "$plan_native"
+    then
+        native_targets build
+    fi
 
     local next t
     while :
@@ -1634,16 +1917,28 @@ cmd_build() {
         plan_resolve
         for next in "${order[@]}"
         do
-            test "${plan_state[$next]:-}" == build && break
+            test "${plan_state[$next]:-}" == "build" && break
             next=""
         done
         plan_fetch "${order[@]}"
-        test -n "$next" || break
-        test -z "$plan_native" || native_inputs "$next"
+        if test -z "$next"
+        then
+            break
+        fi
+        if test -n "$plan_native"
+        then
+            native_inputs "$next"
+        fi
         build_single_pkg "${pkg_dir[$next]}/$next" "$(plan_label "$next")" "${pkg_recipe_chk[$next]}"
         table_load t "$FSTAB"
-        fstab_get "$t" "$next" "${pkg_img[$next]}" || fatal "failed to locate registered fstab entry for $next after build"
-        test -n "$fs_img" || fatal "missing X-fluffy.image-checksum for $next after build"
+        if ! fstab_get "$t" "$next"
+        then
+            fatal "failed to locate registered fstab entry for $next after build"
+        fi
+        if test -z "$fs_img"
+        then
+            fatal "$next's line after its build names no image by its sha256: $fs_src"
+        fi
         pkg_img_chk["$next"]="$fs_img" plan_state["$next"]=here
     done
 }
@@ -1654,17 +1949,18 @@ built_here_step() {
     local m
     for m in ${pkg_mounts[$1]}
     do
-        [[ "${mount_from[$m]}" != *:build:* ]] || step_deps+=("$m")
+        if ! [[ "${mount_from[$m]}" != *:build:* ]]
+        then
+            step_deps+=("$m")
+        fi
     done
 }
 
 # native_targets CMD: natively, the packages to build (or check): the
 # targets, and those built here by rule 2 that they mount, recursively;
-# every other package of the plan an input (plan_state).  An image native-1 or cross names, if it
-# is here, is linked under its checksum's name first (input_line), so that
-# no build here can replace it.
+# every other package of the plan an input (plan_state).
 native_targets() {
-    local pkg m name chk src img fs
+    local pkg
     local -a want_l=()
     local -A want=()
     plan_native_from "$1"
@@ -1679,55 +1975,57 @@ native_targets() {
     done
     for pkg in "${order[@]}"
     do
-        test -n "${want[$pkg]:-}" || plan_state["$pkg"]=input
-    done
-    for m in "${!mount_from[@]}"
-    do
-        [[ "${mount_from[$m]}" != *:build:* ]] || continue
-        input_line "$m"
-        check_sha256 "$img" "$chk" || ! check_sha256 "$src" "$chk" || ln -f -- "$src" "$img"
+        if test -z "${want[$pkg]:-}"
+        then
+            plan_state["$pkg"]=input
+        fi
     done
 }
 
-# input_line PKG: natively, into name, fs, chk, src and img, the mount
-# point, the line a build mounts PKG by (mount_from), its image checksum
-# and image, and the image mounted: built here, the fstab's line and its
-# image; else native-1's or cross's (world_finals), its image by its
-# checksum, NAME-VERSION.<its sha256>.squashfs.
+# input_line PKG: natively, into name, fs, chk and src, the mount point,
+# the line a build mounts PKG by (mount_from: built here, the fstab's;
+# else native-1's or cross's, world_finals), its image's sha256 and its
+# image (named by it: no build here can replace it).
 input_line() {
     name="${mount_from[$1]%%:*}"
     case "${mount_from[$1]}" in
         *:build:*)
             local t
             table_load t "$FSTAB"
-            fstab_get "$t" "$1" "${pkg_img[$1]}" || fatal "native: no line of $1, built here"
-            chk="$fs_img" src="$fs_src" img="$fs_src"
+            if ! fstab_get "$t" "$1"
+            then
+                fatal "native: no line of $1, built here"
+            fi
+            chk="$fs_img" src="$fs_src"
             return 0
             ;;
         *:native-1) fs="${world_n1[$name]}" ;;
         *) fs="${world_cross[$name]}" ;;
     esac
-    get_fs_opt "$fs" X-fluffy.image-checksum chk
     fs_str "$fs" source src
-    img="${src%.squashfs}.$chk.squashfs"
+    if ! image_sum chk "$src"
+    then
+        fatal "native: /sw/$name's line names no image by its sha256: $src"
+    fi
 }
 
 # native_inputs PKG: the lines PKG's build mounts (input_line), as
 # /sw/.build/inputs, which its mount_pkgs read; each image here, fetched
 # if not.
 native_inputs() {
-    local m name chk src img t fs line
+    local m name chk src t fs line
     local -a get=()
     table_new t
     for m in ${pkg_mounts[$1]}
     do
         input_line "$m"
-        check_sha256 "$img" "$chk" || cache_enabled ||
-            fatal "native: $img, /sw/$name's image (${mount_from[$m]#*:}), is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
-        get+=("$img" "$chk")
-        # The line as it is, mounting the image here, at /sw/NAME.
+        if ! check_sha256 "$src" "$chk" && ! cache_enabled
+        then
+            fatal "native: $src, /sw/$name's image (${mount_from[$m]#*:}), is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+        fi
+        get+=("$src" "$chk")
+        # The line as it is, mounted at /sw/NAME.
         table_add line "$t" "$fs"
-        call mnt_fs_set_source "$line" "string:$img"
         call mnt_fs_set_target "$line" "string:/sw/$name"
     done
     reg_get "${get[@]}"
@@ -1743,8 +2041,11 @@ native_inputs() {
 build_deferred() {
     build_start "$1"
     root_recipes
-    test -z "$plan_native" || native_targets build
-    local target="${targets[0]}" pkg
+    if test -n "$plan_native"
+    then
+        native_targets build
+    fi
+    local target="${targets[0]}" pkg img
     local -a need=()
     plan_mounts "$target"
     read -ra need <<< "${pkg_mounts[$target]}"
@@ -1752,25 +2053,34 @@ build_deferred() {
     plan_resolve
     for pkg in "${order[@]}"
     do
-        test "$pkg" == "$target" || test "${plan_state[$pkg]:-}" != build ||
+        if test "$pkg" != "$target" && test "${plan_state[$pkg]:-}" == "build"
+        then
             fatal "defer $target: the fstab has no line of $pkg's recipe, which CI's steps are given"
+        fi
     done
     # A verify build (FLUFFY_VERIFY=1: ci/cache.py) builds its target
     # again, its image cached or not, to compare.
-    if test "${FLUFFY_VERIFY:-}" == 1 && test "${plan_state[$target]:-}" != build
+    if test "${FLUFFY_VERIFY:-}" == "1" && test "${plan_state[$target]:-}" != "build"
     then
         log "$target $(plan_label "$target"): verify: built again (its image is ${plan_state[$target]:-unknown})"
         plan_state["$target"]=build
     fi
-    if test "${plan_state[$target]:-}" == cache
+    if test "${plan_state[$target]:-}" == "cache"
     then
-        fstab_register "$target" "${pkg_img[$target]}" "${pkg_img_chk[$target]}" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}" "${pkg_keep[$target]}"
+        pkg_image img "$target"
+        fstab_register "$target" "$img" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}" "${pkg_keep[$target]}"
         log "$target $(plan_label "$target"): CACHED"
         return 0
     fi
     plan_fetch "${need[@]}"
-    test "${plan_state[$target]:-}" == build || return 0
-    test -z "$plan_native" || native_inputs "$target"
+    if test "${plan_state[$target]:-}" != "build"
+    then
+        return 0
+    fi
+    if test -n "$plan_native"
+    then
+        native_inputs "$target"
+    fi
     build_single_pkg "${pkg_dir[$target]}/$target" "$(plan_label "$target")" "${pkg_recipe_chk[$target]}"
 }
 
@@ -1781,8 +2091,10 @@ plan_lines() {
     plan_resolve
     for pkg in "${order[@]}"
     do
-        test "${plan_state[$pkg]:-}" == line || test "${plan_state[$pkg]:-}" == input ||
+        if test "${plan_state[$pkg]:-}" != "line" && test "${plan_state[$pkg]:-}" != "input"
+        then
             fatal "$ci_mode ${targets[0]}: the fstab has no line of $pkg's recipe, which CI's steps are given"
+        fi
     done
 }
 
@@ -1794,21 +2106,35 @@ plan_lines() {
 cmd_check() {
     world_opts "$@"
     shift "$world_n"
-    (( $# == 1 || $# == 2 )) || fatal "Usage: $0 check [--native-1 FSTAB --cross FSTAB] <recipe> [<piece>]"
+    if ! (( $# == 1 || $# == 2 ))
+    then
+        fatal "Usage: $0 check [--native-1 FSTAB --cross FSTAB] <recipe> [<piece>]"
+    fi
     ci_mode=check check_piece="${2:-}"
     build_start "$1"
     root_recipes
-    test -z "$plan_native" || native_targets check
+    if test -n "$plan_native"
+    then
+        native_targets check
+    fi
     local target="${targets[0]}"
-    test -z "$check_piece" || [[ " ${pkg_checks[$target]:-} " == *" $check_piece "* ]] ||
+    if test -n "$check_piece" && [[ " ${pkg_checks[$target]:-} " != *" $check_piece "* ]]
+    then
         fatal "check $target: no piece $check_piece in its CHECKS (${pkg_checks[$target]:-none})"
+    fi
     local -a need=()
     plan_lines
     plan_mounts "$target"
     read -ra need <<< "${pkg_mounts[$target]}"
     plan_fetch "${need[@]}"
-    test -f "$tree_file" || fatal "check $target: no tree ($tree_file)"
-    test -z "$plan_native" || native_inputs "$target"
+    if ! test -f "$tree_file"
+    then
+        fatal "check $target: no tree ($tree_file)"
+    fi
+    if test -n "$plan_native"
+    then
+        native_inputs "$target"
+    fi
     build_single_pkg "$1" "" ""
     rm -f "$tree_file"
 }
@@ -1825,13 +2151,21 @@ system_set() {
     do
         recipe_arg "$arg"
         mount_name name "$recipe_name"
-        test "$name" == "$recipe_name" || fatal "$cmd: $recipe_name is a -passN build, which no system mounts"
+        if test "$name" != "$recipe_name"
+        then
+            fatal "$cmd: $recipe_name is a -passN build, which no system mounts"
+        fi
         todo+=("$recipe_name")
     done
     if (( $# == 0 ))
     then
-        kept_roots todo "$t"
-        (( ${#todo[@]} > 0 )) || fatal "$cmd: the fstab keeps no package (X-fluffy.keep), and no package was named"
+        local -A kept=()
+        kept_roots kept "$t"
+        if (( ${#kept[@]} == 0 ))
+        then
+            fatal "$cmd: the fstab keeps no package (X-fluffy.keep), and no package was named"
+        fi
+        mapfile -t todo < <(printf '%s\n' "${!kept[@]}" | LC_ALL=C sort)
     fi
     needs_closure sys_set "$t" -f "${todo[@]}"
 }
@@ -1847,7 +2181,10 @@ cmd_fetch() {
     for name in "${sys_set[@]}"
     do
         fs_str "${needs_line[$name]}" source src
-        get_fs_opt "${needs_line[$name]}" X-fluffy.image-checksum img || fatal "fetch: $name's line names no image checksum"
+        if ! image_sum img "$src"
+        then
+            fatal "fetch: $name's line names no image by its sha256: $src"
+        fi
         get+=("$src" "$img")
     done
     reg_get "${get[@]}"
@@ -1857,7 +2194,7 @@ cmd_fetch() {
 # plan_fetch PKG...: the images of PKGs resolved line or cache made here:
 # a line's checked (by its xattr), else all fetched at once and registered.
 plan_fetch() {
-    local pkg
+    local pkg img
     local -a fetch=()
     for pkg
     do
@@ -1865,20 +2202,24 @@ plan_fetch() {
             line|cache) ;;
             *) continue ;;
         esac
-        if test "${plan_state[$pkg]}" == line && check_sha256 "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}"
+        pkg_image img "$pkg"
+        if test "${plan_state[$pkg]}" == "line" && check_sha256 "$img" "${pkg_img_chk[$pkg]}"
         then
             plan_state["$pkg"]=here
             log "$pkg $(plan_label "$pkg"): UP-TO-DATE"
         else
-            cache_enabled ||
-                fatal "$pkg $(plan_label "$pkg"): the image its line names, ${pkg_img[$pkg]}, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+            if ! cache_enabled
+            then
+                fatal "$pkg $(plan_label "$pkg"): the image its line names, $img, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+            fi
             fetch+=("$pkg")
         fi
     done
     cache_fetch "${fetch[@]}"
     for pkg in "${fetch[@]}"
     do
-        fstab_register "$pkg" "${pkg_img[$pkg]}" "${pkg_img_chk[$pkg]}" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}" "${pkg_keep[$pkg]}"
+        pkg_image img "$pkg"
+        fstab_register "$pkg" "$img" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}" "${pkg_keep[$pkg]}"
         plan_state["$pkg"]=here
         log "$pkg $(plan_label "$pkg"): CACHED"
     done
@@ -1899,27 +2240,42 @@ plan_resolve() {
     table_load t "$FSTAB"
     for pkg in "${order[@]}"
     do
-        test -z "${plan_state[$pkg]:-}" || continue
+        if test -n "${plan_state[$pkg]:-}"
+        then
+            continue
+        fi
         ready=1
         plan_mounts "$pkg"
         for b in ${pkg_mounts[$pkg]}
         do
-            test -n "${pkg_in_chk[$b]:-${pkg_img_chk[$b]:-}}" || ready=""
+            if test -z "${pkg_in_chk[$b]:-${pkg_img_chk[$b]:-}}"
+            then
+                ready=""
+            fi
         done
-        test -n "$ready" || continue
+        if test -z "$ready"
+        then
+            continue
+        fi
         chk="$(format_recipe_mime "$pkg" | sha256sum)"
         chk="${chk%% *}"
         pkg_recipe_chk["$pkg"]="$chk"
-        fstab_get "$t" "$pkg" "${pkg_img[$pkg]}" || true
+        fstab_get "$t" "$pkg" || true
         if test -n "$fs_img" && test "$fs_chk" == "$chk" &&
-            { test -n "$ci_mode" || check_sha256 "${pkg_img[$pkg]}" "$fs_img" || cache_enabled; }
+            { test -n "$ci_mode" || check_sha256 "$fs_src" "$fs_img" || cache_enabled; }
         then
             pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=line
             continue
         fi
         plan_state["$pkg"]=build
-        cache_enabled || continue
-        test -z "$ci_mode" || { test "$ci_mode" == defer && test "$pkg" == "${targets[0]}"; } || continue
+        if ! cache_enabled
+        then
+            continue
+        fi
+        if test -n "$ci_mode" && { test "$ci_mode" != "defer" || test "$pkg" != "${targets[0]}"; }
+        then
+            continue
+        fi
         for tag in "$chk" ${cache_unvetted:+"$chk.built"}
         do
             rc=0 img=""
@@ -1938,12 +2294,21 @@ plan_resolve() {
 # pinned worlds (native_1, cross_world); world_n, how many words they are.
 world_opts() {
     world_n=0
-    test ! -v CROSS || return 0
+    if test -v CROSS
+    then
+        return 0
+    fi
     plan_native=1
     while [[ "${1:-}" == --@(native-1|cross) ]]
     do
-        test -n "${2:-}" || fatal "$1 takes a file"
-        test -f "$2" || fatal "$1 $2: no such file"
+        if test -z "${2:-}"
+        then
+            fatal "$1 takes a file"
+        fi
+        if ! test -f "$2"
+        then
+            fatal "$1 $2: no such file"
+        fi
         case "$1" in
             --native-1) native_1="$2" ;;
             --cross) cross_world="$2" ;;
@@ -1965,8 +2330,14 @@ world_finals() {
     do
         mount_name name "$pkg"
         fs_by_name fs "$t" "$name"
-        test "$fs" != "$NULL" || continue
-        get_fs_opt "$fs" X-fluffy.image-checksum chk || fatal "$2: the line of $name names no image checksum"
+        if test "$fs" == "$NULL"
+        then
+            continue
+        fi
+        if ! fs_sum chk "$fs"
+        then
+            fatal "$2: the line of $name names no image by its sha256"
+        fi
         __wf["$name"]="$fs"
     done
 }
@@ -1981,8 +2352,14 @@ world_finals() {
 plan_native_from() {
     local pkg m name chk grew=1
     local -A built=()
-    test -n "$cross_world" || fatal "$1: a native $1 takes the cross world's fstab (--cross FSTAB)"
-    test -z "$native_1" || world_finals world_n1 "$native_1"
+    if test -z "$cross_world"
+    then
+        fatal "$1: a native $1 takes the cross world's fstab (--cross FSTAB)"
+    fi
+    if test -n "$native_1"
+    then
+        world_finals world_n1 "$native_1"
+    fi
     world_finals world_cross "$cross_world"
     # Rule 2's packages: none at first, then those whose every mount
     # point is in native-1 or theirs, until no more join.
@@ -1991,12 +2368,18 @@ plan_native_from() {
         grew=""
         for pkg in "${order[@]}"
         do
-            test -z "${built[$pkg]:-}" || continue
+            if test -n "${built[$pkg]:-}"
+            then
+                continue
+            fi
             plan_mounts "$pkg"
             for m in ${pkg_mounts[$pkg]}
             do
                 mount_name name "$m"
-                test -n "${world_n1[$name]:-}${built[$m]:-}" || continue 2
+                if test -z "${world_n1[$name]:-}${built[$m]:-}"
+                then
+                    continue 2
+                fi
             done
             built["$pkg"]=1 grew=1
         done
@@ -2006,18 +2389,21 @@ plan_native_from() {
     do
         for m in ${pkg_mounts[$pkg]}
         do
-            test -z "${mount_from[$m]:-}" || continue
+            if test -n "${mount_from[$m]:-}"
+            then
+                continue
+            fi
             mount_name name "$m"
             if test -n "${world_n1[$name]:-}"
             then
-                get_fs_opt "${world_n1[$name]}" X-fluffy.image-checksum chk
+                fs_sum chk "${world_n1[$name]}"
                 mount_from["$m"]="$name:native-1" pkg_in_chk["$m"]="$chk"
             elif test -n "${built[$m]:-}"
             then
                 mount_from["$m"]="$name:build:$m"
             elif test -n "${world_cross[$name]:-}"
             then
-                get_fs_opt "${world_cross[$name]}" X-fluffy.image-checksum chk
+                fs_sum chk "${world_cross[$name]}"
                 mount_from["$m"]="$name:cross" pkg_in_chk["$m"]="$chk"
             else
                 fatal "$1: no image for /sw/$name, which ${pkg_dir[$pkg]}/$pkg builds with: not in native-1${native_1:+ ($native_1)}, not built natively here, not in the cross world ($cross_world)"
@@ -2037,9 +2423,10 @@ plan_native_from() {
 # recipes alone (see NOTES, "swbuild plan").  Tab-separated records, lists
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
-#   pkg   NAME  file=PATH  check=0|1  checks=PIECE,...  mounts=...  [from=...]
+#   pkg   NAME  check=0|1  checks=PIECE,...  mounts=...  [from=...]
 #   step  ID  kind=build|check|checked  pkg=NAME  [piece=PIECE]  after=ID,...
-# file is the image's path, by which CI finds its line.
+# A package's line is found by its name (fs_by_name): its image's file is
+# known only once it is built (its sha256 in its name).
 #
 # Natively, swbuild plan [--native-1 FSTAB] --cross FSTAB RECIPE...: every
 # package builds once, its build's mounts taken by rule A
@@ -2049,12 +2436,18 @@ plan_native_from() {
 cmd_plan() {
     world_opts "$@"
     shift "$world_n"
-    test $# -ge 1 || fatal "Usage: $0 plan [--native-1 FSTAB] --cross FSTAB <recipe...> (CROSS: $0 plan <recipe...>)"
+    if test $# -lt 1
+    then
+        fatal "Usage: $0 plan [--native-1 FSTAB] --cross FSTAB <recipe...> (CROSS: $0 plan <recipe...>)"
+    fi
     plan_pkgs "$@"
 
     local mode=native pkg m a f c x t="${targets[*]}"
     local -a steps=()
-    test ! -v CROSS || mode=cross
+    if test -v CROSS
+    then
+        mode=cross
+    fi
     if test -n "$plan_native"
     then
         plan_native_from plan
@@ -2072,13 +2465,16 @@ cmd_plan() {
             for x in ${pkg_mounts[$pkg]}
             do
                 f+=",${mount_from[$x]}"
-                [[ "${mount_from[$x]}" != *:build:* ]] || a+=",build:$x"
+                if ! [[ "${mount_from[$x]}" != *:build:* ]]
+                then
+                    a+=",build:$x"
+                fi
             done
             f="${f#,}" a="${a#,}"
             f="	from=${f:--}"
         fi
         c="${pkg_checks[$pkg]:-}" x="${pkg_checks[$pkg]:--}"
-        printf 'pkg\t%s\tfile=%s\tcheck=%s\tchecks=%s\tmounts=%s%s\n' "$pkg" "${pkg_img[$pkg]}" "${pkg_has_check[$pkg]}" "${x// /,}" "${m:--}" "$f"
+        printf 'pkg\t%s\tcheck=%s\tchecks=%s\tmounts=%s%s\n' "$pkg" "${pkg_has_check[$pkg]}" "${x// /,}" "${m:--}" "$f"
         steps+=("step	build:$pkg	kind=build	pkg=$pkg	after=${a:--}")
         if test -n "$c"
         then
@@ -2089,7 +2485,7 @@ cmd_plan() {
             done
             x="check:$pkg:" c="${c// /,check:$pkg:}"
             steps+=("step	check:$pkg	kind=checked	pkg=$pkg	after=$x$c")
-        elif test "${pkg_has_check[$pkg]}" != 0
+        elif test "${pkg_has_check[$pkg]}" != "0"
         then
             steps+=("step	check:$pkg	kind=check	pkg=$pkg	after=build:$pkg")
         fi
@@ -2107,43 +2503,56 @@ cmd_plan() {
 # mount point, and one without that final is fatal.  bootstrap.sh merges TARGET/etc/swbuild/fstab over
 # the system's lines (NOTES, "swbuild deploy").
 cmd_deploy() {
-    test $# -ge 1 || fatal "Usage: $0 deploy <target> [recipe...]"
+    if test $# -lt 1
+    then
+        fatal "Usage: $0 deploy <target> [recipe...]"
+    fi
     local target="$1" name src img t fstab
     local -a sys_set=()
-    local -A dst_of=()
+    local -A deployed=()
     shift
-    test -d "$target" || fatal "deploy: no directory $target"
+    if ! test -d "$target"
+    then
+        fatal "deploy: no directory $target"
+    fi
     table_load fstab "$FSTAB"
     system_set deploy "$fstab" "$@"
-    # Each image under its own name, unless TARGET has another image of
-    # that name (a dev build of the same VERSION): then under its name with
-    # its sha256, its line naming that, so the image TARGET's own lines
-    # name stays, and removing the deploy undoes it.
+    # Each image under its own name, its sha256 in it: another build of
+    # its VERSION TARGET has is another file, which stays, so removing the
+    # deploy undoes it.
     mkdir -p "$target/sw" "$target/etc/swbuild"
-    local dst
     for name in "${sys_set[@]}"
     do
         fs_str "${needs_line[$name]}" source src
-        get_fs_opt "${needs_line[$name]}" X-fluffy.image-checksum img || fatal "deploy: $name's line names no image checksum"
-        test -f "${FLUFFY:-}$src" || fatal "deploy: ${FLUFFY:-}$src, the image $name's line names, is missing"
-        check_sha256 "${FLUFFY:-}$src" "$img" || fatal "deploy: ${FLUFFY:-}$src is not the image $name's line names"
-        dst="$src"
-        test ! -e "$target$dst" || check_sha256 "$target$dst" "$img" || dst="${src%.squashfs}.$img.squashfs"
-        if ! check_sha256 "$target$dst" "$img"
+        if ! image_sum img "$src"
         then
-            cp --reflink=auto -- "${FLUFFY:-}$src" "$target$dst.new"
-            sha256_keep "$target$dst.new" "$img"
-            mv -f -- "$target$dst.new" "$target$dst"
+            fatal "deploy: $name's line names no image by its sha256: $src"
         fi
-        dst_of["${needs_line[$name]}"]="$dst"
+        if ! test -f "${FLUFFY:-}$src"
+        then
+            fatal "deploy: ${FLUFFY:-}$src, the image $name's line names, is missing"
+        fi
+        if ! check_sha256 "${FLUFFY:-}$src" "$img"
+        then
+            fatal "deploy: ${FLUFFY:-}$src is not the image $name's line names"
+        fi
+        if ! check_sha256 "$target$src" "$img"
+        then
+            cp --reflink=auto -- "${FLUFFY:-}$src" "$target$src.new"
+            sha256_keep "$target$src.new" "$img"
+            mv -f -- "$target$src.new" "$target$src"
+        fi
+        deployed["${needs_line[$name]}"]=1
     done
-    # Their lines, in the fstab's order, each naming its image's path.
+    # Their lines, in the fstab's order, as a system mounts them.
     table_new t
     deploy_line() {
         local fs
-        test -n "${dst_of[$1]:-}" || return 0
+        if test -z "${deployed[$1]:-}"
+        then
+            return 0
+        fi
         table_add_system fs "$t" "$1"
-        call mnt_fs_set_source "$fs" "string:${dst_of[$1]}"
     }
     table_each "$fstab" deploy_line
     table_save "$t" "$target/etc/swbuild/fstab"
@@ -2151,6 +2560,12 @@ cmd_deploy() {
     log "deploy: ${#sys_set[@]} images in $target/sw, their lines in $target/etc/swbuild/fstab; FLUFFY=$target ./bootstrap.sh merges them"
 }
 
-declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
-test "$1" == plan || setup "$1"
+if ! declare -F "cmd_${1//-/_}" > /dev/null
+then
+    fatal "unknown command: $1"
+fi
+if test "$1" != "plan"
+then
+    setup "$1"
+fi
 "cmd_${1//-/_}" "${@:2}"

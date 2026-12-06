@@ -42,7 +42,10 @@ fatal() {
 # require_plain_name NAME MESSAGE: fatal MESSAGE unless NAME is one path
 # component, not starting with . or -.
 require_plain_name() {
-    [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]] || fatal "$2"
+    if ! [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ ]]
+    then
+        fatal "$2"
+    fi
 }
 
 # errno's address, this thread's (call reads it).
@@ -138,7 +141,10 @@ sha256_of() {
 # check_sha256 FILE SHA256: whether FILE exists and has that checksum.
 check_sha256() {
     local actual
-    test -f "$1" || return 1
+    if ! test -f "$1"
+    then
+        return 1
+    fi
     sha256_of "$1" actual
     test "$actual" == "$2"
 }
@@ -146,9 +152,9 @@ check_sha256() {
 # table_errcb RET TABLE FILE LINE: libmount's parser error callback; a line
 # it cannot parse is fatal (as ci/fluffyci/fstab.py's), not skipped.
 table_errcb() {
-    local -a r=(int:-22)
+    local -a __te_rc=(int:-22)
     log "${3#string:}: line ${4#int:}: libmount cannot parse it"
-    pack "$1" r
+    pack "$1" __te_rc
 }
 callback -n table_errcb_ptr table_errcb int pointer string int
 
@@ -194,26 +200,36 @@ table_add() {
 # table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in
 # order, until FUNCTION returns non-zero.
 table_each() {
-    local itr p_fs ret
-    local -a val=(pointer:0)
-    call -n itr -r pointer mnt_new_iter "int:$MNT_ITER_FORWARD"
-    call -n p_fs -r pointer malloc "ulong:8"
-    pack "$p_fs" val
-    while dlcall -r int -n ret mnt_table_next_fs "$1" "$itr" "$p_fs" && test "$ret" == "int:0"
+    local __te_itr __te_p __te_ret
+    local -a __te_val=(pointer:0)
+    call -n __te_itr -r pointer mnt_new_iter "int:$MNT_ITER_FORWARD"
+    call -n __te_p -r pointer malloc "ulong:8"
+    pack "$__te_p" __te_val
+    while dlcall -r int -n __te_ret mnt_table_next_fs "$1" "$__te_itr" "$__te_p" && test "$__te_ret" == "int:0"
     do
-        unpack "$p_fs" val
-        "$2" "${val[0]}" || break
+        unpack "$__te_p" __te_val
+        if ! "$2" "${__te_val[0]}"
+        then
+            break
+        fi
     done
-    dlcall free "$p_fs"
-    dlcall mnt_free_iter "$itr"
+    dlcall free "$__te_p"
+    dlcall mnt_free_iter "$__te_itr"
 }
 
+# fs_str FS FIELD VAR: into VAR, the line FS's FIELD (source, target,
+# fstype, options...) as a string, by libmount's mnt_fs_get_FIELD; empty
+# if it is not set (libmount's NULL, which ctypes.sh reads as "(null)").
 fs_str() {
     local __fs="$1" __field="$2"
     local -n __fs_out="$3"
     local __s
     dlcall -r string -n __s "mnt_fs_get_$__field" "$__fs"
     __fs_out="${__s#string:}"
+    if test "$__fs_out" == "(null)"
+    then
+        __fs_out=""
+    fi
 }
 
 # get_fs_opt FS KEY VAR: into VAR, the line FS's option KEY, unquoted, by
@@ -227,17 +243,20 @@ get_fs_opt() {
     call -n __p -r pointer malloc "ulong:16"
     printf -v __p_len 'pointer:0x%x' $(( ${__p#pointer:} + 8 ))
     dlcall -r int -n __rc mnt_fs_get_option "$1" "string:$2" "$__p" "$__p_len"
-    if test "$__rc" == int:0
+    if test "$__rc" == "int:0"
     then
         unpack "$__p" __v
         # (A value of no length may have no pointer: it isn't read.)
-        if test "${__v[1]}" != ulong:0
+        if test "${__v[1]}" != "ulong:0"
         then
             unpack "$__p" __s
             __opt_out="${__s[0]#string:}"
             __opt_out="${__opt_out:0:${__v[1]#ulong:}}"
         fi
-        [[ "$__opt_out" != \"*\" ]] || __opt_out="${__opt_out:1:-1}"
+        if [[ "$__opt_out" == \"*\" ]]
+        then
+            __opt_out="${__opt_out:1:-1}"
+        fi
     fi
     dlcall free "$__p"
     case "$__rc" in
@@ -245,14 +264,6 @@ get_fs_opt() {
         int:1) return 1 ;;
         *) fatal "libmount could not read the option $2 of a line (${__rc#int:})" ;;
     esac
-}
-
-# src_matches_pkg SRC PKG: whether the image SRC is PKG's,
-# /sw/PKG-VERSION.squashfs (/sw/PKG-2x-1.0.squashfs is PKG-2x's).
-src_matches_pkg() {
-    [[ "$1" == "/sw/$2-"[0-9]*.squashfs ]] || return 1
-    local ver="${1#"/sw/$2-"}"
-    [[ "${ver%.squashfs}" != *-* ]]
 }
 
 # fs_by_name VAR TABLE PKG: into VAR, TABLE's first line whose image is
@@ -264,9 +275,12 @@ fs_by_name() {
     table_each "$2" fs_by_name_match
 }
 fs_by_name_match() {
-    local src
-    fs_str "$1" source src
-    src_matches_pkg "$src" "$__fbn_pkg" || return 0
+    local __fbm_src __fbm_pkg __fbm_ver
+    fs_str "$1" source __fbm_src
+    if ! image_parts "$__fbm_src" __fbm_pkg __fbm_ver || test "$__fbm_pkg" != "$__fbn_pkg"
+    then
+        return 0
+    fi
     __fbn="$1"
     return 1
 }
@@ -275,38 +289,48 @@ fs_by_name_match() {
 # first, each after what it leads to; STEP NODE sets step_deps.  A cycle is
 # fatal; with -s, its edge back is skipped.
 dfs() {
-    local skip=""
-    test "$1" != -s || { skip=1; shift; }
+    local __dfs_skip=""
+    if test "$1" == "-s"
+    then
+        __dfs_skip=1
+        shift
+    fi
     local -n __dfs_out="$1"
-    local step_fn="$2"
+    local __dfs_step="$2"
     shift 2
-    local -A state=()
-    local -a call_stack=()
+    local -A __dfs_state=()
+    local -a __dfs_stack=()
     __dfs_out=()
 
     dfs_visit() {
-        local node="$1" dep
-        case "${state[$node]:-0}" in
+        local __dfs_node="$1" __dfs_dep
+        case "${__dfs_state[$__dfs_node]:-0}" in
             2) return 0 ;;
-            1) test -n "$skip" || fatal "circular dependency detected: ${call_stack[*]} -> $node"; return 0 ;;
+            1)
+                if test -z "$__dfs_skip"
+                then
+                    fatal "circular dependency detected: ${__dfs_stack[*]} -> $__dfs_node"
+                fi
+                return 0
+                ;;
         esac
         local -a step_deps=()
-        "$step_fn" "$node"
-        state["$node"]=1
-        call_stack+=("$node")
-        for dep in "${step_deps[@]}"
+        "$__dfs_step" "$__dfs_node"
+        __dfs_state["$__dfs_node"]=1
+        __dfs_stack+=("$__dfs_node")
+        for __dfs_dep in "${step_deps[@]}"
         do
-            dfs_visit "$dep"
+            dfs_visit "$__dfs_dep"
         done
-        call_stack=("${call_stack[@]:0:${#call_stack[@]}-1}")
-        state["$node"]=2
-        __dfs_out+=("$node")
+        __dfs_stack=("${__dfs_stack[@]:0:${#__dfs_stack[@]}-1}")
+        __dfs_state["$__dfs_node"]=2
+        __dfs_out+=("$__dfs_node")
     }
 
-    local node
-    for node in "$@"
+    local __dfs_node
+    for __dfs_node in "$@"
     do
-        dfs_visit "$node"
+        dfs_visit "$__dfs_node"
     done
 }
 
@@ -317,7 +341,10 @@ table_source() {
     local __f
     __ts=""
     dlcall -r pointer -n __f mnt_table_find_target "$2" "string:$3" int:0
-    test "$__f" == "$NULL" || fs_str "$__f" source __ts
+    if test "$__f" != "$NULL"
+    then
+        fs_str "$__f" source __ts
+    fi
 }
 
 # fstab_source VAR FILE TARGET: into VAR, the source of the fstab FILE's
@@ -336,29 +363,42 @@ fs_needs() {
     local -n __fn="$1"
     local __fn_v __fn_i
     __fn=()
-    get_fs_opt "$2" X-fluffy.needs __fn_v || return 0
+    if ! get_fs_opt "$2" X-fluffy.needs __fn_v
+    then
+        return 0
+    fi
     IFS=, read -ra __fn <<< "$__fn_v"
-    test "${3:-}" == -f || return 0
+    if test "${3:-}" != "-f"
+    then
+        return 0
+    fi
     for __fn_i in "${!__fn[@]}"
     do
         mount_name "__fn[$__fn_i]" "${__fn[__fn_i]}"
     done
 }
 
-# kept_roots VAR TABLE: into VAR, the packages TABLE's lines keep
-# (X-fluffy.keep: system, as a recipe's KEEP says, or user, as swctl add
-# does), by their mount points' names: the roots of what a system
-# installs.  The fstab is the one place a package is kept (the user: "we
-# should not mark kept things outside fstab").
+# kept_roots VAR TABLE: into the associative array VAR, the packages
+# TABLE's lines keep (X-fluffy.keep), by their mount points' names, each
+# how it is kept: system (a recipe's KEEP), user (swctl add), later a
+# bundle's.  The roots of what a system installs; the fstab is the one
+# place a package is kept (the user: "we should not mark kept things
+# outside fstab").
 kept_roots() {
     local -n __kr="$1"
     __kr=()
     kept_root_line() {
-        local tgt v
-        ! fs_is_pass "$1" || return 0
-        get_fs_opt "$1" X-fluffy.keep v || return 0
-        fs_str "$1" target tgt
-        __kr+=("${tgt##*/}")
+        local __kr_tgt __kr_v
+        if fs_is_pass "$1"
+        then
+            return 0
+        fi
+        if ! get_fs_opt "$1" X-fluffy.keep __kr_v
+        then
+            return 0
+        fi
+        fs_str "$1" target __kr_tgt
+        __kr["${__kr_tgt##*/}"]="$__kr_v"
     }
     table_each "$2" kept_root_line
 }
@@ -380,19 +420,28 @@ needs_closure() {
     local __table="$2"
     shift 2
     local __final=""
-    test "${1:-}" != -f || { __final=1; shift; }
+    if test "${1:-}" == "-f"
+    then
+        __final=1
+        shift
+    fi
     local -A __by=()
     needs_line=()
     needs_step() {
-        local fs d
-        fs_by_name fs "$__table" "$1"
-        test "$fs" != "$NULL" ||
+        local __ns_fs __ns_d
+        fs_by_name __ns_fs "$__table" "$1"
+        if test "$__ns_fs" == "$NULL"
+        then
             fatal "no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"
-        needs_line["$1"]="$fs"
-        fs_needs step_deps "$fs" ${__final:+-f}
-        for d in "${step_deps[@]}"
+        fi
+        needs_line["$1"]="$__ns_fs"
+        fs_needs step_deps "$__ns_fs" ${__final:+-f}
+        for __ns_d in "${step_deps[@]}"
         do
-            test -n "${__by[$d]:-}" || __by["$d"]="$1"
+            if test -z "${__by[$__ns_d]:-}"
+            then
+                __by["$__ns_d"]="$1"
+            fi
         done
     }
     if test -n "$__final"
@@ -408,7 +457,10 @@ needs_closure() {
 # appears within five seconds.
 attach_image() {
     local -n __ai="$1"
-    __ai="$(losetup -f --show -P "$2")" || fatal "$2: no loop device"
+    if ! __ai="$(losetup -f --show -P "$2")"
+    then
+        fatal "$2: no loop device"
+    fi
     udevadm settle 2> /dev/null || true
     for _ in $(seq 50)
     do
@@ -428,16 +480,6 @@ mount_field() {
     __mf="$(findmnt -f -d backward -n -o "$3" --target "$2" 2> /dev/null)" || __mf=""
 }
 
-# linux_version IMAGE VAR: into VAR, the version of the kernel the linux
-# image IMAGE holds (linux-VERSION.squashfs, or linux-VERSION.<sha256>.squashfs
-# as /var/sw and deploy name it), whose boot/vmlinuz-VERSION grub boots.
-linux_version() {
-    local -n __lv="$2"
-    __lv="${1##*/linux-}"
-    __lv="${__lv%.squashfs}"
-    [[ ! "$__lv" =~ \.[0-9a-f]{64}$ ]] || __lv="${__lv%.*}"
-}
-
 # install_init ROOT IMAGE: ROOT's /init made IMAGE's bin/init, at once (a
 # rename), when it differs: swctl's after a change, bootstrap.sh's on a
 # root it prepares.  init runs from the root itself, before anything is
@@ -447,15 +489,23 @@ linux_version() {
 install_init() {
     local tmp new="$1/init.new" sum_new sum_old=""
     tmp="$(mktemp -d)"
-    (
+    if ! (
         call unshare "int:$(( CLONE_NEWNS ))"
         call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
         mount_squashfs "$2" "$tmp" ro
         cp "$tmp/bin/init" "$new"
-    ) || { rmdir "$tmp"; rm -f "$new"; fatal "no bin/init from $2: $1/init left as it is"; }
+    )
+    then
+        rmdir "$tmp"
+        rm -f "$new"
+        fatal "no bin/init from $2: $1/init left as it is"
+    fi
     rmdir "$tmp"
     read -r sum_new _ < <(sha256sum "$new")
-    test ! -f "$1/init" || read -r sum_old _ < <(sha256sum "$1/init")
+    if test -f "$1/init"
+    then
+        read -r sum_old _ < <(sha256sum "$1/init")
+    fi
     if test "$sum_new" == "$sum_old"
     then
         rm -f "$new"
@@ -466,23 +516,78 @@ install_init() {
     log "$1/init replaced by ${2##*/}'s bin/init"
 }
 
-# A package's image is /sw/PKG-VERSION.squashfs (image_path VAR PKG VERSION),
-# mounted at /sw/NAME, NAME being PKG less any -passN (mount_name VAR PKG):
-# a pass's image stands in for the package it comes before.
+# A package's image is /sw/PKG-VERSION.SHA256.squashfs, its sha256 in its
+# name (the user: "squashfs's contain their sha256sum in the filename":
+# two builds of a version never share a file, and no line carries the
+# sum apart from its file), made by image_path VAR PKG VERSION SHA256;
+# mounted at /sw/NAME, NAME being PKG less any -passN (mount_name VAR
+# PKG): a pass's image stands in for the package it comes before.  /var/sw
+# keeps them by the same name (swctl).
 image_path() {
-    printf -v "$1" '/sw/%s-%s.squashfs' "$2" "$3"
+    printf -v "$1" '/sw/%s-%s.%s.squashfs' "$2" "$3" "$4"
 }
 mount_name() {
     printf -v "$1" '%s' "${2%-pass+([0-9])}"
+}
+
+# image_parts IMAGE PKGVAR VERVAR [SUMVAR]: IMAGE's package, version and
+# sha256, image_path's inverse, in any directory: PKG-VERSION.SHA256.squashfs,
+# VERSION after the last - (/sw/PKG-2x-1.0.<sum>.squashfs is PKG-2x's); 1
+# if IMAGE is not so named.  image_sum VAR IMAGE: into VAR, its sha256 alone.
+image_parts() {
+    local -n __ip_pkg="$2" __ip_ver="$3"
+    local __ip_base="${1##*/}" __ip_s
+    if ! [[ "$__ip_base" =~ ^(.+)-([^-]+)\.([0-9a-f]{64})\.squashfs$ ]]
+    then
+        return 1
+    fi
+    __ip_pkg="${BASH_REMATCH[1]}"
+    __ip_ver="${BASH_REMATCH[2]}"
+    if test -n "${4:-}"
+    then
+        local -n __ip_sum="$4"
+        __ip_sum="${BASH_REMATCH[3]}"
+    fi
+}
+image_sum() {
+    local __is_p __is_v
+    image_parts "$2" __is_p __is_v "$1"
+}
+
+# fs_sum VAR FS: into VAR, the sha256 of the line FS's image (image_sum of
+# its source); 1 if its source is no image so named.
+fs_sum() {
+    local __fsum_src
+    fs_str "$2" source __fsum_src
+    image_sum "$1" "$__fsum_src"
 }
 
 # fs_is_pass FS: whether the line FS is a -passN build's, its image
 # /sw/PKG-passN-VERSION.squashfs: a stage of the bootstrap, which no
 # system mounts.
 fs_is_pass() {
-    local src
+    local src pkg ver
     fs_str "$1" source src
-    [[ "${src##*/}" == *-pass+([0-9])-*.squashfs ]]
+    image_parts "$src" pkg ver && [[ "$pkg" == *-pass+([0-9]) ]]
+}
+
+# fs_set_opt FS KEY VALUE: the line FS's option KEY set to VALUE, as it is
+# (quoted by the caller when it holds a comma), or added at the end if FS
+# has none: libmount's own option setter, mnt_optstr_set_option, which
+# takes the options as a char **, malloc'd.
+fs_set_opt() {
+    local __fso_o __fso_str __fso_pp
+    local -a __fso_at=()
+    fs_str "$1" options __fso_o
+    call -n __fso_str -r pointer strdup "string:$__fso_o"
+    call -n __fso_pp -r pointer malloc ulong:8
+    __fso_at=("$__fso_str")
+    pack "$__fso_pp" __fso_at
+    call mnt_optstr_set_option "$__fso_pp" "string:$2" "string:$3"
+    unpack "$__fso_pp" __fso_at
+    call mnt_fs_set_options "$1" "${__fso_at[0]}"
+    dlcall free "${__fso_at[0]}"
+    dlcall free "$__fso_pp"
 }
 
 # table_add_system VAR TABLE FS: into VAR, a copy of the line FS added to
@@ -491,48 +596,110 @@ fs_is_pass() {
 # libmount's own option setter.
 table_add_system() {
     local -n __tas="$1"
-    local v n str pp
-    local -a needs=() at=()
+    local __tas_v __tas_n
+    local -a __tas_needs=()
     table_add __tas "$2" "$3"
-    fs_needs needs "$3" -f
-    (( ${#needs[@]} > 0 )) || return 0
-    v=""
-    for n in "${needs[@]}"
+    fs_needs __tas_needs "$3" -f
+    if ! (( ${#__tas_needs[@]} > 0 ))
+    then
+        return 0
+    fi
+    __tas_v=""
+    for __tas_n in "${__tas_needs[@]}"
     do
-        v+=",$n"
+        __tas_v+=",$__tas_n"
     done
-    # (mnt_optstr_set_option takes the options as a char **, malloc'd.)
-    fs_str "$__tas" options n
-    call -n str -r pointer strdup "string:$n"
-    call -n pp -r pointer malloc ulong:8
-    at=("$str")
-    pack "$pp" at
-    call mnt_optstr_set_option "$pp" string:X-fluffy.needs "string:\"${v#,}\""
-    unpack "$pp" at
-    call mnt_fs_set_options "$__tas" "${at[0]}"
-    dlcall free "${at[0]}"
-    dlcall free "$pp"
+    fs_set_opt "$__tas" X-fluffy.needs "\"${__tas_v#,}\""
+}
+
+# root_of VAR DIR: into the associative array VAR, the root file system
+# DIR shows (mount_field): its uuid (from blkid when findmnt has none),
+# partuuid, and subvol (its btrfs subvolume, empty at the top); 1 unless
+# it is btrfs (the user: "fluffy ... is experimenting with the root volume
+# always being btrfs"), as a build root on another file system is, which
+# never boots.
+root_of() {
+    local -n __ro="$1"
+    local __ro_t __ro_src
+    __ro=()
+    mount_field __ro_t "$2" FSTYPE
+    if test "$__ro_t" != "btrfs"
+    then
+        return 1
+    fi
+    mount_field __ro_t "$2" UUID
+    __ro[uuid]="$__ro_t"
+    mount_field __ro_src "$2" SOURCE
+    __ro_src="${__ro_src%%\[*}"
+    if test -z "${__ro[uuid]}" && test -b "$__ro_src"
+    then
+        __ro[uuid]="$(blkid -s UUID -o value "$__ro_src" 2> /dev/null || true)"
+    fi
+    mount_field __ro_t "$2" PARTUUID
+    __ro[partuuid]="$__ro_t"
+    mount_field __ro_t "$2" FSROOT
+    __ro[subvol]="${__ro_t#/}"
 }
 
 # grub.cfg's, the user's own: grub_head, put at its top as it is (video
 # mode, fonts, a serial terminal, the timeout), grub_cmdline, kernel
 # options added to every entry (a serial console), and grub_tail, put at
-# its end as it is (the user's own entries: another OS, another root=);
-# each optional.  Where swctl's snapshots are (snapshots), each booted by
+# its end as it is (the user's own entries: another OS), and
+# grub_entries, more entries for the system as it is, each line NAME
+# OPTIONS (libvirt root=/dev/sda1: the kernel's last root= is the one it
+# takes), after the first; each optional.  Where swctl's snapshots are (snapshots), each booted by
 # an entry of its own.
 grub_head=/etc/sw/grub.head
 grub_cmdline=/etc/sw/cmdline
 grub_tail=/etc/sw/grub.tail
+grub_entries=/etc/sw/grub.entries
 snapshots=/.snapshots
 
-# grub_entry TITLE IMAGE SUBVOL OPTIONS: a menu entry booting the kernel in
-# IMAGE (its path from the file system's top) with / the subvolume
-# SUBVOL, init=/init, and OPTIONS.
+# A snapshot of swctl's is $snapshots/<UTC time>.swctl-WHAT, -N after it
+# for the Nth taken in one second: snapshots_of VAR ROOT, into VAR, ROOT's,
+# oldest first; snapshot_name VAR ROOT WHAT, into VAR, a new one's name,
+# taken now; snapshot_title VAR NAME, into VAR, NAME said: "before swctl
+# WHAT at TIME (N)", as a grub entry names it.
+snapshots_of() {
+    local -n __so="$1"
+    __so=("$2$snapshots"/*.swctl-*)
+    if ! test -e "${__so[0]}"
+    then
+        __so=()
+    fi
+}
+snapshot_name() {
+    local -n __sn="$1"
+    local __sn_n
+    __sn="$(date -u +%Y%m%dT%H%M%SZ).swctl-$3"
+    for (( __sn_n = 2; ; __sn_n++ ))
+    do
+        if ! test -e "$2$snapshots/$__sn"
+        then
+            break
+        fi
+        __sn="${__sn%-[0-9]*}-$__sn_n"
+    done
+}
+snapshot_title() {
+    local -n __st="$1"
+    local __st_when __st_what __st_n
+    __st_when="${2%%.*}"
+    __st_when="${__st_when:0:4}-${__st_when:4:2}-${__st_when:6:2} ${__st_when:9:2}:${__st_when:11:2}:${__st_when:13:2} UTC"
+    __st_what="${2#*.swctl-}"
+    __st_n="${__st_what##"${__st_what%-+([0-9])}"}"
+    __st="before swctl ${__st_what%-+([0-9])} at $__st_when${__st_n:+ (${__st_n#-})}"
+}
+
+# grub_entry TITLE IMAGE PARTUUID SUBVOL OPTIONS: a menu entry booting the
+# kernel in IMAGE (its path from the file system's top) with / the
+# partition PARTUUID's subvolume SUBVOL (none: its top), init=/init, and
+# OPTIONS.
 grub_entry() {
-    local ver
-    linux_version "$2" ver
-    printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s rootflags=subvol=%s init=/init ro%s\n}\n\n' \
-        "$1" "$2" "$ver" "$g_partuuid" "$3" "${4:+ $4}"
+    local pkg ver
+    image_parts "$2" pkg ver
+    printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s%s init=/init ro%s\n}\n\n' \
+        "$1" "$2" "$ver" "$3" "${4:+ rootflags=subvol=$4}" "${5:+ $5}"
 }
 
 # write_grub ROOT: ROOT's /boot/grub/grub.cfg written anew (a rename), so
@@ -548,54 +715,70 @@ grub_entry() {
 # read-only); grub_tail.  The root partition by its PARTUUID (the kernel
 # boots with no initramfs, so no root=UUID=); a root without one (not
 # GPT), or without a /sw/linux line, keeps the grub.cfg it has, said so.
-g_partuuid=""
 write_grub() {
-    local root="$1" uuid fsroot top subvol linux cfg="$1/boot/grub/grub.cfg" opts="" snap s src when what n
+    local root="$1" top linux cfg="$1/boot/grub/grub.cfg" opts="" snap s src what pkg name more
     local -a snaps=()
-    mount_field g_partuuid "$root/" PARTUUID
-    mount_field uuid "$root/" UUID
-    mount_field fsroot "$root/" FSROOT
-    if test -z "$g_partuuid" || test -z "$uuid"
+    local -A r=()
+    if ! root_of r "$root/"
+    then
+        log "grub: $root/ is no btrfs file system: $cfg left as it is"
+        return 0
+    fi
+    if test -z "${r[partuuid]}" || test -z "${r[uuid]}"
     then
         log "grub: $root/ has no partition UUID or file system UUID: $cfg left as it is"
         return 0
     fi
-    subvol="${fsroot#/}"
-    top="${fsroot%/}"
+    top="${r[subvol]:+/${r[subvol]}}"
     fstab_source linux "$root/etc/sw/fstab" /sw/linux
     if test -z "$linux"
     then
         log "grub: no /sw/linux in $root/etc/sw/fstab: $cfg left as it is"
         return 0
     fi
-    test ! -f "$root$grub_cmdline" || opts="$(< "$root$grub_cmdline")"
-    snaps=("$root$snapshots"/*.swctl-*)
-    test -e "${snaps[0]}" || snaps=()
+    if test -f "$root$grub_cmdline"
+    then
+        opts="$(< "$root$grub_cmdline")"
+    fi
+    snapshots_of snaps "$root"
     mkdir -p "$root/boot/grub"
     {
-        echo "# generated from /etc/sw/fstab (write_grub): edit $grub_head, $grub_cmdline and $grub_tail, not this"
+        echo "# generated from /etc/sw/fstab (write_grub): edit $grub_head, $grub_cmdline, $grub_entries and $grub_tail, not this"
         if test -f "$root$grub_head"
         then
             cat "$root$grub_head"
         else
             printf 'set default=0\nset timeout=5\n'
         fi
-        printf '\ninsmod btrfs\ninsmod part_gpt\nsearch --no-floppy --fs-uuid --set=root %s\n\n' "$uuid"
-        linux_version "$linux" s
-        grub_entry "Fluffy Linux $s" "$top$linux" "$subvol" "$opts"
+        printf '\ninsmod btrfs\ninsmod part_gpt\nsearch --no-floppy --fs-uuid --set=root %s\n\n' "${r[uuid]}"
+        image_parts "$linux" pkg s
+        grub_entry "Fluffy Linux $s" "$top$linux" "${r[partuuid]}" "${r[subvol]}" "$opts"
+        if test -f "$root$grub_entries"
+        then
+            while read -r name more
+            do
+                if test -n "$name" && [[ "$name" != \#* ]]
+                then
+                    grub_entry "Fluffy Linux $s ($name)" "$top$linux" "${r[partuuid]}" "${r[subvol]}" "$opts${opts:+ }$more"
+                fi
+            done < "$root$grub_entries"
+        fi
         for (( s = ${#snaps[@]} - 1; s >= 0; s-- ))
         do
             snap="${snaps[s]##*/}"
             fstab_source src "${snaps[s]}/etc/sw/fstab" /sw/linux
-            test -n "$src" || continue
-            when="${snap%%.*}"
-            when="${when:0:4}-${when:4:2}-${when:6:2} ${when:9:2}:${when:11:2}:${when:13:2} UTC"
-            what="${snap#*.swctl-}"
-            n="${what##"${what%-+([0-9])}"}"
-            grub_entry "Fluffy Linux, as before swctl ${what%-+([0-9])} at $when${n:+ (${n#-})}" \
-                "$top${snapshots}/$snap$src" "$subvol${snapshots}/$snap" "${opts:+$opts }fluffy.snapshot"
+            if test -z "$src"
+            then
+                continue
+            fi
+            snapshot_title what "$snap"
+            grub_entry "Fluffy Linux, as $what" "$top${snapshots}/$snap$src" "${r[partuuid]}" \
+                "${r[subvol]}${snapshots}/$snap" "${opts:+$opts }fluffy.snapshot"
         done
-        test ! -f "$root$grub_tail" || cat "$root$grub_tail"
+        if test -f "$root$grub_tail"
+        then
+            cat "$root$grub_tail"
+        fi
     } > "$cfg.new"
     mv -f "$cfg.new" "$cfg"
 }
@@ -613,16 +796,25 @@ registry_use() {
 # reg_auth: a bearer token for pulling from the registry, once, as the
 # token file's user or anonymously; 1 without one.
 reg_auth() {
-    test -z "$reg_bearer" || return 0
+    if test -n "$reg_bearer"
+    then
+        return 0
+    fi
     local json
     local auth=""
     if test -n "$reg_token_file" && test -r "$reg_token_file"
     then
         auth="user = \"fluffy:$(< "$reg_token_file")\""
     fi
-    json="$(printf '%s\n' "$auth" | curl -fsS --retry 3 --retry-all-errors -K - \
-        "https://$reg_host/token?scope=repository:$reg_repo:pull&service=$reg_host")" || return 1
-    [[ "$json" =~ \"token\":\"([^\"]+)\" ]] || return 1
+    if ! json="$(printf '%s\n' "$auth" | curl -fsS --retry 3 --retry-all-errors -K - \
+        "https://$reg_host/token?scope=repository:$reg_repo:pull&service=$reg_host")"
+    then
+        return 1
+    fi
+    if ! [[ "$json" =~ \"token\":\"([^\"]+)\" ]]
+    then
+        return 1
+    fi
     reg_bearer="${BASH_REMATCH[1]}"
 }
 
@@ -637,7 +829,11 @@ reg_curl() {
 reg_manifest() {
     local out code
     local -n __manifest_out="$2"
-    reg_auth || { log "registry: no registry token"; return 2; }
+    if ! reg_auth
+    then
+        log "registry: no registry token"
+        return 2
+    fi
     out="$(reg_curl "" -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
         -H "Accept: application/vnd.oci.image.manifest.v1+json" "$reg_v2/manifests/$1")" || out=$'\n000'
     code="${out##*$'\n'}"
@@ -656,7 +852,11 @@ reg_image_digest() {
     local -n __digest_out="$2"
     reg_manifest "$1" m || return
     m="${m#*\"layers\"}"
-    [[ "$m" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]] || { log "registry: $1 has no layer"; return 2; }
+    if ! [[ "$m" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]]
+    then
+        log "registry: $1 has no layer"
+        return 2
+    fi
     __digest_out="${BASH_REMATCH[1]}"
 }
 
@@ -667,8 +867,11 @@ reg_layer() {
     local m
     local -n __layer_out="$3"
     reg_manifest "$1" m || return
-    [[ "$m" =~ \"mediaType\":\"${2//./\\.}\",\"digest\":\"sha256:([0-9a-f]{64})\" ]] ||
-        { log "registry: $1 has no $2 layer"; return 2; }
+    if ! [[ "$m" =~ \"mediaType\":\"${2//./\\.}\",\"digest\":\"sha256:([0-9a-f]{64})\" ]]
+    then
+        log "registry: $1 has no $2 layer"
+        return 2
+    fi
     __layer_out="${BASH_REMATCH[1]}"
 }
 
@@ -680,11 +883,20 @@ reg_get() {
     local -A want=()
     while (( $# > 0 ))
     do
-        check_sha256 "$1" "$2" || want["$1.new"]="$2"
+        if ! check_sha256 "$1" "$2"
+        then
+            want["$1.new"]="$2"
+        fi
         shift 2
     done
-    (( ${#want[@]} > 0 )) || return 0
-    reg_auth || fatal "registry: no registry token"
+    if ! (( ${#want[@]} > 0 ))
+    then
+        return 0
+    fi
+    if ! reg_auth
+    then
+        fatal "registry: no registry token"
+    fi
     local file get config=""
     for file in "${!want[@]}"
     do
@@ -693,7 +905,10 @@ reg_get() {
         config+="$get"
     done
     local n="${#want[@]}" start="${EPOCHREALTIME/./}" bytes
-    (( n <= 300 )) || n=300
+    if ! (( n <= 300 ))
+    then
+        n=300
+    fi
     bytes="$(reg_curl "$config" -sS -L --fail --retry 3 --retry-all-errors --parallel --parallel-max "$n" \
         -w '%{size_download}\n' | awk '{ b += $1 } END { print b + 0 }')" || true
     log "registry: ${#want[@]} images, $(( ${bytes:-0} >> 20 )) MiB, in $(( (${EPOCHREALTIME/./} - start) / 1000 )) ms"

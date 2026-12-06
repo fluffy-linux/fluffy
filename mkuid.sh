@@ -27,7 +27,10 @@ then
             ;;
     esac
 fi
-(( $# == 0 )) || usage
+if ! (( $# == 0 ))
+then
+    usage
+fi
 
 declare -A seen_user_file=()
 declare -A seen_uid_file=()
@@ -96,13 +99,22 @@ do
 
         if [[ "$gname" == "root" ]]
         then
-            (( gid == 0 )) || err "$loc: group 'root' must have GID 0 (got $gid)"
+            if ! (( gid == 0 ))
+            then
+                err "$loc: group 'root' must have GID 0 (got $gid)"
+            fi
         elif [[ "$gname" == "tty" ]]
         then
-            (( gid == 5 )) || err "$loc: group 'tty' must have GID 5 (got $gid)"
+            if ! (( gid == 5 ))
+            then
+                err "$loc: group 'tty' must have GID 5 (got $gid)"
+            fi
         elif [[ "$gname" == "nogroup" ]]
         then
-            (( gid == 65534 )) || err "$loc: group 'nogroup' must have GID 65534 (got $gid)"
+            if ! (( gid == 65534 ))
+            then
+                err "$loc: group 'nogroup' must have GID 65534 (got $gid)"
+            fi
         else
             if (( gid < MIN_ID || gid > MAX_ID ))
             then
@@ -184,14 +196,32 @@ do
 
         if [[ "$uname" == "root" ]]
         then
-            (( uid == 0 )) || err "$loc: user 'root' must have UID 0 (got $uid)"
-            (( gid == 0 )) || err "$loc: user 'root' must have GID 0 (got $gid)"
-            [[ "$upass" == "x" ]] || err "$loc: user 'root' password field must be 'x' (got '$upass')"
+            if ! (( uid == 0 ))
+            then
+                err "$loc: user 'root' must have UID 0 (got $uid)"
+            fi
+            if ! (( gid == 0 ))
+            then
+                err "$loc: user 'root' must have GID 0 (got $gid)"
+            fi
+            if ! [[ "$upass" == "x" ]]
+            then
+                err "$loc: user 'root' password field must be 'x' (got '$upass')"
+            fi
         elif [[ "$uname" == "nobody" ]]
         then
-            (( uid == 65534 )) || err "$loc: user 'nobody' must have UID 65534 (got $uid)"
-            (( gid == 65534 )) || err "$loc: user 'nobody' must have GID 65534 (got $gid)"
-            [[ "$upass" == "*" ]] || err "$loc: user 'nobody' password field must be '*' (got '$upass')"
+            if ! (( uid == 65534 ))
+            then
+                err "$loc: user 'nobody' must have UID 65534 (got $uid)"
+            fi
+            if ! (( gid == 65534 ))
+            then
+                err "$loc: user 'nobody' must have GID 65534 (got $gid)"
+            fi
+            if ! [[ "$upass" == "*" ]]
+            then
+                err "$loc: user 'nobody' password field must be '*' (got '$upass')"
+            fi
         else
             if (( uid < MIN_ID || uid > MAX_ID ))
             then

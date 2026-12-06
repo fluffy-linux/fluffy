@@ -29,7 +29,7 @@
 # boot.  Images no longer named stay until the next upgrade.  Before a change
 # to the running system whose / is a btrfs subvolume, / is snapshotted
 # read-only into /.snapshots, the newest five of swctl's kept
-# (snapshot_before).
+# (snapshot_take).
 
 set -euo pipefail
 
@@ -44,17 +44,18 @@ root="${FLUFFY:-}"
 root="${root%/}"
 
 # A world manifest's first line (ci/fluffyci/world.py writes it).
-world_format="# fluffy-world 1"
+world_format="# fluffy-world 2"
 
 # trusted_keys VAR: into VAR, the signify public keys of the worlds the
-# user trusts, the root's /etc/sw/*.fstab.pub (bootstrap writes them,
-# never a package); on a system with none, as a CI agent, the checkout's
-# etc/sw/*.fstab.pub, as ci/fluffyci/world.py takes them.  Fatal without.
+# user trusts: the root's /etc/sw/*.fstab.pub, the trust store (bootstrap
+# writes the checkout's there, never a package).  Fatal without.
 trusted_keys() {
     local -n __tk="$1"
     __tk=("$root"/etc/sw/*.fstab.pub)
-    test -e "${__tk[0]}" || __tk=("$here"/etc/sw/*.fstab.pub)
-    test -e "${__tk[0]}" || fatal "swctl: no trusted keys ($root/etc/sw/*.fstab.pub)"
+    if ! test -e "${__tk[0]}"
+    then
+        fatal "swctl: no trusted keys ($root/etc/sw/*.fstab.pub)"
+    fi
 }
 
 # signify_cmd VAR: into VAR, OpenBSD's signify: signify-openbsd first,
@@ -85,13 +86,22 @@ world_header() {
     local p ic line
     __wh=()
     dlcall -r pointer -n p mnt_table_get_intro_comment "$1"
-    test "$p" != "$NULL" || return 1
+    if test "$p" == "$NULL"
+    then
+        return 1
+    fi
     dlcall -r string -n ic mnt_table_get_intro_comment "$1"
     {
-        IFS= read -r line && test "$line" == "$world_format" || return 1
+        if ! IFS= read -r line || test "$line" != "$world_format"
+        then
+            return 1
+        fi
         while IFS= read -r line
         do
-            [[ "$line" =~ ^\#\ ([a-z0-9-]+)\ (.*)$ ]] || continue
+            if ! [[ "$line" =~ ^\#\ ([a-z0-9-]+)\ (.*)$ ]]
+            then
+                continue
+            fi
             __wh["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
         done
     } <<< "${ic#string:}"
@@ -105,9 +115,15 @@ world_header() {
 # (by libmount, once) and its header into VAR (world_header); fatal
 # unless it is one.
 world_load() {
-    test "$world_table" == "$NULL" || dlcall mnt_free_table "$world_table"
+    if test "$world_table" != "$NULL"
+    then
+        dlcall mnt_free_table "$world_table"
+    fi
     table_load world_table "$1"
-    world_header "$world_table" "$2" || fatal "swctl: $1 is no world manifest"
+    if ! world_header "$world_table" "$2"
+    then
+        fatal "swctl: $1 is no world manifest"
+    fi
 }
 
 # world_check FSTAB VAR: FSTAB.sig a good signature of FSTAB by a trusted
@@ -120,8 +136,14 @@ world_load() {
 world_check() {
     local key signify
     local -a keys=()
-    test -f "$1" || fatal "swctl: no file $1"
-    test -f "$1.sig" || fatal "swctl: no signature $1.sig"
+    if ! test -f "$1"
+    then
+        fatal "swctl: no file $1"
+    fi
+    if ! test -f "$1.sig"
+    then
+        fatal "swctl: no signature $1.sig"
+    fi
     trusted_keys keys
     signify_cmd signify
     for key in "${keys[@]}"
@@ -148,17 +170,28 @@ world_table="$NULL"
 world_line() {
     local tgt name v
     local -a needs=()
-    ! fs_is_pass "$1" || return 0
+    if fs_is_pass "$1"
+    then
+        return 0
+    fi
     fs_str "$1" target tgt
     name="${tgt##*/}"
-    test "$tgt" == "/sw/$name" || fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
+    if test "$tgt" != "/sw/$name"
+    then
+        fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
+    fi
     require_plain_name "$name" "swctl: a world's line mounts no /sw/NAME: $tgt"
-    test -z "${w_fs[$name]:-}" || fatal "swctl: two lines of $name in the world"
+    if test -n "${w_fs[$name]:-}"
+    then
+        fatal "swctl: two lines of $name in the world"
+    fi
     w_fs["$name"]="$1"
     fs_needs needs "$1" -f
     w_needs["$name"]="${needs[*]}"
-    get_fs_opt "$1" X-fluffy.image-checksum v || fatal "swctl: the world's line of $name names no image checksum"
-    [[ "$v" =~ ^[0-9a-f]{64}$ ]] || fatal "swctl: the world's line of $name: no sha256: $v"
+    if ! fs_sum v "$1"
+    then
+        fatal "swctl: the world's line of $name names no image by its sha256"
+    fi
     w_img["$name"]="$v"
     fs_str "$1" source v
     w_src["$name"]="$v"
@@ -167,26 +200,29 @@ world_read() {
     table_each "$world_table" world_line
 }
 
-# The kept packages of the root's /etc/sw/fstab (kept_read): by name,
-# system or user; kept_user, the names the user keeps.
+# The kept packages of the root's /etc/sw/fstab (kept_read, kept_roots):
+# kept, by name, how each is kept (system or user); kept_user, the names
+# the user keeps, sorted.
 declare -A kept=()
 kept_user=()
-kept_line() {
-    local tgt v
-    fs_str "$1" target tgt
-    get_fs_opt "$1" X-fluffy.keep v || return 0
-    kept["${tgt#/sw/}"]="$v"
-    test "$v" != user || kept_user+=("${tgt#/sw/}")
-}
 kept_read() {
-    local t
+    local t name
     # (A bare root, its first upgrade, has none: nothing kept yet.)
-    test -f "$root/etc/sw/fstab" || return 0
+    if ! test -f "$root/etc/sw/fstab"
+    then
+        return 0
+    fi
     table_load t "$root/etc/sw/fstab"
-    table_each "$t" kept_line
+    kept_roots kept "$t"
     dlcall mnt_free_table "$t"
+    for name in $(printf '%s\n' "${!kept[@]}" | LC_ALL=C sort)
+    do
+        if test "${kept[$name]}" == "user"
+        then
+            kept_user+=("$name")
+        fi
+    done
 }
-
 # install_set VAR USER...: into the associative array VAR, the packages
 # installed from the world read: those it keeps (keep=system), the USER
 # ones (keep=user), and all they NEED, recursively; fatal on a NEED the
@@ -194,34 +230,48 @@ kept_read() {
 install_set() {
     local -n __is="$1"
     local name
-    local -a roots=() all=()
+    local -a all=()
+    local -A kept_w=()
     __is=()
     # (kept_roots: the world's lines keep only keep=system packages.)
-    kept_roots roots "$world_table"
-    for name in "${roots[@]}"
+    kept_roots kept_w "$world_table"
+    for name in "${!kept_w[@]}"
     do
-        __is["$name"]=system
+        __is["$name"]="${kept_w[$name]}"
     done
     for name in "${@:2}"
     do
-        test -n "${w_fs[$name]:-}" || fatal "swctl: the world has no package $name"
-        test -n "${__is[$name]:-}" || { __is["$name"]=user; roots+=("$name"); }
+        if test -z "${w_fs[$name]:-}"
+        then
+            fatal "swctl: the world has no package $name"
+        fi
+        if test -z "${__is[$name]:-}"
+        then
+            __is["$name"]=user
+        fi
     done
     # (common.sh's needs_closure, by the world's lines, as a system mounts
-    # them: -f, a -passN NEED read as its final.)
+    # them: -f, a -passN NEED read as its final; the roots in name order.)
+    local -a roots=()
+    if (( ${#__is[@]} > 0 ))
+    then
+        mapfile -t roots < <(printf '%s\n' "${!__is[@]}" | LC_ALL=C sort)
+    fi
     needs_closure all "$world_table" -f "${roots[@]}"
     for name in "${all[@]}"
     do
-        test -n "${__is[$name]:-}" || __is["$name"]=needed
+        if test -z "${__is[$name]:-}"
+        then
+            __is["$name"]=needed
+        fi
     done
 }
 
 # image_file NAME VAR: into VAR, where the root keeps NAME's image: in
-# /var/sw, by the file the world names and its sha256, so that another
-# build of the same version goes beside it.
+# /var/sw, by the file name the world gives it, its sha256 in it, so that
+# another build of the same version goes beside it.
 image_file() {
-    local base="${w_src[$1]##*/}"
-    printf -v "$2" '/var/sw/%s.%s.squashfs' "${base%.squashfs}" "${w_img[$1]}"
+    printf -v "$2" '/var/sw/%s' "${w_src[$1]##*/}"
 }
 
 # table_mounts VAR TABLE: into VAR, TABLE's mounts, "SOURCE TARGET" a
@@ -239,27 +289,19 @@ table_mounts() {
     __tm="$(printf '%s\n' "${__tm_pairs[@]}" | LC_ALL=C sort)"
 }
 
-# install SET VAR: the images of SET (install_set's VAR's name) fetched
-# into the root's /var/sw from the registry, unless there; then the root's
-# /etc/sw/fstab replaced, at once (a rename), with SET's lines: the
-# world's, each naming its image there, keep=user on the user's; the
-# root's /sw made, where init puts its tree (sw/init.c).  The registry
-# is the world's source's (registry_use, before).  mounts_changed says
-# whether what is mounted changed (an image, or a mount point, added or
-# gone), not only a keep mark: only then is /sw switched (applied).
-mounts_changed=""
+# install SET WHAT [WORLD]: the change WHAT (upgrade, add, remove): the
+# images of SET (install_set's VAR's name) fetched into the root's /var/sw
+# from the registry, unless there (each named by its sha256: image_file,
+# so a new one never replaces one in use), then SET's lines made, the
+# world's, each naming its image there, keep=user on the user's, and
+# applied (apply_change), with WORLD (upgrade's, fetched and checked) as
+# the world installed.  The registry is the world's source's
+# (registry_use, before).
 install() {
     local -n __set="$1"
-    local name file t fs old new
+    local name file t fs
     local -a get=()
-    old=""
-    if test -f "$root/etc/sw/fstab"
-    then
-        table_load t "$root/etc/sw/fstab"
-        table_mounts old "$t"
-        dlcall mnt_free_table "$t"
-    fi
-    mkdir -p "$root/var/sw" "$root/etc/sw" "$root/sw"
+    mkdir -p "$root/var/sw"
     for name in "${!__set[@]}"
     do
         image_file "$name" file
@@ -274,16 +316,13 @@ install() {
         table_add_system fs "$t" "${w_fs[$name]}"
         image_file "$name" file
         call mnt_fs_set_source "$fs" "string:$file"
-        test "${__set[$name]}" != user || call mnt_fs_append_options "$fs" "string:X-fluffy.keep=user"
+        if test "${__set[$name]}" == "user"
+        then
+            fs_set_opt "$fs" X-fluffy.keep user
+        fi
     done
-    table_mounts new "$t"
-    mounts_changed=""
-    test "$new" == "$old" || mounts_changed=1
-    table_source file "$t" /sw/init
-    table_save "$t" "$root/etc/sw/fstab"
+    apply_change "$2" "$t" "${3:-}"
     dlcall mnt_free_table "$t"
-    test -z "$file" || install_init "$root" "$root$file"
-    write_grub "$root"
 }
 
 # source_ref VAR: into VAR, where the root's one source's newest world
@@ -292,11 +331,19 @@ install() {
 source_ref() {
     local -n __sr="$1"
     local -a f=("$root"/etc/sw/*.fstab.image)
-    test -e "${f[0]}" || fatal "swctl: no source ($root/etc/sw/*.fstab.image)"
-    (( ${#f[@]} == 1 )) || fatal "swctl: more than one source (${f[*]}): not yet"
+    if ! test -e "${f[0]}"
+    then
+        fatal "swctl: no source ($root/etc/sw/*.fstab.image)"
+    fi
+    if (( ${#f[@]} != 1 ))
+    then
+        fatal "swctl: more than one source (${f[*]}): not yet"
+    fi
     __sr="$(< "${f[0]}")"
-    [[ "$__sr" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$ ]] ||
+    if ! [[ "$__sr" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$ ]]
+    then
         fatal "swctl: ${f[0]} names no REGISTRY:TAG: $__sr"
+    fi
 }
 
 # installed_world: the root's installed world (/var/sw/fstab) loaded
@@ -306,7 +353,10 @@ source_ref() {
 installed_world() {
     local ref
     local -A head=()
-    test -f "$root/var/sw/fstab" || fatal "swctl: no world installed ($root/var/sw/fstab): swctl upgrade first"
+    if ! test -f "$root/var/sw/fstab"
+    then
+        fatal "swctl: no world installed ($root/var/sw/fstab): swctl upgrade first"
+    fi
     world_load "$root/var/sw/fstab" head
     source_ref ref
     registry_use "${ref%:*}"
@@ -370,7 +420,10 @@ lock() {
     mkdir -p "$root/var/sw"
     exec {fd}>> "$root/var/sw/swctl.lock"
     dlcall -n r -r int flock "int:$fd" "int:$(( LOCK_EX | LOCK_NB ))"
-    test "$r" != "int:0" || return 0
+    if test "$r" == "int:0"
+    then
+        return 0
+    fi
     log "swctl: waiting for another swctl to finish ($root/var/sw/swctl.lock)"
     call flock "int:$fd" "int:$LOCK_EX"
 }
@@ -380,12 +433,18 @@ lock() {
 # mount points are its own.
 sw_is_tree() {
     local t fs type=""
-    test -z "$root" || return 1
+    if test -n "$root"
+    then
+        return 1
+    fi
     call -n t -r pointer mnt_new_table_from_file string:/proc/1/mountinfo
     dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw int:1
-    test "$fs" == "$NULL" || fs_str "$fs" fstype type
+    if test "$fs" != "$NULL"
+    then
+        fs_str "$fs" fstype type
+    fi
     dlcall mnt_free_table "$t"
-    test "$type" == tmpfs
+    test "$type" == "tmpfs"
 }
 
 # sw_tree_line FS: the line FS's package mounted on /sw/NAME (sw_switch).
@@ -411,7 +470,10 @@ sw_tree_line() {
 # (sw_anchor) first: systemd made every mount shared when it started.
 sw_switch() {
     local t ns tree t0="${EPOCHREALTIME/./}" anchored=/run/swctl/anchored
-    sw_is_tree || return 1
+    if ! sw_is_tree
+    then
+        return 1
+    fi
     exec {ns}< /proc/1/ns/mnt
     call setns "int:$ns" "int:$(( CLONE_NEWNS ))"
     exec {ns}<&-
@@ -446,9 +508,126 @@ sw_switch() {
     fi
 }
 
-# applied VAR: the change of /etc/sw/fstab made durable (sync_root) and
-# put into effect now if it can be (sw_switch); into VAR, when it takes
-# effect, for the commands' last words.
+# apply_change WHAT TABLE [WORLD]: the change WHAT put into effect, all
+# of it or none (the user: "offer atomic add/remove/upgrade"): the
+# running system snapshotted (snapshot_take), then the root's /etc/sw/fstab
+# replaced by TABLE's lines (a rename), WORLD (and WORLD.sig) installed
+# as /var/sw/fstab, /init from TABLE's init image (install_init), grub.cfg
+# (write_grub), all made durable (sync_root), and /sw switched now if
+# what is mounted changed and it can be (sw_switch).  Any failure from
+# the snapshot on puts the system back as the snapshot has it and deletes
+# the snapshot (rollback, on exit); only a change done prunes the old
+# ones (snapshots_prune).  change_how says when it takes effect, for the
+# commands' last words.  The root's /sw is made, where init puts its tree
+# (sw/init.c).
+change_snap="" change_armed="" change_switched="" change_how=""
+apply_change() {
+    local t old="" new init_src="" mounts_changed=""
+    if test -f "$root/etc/sw/fstab"
+    then
+        table_load t "$root/etc/sw/fstab"
+        table_mounts old "$t"
+        dlcall mnt_free_table "$t"
+    fi
+    table_mounts new "$2"
+    if test "$new" != "$old"
+    then
+        mounts_changed=1
+    fi
+    table_source init_src "$2" /sw/init
+    snapshot_take "$1"
+    change_armed=1
+    mkdir -p "$root/etc/sw" "$root/sw"
+    if test -n "${3:-}"
+    then
+        # (The world as signed, its bytes.)
+        cp --reflink=auto -- "$3.sig" "$root/var/sw/fstab.sig.new"
+        cp --reflink=auto -- "$3" "$root/var/sw/fstab.new"
+        mv -f -- "$root/var/sw/fstab.sig.new" "$root/var/sw/fstab.sig"
+        mv -f -- "$root/var/sw/fstab.new" "$root/var/sw/fstab"
+    fi
+    table_save "$2" "$root/etc/sw/fstab"
+    if test -n "$init_src"
+    then
+        install_init "$root" "$root$init_src"
+    fi
+    write_grub "$root"
+    sync_root
+    if test -z "$mounts_changed"
+    then
+        change_how="what is mounted is as it was"
+    else
+        change_switched=1
+        if sw_switch
+        then
+            change_how="mounted now (what runs keeps the files it has open)"
+        else
+            change_switched=""
+            change_how="they are mounted at the next boot"
+        fi
+    fi
+    change_armed=""
+    snapshots_prune
+}
+
+# rollback: after a change failed (apply_change), the running system put
+# back as its snapshot has it: /etc/sw/fstab (by libmount), the world
+# installed, /init and grub.cfg (as they were, their bytes), made
+# durable, /sw switched back if it was switched; then the snapshot
+# deleted, a failed change keeping none.  Without a snapshot (FLUFFY, or /
+# no btrfs subvolume) it can only say so.  Images fetched stay in
+# /var/sw, named by their sha256; the next upgrade deletes those no line
+# names.
+rollback() {
+    local f t
+    change_armed=""
+    if test -z "$change_snap"
+    then
+        log "swctl: failed, with no snapshot to put back: $root/ may be part changed"
+        return 0
+    fi
+    log "swctl: failed: putting back what $change_snap has"
+    if test -f "$change_snap/etc/sw/fstab"
+    then
+        table_load t "$change_snap/etc/sw/fstab"
+        table_save "$t" /etc/sw/fstab
+        dlcall mnt_free_table "$t"
+    else
+        rm -f /etc/sw/fstab
+    fi
+    for f in /var/sw/fstab /var/sw/fstab.sig /init /boot/grub/grub.cfg
+    do
+        if test -f "$change_snap$f"
+        then
+            cp --reflink=auto -a -- "$change_snap$f" "$f.new"
+            mv -f -- "$f.new" "$f"
+        else
+            rm -f -- "$f"
+        fi
+    done
+    sync_root
+    if test -n "$change_switched"
+    then
+        sw_switch || log "swctl: /sw not switched back: the next boot mounts what was"
+    fi
+    btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_DESTROY" "${change_snap##*/}"
+    log "swctl: put back; $change_snap deleted"
+}
+
+# on_exit: at swctl's exit, a failed change rolled back (rollback), and
+# the files exit_rm names removed (a fetched world refused, or left
+# behind).
+exit_rm=()
+on_exit() {
+    local rc=$?
+    if test "$rc" != 0 && test -n "$change_armed"
+    then
+        rollback
+    fi
+    rm -f -- "${exit_rm[@]}"
+}
+trap on_exit EXIT
+
 # sync_root: the root's file system's writes (the new /etc/sw/fstab,
 # /var/sw's images, /init, grub.cfg) on disk now (syncfs), not at its
 # next commit: a machine that stops right after swctl (btrfs commits
@@ -458,20 +637,6 @@ sync_root() {
     exec {d}< "$root/"
     call syncfs "int:$d"
     exec {d}<&-
-}
-
-applied() {
-    local -n __ap="$1"
-    sync_root
-    if test -z "$mounts_changed"
-    then
-        __ap="what is mounted is as it was"
-    elif sw_switch
-    then
-        __ap="mounted now (what runs keeps the files it has open)"
-    else
-        __ap="they are mounted at the next boot"
-    fi
 }
 
 # btrfs's ioctls (linux/btrfs.h): _IOW(0x94, 14, struct btrfs_ioctl_vol_args)
@@ -509,37 +674,50 @@ btrfs_ioctl() {
     exec {d}<&-
 }
 
-# snapshot_before WHAT: on the running system (no FLUFFY) whose / is a
+# snapshot_take WHAT: on the running system (no FLUFFY) whose / is a
 # btrfs subvolume (its root's inode 256), / snapshotted read-only before
 # swctl WHAT changes it, whole, /etc and /var/sw with it (NOTES,
-# "Rollback is holistic"), as /.snapshots/<UTC time>.swctl-WHAT; then
-# swctl's snapshots but the newest snapshots_kept deleted.  /.snapshots
+# "Rollback is holistic"), as change_snap (snapshot_name).  /.snapshots
 # is made, a subvolume, the first time; fatal if it is something else.
-# Elsewhere, nothing.
-snapshot_before() {
-    local snap s src
-    local -a mine=()
-    test -z "$root" || return 0
-    if test "$(stat -f -c %T /)" != btrfs || test "$(stat -c %i /)" != 256
+# Elsewhere, nothing (change_snap empty).
+snapshot_take() {
+    local snap src
+    change_snap=""
+    if test -n "$root"
+    then
+        return 0
+    fi
+    if test "$(stat -f -c %T /)" != "btrfs" || test "$(stat -c %i /)" != "256"
     then
         log "swctl: no snapshot: / is no btrfs subvolume"
         return 0
     fi
-    test -e "$snapshots" || btrfs_ioctl / "$BTRFS_IOC_SUBVOL_CREATE" "${snapshots#/}"
-    test "$(stat -c %i "$snapshots")" == 256 ||
+    if ! test -e "$snapshots"
+    then
+        btrfs_ioctl / "$BTRFS_IOC_SUBVOL_CREATE" "${snapshots#/}"
+    fi
+    if test "$(stat -c %i "$snapshots")" != "256"
+    then
         fatal "swctl: $snapshots is no btrfs subvolume: no snapshot taken, nothing changed"
-    snap="$(date -u +%Y%m%dT%H%M%SZ).swctl-$1"
-    for (( s = 2; ; s++ ))
-    do
-        test -e "$snapshots/$snap" || break
-        snap="${snap%-[0-9]*}-$s"
-    done
+    fi
+    snapshot_name snap "" "$1"
     exec {src}< /
     btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_CREATE_V2" "$snap" "$src" "$BTRFS_SUBVOL_RDONLY"
     exec {src}<&-
-    log "swctl: / snapshotted read-only as $snapshots/$snap"
-    mine=("$snapshots"/*.swctl-*)
-    test -e "${mine[0]}" || return 0
+    change_snap="$snapshots/$snap"
+    log "swctl: / snapshotted read-only as $change_snap"
+}
+
+# snapshots_prune: swctl's snapshots but the newest snapshots_kept
+# deleted, once a change that took one is done.
+snapshots_prune() {
+    local s
+    local -a mine=()
+    if test -z "$change_snap"
+    then
+        return 0
+    fi
+    snapshots_of mine ""
     for (( s = 0; s + snapshots_kept < ${#mine[@]}; s++ ))
     do
         btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_DESTROY" "${mine[s]##*/}"
@@ -554,44 +732,58 @@ snapshot_before() {
 # kept as /var/sw/fstab, and /etc/sw/fstab its lines for every package it
 # keeps, the user keeps, and all they need (install).
 cmd_upgrade() {
-    test $# -eq 0 || fatal "Usage: $0 upgrade"
+    if test $# -ne 0
+    then
+        fatal "Usage: $0 upgrade"
+    fi
     lock
-    local ref tag fstab sig name how t new="$root/var/sw/fstab.new"
+    local ref tag fstab sig name t new="$root/var/sw/fstab.new"
     local -A head=() old=() set=()
     source_ref ref
     tag="${ref##*:}"
     registry_use "${ref%:*}"
-    reg_layer "$tag" application/vnd.fluffy.fstab fstab || fatal "swctl: no world $ref"
-    reg_layer "$tag" application/vnd.fluffy.signify sig || fatal "swctl: no signature of the world $ref"
+    if ! reg_layer "$tag" application/vnd.fluffy.fstab fstab
+    then
+        fatal "swctl: no world $ref"
+    fi
+    if ! reg_layer "$tag" application/vnd.fluffy.signify sig
+    then
+        fatal "swctl: no signature of the world $ref"
+    fi
     mkdir -p "$root/var/sw"
     rm -f "$new" "$new.sig"
-    # (A world refused leaves nothing behind; one installed was moved.  The
-    # paths now: the trap runs after this function's locals are gone.)
-    trap "rm -f -- $(printf '%q ' "$new" "$new.sig")" EXIT
+    # (A world refused, or one installed, leaves nothing behind: on_exit.)
+    exit_rm+=("$new" "$new.sig")
     reg_get "$new" "$fstab" "$new.sig" "$sig"
     if test -f "$root/var/sw/fstab"
     then
+        # (One of an older format, its images not named by their sha256,
+        # is upgraded from without its age compared.)
         table_load t "$root/var/sw/fstab"
-        world_header "$t" old || fatal "swctl: the installed world is no world manifest"
+        if ! world_header "$t" old
+        then
+            log "swctl: the installed world is of no format this swctl reads: upgrading from it, its age not compared"
+            old=()
+        fi
         dlcall mnt_free_table "$t"
     fi
     world_check "$new" head
-    test -z "${old[created]:-}" || [[ ! "${head[created]}" < "${old[created]}" ]] ||
+    if test -n "${old[created]:-}" && [[ "${head[created]}" < "${old[created]}" ]]
+    then
         fatal "swctl: $ref is older (${head[created]}) than the world installed (${old[created]})"
+    fi
     world_read
     kept_read
     for name in "${kept_user[@]}"
     do
-        test -n "${w_fs[$name]:-}" || fatal "swctl: $ref has no $name, which you keep: swctl remove $name first"
+        if test -z "${w_fs[$name]:-}"
+        then
+            fatal "swctl: $ref has no $name, which you keep: swctl remove $name first"
+        fi
     done
     install_set set "${kept_user[@]}"
-    snapshot_before upgrade
-    install set
-    mv -f "$new.sig" "$root/var/sw/fstab.sig"
-    mv -f "$new" "$root/var/sw/fstab"
-    trap - EXIT
-    applied how
-    log "swctl: upgraded to ${head[commit]} (${head[created]}): ${#set[@]} packages; $how"
+    install set upgrade "$new"
+    log "swctl: upgraded to ${head[commit]} (${head[created]}): ${#set[@]} packages; $change_how"
     clean_images
 }
 
@@ -599,9 +791,12 @@ cmd_upgrade() {
 # from the installed world (install); a package the system keeps already
 # is left as it is.
 cmd_add() {
-    test $# -ge 1 || fatal "Usage: $0 add <package>..."
+    if test $# -lt 1
+    then
+        fatal "Usage: $0 add <package>..."
+    fi
     lock
-    local name how
+    local name
     local -a users=()
     local -A set=()
     installed_world
@@ -609,7 +804,10 @@ cmd_add() {
     users=("${kept_user[@]}")
     for name
     do
-        test -n "${w_fs[$name]:-}" || fatal "swctl: the installed world has no package $name"
+        if test -z "${w_fs[$name]:-}"
+        then
+            fatal "swctl: the installed world has no package $name"
+        fi
         case "${kept[$name]:-}" in
             system) log "swctl: $name is kept by the system already" ;;
             user) log "swctl: $name is kept already" ;;
@@ -617,10 +815,8 @@ cmd_add() {
         esac
     done
     install_set set "${users[@]}"
-    snapshot_before add
-    install set
-    applied how
-    log "swctl: ${#set[@]} packages installed; $how"
+    install set add
+    log "swctl: ${#set[@]} packages installed; $change_how"
 }
 
 # swctl remove PKG...: PKGs no longer kept (keep=user taken off), and
@@ -628,9 +824,12 @@ cmd_add() {
 # the system keeps (keep=system) is refused, and so is one that isn't
 # kept, naming what needs it.
 cmd_remove() {
-    test $# -ge 1 || fatal "Usage: $0 remove <package>..."
+    if test $# -lt 1
+    then
+        fatal "Usage: $0 remove <package>..."
+    fi
     lock
-    local name p need how
+    local name p need
     local -a users=() by=()
     local -A set=() now=() gone=()
     installed_world
@@ -647,7 +846,10 @@ cmd_remove() {
                 do
                     for need in ${w_needs[$p]}
                     do
-                        test "$need" != "$name" || by+=("$p")
+                        if test "$need" == "$name"
+                        then
+                            by+=("$p")
+                        fi
                     done
                 done
                 fatal "swctl: $name is not kept${by[*]:+; it is needed by $(printf '%s\n' "${by[@]}" | LC_ALL=C sort | tr '\n' ' ')}"
@@ -656,17 +858,21 @@ cmd_remove() {
     done
     for name in "${kept_user[@]}"
     do
-        test -n "${gone[$name]:-}" || users+=("$name")
+        if test -z "${gone[$name]:-}"
+        then
+            users+=("$name")
+        fi
     done
     install_set set "${users[@]}"
     for name in "${!gone[@]}"
     do
-        test -z "${set[$name]:-}" || log "swctl: $name stays: ${set[$name]} by what is kept"
+        if test -n "${set[$name]:-}"
+        then
+            log "swctl: $name stays: ${set[$name]} by what is kept"
+        fi
     done
-    snapshot_before remove
-    install set
-    applied how
-    log "swctl: ${#set[@]} packages installed; $how"
+    install set remove
+    log "swctl: ${#set[@]} packages installed; $change_how"
 }
 
 # The images /etc/sw/fstab names (clean_line), by path.
@@ -684,11 +890,21 @@ undo_line() {
     local src tgt sum
     fs_str "$1" source src
     fs_str "$1" target tgt
-    get_fs_opt "$1" X-fluffy.image-checksum sum || fatal "swctl: $undo_snap/etc/sw/fstab's $tgt names no image checksum"
+    if ! image_sum sum "$src"
+    then
+        fatal "swctl: $undo_snap/etc/sw/fstab's $tgt names no image by its sha256: $src"
+    fi
     check_sha256 "$src" "$sum" && return 0
-    test -f "$undo_snap$src" || fatal "swctl: $src is neither in /var/sw nor in $undo_snap: nothing changed"
+    if ! test -f "$undo_snap$src"
+    then
+        fatal "swctl: $src is neither in /var/sw nor in $undo_snap: nothing changed"
+    fi
     cp --reflink=auto "$undo_snap$src" "$src.new"
-    check_sha256 "$src.new" "$sum" || { rm -f "$src.new"; fatal "swctl: $undo_snap$src is not its image: nothing changed"; }
+    if ! check_sha256 "$src.new" "$sum"
+    then
+        rm -f "$src.new"
+        fatal "swctl: $undo_snap$src is not its image: nothing changed"
+    fi
     mv -f "$src.new" "$src"
 }
 
@@ -704,51 +920,49 @@ undo_line() {
 # grub is going back whole.  A kernel can't change on a running system:
 # undo says so when linux differs, and the next boot has it (grub.cfg).
 cmd_undo() {
-    test $# -le 1 || fatal "Usage: $0 undo [snapshot]"
-    test -z "$root" || fatal "swctl: undo is the running system's (no FLUFFY)"
+    if test $# -gt 1
+    then
+        fatal "Usage: $0 undo [snapshot]"
+    fi
+    if test -n "$root"
+    then
+        fatal "swctl: undo is the running system's (no FLUFFY)"
+    fi
     lock
-    local snap t how old new linux_old linux_new init_src
+    local snap t linux_old linux_new
     local -a snaps=()
     local -A head=()
-    snaps=("$snapshots"/*.swctl-*)
-    test -e "${snaps[0]}" || fatal "swctl: no snapshot of swctl's in $snapshots"
+    snapshots_of snaps ""
+    if (( ${#snaps[@]} == 0 ))
+    then
+        fatal "swctl: no snapshot of swctl's in $snapshots"
+    fi
     snap="${snaps[-1]}"
     if test $# -eq 1
     then
         snap="$snapshots/${1##*/}"
-        test -d "$snap" || fatal "swctl: no snapshot $1 (ls $snapshots)"
+        if ! test -d "$snap"
+        then
+            fatal "swctl: no snapshot $1 (ls $snapshots)"
+        fi
     fi
     if test ! -f "$snap/etc/sw/fstab" || test ! -f "$snap/var/sw/fstab"
     then
         fatal "swctl: $snap has no /etc/sw/fstab or /var/sw/fstab: nothing to put back"
     fi
     world_load "$snap/var/sw/fstab" head
-    table_load t /etc/sw/fstab
-    table_mounts old "$t"
-    table_source linux_old "$t" /sw/linux
-    dlcall mnt_free_table "$t"
+    fstab_source linux_old /etc/sw/fstab /sw/linux
     undo_snap="$snap"
     table_load t "$snap/etc/sw/fstab"
     table_each "$t" undo_line
-    table_mounts new "$t"
     table_source linux_new "$t" /sw/linux
-    table_source init_src "$t" /sw/init
-    mounts_changed=""
-    test "$new" == "$old" || mounts_changed=1
-    snapshot_before undo
-    # (The world as signed, its bytes; the snapshot's lines, by libmount.)
-    cp "$snap/var/sw/fstab" /var/sw/fstab.new
-    cp "$snap/var/sw/fstab.sig" /var/sw/fstab.sig.new
-    mv -f /var/sw/fstab.sig.new /var/sw/fstab.sig
-    mv -f /var/sw/fstab.new /var/sw/fstab
-    table_save "$t" /etc/sw/fstab
+    apply_change undo "$t" "$snap/var/sw/fstab"
     dlcall mnt_free_table "$t"
-    test -z "$init_src" || install_init "$root" "$root$init_src"
-    write_grub "$root"
-    applied how
-    log "swctl: undone to ${snap##*/} (${head[commit]}): $how"
-    test "$linux_old" == "$linux_new" ||
+    log "swctl: undone to ${snap##*/} (${head[commit]}): $change_how"
+    if test "$linux_old" != "$linux_new"
+    then
         log "swctl: linux changes from ${linux_old##*/} to ${linux_new##*/}: restart to boot it"
+    fi
 }
 
 # clean_images: every image in the root's /var/sw that no line of its
@@ -763,14 +977,23 @@ cmd_undo() {
 clean_images() {
     local t f n=0 bytes=0 size
     named=()
-    test -f "$root/etc/sw/fstab" || fatal "swctl: no $root/etc/sw/fstab"
+    if ! test -f "$root/etc/sw/fstab"
+    then
+        fatal "swctl: no $root/etc/sw/fstab"
+    fi
     table_load t "$root/etc/sw/fstab"
     table_each "$t" clean_line
     dlcall mnt_free_table "$t"
     for f in "$root"/var/sw/*.squashfs
     do
-        test -f "$f" || continue
-        test -z "${named[${f#"$root"}]:-}" || continue
+        if ! test -f "$f"
+        then
+            continue
+        fi
+        if test -n "${named[${f#"$root"}]:-}"
+        then
+            continue
+        fi
         size="$(stat -c %s "$f")"
         rm -f -- "$f"
         n=$(( n + 1 ))
@@ -790,20 +1013,35 @@ clean_images() {
 # it sees; one in no unit is "?".  Status 0 when none is behind, 1 when
 # some are.
 cmd_status() {
-    test $# -eq 0 || fatal "Usage: $0 status"
-    test -z "$root" || fatal "swctl: status is the running system's (no FLUFFY)"
+    if test $# -ne 0
+    then
+        fatal "Usage: $0 status"
+    fi
+    if test -n "$root"
+    then
+        fatal "swctl: status is the running system's (no FLUFFY)"
+    fi
     local p unit line
     local -A count=()
     for p in /proc/[0-9]*
     do
-        [[ ! "$p/root/sw" -ef /proc/1/root/sw ]] || continue
-        test -e "$p/root/sw" || continue
+        if ! [[ ! "$p/root/sw" -ef /proc/1/root/sw ]]
+        then
+            continue
+        fi
+        if ! test -e "$p/root/sw"
+        then
+            continue
+        fi
         # The first unit in its cgroup's path (systemd-udevd.service's
         # workers are in .../systemd-udevd.service/udev).
         unit=""
         while IFS= read -r line
         do
-            [[ "$line" == 0::* ]] || continue
+            if ! [[ "$line" == 0::* ]]
+            then
+                continue
+            fi
             [[ "/${line#0::}/" =~ /([^/]+\.(service|scope|socket|mount|swap))/ ]] &&
                 unit="${BASH_REMATCH[1]}"
         done < "$p/cgroup" 2> /dev/null || continue
@@ -826,6 +1064,12 @@ cmd_status() {
     return 1
 }
 
-test $# -ge 1 || fatal "Usage: $0 upgrade|add|remove|undo|status ..."
-declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
+if test $# -lt 1
+then
+    fatal "Usage: $0 upgrade|add|remove|undo|status ..."
+fi
+if ! declare -F "cmd_${1//-/_}" > /dev/null
+then
+    fatal "unknown command: $1"
+fi
 "cmd_${1//-/_}" "${@:2}"

@@ -18,7 +18,7 @@ from . import REPO, fatal, fstab
 # NATIVE_KEYS: the worlds its build was pinned to (native-1's commit, or -
 # at bootstrap; cross's), and the mount points its builds took from each
 # (comma-separated, - for none), its own builds' included.
-FORMAT = "# fluffy-world 1"
+FORMAT = "# fluffy-world 2"
 KEYS = ("commit", "created", "branch", "mode", "targets")
 NATIVE_KEYS = ("native-1", "cross", "from-native-1", "from-here", "from-cross")
 # A world's tag, as commit_tag and branch_tag make it.

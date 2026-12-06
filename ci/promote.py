@@ -22,13 +22,13 @@ The world manifest is the plan's fstab, written through libmount
 (fluffyci.fstab), one row per package in plan order, after a header of
 "# KEY VALUE" lines, its intro comment:
 
-  # fluffy-world 1
+  # fluffy-world 2
   # commit <the commit built, in full>
   # created <its committer date, ISO 8601 UTC: 2026-11-29T12:34:56Z>
   # branch <the branch it was built on>
   # mode cross            (or native)
   # targets world
-  /sw/acl-2.3.2.squashfs /sw/acl squashfs X-fluffy.image-checksum=...,X-fluffy.needs="attr",X-fluffy.recipe-checksum=... 0 0
+  /sw/acl-2.3.2.<sha256>.squashfs /sw/acl squashfs X-fluffy.needs="attr",X-fluffy.recipe-checksum=... 0 0
 
 A native world's header goes on with what its build was pinned to and
 took from where (fluffyci.world.NATIVE_KEYS), from its plan's from=:
@@ -42,7 +42,8 @@ took from where (fluffyci.world.NATIVE_KEYS), from its plan's from=:
 the mount points its builds took from native-1, from this build and from
 cross (- for none).
 
-A row's X-fluffy.image-checksum is its image's blob.  "created" is the
+A row's image's file name carries its sha256, its blob (format 2; format
+1 had it in an X-fluffy.image-checksum option).  "created" is the
 commit's committer date, not the promotion's: a commit's world always says
 the same, and an old commit's world published late is still old, which is
 what the installer's refusal of a world older than the installed one
@@ -208,12 +209,15 @@ def advance_branch(reg, btag, name, commit):
 
 def plan_rows(rows, the_plan):
     """The plan's packages, each with its row (fluffyci.fstab's line, its
-    recipe and image checksums among it): the row naming its image's
-    file, one each (ci/rows.py made them)."""
-    by_file = {row["source"]: row for row in fstab.lines(rows)}
+    recipe and image checksums among it): the row of its package's image
+    (its name carries the package), one each."""
+    by_pkg = {}
+    for row in fstab.lines(rows):
+        if by_pkg.setdefault(row["package"], row) != row:
+            fatal(f"promote: two rows of {row['package']}: {by_pkg[row['package']]['source']}, {row['source']}")
     packages = []
     for p in the_plan["packages"]:
-        row = by_file.get(p["file"])
+        row = by_pkg.get(p["name"])
         if not row or not row["recipe"] or not row["image"]:
             fatal(f"promote: no row for {p['name']}")
         packages.append({"name": p["name"], "check": p["check"], **row})

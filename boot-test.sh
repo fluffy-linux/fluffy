@@ -105,7 +105,10 @@ case "${#RECIPES[@]}:${INSTALL:+i}:${IMAGE:+m}" in
     *) usage ;;
 esac
 DEPLOY=""
-test -n "$INSTALL$IMAGE" || DEPLOY=1
+if test -z "$INSTALL$IMAGE"
+then
+    DEPLOY=1
+fi
 TIMEOUT="${TIMEOUT:-180}"
 OUT="${OUT:-$PWD/boot-test}"
 KEEP="${KEEP:-0}"
@@ -113,10 +116,19 @@ ANALYZE="${ANALYZE:-0}"
 ANALYZE_WAIT="${ANALYZE_WAIT:-60}"
 GUEST="${GUEST:-}"
 GUEST_WAIT="${GUEST_WAIT:-300}"
-test -z "$GUEST" || GUEST="$(realpath -e "$GUEST")" || die "no guest script $GUEST"
+if test -n "$GUEST"
+then
+    if ! GUEST="$(realpath -e "$GUEST")"
+    then
+        die "no guest script $GUEST"
+    fi
+fi
 export TIMEOUT OUT KEEP ANALYZE ANALYZE_WAIT INSTALL IMAGE GUEST GUEST_WAIT
 
-test "$(id -u)" = 0 || die "must run as root (sudo)"
+if ! test "$(id -u)" = "0"
+then
+    die "must run as root (sudo)"
+fi
 
 # Every mount in a mount namespace of its own: none propagates into the
 # host's, and all go away with this script however it ends.
@@ -125,20 +137,35 @@ then
     BOOT_TEST_UNSHARED=1 exec unshare -m --propagation private "$0" "${RECIPES[@]}"
 fi
 
-test -z "$DEPLOY" || FLUFFY="$(realpath "${FLUFFY:?set FLUFFY to the built Fluffy root}")"
+if test -n "$DEPLOY"
+then
+    FLUFFY="$(realpath "${FLUFFY:?set FLUFFY to the built Fluffy root}")"
+fi
 REPO="$(dirname "$(realpath "$0")")"
-# (fstabs read by libmount: common.sh.)
+# (common.sh: attach_image.)
 source "$REPO/common.sh"
 OUT="$(realpath -m "$OUT")"
 SIZE="${SIZE:-5G}"
 MEM="${MEM:-2048}"
 SMP="${SMP:-2}"
 SERIAL_TAIL="${SERIAL_TAIL:-30}"
-[[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "--timeout must be a whole number of seconds, not $TIMEOUT"
+if ! [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]]
+then
+    die "--timeout must be a whole number of seconds, not $TIMEOUT"
+fi
 
-test -x "$REPO/bootstrap.sh" || die "$REPO has no bootstrap.sh"
-test -z "$DEPLOY" || test -s "$FLUFFY/sw/.build/fstab" || die "$FLUFFY has no built world ($FLUFFY/sw/.build/fstab)"
-test -c /dev/kvm || die "no /dev/kvm"
+if ! test -x "$REPO/bootstrap.sh"
+then
+    die "$REPO has no bootstrap.sh"
+fi
+if test -n "$DEPLOY" && ! test -s "$FLUFFY/sw/.build/fstab"
+then
+    die "$FLUFFY has no built world ($FLUFFY/sw/.build/fstab)"
+fi
+if ! test -c /dev/kvm
+then
+    die "no /dev/kvm"
+fi
 
 # On Buildkite, each part's output in a collapsed section of its own.
 section() {
@@ -150,13 +177,22 @@ section() {
 
 mkdir -p "$OUT"
 IMG="$OUT/disk.img"
-test -z "$IMAGE" || IMG="$(realpath -e "$IMAGE")" || die "no image $IMAGE"
+if test -n "$IMAGE"
+then
+    if ! IMG="$(realpath -e "$IMAGE")"
+    then
+        die "no image $IMAGE"
+    fi
+fi
 LOG="$OUT/serial.log"
 REPORT="$OUT/report.log"
 STATE="$OUT/state.log"
 GUEST_LOG="$OUT/guest.log"
 rm -f "$LOG" "$REPORT" "$STATE" "$GUEST_LOG"
-test -n "$IMAGE" || rm -f "$IMG"
+if test -z "$IMAGE"
+then
+    rm -f "$IMG"
+fi
 
 LOOP="" MNT="" QEMU_PID=""
 cleanup() {
@@ -174,14 +210,17 @@ cleanup() {
         mountpoint -q "$MNT" && umount "$MNT"
         rmdir "$MNT"
     fi
-    test -z "$LOOP" || losetup -d "$LOOP"
+    if test -n "$LOOP"
+    then
+        losetup -d "$LOOP"
+    fi
     # The output belongs to whoever ran sudo (on CI, the agent, which
     # uploads it and cleans the checkout).
     if test -n "${SUDO_UID:-}" && test -n "${SUDO_GID:-}"
     then
         chown -R "$SUDO_UID:$SUDO_GID" "$OUT" 2>/dev/null
     fi
-    if test "$rc" != 0 && test -v BUILDKITE
+    if test "$rc" != "0" && test -v BUILDKITE
     then
         echo "^^^ +++"
     fi
@@ -269,7 +308,7 @@ mount -o subvol=@ "${LOOP}p2" "$MNT"
 mkdir -p "$MNT/etc/sw"
 cp "$REPO/boot/grub/ci.head" "$MNT/etc/sw/grub.head"
 cp "$REPO/boot/grub/ci.cmdline" "$MNT/etc/sw/cmdline"
-: > "$MNT/etc/sw/grub.tail"
+: > "$MNT/etc/sw/grub.entries"
 # The images a running system of RECIPEs mounts, and their lines as the
 # image's /etc/swbuild/fstab, from FLUFFY's (swbuild deploy: only what
 # their lines name, no earlier build's image FLUFFY/sw may hold), the
@@ -281,8 +320,11 @@ cp "$REPO/boot/grub/ci.cmdline" "$MNT/etc/sw/cmdline"
 # /var/sw and /etc/sw/fstab; /init and grub.cfg from them).
 if test -n "$INSTALL"
 then
-    (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
-        || { cat "$OUT/bootstrap.log" >&2; die "bootstrap.sh failed on the image"; }
+    if ! (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1
+    then
+        cat "$OUT/bootstrap.log" >&2
+        die "bootstrap.sh failed on the image"
+    fi
     sources=("$MNT"/etc/sw/*.fstab.image)
     if (( ${#sources[@]} != 1 )) || test ! -f "${sources[0]}"
     then
@@ -290,22 +332,37 @@ then
     fi
     ref="$(< "${sources[0]}")"
     printf '%s:%s\n' "${ref%:*}" "$INSTALL" > "${sources[0]}"
-    FLUFFY="$MNT" bash "$REPO/swctl" upgrade > "$OUT/install.log" 2>&1 \
-        || { cat "$OUT/install.log" >&2; die "swctl upgrade failed on the image"; }
+    if ! FLUFFY="$MNT" bash "$REPO/swctl" upgrade > "$OUT/install.log" 2>&1
+    then
+        cat "$OUT/install.log" >&2
+        die "swctl upgrade failed on the image"
+    fi
 else
-    FLUFFY="$FLUFFY" "$REPO/swbuild" deploy "$MNT" "${RECIPES[@]}" > "$OUT/deploy.log" 2>&1 \
-        || { cat "$OUT/deploy.log" >&2; die "swbuild deploy failed on the image"; }
-    (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1 \
-        || { cat "$OUT/bootstrap.log" >&2; die "bootstrap.sh failed on the image"; }
+    if ! FLUFFY="$FLUFFY" "$REPO/swbuild" deploy "$MNT" "${RECIPES[@]}" > "$OUT/deploy.log" 2>&1
+    then
+        cat "$OUT/deploy.log" >&2
+        die "swbuild deploy failed on the image"
+    fi
+    if ! (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1
+    then
+        cat "$OUT/bootstrap.log" >&2
+        die "bootstrap.sh failed on the image"
+    fi
 fi
 cfg="$MNT/boot/grub/grub.cfg"
-test -f "$cfg" || die "no grub.cfg was written on the image (the image mounts no /sw/linux, or no /sw/swctl)"
+if ! test -f "$cfg"
+then
+    die "no grub.cfg was written on the image (the image mounts no /sw/linux, or no /sw/swctl)"
+fi
 cp "$cfg" "$OUT/grub.cfg"
 
 say "installing Fluffy's grub on $LOOP"
-chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP" \
-    > "$OUT/grub-install.log" 2>&1 \
-    || { cat "$OUT/grub-install.log" >&2; die "grub-install failed"; }
+if ! chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP" \
+    > "$OUT/grub-install.log" 2>&1
+then
+    cat "$OUT/grub-install.log" >&2
+    die "grub-install failed"
+fi
 
 # The system's state once boot has finished, on a third serial port, ttyS2
 # (QEMU writes it to state.log), with nothing but systemd, which every set
@@ -337,7 +394,7 @@ ln -sf ../boot-test-state.service "$MNT/etc/systemd/system/multi-user.target.wan
 # boot has finished: on a second serial port between markers, the plot (an
 # SVG timeline) gzipped and in base64.  The host stops the guest once it
 # has login:, the state and the report.  Type=exec, as above.
-if test "$ANALYZE" = 1
+if test "$ANALYZE" = "1"
 then
 cat > "$MNT/etc/boot-test-analyze" << "EOF"
 #!/sw/bash/bin/bash
@@ -377,7 +434,10 @@ EOF
 ln -sf ../boot-test-analyze.service "$MNT/etc/systemd/system/multi-user.target.wants/boot-test-analyze.service"
 fi
 
-test -z "$GUEST" || put_guest "$MNT"
+if test -n "$GUEST"
+then
+    put_guest "$MNT"
+fi
 
 # Everything on the disk before QEMU opens it.
 umount "$MNT"
@@ -434,16 +494,22 @@ elapsed="$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a
 # systemd-analyze report), up to ANALYZE_WAIT seconds, but not past QEMU's
 # hard limit; then, with --guest, for its script, up to GUEST_WAIT
 # seconds; then stop QEMU.
-if test "$result" = pass && test -n "$QEMU_PID"
+if test "$result" = "pass" && test -n "$QEMU_PID"
 then
     for _ in $(seq $(( ANALYZE_WAIT * 5 )))
     do
         if grep -aqE '^[a-z]+' "$STATE" 2>/dev/null
         then
-            test "$ANALYZE" = 1 || break
+            if ! test "$ANALYZE" = "1"
+            then
+                break
+            fi
             grep -aq '@@boot-test-plot-end@@' "$REPORT" 2>/dev/null && break
         fi
-        kill -0 "$QEMU_PID" 2>/dev/null || break
+        if ! kill -0 "$QEMU_PID" 2>/dev/null
+        then
+            break
+        fi
         sleep 0.2
     done
     if test -n "$GUEST"
@@ -451,7 +517,10 @@ then
         for _ in $(seq $(( GUEST_WAIT * 5 )))
         do
             grep -aq '@@boot-test-guest-end@@' "$GUEST_LOG" 2>/dev/null && break
-            kill -0 "$QEMU_PID" 2>/dev/null || break
+            if ! kill -0 "$QEMU_PID" 2>/dev/null
+            then
+                break
+            fi
             sleep 0.2
         done
     fi
@@ -470,7 +539,7 @@ clean_log() {
 # The guest's state: running, or what it was instead (degraded: a unit
 # failed), or none.  login: alone isn't a pass.
 state="$(tr -d '\r' < "$STATE" 2>/dev/null | grep -aoE '^[a-z]+' | head -n 1 || true)"
-if test "$result" = pass && test "$state" != running
+if test "$result" = "pass" && test "$state" != "running"
 then
     result=state
 fi
@@ -479,15 +548,24 @@ guest_status=""
 if test -n "$GUEST"
 then
     guest_status="$(tr -d '\r' < "$GUEST_LOG" 2>/dev/null | sed -n 's/^@@boot-test-guest-end@@ \([0-9]*\)$/\1/p' | head -n 1)"
-    test "$result" != pass || test "$guest_status" = 0 || result=guest
+    if test "$result" = "pass" && test "$guest_status" != "0"
+    then
+        result=guest
+    fi
 fi
 # systemd-analyze's report and plot, when the guest sent them.
 analyze="$OUT/boot-analyze.txt" plot="$OUT/boot-plot.svg"
 rm -f "$analyze" "$plot"
 tr -d '\r' < "$REPORT" 2>/dev/null | sed -n '/@@boot-test-analyze-begin@@/,/@@boot-test-analyze-end@@/{//!p}' > "$analyze"
-test -s "$analyze" || rm -f "$analyze"
+if ! test -s "$analyze"
+then
+    rm -f "$analyze"
+fi
 tr -d '\r' < "$REPORT" 2>/dev/null | sed -n '/@@boot-test-plot-begin@@/,/@@boot-test-plot-end@@/{//!p}' | base64 -d 2>/dev/null | gunzip > "$plot" 2>/dev/null || true
-test -s "$plot" || rm -f "$plot"
+if ! test -s "$plot"
+then
+    rm -f "$plot"
+fi
 
 # The log's tail, without the report's blocks.
 echo "----- the last $SERIAL_TAIL lines of $LOG"
@@ -498,7 +576,7 @@ if test -f "$analyze"
 then
     cat "$analyze"
     echo "-----"
-elif test "$ANALYZE" = 1
+elif test "$ANALYZE" = "1"
 then
     echo "boot-test: no systemd-analyze report from the guest (the test judges by login: and the state)"
 fi
@@ -544,14 +622,14 @@ write_annotation() {
             echo '```'
             echo '</details>'
         fi
-        if test "$result" = state && test -n "$(failed_units)"
+        if test "$result" = "state" && test -n "$(failed_units)"
         then
             echo
             echo 'Failed to start:'
             echo
             failed_units | sed 's/^/- /'
         fi
-        if test "$style" = error
+        if test "$style" = "error"
         then
             echo
             echo '<details><summary>The serial console'"'"'s last lines</summary>'
@@ -568,7 +646,10 @@ case "$result" in
     pass)
         echo "boot-test: PASS: login: after ${elapsed}s, and running${GUEST:+, and the guest script passed}"
         write_annotation success "\`login:\` after ${elapsed} s, and running${GUEST:+, and the guest script passed}"
-        test "$KEEP" = 1 || test -n "$IMAGE" || rm -f "$IMG"
+        if test "$KEEP" != "1" && test -z "$IMAGE"
+        then
+            rm -f "$IMG"
+        fi
         ;;
     state)
         failed_units | sed 's/^/boot-test: failed to start: /' >&2
@@ -578,7 +659,10 @@ case "$result" in
         ;;
     guest)
         how="did not finish within ${GUEST_WAIT}s"
-        test -z "$guest_status" || how="exited $guest_status"
+        if test -n "$guest_status"
+        then
+            how="exited $guest_status"
+        fi
         echo "boot-test: FAIL: login: after ${elapsed}s, and running, but the guest script $how" >&2
         write_annotation error "FAIL, \`login:\` after ${elapsed} s, and running, but the guest script $how"
         exit 1

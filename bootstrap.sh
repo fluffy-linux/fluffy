@@ -55,36 +55,21 @@ UseDomains=true
 NET_EOF
 fi
 
-# The file system FLUFFY is (mount_field: the one it shows).
-mount_field root_uuid "$FLUFFY" UUID
-mount_field root_fstype "$FLUFFY" FSTYPE
-mount_field root_fsroot "$FLUFFY" FSROOT
-mount_field root_src "$FLUFFY" SOURCE
-root_dev="${root_src%%\[*}"
-if test -z "$root_uuid" && test -n "$root_dev" && test -b "$root_dev"
+# /etc/fstab: the root's own line, the file system FLUFFY shows (root_of:
+# btrfs, its subvolume), for systemd to remount it read-write.  A root on
+# another file system (a build root on a CI runner's disk) never boots,
+# and gets none.
+declare -A r=()
+if test ! -f "$FLUFFY/etc/fstab" && root_of r "$FLUFFY" && test -n "${r[uuid]}"
 then
-    root_uuid="$(blkid -s UUID -o value "$root_dev" 2>/dev/null || true)"
-fi
-
-if test ! -f "$FLUFFY/etc/fstab"
-then
-    if test -n "$root_uuid" && test -n "$root_fstype"
-    then
-        if test "$root_fstype" = "btrfs" && test -n "$root_fsroot" && test "$root_fsroot" != "/"
-        then
-            root_opts="subvol=${root_fsroot#/},defaults"
-        else
-            root_opts="defaults"
-        fi
-        table_new t
-        table_add fs "$t"
-        call mnt_fs_set_source "$fs" "string:UUID=$root_uuid"
-        call mnt_fs_set_target "$fs" string:/
-        call mnt_fs_set_fstype "$fs" "string:$root_fstype"
-        call mnt_fs_set_options "$fs" "string:$root_opts"
-        table_save "$t" "$FLUFFY/etc/fstab"
-        dlcall mnt_free_table "$t"
-    fi
+    table_new t
+    table_add fs "$t"
+    call mnt_fs_set_source "$fs" "string:UUID=${r[uuid]}"
+    call mnt_fs_set_target "$fs" string:/
+    call mnt_fs_set_fstype "$fs" string:btrfs
+    call mnt_fs_set_options "$fs" "string:${r[subvol]:+subvol=${r[subvol]},}defaults"
+    table_save "$t" "$FLUFFY/etc/fstab"
+    dlcall mnt_free_table "$t"
 fi
 
 # The lines the system mounts (system_fstab ROOT): the build's fstab
@@ -103,14 +88,20 @@ system_fstab() {
     # (No -passN build's line: fs_is_pass; each as a system mounts it:
     # table_add_system.)
     deployed_line() {
-        ! fs_is_pass "$1" || return 0
+        if fs_is_pass "$1"
+        then
+            return 0
+        fi
         fs_str "$1" target tgt
         dep_fs["$tgt"]="$1"
         dep_order+=("$tgt")
     }
     build_line() {
         local fs
-        ! fs_is_pass "$1" || return 0
+        if fs_is_pass "$1"
+        then
+            return 0
+        fi
         fs_str "$1" target tgt
         if test -n "${dep_fs[$tgt]:-}"
         then
@@ -139,7 +130,10 @@ system_fstab() {
     table_each "$t2" build_line
     for tgt in "${dep_order[@]}"
     do
-        test -n "${dep_done[$tgt]:-}" || table_add_system fs "$sys_t" "${dep_fs[$tgt]}"
+        if test -z "${dep_done[$tgt]:-}"
+        then
+            table_add_system fs "$sys_t" "${dep_fs[$tgt]}"
+        fi
     done
     table_save "$sys_t" "$1/etc/sw/fstab"
     dlcall mnt_free_table "$t"
@@ -205,17 +199,23 @@ fi
 # every change, run inside the root with the root's own copy (its swctl
 # package's), through its /init (above): the user's "swctl and our
 # bootstrap share that".  Its settings are the root's own
-# /etc/sw/grub.head, cmdline and grub.tail; a root without them is given
-# the checkout's boot/grub/grub.head and grub.tail (the user's machine's:
-# a 4K console, a libvirt entry).  A root without swctl (a build root
+# /etc/sw/grub.head, cmdline, grub.entries and grub.tail; a root without
+# them is given the checkout's boot/grub/grub.head and grub.entries (the
+# user's machine's: a 4K console, a libvirt entry).  A root without swctl (a build root
 # partway through a world) never boots, and gets none.
 mkdir -p "$FLUFFY/etc/sw"
-for f in grub.head grub.tail
+for f in grub.head grub.entries
 do
-    test -e "$FLUFFY/etc/sw/$f" || cp -v "$DIR/boot/grub/$f" "$FLUFFY/etc/sw/$f"
+    if ! test -e "$FLUFFY/etc/sw/$f"
+    then
+        cp -v "$DIR/boot/grub/$f" "$FLUFFY/etc/sw/$f"
+    fi
 done
 swctl_img=""
-test ! -f "$FLUFFY/etc/sw/fstab" || fstab_source swctl_img "$FLUFFY/etc/sw/fstab" /sw/swctl
+if test -f "$FLUFFY/etc/sw/fstab"
+then
+    fstab_source swctl_img "$FLUFFY/etc/sw/fstab" /sw/swctl
+fi
 if test -n "$swctl_img"
 then
     unshare -m chroot "$FLUFFY" /init /sw/bash/bin/bash -c \

@@ -95,12 +95,25 @@ def _checksum(path, fs, key):
     return s
 
 
+# An image's file name, PKG-VERSION.SHA256.squashfs, as swbuild names it
+# (common.sh's image_path): its package and sha256 are in it.
+IMAGE = re.compile(r"(.+)-([^-]+)\.([0-9a-f]{64})\.squashfs")
+
+
+def image_parts(source):
+    """source's (package, version, sha256), or None if it is no image so
+    named, as common.sh's image_parts reads it."""
+    m = IMAGE.fullmatch(source.rsplit("/", 1)[-1])
+    return m.groups() if m else None
+
+
 def read(path):
     """The fstab path: (its intro comment, the comment lines before its
     first line up to a blank one, as the file has them, "" without one;
     its lines, in order, each {"source", "target", "fstype", "options",
-    "freq", "passno", "recipe", "image"}: recipe and image its
-    X-fluffy.recipe-checksum and .image-checksum, None without one)."""
+    "freq", "passno", "recipe", "package", "image"}: recipe its
+    X-fluffy.recipe-checksum, package and image the package and sha256 its
+    image's name carries (image_parts), each None without one)."""
     bad = []
     errcb = _ERRCB(lambda tb, filename, line: bad.append(line) or -1)
     tb = _table()
@@ -115,8 +128,9 @@ def read(path):
         while _lib.mnt_table_next_fs(tb, it, ctypes.byref(fs)) == 0:
             line = {k: _text(getattr(_lib, "mnt_fs_get_" + k)(fs)) for k in _STR}
             line.update({k: getattr(_lib, "mnt_fs_get_" + k)(fs) for k in _INT})
+            parts = image_parts(line["source"] or "")
             out.append({**line, "recipe": _checksum(path, fs, "X-fluffy.recipe-checksum"),
-                        "image": _checksum(path, fs, "X-fluffy.image-checksum")})
+                        "package": parts[0] if parts else None, "image": parts[2] if parts else None})
     finally:
         if it:
             _lib.mnt_free_iter(it)

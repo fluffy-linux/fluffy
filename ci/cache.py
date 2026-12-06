@@ -155,17 +155,19 @@ def swbuild(*args):
 
 
 def target(recipe, worlds, proc=None):
-    """RECIPE's package as swbuild plan gives it (its name, file, ...);
+    """RECIPE's package as swbuild plan gives it (its name, checks, ...);
     proc, its plan started already (plan.start)."""
     return next(p for p in plan.load([recipe], proc, worlds)["packages"] if p["name"] == os.path.basename(recipe))
 
 
 def line(p):
-    """p's line in the root's fstab: the one naming its image's file."""
+    """p's line in the root's fstab: the one whose image is p's package's
+    (its file named by its sha256, which the plan can't know before the
+    build: fstab.image_parts)."""
     for l in fstab.lines(FSTAB):
-        if l["source"] == p["file"] and l["recipe"] and l["image"]:
+        if l["package"] == p["name"] and l["recipe"] and l["image"]:
             return l
-    fatal(f"{p['name']}: the fstab has no line of {p['file']}")
+    fatal(f"{p['name']}: the fstab has no line of its image")
 
 
 def found(cache, l, tag):
@@ -197,7 +199,7 @@ def build(cache, worlds, recipe):
         # image is: it is kept, whatever its digest (a retried step's, say).
         if os.path.exists(TREE):
             cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", None)
-        cache.push(ROOT + p["file"], built, "application/vnd.fluffy.image.v1", l["image"])
+        cache.push(ROOT + l["source"], built, "application/vnd.fluffy.image.v1", l["image"])
     if os.path.exists(TREE):
         os.remove(TREE)
 
@@ -212,9 +214,9 @@ def verify(cache, p, l, vetted):
     if l["image"] == want:
         log(f"REPRODUCED({vetted}): {want}")
         return
-    kept = os.path.join("verify", os.path.basename(p["file"]))
+    kept = os.path.join("verify", os.path.basename(l["source"]))
     os.makedirs("verify", exist_ok=True)
-    shutil.copyfile(ROOT + p["file"], kept)
+    shutil.copyfile(ROOT + l["source"], kept)
     uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
     if uid and gid:
         for f in ("verify", kept):
