@@ -10,6 +10,7 @@
 #   swctl add PKG...     PKGs kept, and all they need installed
 #   swctl remove PKG...  PKGs no longer kept, and what nothing kept needs
 #                        no longer installed
+#   swctl clean          the images no line of /etc/sw/fstab names deleted
 #
 # The system's state (FLUFFY=ROOT: a root's, not the running system's):
 #   /etc/sw/<source>.fstab.pub    the key a source's worlds are signed with
@@ -25,7 +26,7 @@
 # packages, a new tree, replace the old one whole (sw_switch); a running
 # process keeps every file it has open, and one in a mount namespace of
 # its own the old tree whole, as long as it lives.  Elsewhere, at the next
-# boot.  Images no longer named stay.
+# boot.  Images no longer named stay until swctl clean.
 
 set -euo pipefail
 
@@ -596,6 +597,42 @@ cmd_remove() {
     log "swctl: ${#set[@]} packages installed; $how"
 }
 
-test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove ..."
+# The images /etc/sw/fstab names (clean_line), by path.
+declare -A named=()
+clean_line() {
+    local src
+    fs_str "$1" source src
+    named["$src"]=1
+}
+
+# swctl clean: every image in the root's /var/sw that no line of its
+# /etc/sw/fstab names deleted, as apt clean empties its cache: what was
+# fetched for a package since removed, or for a world since upgraded
+# from.  Never on its own: removing world and adding it again needs no
+# fetch until the user cleans.  Safe on the running system: a mounted
+# image is held open, by the tree a running process still has, until
+# the last such process exits; and a snapshot of the root (NOTES,
+# rollback) keeps its own /var/sw.
+cmd_clean() {
+    test $# -eq 0 || fatal "Usage: $0 clean"
+    local t f n=0 bytes=0 size
+    load_libmount
+    test -f "$root/etc/sw/fstab" || fatal "swctl: no $root/etc/sw/fstab"
+    table_load t "$root/etc/sw/fstab"
+    table_each "$t" clean_line
+    dlcall mnt_free_table "$t"
+    for f in "$root"/var/sw/*.squashfs
+    do
+        test -f "$f" || continue
+        test -z "${named[${f#"$root"}]:-}" || continue
+        size="$(stat -c %s "$f")"
+        rm -f -- "$f"
+        n=$(( n + 1 ))
+        bytes=$(( bytes + size ))
+    done
+    log "swctl: $n images deleted, $(( bytes >> 20 )) MiB; ${#named[@]} named by $root/etc/sw/fstab kept"
+}
+
+test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove|clean ..."
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
 "cmd_${1//-/_}" "${@:2}"
