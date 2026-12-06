@@ -4,7 +4,7 @@
 
 The binary cache's garbage collector.  It keeps:
   - the roots: for each mode (cross, native), the N (10) newest world
-    manifests of the branch (🐶) and the one its moving tag names, with
+    manifests of the branch (main) and the one its moving tag names, with
     every image their rows name: a tag <recipe-checksum>, or that with
     .built, .checked or .tree (the deferred checks' tree), whose recipe
     checksum is a row's;
@@ -165,7 +165,7 @@ def options():
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--keep", default="10")
     ap.add_argument("--grace-days", default="3")
-    ap.add_argument("--branch", default="🐶")
+    ap.add_argument("--branch", default="main")
     ap.add_argument("--max-minutes", default="0")
     a = ap.parse_args()
     if not re.fullmatch(r"[0-9]+", a.keep) or int(a.keep) < 1:

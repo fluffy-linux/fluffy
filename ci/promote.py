@@ -59,8 +59,9 @@ vnd.fluffy.world.native-1 and .cross), under two tags:
   world.branch-<hex>[.cross]       the branch's newest world; moved forward
 
 The branch's name is written as the hex of its UTF-8 bytes (OCI tags are
-[A-Za-z0-9_][A-Za-z0-9._-]{0,127}): 🐶's native world is
-world.branch-f09f90b6, its cross world world.branch-f09f90b6.cross.  Only a
+[A-Za-z0-9_][A-Za-z0-9._-]{0,127}): main's native world is
+world.branch-6d61696e, its cross world world.branch-6d61696e.cross (🐶's,
+the branch's name until 2026-12-06, world.branch-f09f90b6).  Only a
 build of a branch publishes (BUILDKITE_BRANCH, not a pull request's), only
 with a signing key, and the branch's tag moves only to a descendant of the
 commit it names (or from one this checkout doesn't have: history
