@@ -55,10 +55,10 @@
 #
 # A build is a commit's cross build, then its native build, in one
 # Buildkite build (ci/pipeline.py: the cross half's last step plans the
-# native half once its world is promoted).  The native half's meta-data
-# keys and the agent's copy of its cover are its own: native: before each
-# key (native:fstab:PKG, native:cover, native:worlds), native- before the
-# copy's name.
+# native half once its world is promoted).  The cross half's meta-data
+# keys and the agent's copy of its cover are its own: cross: before each
+# key (cross:fstab:PKG, cross:cover, cross:worlds), cross- before the
+# copy's name; the native half, the real build, has the plain ones.
 #
 # The build's cover, which the plan step stores as the meta-data cover
 # (from ci/pipeline.py --cover), has a line per package, "PKG [DEP...]": the
@@ -106,11 +106,12 @@ build="${BUILDKITE_BUILD_NUMBER:?ci/step runs in a Buildkite job, which has a BU
 [[ "$build" =~ ^[0-9]+$ ]] || { echo "ci/step: not a build number: $build" >&2; exit 2; }
 state="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci"
 here="$state/$build"
-# The half of the build this step is in: the native half's keys and files
-# are its own (ns, the meta-data's prefix).
+# The half of the build this step is in: the cross half's keys and files
+# are its own (ns, the meta-data's prefix); the native half, Fluffy's real
+# build, has the plain ones (the user: "native is our real goal").
 ns=""
-test -v CROSS || ns="native:"
-cover_file="$here/${ns:+native-}cover"
+test ! -v CROSS || ns="cross:"
+cover_file="$here/${ns:+cross-}cover"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp" "$cover_file.$$"' EXIT
 
@@ -155,7 +156,7 @@ cover() {
             return 0
         fi
     done < "$cover_file"
-    echo "ci/step: build-$1 has no line in the build's cover (the meta-data ${ns}cover)" >&2
+    echo "ci/step: ${ns:+cross-}build-$1 has no line in the build's cover (the meta-data ${ns}cover)" >&2
     exit 1
 }
 

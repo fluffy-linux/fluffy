@@ -21,8 +21,9 @@ steps:
   # failure stops it before the unlock).  A newer push cancels a build
   # still running (Buildkite's cancel-intermediate builds, on since
   # 2026-12-06): the branch's newest commit is the one built.  A build is the
-  # commit's cross world, then its native world (the cross half's
-  # native-plan step, once its world is promoted: ci/pipeline.py), all
+  # commit's cross world (its steps' keys cross-), then its native world
+  # (the plain keys: the real build; the cross half's plan step uploads
+  # it once the cross world is promoted: ci/pipeline.py), all
   # under this one lock (user, 2026-12-06: "I still prefer native to be in
   # line and not asynchronous").
   - label: "lock"
@@ -31,10 +32,12 @@ steps:
     concurrency: 1
     concurrency_group: "fluffy/ci"
 
-  - label: "plan"
+  - label: "cross-plan"
+    key: "cross-plan"
     depends_on: "lock"
-    # From swbuild's plan: build-<pkg> and check-<pkg> per package, in
-    # parallel on as many agents as there are, then boot-test and promote.
+    # From swbuild's plan: cross-build-<pkg> and cross-check-<pkg> per
+    # package, in parallel on as many agents as there are, then
+    # cross-boot-test and cross-promote.
     # As the agent's user, with no root (swbuild plan reads only the
     # recipes), with FLUFFY and the queues from env: above and CROSS from
     # its own (the steps it uploads carry it on).  ci/step stores the
@@ -44,8 +47,8 @@ steps:
       CROSS: "1"
     command: "ci/step plan sw/world"
 
-  # The uploaded steps go before this wait (native-plan's too, which it
-  # uploads), so unlock waits for all of them, both halves' promote too,
+  # The uploaded steps go before this wait (the native half's plan's too,
+  # which it uploads), so unlock waits for all of them, both halves' promote too,
   # whether they passed or not.
   - wait:
     continue_on_failure: true

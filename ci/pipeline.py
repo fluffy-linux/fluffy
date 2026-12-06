@@ -39,14 +39,16 @@ and, for a native world:
   advance       once the install test has passed: promote again, without
                 --hold: the plan vetted, the branch's tag moved
 and, for a cross world:
-  native-plan   once promote has passed, the native half of the same
+  plan          once cross-promote has passed, the native half of the same
                 build planned (ci/step plan with no CROSS: a world without
                 CROSS is native; cross is kept to prove the bootstrap),
                 its steps uploaded into this build, before its unlock: a
                 commit's cross and native worlds are one build, under one
                 lock (user, 2026-12-06: "I still prefer native to be in
                 line and not asynchronous")
-The native half's steps are the same, each key with native- before it.
+The cross half's steps are the same, each key with cross- before it: the
+native half, Fluffy's real build, has the plain keys (the user, 2026-12-06:
+"native is our real goal").
 A step whose agent is lost is retried.
 
 With FLUFFY_VERIFY=1, a verify build of a commit already promoted: its
@@ -54,11 +56,10 @@ build steps alone, none waiting for another (each builds its package
 again from the commit's own world, ci/worlds.py own, and compares the
 image with the one vetted: ci/cache.py), keeping the image that differs
 as an artifact (verify/); no check, boot test or promote.  A cross
-verify build plans its native half at once (native-plan, waiting for
-nothing).
+verify build plans its native half at once (plan, waiting for nothing).
 
-Environment: FLUFFY and CROSS, passed on to every step (but
-native-plan, which plans with no CROSS); FLUFFY_VERIFY; FLUFFY_CI_QUEUE,
+Environment: FLUFFY and CROSS, passed on to every step (but the
+native half's plan, which plans with no CROSS); FLUFFY_VERIFY; FLUFFY_CI_QUEUE,
 the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the queue of promote
 alone, whose agents hold the world's signing key.
 """
@@ -132,9 +133,9 @@ def main(args):
     if "CROSS" in os.environ:
         env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
     step_cmd = env + "ci/step"
-    # The native half's keys are its own: it runs in the cross half's
-    # build, after it.
-    half = "native-" if plan["mode"] == "native" else ""
+    # The cross half's keys are its own (cross-): the native half, the real
+    # build, runs in the same build after it, under the plain keys.
+    half = "cross-" if plan["mode"] == "cross" else ""
     # A step builds or checks one package: the slowest, check-gcc, takes
     # about an hour on gha's runners, so a step at twice that is wedged.  A
     # job that times out ends with exit status -1, as one whose agent was
@@ -156,7 +157,7 @@ def main(args):
 
     def native_plan(deps):
         """The native half planned in this build, after DEPS."""
-        s = {"label": "native-plan", "key": "native-plan",
+        s = {"label": "plan", "key": "plan",
              "command": literal(native_cmd + " plan" + tq)}
         if deps:
             s["depends_on"] = deps
@@ -243,7 +244,7 @@ def main(args):
         # The native half: once the cross world is promoted (it pins it),
         # in this build, under its lock.
         if plan["mode"] == "cross":
-            native_plan(["promote"])
+            native_plan([step_key("cross-promote")])
     # JSON, a step a line.
     head = {"agents": {"queue": os.environ["FLUFFY_CI_QUEUE"]}} if os.environ.get("FLUFFY_CI_QUEUE") else {}
     print(json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +
