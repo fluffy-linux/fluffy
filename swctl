@@ -289,6 +289,39 @@ install() {
     call mnt_table_replace_file "$t" "string:$root/etc/sw/fstab"
     chmod 0644 "$root/etc/sw/fstab"
     dlcall mnt_free_table "$t"
+    if test -n "${__set[init]:-}"
+    then
+        image_file init file
+        install_init "$root$file"
+    fi
+}
+
+# install_init IMAGE: the root's /init made IMAGE's bin/init, at once (a
+# rename), when it differs.  init runs from the root itself, before
+# anything is mounted, so a new init image takes effect at boot only
+# through /init: the kernel special case's twin (NOTES, the road to v1).
+# bootstrap.sh does the same on a root it prepares.  IMAGE is mounted in
+# a mount namespace of a subshell's own, gone with it.
+install_init() {
+    local tmp new="$root/init.new" sum_new sum_old=""
+    tmp="$(mktemp -d)"
+    (
+        sys r unshare "int:$(( CLONE_NEWNS ))"
+        sys r mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+        mount_image "$1" "$tmp" ro || exit 1
+        cp "$tmp/bin/init" "$new"
+    ) || { rmdir "$tmp"; rm -f "$new"; fatal "swctl: no bin/init from $1: /init left as it is"; }
+    rmdir "$tmp"
+    read -r sum_new _ < <(sha256sum "$new")
+    test ! -f "$root/init" || read -r sum_old _ < <(sha256sum "$root/init")
+    if test "$sum_new" == "$sum_old"
+    then
+        rm -f "$new"
+        return 0
+    fi
+    chmod 0755 "$new"
+    mv -f "$new" "$root/init"
+    log "swctl: $root/init replaced by ${1##*/}'s bin/init"
 }
 
 # source_ref VAR: into VAR, where the root's one source's newest world
