@@ -12,7 +12,8 @@
 # swctl's own tools kept: swctl add world and swctl remove world, each
 # taking effect at once (a new /sw tree, systemd re-executed from it), the
 # system still running, and its /etc/sw/fstab what it was; a read-only
-# snapshot of / before each change, five kept; then swctl clean, world's
+# snapshot of / before each change, five kept; swctl status naming the
+# services started before a change until they restart; then swctl clean, world's
 # images deleted and every line's kept, the snapshot's own kept.
 #
 # Usage: sudo ./install-test.sh [--out DIR] TAG
@@ -160,6 +161,15 @@ new_sees /sw/gcc/bin || fail "a service started after swctl add world sees no /s
 test ! -e "/proc/$journald/root/sw/gcc" || fail "journald, started before swctl add world, sees /sw/gcc"
 pid1_new || fail "PID 1 runs $(readlink /proc/1/exe) after swctl add world"
 running "after swctl add world"
+# swctl status names the units behind: journald among them, until it is
+# restarted.
+behind="$("$swctl" status)" && fail "swctl status says nothing is behind after swctl add world"
+echo "swctl status after add world: ${behind//$'\n'/, }"
+[[ "$behind" == *systemd-journald.service:* ]] || fail "swctl status doesn't name journald: $behind"
+systemctl restart systemd-journald.service
+journald="$(systemctl show -p MainPID --value systemd-journald.service)"
+behind="$("$swctl" status)"
+[[ "$behind" != *systemd-journald.service:* ]] || fail "swctl status names journald after its restart: $behind"
 "$swctl" remove world || fail "swctl remove world: status $?"
 test ! -e "$sw/gcc" || fail "PID 1 sees /sw/gcc after swctl remove world"
 new_sees /sw/gcc && fail "a service started after swctl remove world sees /sw/gcc"

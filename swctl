@@ -11,6 +11,7 @@
 #   swctl remove PKG...  PKGs no longer kept, and what nothing kept needs
 #                        no longer installed
 #   swctl clean          the images no line of /etc/sw/fstab names deleted
+#   swctl status         the units whose processes run on an older /sw
 #
 # The system's state (FLUFFY=ROOT: a root's, not the running system's):
 #   /etc/sw/<source>.fstab.pub    the key a source's worlds are signed with
@@ -713,6 +714,53 @@ cmd_clean() {
     log "swctl: $n images deleted, $(( bytes >> 20 )) MiB; ${#named[@]} named by $root/etc/sw/fstab kept"
 }
 
-test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove|clean ..."
+# swctl status: the running system's processes on a /sw tree other than
+# PID 1's, which they found when they started, before a change swctl
+# made since (NOTES: "swctl status lists processes on an older
+# generation, like Debian's needrestart"), by unit, as their cgroup
+# names it: "UNIT: N processes".  systemctl restart UNIT puts a service
+# on the current tree; a login on an old one logs out and in again.  A
+# tree is compared by its /sw (-ef: the same tmpfs root), through
+# /proc/PID/root, so a process in a namespace of its own counts as what
+# it sees; one in no unit is "?".  Status 0 when none is behind, 1 when
+# some are.
+cmd_status() {
+    test $# -eq 0 || fatal "Usage: $0 status"
+    test -z "$root" || fatal "swctl: status is the running system's (no FLUFFY)"
+    local p unit line
+    local -A count=()
+    for p in /proc/[0-9]*
+    do
+        [[ ! "$p/root/sw" -ef /proc/1/root/sw ]] || continue
+        test -e "$p/root/sw" || continue
+        # The first unit in its cgroup's path (systemd-udevd.service's
+        # workers are in .../systemd-udevd.service/udev).
+        unit=""
+        while IFS= read -r line
+        do
+            [[ "$line" == 0::* ]] || continue
+            [[ "/${line#0::}/" =~ /([^/]+\.(service|scope|socket|mount|swap))/ ]] &&
+                unit="${BASH_REMATCH[1]}"
+        done < "$p/cgroup" 2> /dev/null || continue
+        count["${unit:-?}"]=$(( ${count[${unit:-?}]:-0} + 1 ))
+    done
+    if (( ${#count[@]} == 0 ))
+    then
+        log "swctl: every process runs on the current /sw"
+        return 0
+    fi
+    for unit in $(printf '%s\n' "${!count[@]}" | LC_ALL=C sort)
+    do
+        if (( count[$unit] == 1 ))
+        then
+            echo "$unit: 1 process"
+        else
+            echo "$unit: ${count[$unit]} processes"
+        fi
+    done
+    return 1
+}
+
+test $# -ge 1 || fatal "Usage: $0 verify|upgrade|add|remove|clean|status ..."
 declare -F "cmd_${1//-/_}" > /dev/null || fatal "unknown command: $1"
 "cmd_${1//-/_}" "${@:2}"
