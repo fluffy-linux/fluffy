@@ -693,15 +693,24 @@ clean_line() {
 # fetch until the user cleans.  Safe on the running system: a mounted
 # image is held open, by the tree a running process still has, until
 # the last such process exits; and a snapshot of the root (NOTES,
-# rollback) keeps its own /var/sw.
+# rollback) keeps its own /var/sw.  Nor an image the root's
+# /boot/grub/grub.cfg names (its kernel's, by a loopback): grub.cfg is
+# not swctl's yet, and after an upgrade to a new kernel it still boots
+# the old image.
 cmd_clean() {
     test $# -eq 0 || fatal "Usage: $0 clean"
-    local t f n=0 bytes=0 size
+    local t f n=0 bytes=0 size cfg=""
     load_libmount
     test -f "$root/etc/sw/fstab" || fatal "swctl: no $root/etc/sw/fstab"
     table_load t "$root/etc/sw/fstab"
     table_each "$t" clean_line
     dlcall mnt_free_table "$t"
+    test ! -f "$root/boot/grub/grub.cfg" || cfg="$(< "$root/boot/grub/grub.cfg")"
+    while [[ "$cfg" =~ (/var/sw/[^[:space:]\"\']+\.squashfs) ]]
+    do
+        named["${BASH_REMATCH[1]}"]=1
+        cfg="${cfg#*"${BASH_REMATCH[1]}"}"
+    done
     for f in "$root"/var/sw/*.squashfs
     do
         test -f "$f" || continue
@@ -711,7 +720,7 @@ cmd_clean() {
         n=$(( n + 1 ))
         bytes=$(( bytes + size ))
     done
-    log "swctl: $n images deleted, $(( bytes >> 20 )) MiB; ${#named[@]} named by $root/etc/sw/fstab kept"
+    log "swctl: $n images deleted, $(( bytes >> 20 )) MiB; ${#named[@]} named by $root/etc/sw/fstab or $root/boot/grub/grub.cfg kept"
 }
 
 # swctl status: the running system's processes on a /sw tree other than
