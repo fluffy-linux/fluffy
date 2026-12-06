@@ -8,7 +8,7 @@
 # build-<pkg>'s, the lines of its whole plan, are the build's meta-data
 # fstab:<pkg>, and swbuild builds or checks with them.  swbuild knows no
 # rows: only its fstab.  Only this script talks to buildkite-agent, and
-# names the build's meta-data keys (cover, fstab:<pkg>), as the agent's
+# names the build's meta-data keys (cover, fstab:<pkg>, worlds), as the agent's
 # user: the job's token never reaches a command run as root, which only
 # reads and writes the rows' files.
 #
@@ -41,6 +41,13 @@
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
 # name (the file's), names the meta-data: build-PKG's rows are fstab:PKG.
 #
+# A build is a commit's cross build, then its native build, in one
+# Buildkite build (ci/pipeline.py: the cross half's last step plans the
+# native half once its world is promoted).  The native half's meta-data
+# keys and the agent's copy of its cover are its own: native: before each
+# key (native:fstab:PKG, native:cover, native:worlds), native- before the
+# copy's name.
+#
 # The build's cover, which the plan step stores as the meta-data cover
 # (from ci/pipeline.py --cover), has a line per package, "PKG [DEP...]": the
 # build steps whose rows cover what build-PKG mounts.  A build step reads
@@ -53,8 +60,8 @@
 # copy, written whole or not at all (a fetch's temporary file, then mv):
 # the cover is the build's, fixed, so a failing step leaves it.
 #
-# Natively (no CROSS; the native build a cross build triggers once its
-# world is promoted), the plan step first pins the build's two worlds
+# Natively (no CROSS; the native half, planned once the cross half's world
+# is promoted), the plan step first pins the build's two worlds
 # (ci/worlds.py pin: native-1, the branch's last native world, none at
 # bootstrap; cross, this commit's cross world), verified, and stores the
 # record as the meta-data worlds; every later step fetches and verifies the
@@ -87,7 +94,11 @@ build="${BUILDKITE_BUILD_NUMBER:?ci/step runs in a Buildkite job, which has a BU
 [[ "$build" =~ ^[0-9]+$ ]] || { echo "ci/step: not a build number: $build" >&2; exit 2; }
 state="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci"
 here="$state/$build"
-cover_file="$here/cover"
+# The half of the build this step is in: the native half's keys and files
+# are its own (ns, the meta-data's prefix).
+ns=""
+test -v CROSS || ns="native:"
+cover_file="$here/${ns:+native-}cover"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp" "$cover_file.$$"' EXIT
 
@@ -121,7 +132,7 @@ cover() {
     local line
     if test ! -e "$cover_file"
     then
-        buildkite-agent meta-data get cover > "$cover_file.$$"
+        buildkite-agent meta-data get "${ns}cover" > "$cover_file.$$"
         mv -f "$cover_file.$$" "$cover_file"
     fi
     while read -ra line
@@ -132,7 +143,7 @@ cover() {
             return 0
         fi
     done < "$cover_file"
-    echo "ci/step: build-$1 has no line in the build's cover (the meta-data cover)" >&2
+    echo "ci/step: build-$1 has no line in the build's cover (the meta-data ${ns}cover)" >&2
     exit 1
 }
 
@@ -141,10 +152,10 @@ cover() {
 # Its own returns, not errexit: boot-test calls it in front of ||.
 rows() {
     touch "$tmp/in"
-    echo "ci/step: rows from: ${*/#/fstab:}"
+    echo "ci/step: rows from: ${*/#/${ns}fstab:}"
     (( $# > 0 )) || return 0
-    printf 'fstab:%s\n' "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
-    cat "$tmp"/fstab:* > "$tmp/in"
+    printf "${ns}fstab:%s\n" "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
+    cat "$tmp/${ns}fstab:"* > "$tmp/in"
 }
 
 # as_fstab: the rows the step takes as its root's fstab, replaced whole,
@@ -163,7 +174,7 @@ as_fstab() {
 worlds() {
     test -n "$verify" || ! test -v CROSS || return 0
     mkdir -p "$tmp/worlds"
-    buildkite-agent meta-data get worlds > "$tmp/worlds/pinned" || return
+    buildkite-agent meta-data get "${ns}worlds" > "$tmp/worlds/pinned" || return
     python3 -I ci/worlds.py fetch "$tmp/worlds" < "$tmp/worlds/pinned" || return
     test ! -e "$tmp/worlds/native-1.fstab" || wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
     test ! -e "$tmp/worlds/cross.fstab" || wargs+=(--cross "$tmp/worlds/cross.fstab")
@@ -175,7 +186,7 @@ worlds() {
 # returns, as worlds'.
 every_pkg() {
     test ! -v CROSS || return 0
-    buildkite-agent meta-data get cover > "$tmp/every" || return
+    buildkite-agent meta-data get "${ns}cover" > "$tmp/every" || return
     mapfile -t pkgs < <(awk 'NF { print $1 }' "$tmp/every")
 }
 
@@ -218,8 +229,8 @@ plan)
         test ! -e "$tmp/worlds/cross.fstab" || wargs+=(--cross "$tmp/worlds/cross.fstab")
     fi
     python3 -I ci/pipeline.py --cover "$tmp/cover" "${wargs[@]}" "$@" > "$tmp/pipeline.json"
-    test ! -e "$tmp/worlds/pinned" || buildkite-agent meta-data set worlds < "$tmp/worlds/pinned"
-    buildkite-agent meta-data set cover < "$tmp/cover"
+    test ! -e "$tmp/worlds/pinned" || buildkite-agent meta-data set "${ns}worlds" < "$tmp/worlds/pinned"
+    buildkite-agent meta-data set "${ns}cover" < "$tmp/cover"
     buildkite-agent pipeline upload "$tmp/pipeline.json"
     ;;
 build)
@@ -246,7 +257,7 @@ build)
     test -z "$verify" || { echo "ci/step: $spent"; exit 0; }
     # Its own rows: the root's fstab, the rows it was given and its line.
     sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d' "$fstab" | LC_ALL=C sort -u |
-        buildkite-agent meta-data set "fstab:${recipe##*/}"
+        buildkite-agent meta-data set "${ns}fstab:${recipe##*/}"
     took "meta-data set"
     echo "ci/step: $spent"
     ;;

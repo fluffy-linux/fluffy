@@ -29,12 +29,15 @@ alone (promote.py promotes it alone, and refuses anything else):
 and, for a native world:
   install-test  once promote has passed: swctl installs the world on a
                 bare VM, adds world and removes it, each booted
-and, for a cross world, when FLUFFY_CI_NATIVE names a pipeline:
-  native        once promote has passed, that pipeline's build of the
-                same commit and branch, not waited for: a build without
-                CROSS is native (cross is kept to prove the bootstrap),
-                and .buildkite/pipeline.yml runs its native steps, with a
-                gate of their own, in a build a trigger started
+and, for a cross world:
+  native-plan   once promote has passed, the native half of the same
+                build planned (ci/step plan with no CROSS: a world without
+                CROSS is native; cross is kept to prove the bootstrap),
+                its steps uploaded into this build, before its unlock: a
+                commit's cross and native worlds are one build, under one
+                lock (user, 2026-12-06: "I still prefer native to be in
+                line and not asynchronous")
+The native half's steps are the same, each key with native- before it.
 A step whose agent is lost is retried.
 
 With FLUFFY_VERIFY=1, a verify build of a commit already promoted: its
@@ -42,12 +45,13 @@ build steps alone, none waiting for another (each builds its package
 again from the commit's own world, ci/worlds.py own, and compares the
 image with the one vetted: ci/cache.py), keeping the image that differs
 as an artifact (verify/); no check, boot test or promote.  A cross
-verify build starts the native one at once, FLUFFY_VERIFY with it.
+verify build plans its native half at once (native-plan, waiting for
+nothing).
 
-Environment: FLUFFY and CROSS, passed on to every step; FLUFFY_VERIFY;
-FLUFFY_CI_QUEUE, the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the
-queue of promote alone, whose agents hold the world's signing key;
-FLUFFY_CI_NATIVE, the pipeline of the native build.
+Environment: FLUFFY and CROSS, passed on to every step (but
+native-plan, which plans with no CROSS); FLUFFY_VERIFY; FLUFFY_CI_QUEUE,
+the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the queue of promote
+alone, whose agents hold the world's signing key.
 """
 import functools
 import json
@@ -112,9 +116,13 @@ def main(args):
     env = ""
     if os.environ.get("FLUFFY"):
         env += "FLUFFY=" + shlex.quote(os.environ["FLUFFY"]) + " "
+    native_cmd = env + "ci/step"
     if "CROSS" in os.environ:
         env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
     step_cmd = env + "ci/step"
+    # The native half's keys are its own: it runs in the cross half's
+    # build, after it.
+    half = "native-" if plan["mode"] == "native" else ""
     # A step builds or checks one package: the slowest, check-gcc, takes
     # about an hour on gha's runners, so a step at twice that is wedged.  A
     # job that times out ends with exit status -1, as one whose agent was
@@ -123,16 +131,24 @@ def main(args):
     steps = []
 
     def step(key, command, deps, **more):
-        s = {"label": key, "key": step_key(key), "command": literal(command), "timeout_in_minutes": 120,
-             **more, "retry": retry}
+        s = {"label": half + key, "key": step_key(half + key), "command": literal(command),
+             "timeout_in_minutes": 120, **more, "retry": retry}
         if deps:
-            s["depends_on"] = [step_key(d) for d in deps]
+            s["depends_on"] = [step_key(half + d) for d in deps]
         steps.append(s)
         return s
 
     def key(ref):
         kind, pkg = ref.split(":", 1)
         return f"{kind}-{pkg}"
+
+    def native_plan(deps):
+        """The native half planned in this build, after DEPS."""
+        s = {"label": "native-plan", "key": "native-plan",
+             "command": literal(native_cmd + " plan" + tq)}
+        if deps:
+            s["depends_on"] = deps
+        steps.append(s)
 
     verify = os.environ.get("FLUFFY_VERIFY") == "1"
     builds, checks, rows_from = [], [], cover(plan)
@@ -160,11 +176,8 @@ def main(args):
         step(key(s["id"]), cmd, [key(a) for a in s["after"]])
 
     tq = "".join(" " + shlex.quote(r) for r in recipes)
-    if verify and plan["mode"] == "cross" and os.environ.get("FLUFFY_CI_NATIVE"):
-        steps.append({"label": "native verify", "key": "native", "trigger": os.environ["FLUFFY_CI_NATIVE"],
-                      "async": True,
-                      "build": {"commit": "${BUILDKITE_COMMIT}", "branch": "${BUILDKITE_BRANCH}",
-                                "env": {"FLUFFY_VERIFY": "1"}}})
+    if verify and plan["mode"] == "cross":
+        native_plan([])
     elif not verify and targets == ["world"]:
         # After every build, whose rows it boots (natively, world's own
         # build need not come last).  A short limit, so that a wedged boot
@@ -197,12 +210,10 @@ def main(args):
                                  "install-test/*/grub.cfg"])
         if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
             promote["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
-        # The native build: after the cross world is promoted, never
-        # beside it; its own build, with its own gate, not waited for.
-        if plan["mode"] == "cross" and os.environ.get("FLUFFY_CI_NATIVE"):
-            steps.append({"label": "native", "key": "native", "trigger": os.environ["FLUFFY_CI_NATIVE"],
-                          "async": True, "depends_on": ["promote"],
-                          "build": {"commit": "${BUILDKITE_COMMIT}", "branch": "${BUILDKITE_BRANCH}"}})
+        # The native half: once the cross world is promoted (it pins it),
+        # in this build, under its lock.
+        if plan["mode"] == "cross":
+            native_plan(["promote"])
     # JSON, a step a line.
     head = {"agents": {"queue": os.environ["FLUFFY_CI_QUEUE"]}} if os.environ.get("FLUFFY_CI_QUEUE") else {}
     print(json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +

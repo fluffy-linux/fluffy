@@ -7,12 +7,6 @@ env:
   # promote alone on agents of its own, which hold the world manifest's
   # signing key and run nothing else (ci/gha-agent.sh).
   FLUFFY_CI_PROMOTE_QUEUE: gha-promote
-  # The pipeline (this one) a cross build starts its native build in, once
-  # its world is promoted (ci/pipeline.py's step native): a build of the
-  # same commit, started by that trigger, which runs the native steps
-  # below instead of the cross ones.  A build without CROSS is native;
-  # cross is kept to prove Fluffy can still be bootstrapped.
-  FLUFFY_CI_NATIVE: fluffy
 
 agents:
   queue: gha
@@ -25,16 +19,18 @@ steps:
   # group runs its jobs in the order they were created, so a later build's
   # lock waits for this build's unlock (or for this build to end, when a
   # failure stops it before the unlock).  Every push gets a build of its
-  # own: no build is skipped or cancelled for a newer one.
+  # own: no build is skipped or cancelled for a newer one.  A build is the
+  # commit's cross world, then its native world (the cross half's
+  # native-plan step, once its world is promoted: ci/pipeline.py), all
+  # under this one lock (user, 2026-12-06: "I still prefer native to be in
+  # line and not asynchronous").
   - label: "lock"
     key: "lock"
-    if: build.source != "trigger_job"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/ci"
 
   - label: "plan"
-    if: build.source != "trigger_job"
     depends_on: "lock"
     # From swbuild's plan: build-<pkg> and check-<pkg> per package, in
     # parallel on as many agents as there are, then boot-test and promote.
@@ -47,40 +43,14 @@ steps:
       CROSS: "1"
     command: "ci/step plan sw/world"
 
-  # The native build: a build a trigger started (build.source trigger_job;
-  # only a cross build's step native triggers this pipeline), after that
-  # build's world is promoted; no CROSS.  Native builds run one at a time,
-  # in the order they were started, by a gate of their own (fluffy/native),
-  # so a cross build never waits for one.  Its plan step pins its two
-  # worlds (native-1 and this commit's cross world) before any step runs
-  # (ci/worlds.py).
-  - label: "native lock"
-    key: "native-lock"
-    if: build.source == "trigger_job"
-    command: "true"
-    concurrency: 1
-    concurrency_group: "fluffy/native"
-
-  - label: "native plan"
-    if: build.source == "trigger_job"
-    depends_on: "native-lock"
-    command: "ci/step plan sw/world"
-
-  # The uploaded steps go before this wait, so unlock waits for all of
-  # them, promote too, whether they passed or not.
+  # The uploaded steps go before this wait (native-plan's too, which it
+  # uploads), so unlock waits for all of them, both halves' promote too,
+  # whether they passed or not.
   - wait:
     continue_on_failure: true
 
   - label: "unlock"
-    if: build.source != "trigger_job"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/ci"
-    allow_dependency_failure: true
-
-  - label: "native unlock"
-    if: build.source == "trigger_job"
-    command: "true"
-    concurrency: 1
-    concurrency_group: "fluffy/native"
     allow_dependency_failure: true
