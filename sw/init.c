@@ -197,9 +197,75 @@ static int mount_fluffy_packages(const char *fluffy_fstab_path)
     return failed;
 }
 
+/* snapshot_requested: whether the kernel's command line has
+ * fluffy.snapshot, which grub's entries for swctl's snapshots give
+ * (swctl's write_grub): the root is a read-only btrfs snapshot. */
+static int snapshot_requested(void)
+{
+    char buf[4096];
+    int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    buf[n] = '\0';
+    for (char *t = strtok(buf, " \n"); t; t = strtok(NULL, " \n"))
+        if (!strcmp(t, "fluffy.snapshot"))
+            return 1;
+    return 0;
+}
+
+/* overlay_root: the root, a read-only snapshot, made writable for this
+ * boot alone: an overlay of it, its changes in a tmpfs (made on the
+ * root's /sw, which is empty until the packages' tree goes on the new
+ * root's), the pseudo file systems moved into it, and it made the root
+ * (as switch_root does: moved onto /, then chroot).  systemd-remount-fs
+ * is masked in it: /etc/fstab's options for / name the btrfs subvolume,
+ * not an overlay.  Everything written is gone at the next boot; the
+ * snapshot is as it was.  0, or -1 (the boot goes on on the read-only
+ * root). */
+#define OVERLAY_DIR "/sw"
+static int overlay_root(void)
+{
+    static const char *const moved[] = { "/dev", "/proc", "/sys", "/run" };
+    char target[64];
+    if (mount("tmpfs", OVERLAY_DIR, "tmpfs", MS_NODEV | MS_NOSUID, "mode=0755") < 0) {
+        fprintf(stderr, "init: no tmpfs for the snapshot's overlay: %s\n", strerror(errno));
+        return -1;
+    }
+    mkdir(OVERLAY_DIR "/upper", 0755);
+    mkdir(OVERLAY_DIR "/work", 0755);
+    mkdir(OVERLAY_DIR "/root", 0755);
+    if (mount("overlay", OVERLAY_DIR "/root", "overlay", 0,
+              "lowerdir=/,upperdir=" OVERLAY_DIR "/upper,workdir=" OVERLAY_DIR "/work") < 0) {
+        fprintf(stderr, "init: no overlay of the snapshot: %s\n", strerror(errno));
+        umount(OVERLAY_DIR);
+        return -1;
+    }
+    for (size_t i = 0; i < sizeof(moved) / sizeof(moved[0]); i++) {
+        snprintf(target, sizeof(target), "%s/root%s", OVERLAY_DIR, moved[i]);
+        if (mount(moved[i], target, NULL, MS_MOVE, NULL) < 0)
+            fprintf(stderr, "init: %s not moved into the overlay: %s\n", moved[i], strerror(errno));
+    }
+    unlink(OVERLAY_DIR "/root/etc/systemd/system/systemd-remount-fs.service");
+    if (symlink("/dev/null", OVERLAY_DIR "/root/etc/systemd/system/systemd-remount-fs.service") < 0)
+        fprintf(stderr, "init: systemd-remount-fs not masked: %s\n", strerror(errno));
+    if (chdir(OVERLAY_DIR "/root") < 0 || mount(".", "/", NULL, MS_MOVE, NULL) < 0 ||
+        chroot(".") < 0 || chdir("/") < 0) {
+        fprintf(stderr, "init: the overlay not made the root: %s\n", strerror(errno));
+        return -1;
+    }
+    log_msg("booting a snapshot: / is an overlay of it, its changes gone at the next boot");
+    return 0;
+}
+
 /*
  * As PID 1, under the kernel: the pseudo file systems, the packages of
- * /etc/sw/fstab, then systemd, given init's arguments.
+ * /etc/sw/fstab, then systemd, given init's arguments.  With
+ * fluffy.snapshot on the kernel's command line, on an overlay of the
+ * read-only root first (overlay_root).
  *
  * Anywhere else, "init COMMAND [ARG...]" (in a root, say through chroot,
  * whose / is a mount of its own): the same in a mount namespace of its
@@ -239,6 +305,10 @@ int main(int argc, char *argv[])
     mount_pseudo("tmpfs", "/run", "tmpfs", MS_NODEV | MS_NOSUID, "mode=0755");
     mount_pseudo("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0620,gid=5");
     mount_pseudo("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, "mode=1777");
+
+    /* 1b. A snapshot booted from grub: on an overlay of it. */
+    if (pid1 && snapshot_requested())
+        overlay_root();
 
     /* 2. Mount fluffy squashfs packages from /etc/sw/fstab (swctl's, or
      * bootstrap.sh's in a build root) in a tree of their own on /sw
