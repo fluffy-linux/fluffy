@@ -261,7 +261,29 @@ static int overlay_root(void)
     return 0;
 }
 
+/* sw_login: as sw-login, agetty's --login-program (init's drop-ins for
+ * the gettys): the login in a mount namespace of its own, a plain copy
+ * of the getty's, PID 1's, then login, found in PATH, with agetty's
+ * arguments.  Plain: the copy's shared mounts are peers of PID 1's, so
+ * what the session mounts reaches the system and what the system mounts
+ * reaches the session, as on any system; /sw, private in PID 1's once
+ * swctl has switched it, is the session's own copy, so the session keeps
+ * the tree it logged in on, a build in it never torn by a switch
+ * (NOTES).  Without a namespace of its own (unshare refused), the login
+ * goes on in the getty's, said so. */
+static int sw_login(char *argv[])
+{
+    if (unshare(CLONE_NEWNS) < 0)
+        fprintf(stderr, "sw-login: no mount namespace of its own: %s\n", strerror(errno));
+    argv[0] = (char *)"login";
+    execvp("login", argv);
+    fprintf(stderr, "sw-login: exec login failed: %s\n", strerror(errno));
+    return 127;
+}
+
 /*
+ * As sw-login (by that name): sw_login.
+ *
  * As PID 1, under the kernel: the pseudo file systems, the packages of
  * /etc/sw/fstab, then systemd, given init's arguments.  With
  * fluffy.snapshot on the kernel's command line, on an overlay of the
@@ -279,6 +301,10 @@ static int overlay_root(void)
  */
 int main(int argc, char *argv[])
 {
+    const char *name = strrchr(argv[0], '/');
+    if (!strcmp(name ? name + 1 : argv[0], "sw-login"))
+        return sw_login(argv);
+
     int pid1 = getpid() == 1;
 
     if (!pid1) {

@@ -591,31 +591,7 @@ sw_switch() {
     if test -d /run/systemd/system
     then
         systemctl daemon-reexec
-        restart_idle_gettys
     fi
-}
-
-# restart_idle_gettys: the gettys no one is logged in through restarted,
-# so the next login is on the tree just switched to: a getty is a service
-# with a namespace of its own (init's drop-ins), a copy of PID 1's taken
-# when it started, and its login inherits it.  Idle is a getty whose main
-# process is still agetty (a login replaces it with login, then the
-# shell); one in use is left to its session.
-restart_idle_gettys() {
-    local unit pid comm
-    local -a idle=()
-    for unit in $(systemctl list-units --type=service --state=running --no-legend --plain \
-        'getty@*' 'serial-getty@*' 'console-getty.service' 'container-getty@*' |
-        while read -r u _; do echo "$u"; done)
-    do
-        pid="$(systemctl show -p MainPID --value "$unit")"
-        comm=""
-        test "$pid" -le 0 || read -r comm < "/proc/$pid/comm" 2> /dev/null || true
-        test "$comm" != agetty || idle+=("$unit")
-    done
-    (( ${#idle[@]} > 0 )) || return 0
-    systemctl restart "${idle[@]}"
-    log "swctl: restarted ${idle[*]}, no one logged in through them, for the next login"
 }
 
 # applied VAR: the change of /etc/sw/fstab made durable (sync_root) and

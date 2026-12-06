@@ -11,7 +11,7 @@ VERSION=1.0
 KEEP=system
 
 ARCHIVES=(
-    7890f252bd5e9567d3d6e2f912e899a6a77302972218710923476d670f52bbdd file://init.c
+    c252bd0faa562f2141405504498a2d9b1c4fc1f68fa48c9874e4c473e0f67355 file://init.c
 )
 
 NEEDS=()
@@ -42,6 +42,8 @@ MAKE() {
 INSTALL() {
     mkdir -p $DESTDIR/sw/init/bin
     cp -v init $DESTDIR/sw/init/bin/init
+    # init by another name: the gettys' login program (init.c, sw_login).
+    ln -sv init $DESTDIR/sw/init/bin/sw-login
 
     # Every service in a mount namespace of its own, a copy of PID 1's
     # taken when it starts, so that it keeps the /sw tree it found when
@@ -53,10 +55,7 @@ INSTALL() {
     # /run/user/UID), sysext and confext, nspawn@, machined, portabled and
     # mountfsd (mounts for containers and clients), volatile-root.  Nor
     # for the emergency and rescue shells, which repair the system's own
-    # mounts.  The gettys are services like the rest: a login keeps the
-    # tree its getty started on, a build in it never torn by a switch
-    # (swctl restarts the gettys no one is logged in through after one,
-    # so the next login gets the new tree).  60- after 50-, so these win.
+    # mounts.  60- after 50-, so these win.
     local d=$DESTDIR/sw/init/lib/systemd/system u
     mkdir -p $d/service.d
     printf '[Service]\nPrivateMounts=yes\n' > $d/service.d/50-fluffy-sw.conf
@@ -67,5 +66,26 @@ INSTALL() {
     do
         mkdir -p $d/$u.service.d
         printf '[Service]\nPrivateMounts=no\n' > $d/$u.service.d/60-fluffy-sw.conf
+    done
+
+    # A login works as on any system, mounts and all, but keeps its /sw
+    # (user, 2026-12-06: "for the user we want mounts to work like they
+    # normally would.  But we want our version /sw").  systemd's own
+    # namespaces are slaves (a mount made in one reaches no other, with
+    # MountFlags=shared too: shared,slave), so the gettys run in PID 1's
+    # and their login program, sw-login, makes the login a plain copy of
+    # it (init.c, sw_login): mounts both ways, /sw its own.  Each unit's
+    # command as util-linux's, with --login-program.
+    for u in getty@ container-getty@
+    do
+        mkdir -p $d/$u.service.d
+        printf '[Service]\nPrivateMounts=no\nExecStart=\nExecStart=-agetty --login-program /sw/init/bin/sw-login --noreset --noclear - ${TERM}\n' \
+            > $d/$u.service.d/60-fluffy-sw.conf
+    done
+    for u in serial-getty@ console-getty
+    do
+        mkdir -p $d/$u.service.d
+        printf '[Service]\nPrivateMounts=no\nExecStart=\nExecStart=-agetty --login-program /sw/init/bin/sw-login --noreset --noclear --keep-baud 115200,57600,38400,9600 - ${TERM}\n' \
+            > $d/$u.service.d/60-fluffy-sw.conf
     done
 }

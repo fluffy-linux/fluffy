@@ -158,15 +158,25 @@ running() { local s; s="$(systemctl is-system-running)"; test "$s" = running || 
 new_sees() { systemd-run --quiet --wait --collect /sw/bash/bin/bash -c "test -e $1"; }
 journald="$(systemctl show -p MainPID --value systemd-journald.service)"
 own_ns "$journald" || fail "journald (a service) is in PID 1's namespace"
-# (The getty's process can wait a while before it runs agetty, as
-# "(agetty)", still in PID 1's namespace: its own is made just before.)
-for _ in $(seq 60)
-do
-    getty="$(systemctl show -p MainPID --value serial-getty@ttyS0.service)"
-    test "$(cat "/proc/$getty/comm" 2> /dev/null)" != agetty || break
-    sleep 0.5
-done
-own_ns "$getty" || fail "the getty (a service) is in PID 1's namespace"
+own_ns "$(systemctl show -p MainPID --value serial-getty@ttyS0.service)" && fail "the getty is not in PID 1's namespace"
+# A login as the getty makes one (sw-login, its login program), from PID
+# 1's namespace, its login a stand-in found first in PATH: a shell that
+# runs what it is sent.  Its namespace its own, a plain copy: mounts both
+# ways, before and after a switch; its /sw the tree it logged in on.
+mkdir -p /run/install-test /mnt/session-1 /mnt/system-1 /mnt/session-2 /mnt/system-2
+mkfifo /run/install-test/session
+printf '#!/sw/bash/bin/bash\nexec 3<> /run/install-test/session\nwhile read -r c <&3; do eval "$c"; done\n' > /run/install-test/login
+chmod 755 /run/install-test/login
+nsenter -t 1 -m env PATH="/run/install-test:/sw/*/bin" /sw/init/bin/sw-login -- root &
+session=$!
+sleep 1
+in_session() { echo "$1" > /run/install-test/session; sleep 0.5; }
+mounted_in() { local mp; while read -r _ _ _ _ mp _; do test "$mp" != "$2" || return 0; done < "/proc/$1/mountinfo"; return 1; }
+own_ns "$session" || fail "the login is in PID 1's namespace"
+in_session "mount -t tmpfs session-1 /mnt/session-1"
+mounted_in 1 /mnt/session-1 || fail "the login's mount didn't reach PID 1"
+nsenter -t 1 -m mount -t tmpfs system-1 /mnt/system-1
+mounted_in "$session" /mnt/system-1 || fail "PID 1's mount didn't reach the login"
 before="$(packages)"
 test ! -e "$sw/gcc" || fail "gcc is installed before swctl add world"
 "$swctl" add world || fail "swctl add world: status $?"
@@ -181,11 +191,15 @@ running "after swctl add world"
 behind="$("$swctl" status)" && fail "swctl status says nothing is behind after swctl add world"
 echo "swctl status after add world: ${behind//$'\n'/, }"
 [[ "$behind" == *systemd-journald.service:* ]] || fail "swctl status doesn't name journald: $behind"
-# The getty, no one logged in through it, restarted by swctl onto the
-# new tree, for the next login.
-[[ "$behind" != *serial-getty@ttyS0.service:* ]] || fail "the idle getty is still behind: $behind"
-test "$(systemctl show -p MainPID --value serial-getty@ttyS0.service)" != "$getty" ||
-    fail "the idle getty was not restarted"
+# The login, from before the switch: its tree kept, and mounts both
+# ways still.
+test ! -e "/proc/$session/root/sw/gcc" || fail "the login sees /sw/gcc after the switch: not kept on its tree"
+in_session "mount -t tmpfs session-2 /mnt/session-2"
+mounted_in 1 /mnt/session-2 || fail "after the switch, the login's mount didn't reach PID 1"
+nsenter -t 1 -m mount -t tmpfs system-2 /mnt/system-2
+mounted_in "$session" /mnt/system-2 || fail "after the switch, PID 1's mount didn't reach the login"
+in_session exit
+nsenter -t 1 -m umount /mnt/session-1 /mnt/session-2 /mnt/system-1 /mnt/system-2 2> /dev/null || true
 systemctl restart systemd-journald.service
 journald="$(systemctl show -p MainPID --value systemd-journald.service)"
 behind="$("$swctl" status)"
