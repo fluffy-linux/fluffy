@@ -259,12 +259,25 @@ image_file() {
 # world's, each naming its image there, keep=user on the user's; and a
 # mount point for each on the root, unless /sw is a tree of its own now
 # (sw_is_tree; for an /init from before it was: sw/init.c).  The registry
-# is the world's source's (registry_use, before).
+# is the world's source's (registry_use, before).  mounts_changed says
+# whether what is mounted changed (an image, or a mount point, added or
+# gone), not only a keep mark: only then is /sw switched (applied).
+mounts_changed=""
+mount_pair() {
+    local src tgt
+    fs_str "$1" source src
+    fs_str "$1" target tgt
+    mounts_old+=("$src $tgt")
+}
 install() {
     local -n __set="$1"
-    local name file t fs tree=""
-    local -a get=()
+    local name file t fs tree="" old new
+    local -a get=() mounts_old=() mounts_new=()
     sw_is_tree && tree=1
+    table_load t "$root/etc/sw/fstab"
+    table_each "$t" mount_pair
+    dlcall mnt_free_table "$t"
+    old="$(printf '%s\n' "${mounts_old[@]}" | LC_ALL=C sort)"
     mkdir -p "$root/var/sw" "$root/etc/sw"
     for name in "${!__set[@]}"
     do
@@ -285,7 +298,11 @@ install() {
         call mnt_table_add_fs "$t" "$fs"
         dlcall mnt_unref_fs "$fs"
         test -n "$tree" || mkdir -p "$root/sw/$name"
+        mounts_new+=("$file /sw/$name")
     done
+    new="$(printf '%s\n' "${mounts_new[@]}" | LC_ALL=C sort)"
+    mounts_changed=""
+    test "$new" == "$old" || mounts_changed=1
     call mnt_table_replace_file "$t" "string:$root/etc/sw/fstab"
     chmod 0644 "$root/etc/sw/fstab"
     dlcall mnt_free_table "$t"
@@ -478,7 +495,31 @@ sw_switch() {
     if test -d /run/systemd/system
     then
         systemctl daemon-reexec
+        restart_idle_gettys
     fi
+}
+
+# restart_idle_gettys: the gettys no one is logged in through restarted,
+# so the next login is on the tree just switched to: a getty is a service
+# with a namespace of its own (init's drop-ins), a copy of PID 1's taken
+# when it started, and its login inherits it.  Idle is a getty whose main
+# process is still agetty (a login replaces it with login, then the
+# shell); one in use is left to its session.
+restart_idle_gettys() {
+    local unit pid comm
+    local -a idle=()
+    for unit in $(systemctl list-units --type=service --state=running --no-legend --plain \
+        'getty@*' 'serial-getty@*' 'console-getty.service' 'container-getty@*' |
+        while read -r u _; do echo "$u"; done)
+    do
+        pid="$(systemctl show -p MainPID --value "$unit")"
+        comm=""
+        test "$pid" -le 0 || read -r comm < "/proc/$pid/comm" 2> /dev/null || true
+        test "$comm" != agetty || idle+=("$unit")
+    done
+    (( ${#idle[@]} > 0 )) || return 0
+    systemctl restart "${idle[@]}"
+    log "swctl: restarted ${idle[*]}, no one logged in through them, for the next login"
 }
 
 # applied VAR: the change of /etc/sw/fstab put into effect now if it can
@@ -486,7 +527,10 @@ sw_switch() {
 # words.
 applied() {
     local -n __ap="$1"
-    if sw_switch
+    if test -z "$mounts_changed"
+    then
+        __ap="what is mounted is as it was"
+    elif sw_switch
     then
         __ap="mounted now (what runs keeps the files it has open)"
     else

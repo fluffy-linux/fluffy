@@ -152,7 +152,15 @@ running() { local s; s="$(systemctl is-system-running)"; test "$s" = running || 
 new_sees() { systemd-run --quiet --wait --collect /sw/bash/bin/bash -c "test -e $1"; }
 journald="$(systemctl show -p MainPID --value systemd-journald.service)"
 own_ns "$journald" || fail "journald (a service) is in PID 1's namespace"
-own_ns "$(systemctl show -p MainPID --value serial-getty@ttyS0.service)" && fail "the getty is not in PID 1's namespace"
+# (The getty's process can wait a while before it runs agetty, as
+# "(agetty)", still in PID 1's namespace: its own is made just before.)
+for _ in $(seq 60)
+do
+    getty="$(systemctl show -p MainPID --value serial-getty@ttyS0.service)"
+    test "$(cat "/proc/$getty/comm" 2> /dev/null)" != agetty || break
+    sleep 0.5
+done
+own_ns "$getty" || fail "the getty (a service) is in PID 1's namespace"
 before="$(packages)"
 test ! -e "$sw/gcc" || fail "gcc is installed before swctl add world"
 "$swctl" add world || fail "swctl add world: status $?"
@@ -167,6 +175,11 @@ running "after swctl add world"
 behind="$("$swctl" status)" && fail "swctl status says nothing is behind after swctl add world"
 echo "swctl status after add world: ${behind//$'\n'/, }"
 [[ "$behind" == *systemd-journald.service:* ]] || fail "swctl status doesn't name journald: $behind"
+# The getty, no one logged in through it, restarted by swctl onto the
+# new tree, for the next login.
+[[ "$behind" != *serial-getty@ttyS0.service:* ]] || fail "the idle getty is still behind: $behind"
+test "$(systemctl show -p MainPID --value serial-getty@ttyS0.service)" != "$getty" ||
+    fail "the idle getty was not restarted"
 systemctl restart systemd-journald.service
 journald="$(systemctl show -p MainPID --value systemd-journald.service)"
 behind="$("$swctl" status)"

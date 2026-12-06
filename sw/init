@@ -51,18 +51,19 @@ INSTALL() {
     # system's mounts (their mounts would stay in their namespace):
     # remount-fs, machine-id-commit, user-runtime-dir@ (a login's
     # /run/user/UID), sysext and confext, nspawn@, machined, portabled and
-    # mountfsd (mounts for containers and clients), volatile-root.  Nor,
-    # until a login joins PID 1's namespace itself, for the gettys and
-    # the emergency and rescue shells: a user's session sees /sw as the
-    # system has it, and what it mounts reaches the system.  60- after
-    # 50-, so these win.
+    # mountfsd (mounts for containers and clients), volatile-root.  Nor
+    # for the emergency and rescue shells, which repair the system's own
+    # mounts.  The gettys are services like the rest: a login keeps the
+    # tree its getty started on, a build in it never torn by a switch
+    # (swctl restarts the gettys no one is logged in through after one,
+    # so the next login gets the new tree).  60- after 50-, so these win.
     local d=$DESTDIR/sw/init/lib/systemd/system u
     mkdir -p $d/service.d
     printf '[Service]\nPrivateMounts=yes\n' > $d/service.d/50-fluffy-sw.conf
     for u in systemd-remount-fs systemd-machine-id-commit user-runtime-dir@ \
         systemd-sysext systemd-confext systemd-nspawn@ systemd-machined \
         systemd-portabled systemd-mountfsd systemd-volatile-root \
-        getty@ serial-getty@ console-getty container-getty@ emergency rescue
+        emergency rescue
     do
         mkdir -p $d/$u.service.d
         printf '[Service]\nPrivateMounts=no\n' > $d/$u.service.d/60-fluffy-sw.conf
