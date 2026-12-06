@@ -99,11 +99,13 @@ then
 fi
 if test $# -gt 0
 then
-    FLUFFY="$mnt" bash "$repo/swctl" "$@"
-    # bootstrap.sh installs the checkout's grub.cfg, the user's machine's:
-    # the test's own (boot-test.sh's) is kept.  (grub.cfg on an installed
-    # system is swctl's, later: NOTES, "The road ahead".)
+    # The test's own grub.cfg (boot-test.sh's, its serial console) kept
+    # across both: swctl writes the root's from its /etc/sw/grub.head and
+    # cmdline, which phase 4 gives it only for the running system, and
+    # bootstrap.sh installs the checkout's, the user's machine's.  Kept
+    # from before swctl, which writes it.
     cp "$mnt/boot/grub/grub.cfg" "$mnt/boot/grub/grub.cfg.test"
+    FLUFFY="$mnt" bash "$repo/swctl" "$@"
     (cd "$repo" && FLUFFY="$mnt" ./bootstrap.sh) > /dev/null
     mv -f "$mnt/boot/grub/grub.cfg.test" "$mnt/boot/grub/grub.cfg"
     rm -f "$mnt/boot/grub/grub.cfg.old"
