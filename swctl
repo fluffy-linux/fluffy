@@ -540,11 +540,13 @@ apply_change() {
     mkdir -p "$root/etc/sw" "$root/sw"
     if test -n "${3:-}"
     then
-        # (The world as signed, its bytes.)
-        cp --reflink=auto -- "$3.sig" "$root/var/sw/fstab.sig.new"
-        cp --reflink=auto -- "$3" "$root/var/sw/fstab.new"
-        mv -f -- "$root/var/sw/fstab.sig.new" "$root/var/sw/fstab.sig"
-        mv -f -- "$root/var/sw/fstab.new" "$root/var/sw/fstab"
+        # (The world as signed, its bytes, through names of apply_change's
+        # own: WORLD may be upgrade's fstab.new, build 259.)
+        exit_rm+=("$root/var/sw/fstab.sig.put" "$root/var/sw/fstab.put")
+        cp --reflink=auto -- "$3.sig" "$root/var/sw/fstab.sig.put"
+        cp --reflink=auto -- "$3" "$root/var/sw/fstab.put"
+        mv -f -- "$root/var/sw/fstab.sig.put" "$root/var/sw/fstab.sig"
+        mv -f -- "$root/var/sw/fstab.put" "$root/var/sw/fstab"
     fi
     table_save "$2" "$root/etc/sw/fstab"
     if test -n "$init_src"
