@@ -741,10 +741,15 @@ mount_chroot_shm() {
 # fstab_get TABLE PKG: PKG's line of TABLE (fs_by_name: of any version),
 # into fs (NULL without one), and its source, image's sha256 (in its
 # name: image_sum) and recipe checksum into fs_src, fs_img and fs_chk.
+# fs_line FS: the same of the line FS (NULL: none).
 fs="$NULL" fs_src="" fs_img="" fs_chk=""
 fstab_get() {
-    fs="$NULL" fs_src="" fs_img="" fs_chk=""
-    fs_by_name fs "$1" "$2"
+    local f
+    fs_by_name f "$1" "$2"
+    fs_line "$f"
+}
+fs_line() {
+    fs="$1" fs_src="" fs_img="" fs_chk=""
     if test "$fs" == "$NULL"
     then
         return 1
@@ -2284,8 +2289,10 @@ plan_fetch() {
 # A package whose build mounts one still to be built waits for its image,
 # so a rebuild giving the same image changes no checksum after it.
 plan_resolve() {
-    local pkg chk b ready rc img tag t
+    local pkg chk b ready rc img tag t mime="$FSTAB.recipe.$$"
+    local -A lines=()
     table_load t "$FSTAB"
+    table_names lines "$t"
     for pkg in "${order[@]}"
     do
         if test -n "${plan_state[$pkg]:-}"
@@ -2305,10 +2312,11 @@ plan_resolve() {
         then
             continue
         fi
-        chk="$(format_recipe_mime "$pkg" | sha256sum)"
-        chk="${chk%% *}"
+        # (The manifest in a file, sha256sum its one process: no subshells.)
+        format_recipe_mime "$pkg" > "$mime"
+        read -r chk _ < <(sha256sum < "$mime")
         pkg_recipe_chk["$pkg"]="$chk"
-        fstab_get "$t" "$pkg" || true
+        fs_line "${lines[$pkg]:-$NULL}" || true
         if test -n "$fs_img" && test "$fs_chk" == "$chk" &&
             { test -n "$ci_mode" || check_sha256 "$fs_src" "$fs_img" || cache_enabled; }
         then
@@ -2335,6 +2343,7 @@ plan_resolve() {
             esac
         done
     done
+    rm -f -- "$mime"
 }
 
 # world_opts ARG...: natively (no CROSS), plan_native set and the leading
