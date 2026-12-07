@@ -22,6 +22,7 @@ GITHUB = "https://api.github.com"
 # checksum alone, its image vetted, and CI's own, the checksum with the
 # suffix of a kind (see ci/cache.py).
 TAG_KINDS = ("built", "checked", "tree")
+BLOB_TRIES = 3  # fetches of a blob before giving up: one can end short with HTTP 200
 MANIFEST_TYPES = ", ".join([
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.oci.image.index.v1+json",
@@ -150,16 +151,25 @@ class Registry:
     def blob(self, digest, path):
         """The blob digest (sha256:...) into the file path, through
         path.part, never held whole (a tree can be gigabytes); fatal unless
-        it is that blob."""
+        it is that blob.  Fetched again, up to BLOB_TRIES in all, when what
+        came is not: a download can end short with HTTP 200 (build 266's
+        check-gcc, its tree fetched while a build's every check started at
+        once), and one not the blob is never kept."""
         part = path + ".part"
-        with open(part, "wb") as f:
-            status, _, _ = self.get(f"blobs/{digest}", into=f)
-        with open(part, "rb") as f:
-            got = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
-        if status != 200 or got != digest:
+        for tried in range(1, BLOB_TRIES + 1):
+            with open(part, "wb") as f:
+                status, _, _ = self.get(f"blobs/{digest}", into=f)
+            with open(part, "rb") as f:
+                got = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+            if status == 200 and got == digest:
+                os.replace(part, path)
+                return
             os.remove(part)
-            fatal(f"{self.what}: could not fetch a good blob {digest} (HTTP {status})")
-        os.replace(part, path)
+            log(f"{self.what}: blob {digest}: HTTP {status}, {'its digest' if got == digest else got} "
+                f"(try {tried} of {BLOB_TRIES})")
+            if tried < BLOB_TRIES:
+                time.sleep(10 * tried)
+        fatal(f"{self.what}: could not fetch a good blob {digest} in {BLOB_TRIES} tries")
 
     def digest(self, tag):
         """The image a tag names, the digest of its manifest's first layer
