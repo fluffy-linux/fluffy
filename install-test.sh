@@ -191,7 +191,15 @@ nsenter -t 1 -m env PATH="/run/install-test:/sw/*/bin" /sw/init/bin/sw-login -- 
 session=$!
 sleep 1
 in_session() { echo "$1" > /run/install-test/session; sleep 0.5; }
-mounted_in() { local mp; while read -r _ _ _ _ mp _; do test "$mp" != "$2" || return 0; done < "/proc/$1/mountinfo"; return 1; }
+# mounted_in PID MOUNTPOINT: whether PID's mount namespace has a mount on
+# MOUNTPOINT, its mountinfo read by libmount (common.sh's call).
+mounted_in() {
+    local t f
+    call -n t -r pointer mnt_new_table_from_file "string:/proc/$1/mountinfo"
+    dlcall -r pointer -n f mnt_table_find_target "$t" "string:$2" int:0
+    dlcall mnt_free_table "$t"
+    test "$f" != "$NULL"
+}
 own_ns "$session" || fail "the login is in PID 1's namespace"
 in_session "mount -t tmpfs session-1 /mnt/session-1"
 mounted_in 1 /mnt/session-1 || fail "the login's mount didn't reach PID 1"

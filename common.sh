@@ -701,7 +701,10 @@ snapshot_title() {
 # OPTIONS.
 grub_entry() {
     local pkg ver
-    image_parts "$2" pkg ver
+    if ! image_parts "$2" pkg ver
+    then
+        fatal "grub: $2 is no image named by its sha256"
+    fi
     printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s%s init=/init ro%s\n}\n\n' \
         "$1" "$2" "$ver" "$3" "${4:+ rootflags=subvol=$4}" "${5:+ $5}"
 }
@@ -755,7 +758,10 @@ write_grub() {
             printf 'set default=0\nset timeout=5\n'
         fi
         printf '\ninsmod btrfs\ninsmod part_gpt\nsearch --no-floppy --fs-uuid --set=root %s\n\n' "${r[uuid]}"
-        image_parts "$linux" pkg s
+        if ! image_parts "$linux" pkg s
+        then
+            fatal "grub: $root/etc/sw/fstab's /sw/linux, $linux, is no image named by its sha256"
+        fi
         grub_entry "Fluffy Linux $s" "$top$linux" "${r[partuuid]}" "${r[subvol]}" "$opts"
         if test -f "$root$grub_entries"
         then

@@ -2359,6 +2359,24 @@ plan_native_from() {
     if test -n "$native_1"
     then
         world_finals world_n1 "$native_1"
+        # Native-1's line of a package counts only while its NEEDS are its
+        # recipe's now: one whose recipe changed them (a NEED dropped or
+        # renamed) is as if native-1 had none, and taken as any such
+        # (rule 2, else cross), its next round converging again (the user,
+        # 2026-12-07: "per dependency" and not only "per package").
+        local had now
+        local -a needs=()
+        for name in "${!world_n1[@]}"
+        do
+            fs_needs needs "${world_n1[$name]}"
+            had="$(printf '%s\n' "${needs[@]}" | LC_ALL=C sort)"
+            now="$(printf '%s\n' ${pkg_needs[$name]:-} | LC_ALL=C sort)"
+            if test "$had" != "$now"
+            then
+                log "native-1's $name NEEDS ${needs[*]:-nothing}, its recipe now ${pkg_needs[$name]:-nothing}: not taken from native-1"
+                unset 'world_n1[$name]'
+            fi
+        done
     fi
     world_finals world_cross "$cross_world"
     # Rule 2's packages: none at first, then those whose every mount

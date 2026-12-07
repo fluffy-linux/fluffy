@@ -145,10 +145,6 @@ then
     system_fstab "$FLUFFY"
 fi
 
-# Its earlier place, /etc/fluffy/fstab, gone (no init reads it).
-rm -f "$FLUFFY/etc/fluffy/fstab"
-rmdir "$FLUFFY/etc/fluffy" 2> /dev/null || true
-
 # Trust, the user's choice: the sources whose worlds swctl installs, each
 # its key (/etc/sw/<source>.fstab.pub) and where its newest world is
 # (/etc/sw/<source>.fstab.image).  Fluffy's, from the checkout, unless

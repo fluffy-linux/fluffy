@@ -758,13 +758,10 @@ cmd_upgrade() {
     reg_get "$new" "$fstab" "$new.sig" "$sig"
     if test -f "$root/var/sw/fstab"
     then
-        # (One of an older format, its images not named by their sha256,
-        # is upgraded from without its age compared.)
         table_load t "$root/var/sw/fstab"
         if ! world_header "$t" old
         then
-            log "swctl: the installed world is of no format this swctl reads: upgrading from it, its age not compared"
-            old=()
+            fatal "swctl: the installed world is no world manifest"
         fi
         dlcall mnt_free_table "$t"
     fi
