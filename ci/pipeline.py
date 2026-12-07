@@ -129,7 +129,7 @@ def main(args):
     env = ""
     if os.environ.get("FLUFFY"):
         env += "FLUFFY=" + shlex.quote(os.environ["FLUFFY"]) + " "
-    native_cmd = env + "ci/step"
+    native_env = env
     if "CROSS" in os.environ:
         env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
     # A native half with no native-1 (the branch's first native world) is
@@ -168,13 +168,18 @@ def main(args):
         kind, pkg = ref.split(":", 1)
         return f"{kind}-{pkg}"
 
-    def native_plan(deps):
-        """The native half planned in this build, after DEPS."""
-        s = {"label": "plan", "key": "plan",
-             "command": literal(native_cmd + " plan" + tq)}
+    def plan_step(key, more_env, deps):
+        """KEY: the native half planned in this build (no CROSS), with
+        MORE_ENV, after DEPS; retried as every step is."""
+        s = {"label": key, "key": key, "command": literal(native_env + more_env + "ci/step plan" + tq),
+             "timeout_in_minutes": 30, "retry": retry}
         if deps:
             s["depends_on"] = deps
         steps.append(s)
+
+    def native_plan(deps):
+        """The native half planned in this build, after DEPS."""
+        plan_step("plan", "", deps)
 
     verify = os.environ.get("FLUFFY_VERIFY") == "1"
     builds, checks, rows_from = [], [], cover(plan)
@@ -208,9 +213,7 @@ def main(args):
         native_plan([])
     elif seed:
         # The seed's builds alone, then the native half planned again on it.
-        steps.append({"label": "seeded-plan", "key": "seeded-plan",
-                      "command": literal(native_cmd.replace("ci/step", "FLUFFY_CI_SEEDED=1 ci/step") + " plan" + tq),
-                      "depends_on": [step_key(half + b) for b in builds]})
+        plan_step("seeded-plan", "FLUFFY_CI_SEEDED=1 ", [step_key(half + b) for b in builds])
     elif not verify and targets == ["world"]:
         # After every build, whose rows it boots (natively, world's own
         # build need not come last).  A short limit, so that a wedged boot

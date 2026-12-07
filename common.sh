@@ -563,7 +563,7 @@ fs_sum() {
 }
 
 # fs_is_pass FS: whether the line FS is a -passN build's, its image
-# /sw/PKG-passN-VERSION.squashfs: a stage of the bootstrap, which no
+# /sw/PKG-passN-VERSION.SHA256.squashfs: a stage of the bootstrap, which no
 # system mounts.
 fs_is_pass() {
     local src pkg ver
@@ -654,6 +654,10 @@ grub_cmdline=/etc/sw/cmdline
 grub_tail=/etc/sw/grub.tail
 grub_entries=/etc/sw/grub.entries
 snapshots=/.snapshots
+# How many of swctl's snapshots are kept (swctl prunes the rest once a
+# change is done) and offered in grub, newest first (NOTES: "the last
+# five are offered in grub").
+snapshots_kept=5
 
 # A snapshot of swctl's is $snapshots/<UTC time>.swctl-WHAT, -N after it
 # for the Nth taken in one second: snapshots_of VAR ROOT, into VAR, ROOT's,
@@ -763,7 +767,9 @@ write_grub() {
                 fi
             done < "$root$grub_entries"
         fi
-        for (( s = ${#snaps[@]} - 1; s >= 0; s-- ))
+        # (The newest snapshots_kept alone: a change's own snapshot can be a
+        # sixth, whose oldest the change then prunes.)
+        for (( s = ${#snaps[@]} - 1; s >= 0 && s >= ${#snaps[@]} - snapshots_kept; s-- ))
         do
             snap="${snaps[s]##*/}"
             fstab_source src "${snaps[s]}/etc/sw/fstab" /sw/linux

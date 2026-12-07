@@ -65,7 +65,7 @@ def verify(path, sig):
     """The header of the world manifest path ({"commit", "created",
     "mode", "branch", "targets"}, and a native world's NATIVE_KEYS), if sig
     is a good signature of it by a trusted key and it is a world manifest
-    of format 1; else None."""
+    of this format (FORMAT); else None."""
     s = signify()
     if not any(subprocess.run([s, "-V", "-q", "-p", k, "-m", path, "-x", sig],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 for k in keys()):

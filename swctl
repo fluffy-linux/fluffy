@@ -455,11 +455,12 @@ sw_tree_line() {
     mount_squashfs "$src" "$tgt" ro,X-mount.mkdir
 }
 
-# sw_switch: when swctl works on the running system (no FLUFFY) and its
-# /sw is a tree of its own (a tmpfs: sw/init.c), /etc/sw/fstab's packages
-# made a new tree, put beneath /sw and the old one detached, at once
-# (NOTES, "Applying installs to a running system"), then systemd
-# re-executed from the new tree; 1 otherwise, nothing done.  The tree is
+# sw_switch: on the running system whose /sw is a tree of its own
+# (sw_is_tree, the caller's to ask), /etc/sw/fstab's packages made a new
+# tree, put beneath /sw and the old one detached, at once (NOTES,
+# "Applying installs to a running system"), then systemd re-executed from
+# the new tree; any failure fatal (never an if's condition, where errexit
+# would not hold: round 22).  The tree is
 # made in a mount namespace of swctl's own, / private there, so nothing of
 # it propagates; a clone of it is taken back, the namespace left.  A
 # process keeps every file it has open, and one in a mount namespace of
@@ -470,10 +471,6 @@ sw_tree_line() {
 # (sw_anchor) first: systemd made every mount shared when it started.
 sw_switch() {
     local t ns tree t0="${EPOCHREALTIME/./}" anchored=/run/swctl/anchored
-    if ! sw_is_tree
-    then
-        return 1
-    fi
     exec {ns}< /proc/1/ns/mnt
     call setns "int:$ns" "int:$(( CLONE_NEWNS ))"
     exec {ns}<&-
@@ -540,13 +537,9 @@ apply_change() {
     mkdir -p "$root/etc/sw" "$root/sw"
     if test -n "${3:-}"
     then
-        # (The world as signed, its bytes, through names of apply_change's
-        # own: WORLD may be upgrade's fstab.new, build 259.)
-        exit_rm+=("$root/var/sw/fstab.sig.put" "$root/var/sw/fstab.put")
-        cp --reflink=auto -- "$3.sig" "$root/var/sw/fstab.sig.put"
-        cp --reflink=auto -- "$3" "$root/var/sw/fstab.put"
-        mv -f -- "$root/var/sw/fstab.sig.put" "$root/var/sw/fstab.sig"
-        mv -f -- "$root/var/sw/fstab.put" "$root/var/sw/fstab"
+        # (The world as signed, its bytes.)
+        put_file "$3.sig" "$root/var/sw/fstab.sig"
+        put_file "$3" "$root/var/sw/fstab"
     fi
     table_save "$2" "$root/etc/sw/fstab"
     if test -n "$init_src"
@@ -558,15 +551,13 @@ apply_change() {
     if test -z "$mounts_changed"
     then
         change_how="what is mounted is as it was"
-    else
+    elif sw_is_tree
+    then
         change_switched=1
-        if sw_switch
-        then
-            change_how="mounted now (what runs keeps the files it has open)"
-        else
-            change_switched=""
-            change_how="they are mounted at the next boot"
-        fi
+        sw_switch
+        change_how="mounted now (what runs keeps the files it has open)"
+    else
+        change_how="they are mounted at the next boot"
     fi
     change_armed=""
     snapshots_prune
@@ -601,8 +592,7 @@ rollback() {
     do
         if test -f "$change_snap$f"
         then
-            cp --reflink=auto -a -- "$change_snap$f" "$f.new"
-            mv -f -- "$f.new" "$f"
+            put_file "$change_snap$f" "$f"
         else
             rm -f -- "$f"
         fi
@@ -614,6 +604,16 @@ rollback() {
     fi
     btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_DESTROY" "${change_snap##*/}"
     log "swctl: put back; $change_snap deleted"
+}
+
+# put_file SRC DST: DST made a copy of SRC (reflinked, its mode kept), at
+# once: through DST.put, a name of put_file's own (never a name another
+# step uses, as upgrade's fstab.new: build 259), renamed; DST.put removed
+# at exit if a failure left it.
+put_file() {
+    exit_rm+=("$2.put")
+    cp --reflink=auto -a -- "$1" "$2.put"
+    mv -f -- "$2.put" "$2"
 }
 
 # on_exit: at swctl's exit, a failed change rolled back (rollback), and
@@ -650,10 +650,9 @@ BTRFS_IOC_SUBVOL_CREATE=0x5000940e
 BTRFS_IOC_SNAP_DESTROY=0x5000940f
 BTRFS_IOC_SNAP_CREATE_V2=0x50009417
 BTRFS_SUBVOL_RDONLY=2
-# Where snapshots go (common.sh's snapshots), a subvolume of its own (so
-# a snapshot of / leaves it out), and how many of swctl's it keeps (NOTES:
-# "the last five are offered in grub").
-snapshots_kept=5
+# Where snapshots go and how many of swctl's are kept (common.sh's
+# snapshots and snapshots_kept): a subvolume of its own, so a snapshot of
+# / leaves it out.
 
 # btrfs_ioctl DIR REQUEST NAME [FD FLAGS]: the ioctl REQUEST on DIR with
 # NAME, FD and FLAGS in its args: struct btrfs_ioctl_vol_args without FD
