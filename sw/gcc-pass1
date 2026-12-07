@@ -3,15 +3,17 @@ source host-build
 VERSION=16.2.0
 GLIBC_VERSION=2.44
 
-# Upstream's releases/gcc-16.2.0 tag, as our fork has it: swbuild fetches
-# the pinned tag with git.  What the release tarball ships
+# Fluffy's branch fluffy/releases/gcc-16.2.0-pass1: upstream's
+# releases/gcc-16.2.0 tag with only LFS's lib64 edit and glibc's
+# absolute loader and startfile paths (see below); swbuild fetches the
+# pinned commit with git.  What the release tarball ships
 # prebuilt that this build uses (gengtype's flex scanner) the build
 # makes.  gmp, mpfr and mpc go in gcc's tree, as LFS has them: their
 # upstream tags (LFS puts the unmodified releases there), regenerated in
 # MAKE as sw/gmp, sw/mpfr and sw/mpc are, each with the autoconf,
 # automake and libtool its release was made with.
 ARCHIVES=(
-    1831ac03fd08e3400c16b29f21762e6b326a618d https://github.com/fluffy-linux/gcc.git#refs/tags/releases/gcc-$VERSION
+    51185ee6cf13de8e4b4f118d28bd864d940cc617 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-pass1
     f4f8671b53a05c7b70f0b1d4f4cf31bc87175cc5 https://github.com/fluffy-linux/gmp.git#refs/tags/gmp-6.3.0 gmp
     736ef3903ce50fc592268f69b6895c73da6adfb4 https://github.com/fluffy-linux/mpfr.git#refs/tags/4.2.2 mpfr
     532a18ae8222f928c58f7ffd1b4f0122062172bd https://github.com/fluffy-linux/mpc.git#refs/tags/1.4.1 mpc
@@ -24,8 +26,6 @@ ARCHIVES=(
     2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72 mpc-autoconf
     9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17 mpc-automake
     a0a05aeb25ab46792282fe7a363a7ec86173fa8d https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.4.7 mpc-libtool
-    d21dab1464de8eed7ffea38261c0cb30876160106de19d4c4a6c58cdb5836884 file://gcc-$VERSION-pass1-lib64.patch
-    6791bfd13c46336092f0319bde2bbab13e30c272d699de6771b10d7e8f127486 file://gcc-$VERSION-pass1-linux64.patch
 )
 
 NEEDS=(
@@ -66,21 +66,17 @@ gcc_libs_regen() {
     done
 }
 
-# Stock gcc: this cross compiler runs only on the build host, against the
-# host's C library, so it gets none of Fluffy's gcc commits.  Where the
-# other gccs search /sw/*, it is given the absolute paths of the packages
-# the cross passes use: glibc, linux-headers, binutils and libstdcpp.
+# Nearly stock gcc: this cross compiler runs only on the build host,
+# against the host's C library, so it gets none of
+# fluffy/releases/gcc-16.2.0's commits, only its own branch's two.  Where
+# the other gccs search /sw/*, it is given the absolute paths of the
+# packages the cross passes use: glibc, linux-headers, binutils and
+# libstdcpp.
 MAKE() {
     gcc_libs_regen
     mv -v ../mpfr mpfr
     mv -v ../mpc mpc
     mv -v ../gmp gmp
-
-    # LFS's lib64 edit and the pass's own loader and startfile paths, as
-    # patches, not commits: this pass builds the bare tag (see the
-    # patches' headers).
-    patch -Z -Np1 -i ../gcc-$VERSION-pass1-lib64.patch
-    patch -Z -Np1 -i ../gcc-$VERSION-pass1-linux64.patch
 
     mkdir -v build
     cd build
