@@ -136,7 +136,7 @@ recipe_eval() {
     do
         require_plain_name "$piece" "invalid piece in $2's CHECKS: '$piece'"
     done
-    if (( ${#CHECKS[@]} > 0 )) && test "$(type -t CHECK)" != "function"
+    if (( ${#CHECKS[@]} > 0 )) && ! declare -F CHECK > /dev/null
     then
         fatal "$2 has CHECKS but no CHECK"
     fi
@@ -150,12 +150,12 @@ recipe_eval() {
     if test -n "$SWBUILD"
     then
         require_plain_name "$SWBUILD" "invalid package name: $SWBUILD"
-        if test "$(type -t SWBUILD_ENV)" == "function"
+        if declare -F SWBUILD_ENV > /dev/null
         then
             fatal "$2's build environment names a build tool ($SWBUILD) and defines SWBUILD_ENV: the tool's is the phases'"
         fi
     else
-        if test "$(type -t SWBUILD_ENV)" != "function"
+        if ! declare -F SWBUILD_ENV > /dev/null
         then
             fatal "$2's build environment names no build tool (SWBUILD) and defines no SWBUILD_ENV"
         fi
@@ -210,7 +210,7 @@ tree_file=/sw/.build/tree.squashfs
 # digits) starts each, so an entry ends at the next one.  The first entry
 # is the source itself and takes no DIRECTORY.
 is_checksum() {
-    [[ "$1" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+    { test "${#1}" == 40 || test "${#1}" == 64; } && [[ "$1" != *[!0-9a-f]* ]]
 }
 # is_tarball NAME: whether the archive NAME is a tar file, compressed or not.
 is_tarball() {
@@ -1150,7 +1150,7 @@ install_notices() {
 }
 
 lockdown() {
-    if test "$(type -t "$1")" != "function"
+    if ! declare -F "$1" > /dev/null
     then
         return 0
     fi
@@ -1439,7 +1439,7 @@ build_single_pkg() {
         if test "$ci_mode" != "defer"
         then
             run_checks
-        elif test "$(type -t CHECK)" == "function"
+        elif declare -F CHECK > /dev/null
         then
             run_phase TREE squashfs_exec squash_tree
         fi
@@ -1531,7 +1531,7 @@ format_recipe_mime() {
 plan_native="" native_1="" cross_world=""
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_keep=() pkg_sourced=() pkg_has_check=() pkg_checks=()
-declare -A pkg_mounts=() plan_run=() plan_at=() mount_rank=()
+declare -A pkg_mounts=() bneeds_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
 declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
 
@@ -1572,7 +1572,7 @@ plan_load() {
         # take the image of the file as it was (build 190's init).
         # (sha256sum, not sha256_of: a file edited in place would keep an
         # xattr no longer its own.)
-        local a sum f
+        local a f
         for (( a = 0; a + 1 < ${#ARCHIVES[@]}; a++ ))
         do
             if ! is_checksum "${ARCHIVES[a]}"
@@ -1588,11 +1588,8 @@ plan_load() {
             then
                 fatal "$pkg_name: no $f, its ARCHIVES' ${ARCHIVES[a+1]}"
             fi
-            read -r sum _ < <(sha256sum "$f")
-            if test "$sum" != "${ARCHIVES[a]}"
-            then
-                fatal "$dir/$pkg_name: ${ARCHIVES[a+1]} is $sum now, but its ARCHIVES pin ${ARCHIVES[a]}: pin it anew"
-            fi
+            # (Checked once every recipe is read, all in one sha256sum.)
+            pin_files+=("$f") pin_sums+=("${ARCHIVES[a]}") pin_of+=("$dir/$pkg_name: ${ARCHIVES[a+1]}")
         done
 
         # A git branch has one tip, and a build fails unless the branch is
@@ -1623,6 +1620,11 @@ plan_load() {
         for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}" ${SWBUILD:+"SWBUILD:$SWBUILD"}
         do
             kind="${need%%:*}" need="${need#*:}"
+            # (A name already found in this directory was checked then.)
+            if test "${pkg_dir[$need]:-}" == "$dir"
+            then
+                continue
+            fi
             require_plain_name "$need" "invalid package name: $need (in $kind of $pkg_name)"
             if ! test -f "$dir/$need"
             then
@@ -1637,7 +1639,7 @@ plan_load() {
         pkg_keep["$pkg_name"]="${KEEP:-}"
         pkg_checks["$pkg_name"]="${CHECKS[*]}"
         pkg_has_check["$pkg_name"]=0
-        if test "$(type -t CHECK)" == "function"
+        if declare -F CHECK > /dev/null
         then
             pkg_has_check["$pkg_name"]=1
         fi
@@ -1670,7 +1672,25 @@ plan_load() {
         root_nodes+=("build:$recipe_name")
     done
 
+    local -a pin_files=() pin_sums=() pin_of=()
     dfs ${plan_native:+-s} order build_step "${root_nodes[@]}"
+    if (( ${#pin_files[@]} > 0 ))
+    then
+        local i sum
+        i=0
+        while read -r sum _
+        do
+            if test "$sum" != "${pin_sums[i]}"
+            then
+                fatal "${pin_of[i]} is $sum now, but its ARCHIVES pin ${pin_sums[i]}: pin it anew"
+            fi
+            i=$(( i + 1 ))
+        done < <(sha256sum -- "${pin_files[@]}")
+        if test "$i" != "${#pin_files[@]}"
+        then
+            fatal "sha256sum gave $i sums for ${#pin_files[@]} files"
+        fi
+    fi
 
     local node
     local -a pkgs=()
@@ -1714,13 +1734,14 @@ plan_label() {
 
 # plan_needs_step PKG: dfs's step over the plan's NEEDS.
 plan_needs_step() {
-    read -ra step_deps <<< "${pkg_needs[$1]:-}"
+    # (Names are plain, checked: split as words, no here-string's pipe.)
+    step_deps=(${pkg_needs[$1]:-})
 }
 
 # plan_mounts PKG: pkg_mounts[PKG], what PKG's build mounts (its
 # BUILD_NEEDS and all they NEED, in plan order), worked out once.
 plan_mounts() {
-    local n b
+    local n b x
     if test -n "${pkg_mounts[$1]+x}"
     then
         return 0
@@ -1735,16 +1756,36 @@ plan_mounts() {
         dfs -s r plan_needs_step "$1"
         plan_run["$1"]="${r[*]}"
     }
-    local -a m=()
-    for b in ${pkg_bneeds[$1]:-}
+    # (Packages with the same BUILD_NEEDS mount the same: worked out once.)
+    local key="+${pkg_bneeds[$1]:-}"
+    if test -n "${bneeds_mounts[$key]+x}"
+    then
+        pkg_mounts["$1"]="${bneeds_mounts[$key]}"
+        return 0
+    fi
+    # The BUILD_NEEDS latest in the plan first: a BUILD_NEED already
+    # among the mounts brought all it NEEDS with it, so it is passed over.
+    local -a m=() bs=() at
+    for b in ${key#+}
     do
+        bs[${plan_at[$b]}]="$b"
+    done
+    at=("${!bs[@]}")
+    for (( n = ${#at[@]} - 1; n >= 0; n-- ))
+    do
+        b="${bs[${at[n]}]}"
+        if test -n "${m[${at[n]}]:-}"
+        then
+            continue
+        fi
         run_set "$b"
-        for n in ${plan_run[$b]}
+        for x in ${plan_run[$b]}
         do
-            m[${plan_at[$n]}]="$n"
+            m[${plan_at[$x]}]="$x"
         done
     done
     pkg_mounts["$1"]="${m[*]}"
+    bneeds_mounts["$key"]="${m[*]}"
 }
 
 # The binary cache (see NOTES, "The cache's tags by recipe checksum"):
@@ -1853,11 +1894,18 @@ root_recipes() {
         return 0
     fi
     local pkg dir
+    local -A seen=()
     for pkg in "${order[@]}"
     do
         # As build_single_pkg names it (absolute from $PWD, links kept),
-        # only with its .. taken out, as the root will.
+        # only with its .. taken out, as the root will; each directory
+        # once (the recipes share a few).
         dir="${pkg_dir[$pkg]}"
+        if test -n "${seen[$dir]:-}"
+        then
+            continue
+        fi
+        seen["$dir"]=1
         if ! [[ "$dir" == /* ]]
         then
             dir="$PWD/$dir"
@@ -2319,18 +2367,20 @@ world_opts() {
 }
 
 # world_finals VAR FSTAB: into VAR, by mount point's name, the line of
-# FSTAB's final of each package of the plan (fs_by_name: at /sw/glibc,
+# FSTAB's final of each package of the plan (table_names: at /sw/glibc,
 # glibc-2.44's, never glibc-pass1's), each naming its image checksum.
 # FSTAB's table stays loaded, for its lines.
 world_finals() {
     local -n __wf="$1"
     local t pkg name fs chk
+    local -A by_name=()
     table_load t "$2"
+    table_names by_name "$t"
     for pkg in "${order[@]}"
     do
         mount_name name "$pkg"
-        fs_by_name fs "$t" "$name"
-        if test "$fs" == "$NULL"
+        fs="${by_name[$name]:-}"
+        if test -z "$fs"
         then
             continue
         fi
@@ -2364,14 +2414,24 @@ plan_native_from() {
         # renamed) is as if native-1 had none, and taken as any such
         # (rule 2, else cross), its next round converging again (the user,
         # 2026-12-07: "per dependency" and not only "per package").
-        local had now
-        local -a needs=()
+        local n
+        local -a needs=() now=()
+        local -A had=()
         for name in "${!world_n1[@]}"
         do
             fs_needs needs "${world_n1[$name]}"
-            had="$(printf '%s\n' "${needs[@]}" | LC_ALL=C sort)"
-            now="$(printf '%s\n' ${pkg_needs[$name]:-} | LC_ALL=C sort)"
-            if test "$had" != "$now"
+            now=(${pkg_needs[$name]:-})
+            had=()
+            for n in "${needs[@]}"
+            do
+                had["$n"]=1
+            done
+            for n in "${now[@]}"
+            do
+                unset 'had[$n]'
+            done
+            # The same NEEDS: as many, and none of now's not had.
+            if test "${#needs[@]}" != "${#now[@]}" || test "${#had[@]}" != 0
             then
                 log "native-1's $name NEEDS ${needs[*]:-nothing}, its recipe now ${pkg_needs[$name]:-nothing}: not taken from native-1"
                 unset 'world_n1[$name]'
@@ -2379,6 +2439,13 @@ plan_native_from() {
         done
     fi
     world_finals world_cross "$cross_world"
+    # Each package's mount point's name, once.
+    local -A at=()
+    for pkg in "${order[@]}"
+    do
+        mount_name name "$pkg"
+        at["$pkg"]="$name"
+    done
     # Rule 2's packages: none at first, then those whose every mount
     # point is in native-1 or theirs, until no more join.
     while test -n "$grew"
@@ -2393,8 +2460,7 @@ plan_native_from() {
             plan_mounts "$pkg"
             for m in ${pkg_mounts[$pkg]}
             do
-                mount_name name "$m"
-                if test -z "${world_n1[$name]:-}${built[$m]:-}"
+                if test -z "${world_n1[${at[$m]}]:-}${built[$m]:-}"
                 then
                     continue 2
                 fi
@@ -2402,38 +2468,65 @@ plan_native_from() {
             built["$pkg"]=1 grew=1
         done
     done
-    # Each mount point's source, the same for every build mounting it.
-    for pkg in "${order[@]}"
+    # Each mount point's source, the same for every build mounting it:
+    # each package of the plan's, once; one with none is fatal only if a
+    # build mounts it.
+    local -A none=()
+    for m in "${order[@]}"
     do
-        for m in ${pkg_mounts[$pkg]}
-        do
-            if test -n "${mount_from[$m]:-}"
-            then
-                continue
-            fi
-            mount_name name "$m"
-            if test -n "${world_n1[$name]:-}"
-            then
-                fs_sum chk "${world_n1[$name]}"
-                mount_from["$m"]="$name:native-1" pkg_in_chk["$m"]="$chk"
-            elif test -n "${built[$m]:-}"
-            then
-                mount_from["$m"]="$name:build:$m"
-            elif test -n "${world_cross[$name]:-}"
-            then
-                fs_sum chk "${world_cross[$name]}"
-                mount_from["$m"]="$name:cross" pkg_in_chk["$m"]="$chk"
-            else
-                fatal "$1: no image for /sw/$name, which ${pkg_dir[$pkg]}/$pkg builds with: not in native-1${native_1:+ ($native_1)}, not built natively here, not in the cross world ($cross_world)"
-            fi
-        done
+        name="${at[$m]}"
+        if test -n "${world_n1[$name]:-}"
+        then
+            fs_sum chk "${world_n1[$name]}"
+            mount_from["$m"]="$name:native-1" pkg_in_chk["$m"]="$chk"
+        elif test -n "${built[$m]:-}"
+        then
+            mount_from["$m"]="$name:build:$m"
+        elif test -n "${world_cross[$name]:-}"
+        then
+            fs_sum chk "${world_cross[$name]}"
+            mount_from["$m"]="$name:cross" pkg_in_chk["$m"]="$chk"
+        else
+            none["$m"]=1
+        fi
     done
+    if (( ${#none[@]} > 0 ))
+    then
+        for pkg in "${order[@]}"
+        do
+            for m in ${pkg_mounts[$pkg]}
+            do
+                if test -n "${none[$m]:-}"
+                then
+                    fatal "$1: no image for /sw/${at[$m]}, which ${pkg_dir[$pkg]}/$pkg builds with: not in native-1${native_1:+ ($native_1)}, not built natively here, not in the cross world ($cross_world)"
+                fi
+            done
+        done
+    fi
     # Each package after what it mounts from this build.
+    local was="${order[*]}"
     dfs order built_here_step "${order[@]}"
-    plan_at=() pkg_mounts=()
+    if test "${order[*]}" == "$was"
+    then
+        return 0
+    fi
+    plan_at=()
     for pkg in "${order[@]}"
     do
         plan_at["$pkg"]="${#plan_at[@]}"
+    done
+    # Each package's mounts in that order (plan_mounts's), not worked out
+    # again.
+    bneeds_mounts=()
+    local -a o=()
+    for pkg in "${!pkg_mounts[@]}"
+    do
+        o=()
+        for m in ${pkg_mounts[$pkg]}
+        do
+            o[${plan_at[$m]}]="$m"
+        done
+        pkg_mounts["$pkg"]="${o[*]}"
     done
 }
 

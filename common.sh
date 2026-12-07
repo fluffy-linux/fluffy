@@ -285,6 +285,23 @@ fs_by_name() {
     table_each "$2" fs_by_name_match
 }
 
+# table_names VAR TABLE: into the associative array VAR, by package, the
+# line of TABLE fs_by_name gives for it: every package's at once, TABLE
+# read once, for lookups of many packages (a lookup each rereads TABLE).
+table_names() {
+    local -n __tn="$1"
+    __tn=()
+    table_names_line() {
+        local src pkg ver
+        fs_str "$1" source src
+        if image_parts "$src" pkg ver && test -z "${__tn[$pkg]+x}"
+        then
+            __tn["$pkg"]="$1"
+        fi
+    }
+    table_each "$2" table_names_line
+}
+
 # dfs [-s] VAR STEP NODE...: into VAR, NODEs and all they lead to, depth
 # first, each after what it leads to; STEP NODE sets step_deps.  A cycle is
 # fatal; with -s, its edge back is skipped.
@@ -320,7 +337,11 @@ dfs() {
         __dfs_stack+=("$__dfs_node")
         for __dfs_dep in "${step_deps[@]}"
         do
-            dfs_visit "$__dfs_dep"
+            # (A node done is passed over here, not in a call: most are.)
+            if test "${__dfs_state[$__dfs_dep]:-0}" != 2
+            then
+                dfs_visit "$__dfs_dep"
+            fi
         done
         unset '__dfs_stack[-1]'
         __dfs_state["$__dfs_node"]=2
@@ -404,7 +425,7 @@ kept_roots() {
 }
 
 # needs_closure VAR TABLE [-f] ROOT...: into VAR, ROOTs and all they NEED,
-# transitively, by TABLE's lines (fs_by_name, X-fluffy.needs), each
+# transitively, by TABLE's lines (table_names, X-fluffy.needs), each
 # after what it NEEDS, and each one's line into needs_line[NAME].  The one
 # walk of NEEDS: what a build mounts (swbuild's mount_pkgs), what goes on
 # a disk (swbuild deploy) and what a system installs (swctl install_set).
@@ -425,12 +446,12 @@ needs_closure() {
         __final=1
         shift
     fi
-    local -A __by=()
+    local -A __by=() __names=()
+    table_names __names "$__table"
     needs_line=()
     needs_step() {
-        local __ns_fs __ns_d
-        fs_by_name __ns_fs "$__table" "$1"
-        if test "$__ns_fs" == "$NULL"
+        local __ns_fs="${__names[$1]:-}" __ns_d
+        if test -z "$__ns_fs"
         then
             fatal "no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"
         fi
@@ -536,17 +557,24 @@ mount_name() {
 # if IMAGE is not so named.  image_sum VAR IMAGE: into VAR, its sha256 alone.
 image_parts() {
     local -n __ip_pkg="$2" __ip_ver="$3"
-    local __ip_base="${1##*/}" __ip_s
-    if ! [[ "$__ip_base" =~ ^(.+)-([^-]+)\.([0-9a-f]{64})\.squashfs$ ]]
+    local __ip_base="${1##*/}" __ip_rest __ip_s
+    # (By expansions, not a regular expression: this is called for every
+    # line of every table read, and the expansions are three times faster.)
+    __ip_rest="${__ip_base%.squashfs}"
+    __ip_s="${__ip_rest##*.}"
+    __ip_rest="${__ip_rest%.*}"
+    if test "$__ip_rest.$__ip_s.squashfs" != "$__ip_base" ||
+        test "${#__ip_s}" != 64 || [[ "$__ip_s" == *[!0-9a-f]* ]] ||
+        ! [[ "$__ip_rest" == ?*-+([!-]) ]]
     then
         return 1
     fi
-    __ip_pkg="${BASH_REMATCH[1]}"
-    __ip_ver="${BASH_REMATCH[2]}"
+    __ip_pkg="${__ip_rest%-*}"
+    __ip_ver="${__ip_rest##*-}"
     if test -n "${4:-}"
     then
         local -n __ip_sum="$4"
-        __ip_sum="${BASH_REMATCH[3]}"
+        __ip_sum="$__ip_s"
     fi
 }
 image_sum() {
