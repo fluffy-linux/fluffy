@@ -403,8 +403,17 @@ install-test)
     test $# -eq 0 || { echo "Usage: ci/step install-test" >&2; exit 2; }
     tag="world.${BUILDKITE_COMMIT:?}"
     test ! -v CROSS || tag+=.cross
+    # Natively, from the branch's last native world (the build's pinned
+    # native-1, its line of the meta-data worlds; none at bootstrap, or
+    # seeded), upgraded to this one by its own swctl, as users' are.
+    from=()
+    if test ! -v CROSS
+    then
+        n1="$(buildkite-agent meta-data get worlds | awk '$1 == "native-1" { print $2 }')"
+        test -z "$n1" || from=(--from "$n1")
+    fi
     rc=0
-    sudo --preserve-env=BUILDKITE ./install-test.sh --out install-test "$tag" || rc=$?
+    sudo --preserve-env=BUILDKITE ./install-test.sh --out install-test "${from[@]}" "$tag" || rc=$?
     for phase in install-test/*/
     do
         test -s "$phase/annotation.md" || continue

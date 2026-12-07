@@ -35,7 +35,9 @@ and, for a native world:
   promote       --hold: the world published as world.<commit> alone,
                 nothing vetted, the branch's tag not moved
   install-test  once promote has passed: swctl installs the world on a
-                bare VM, adds world and removes it, each booted
+                bare VM (natively, the branch's last world first, upgraded
+                to this one by its own swctl), adds world and removes it,
+                each booted
   advance       once the install test has passed: promote again, without
                 --hold: the plan vetted, the branch's tag moved
 and, for a cross world:
@@ -257,8 +259,8 @@ def main(args):
         if plan["mode"] == "native":
             promoters.append(step("promote", step_cmd + " promote --hold" + tq, builds + checks + list(boots) + converges))
             step("install-test", step_cmd + " install-test", ["promote"], timeout_in_minutes=45,
-                 artifact_paths=["install-test/*.fstab", "install-test/*.sh", "install-test/*/*.log",
-                                 "install-test/*/grub.cfg"])
+                 artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world", "install-test/*.sh",
+                                 "install-test/*/*.log", "install-test/*/grub.cfg"])
             promoters.append(step("advance", step_cmd + " promote" + tq, ["install-test"]))
         else:
             promoters.append(step("promote", step_cmd + " promote" + tq, builds + checks + list(boots)))

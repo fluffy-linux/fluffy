@@ -21,14 +21,23 @@
 # the same world, on the image: the images no line names (world's)
 # deleted, every line's kept.
 #
-# Usage: sudo ./install-test.sh [--out DIR] TAG
+#
+# With --from FROM (CI's: the branch's last native world, the build's
+# native-1), the bare image is upgraded to the world FROM instead, vim
+# kept by hand with its own swctl, and then upgraded to TAG by its own
+# swctl (FROM's), as an installed system is: every line then names the
+# image TAG's world has for it, the images no line names deleted, vim
+# kept still, and it boots.
+#
+# Usage: sudo ./install-test.sh [--out DIR] [--from FROM] TAG
 #
 # Outputs, in DIR (default ./install-test): a directory per boot,
-# 1-upgrade, 2-add-world, 3-remove-world, 4-live and 5-snapshot, each
-# boot-test.sh's (4-live's guest.log the guest's own checks), each step's
-# /etc/sw/fstab (N-STEP.fstab) and its /var/sw's images
-# (N-STEP.fstab.images), the guest's script (4-guest.sh), and the image,
-# 1-upgrade/disk.img, kept after a failure.
+# 1-install (and with --from, 1-upgrade), 2-add-world, 3-remove-world,
+# 4-live and 5-snapshot, each boot-test.sh's (4-live's guest.log the
+# guest's own checks), each step's /etc/sw/fstab (N-STEP.fstab), its
+# /var/sw's images (N-STEP.fstab.images) and the world installed
+# (N-STEP.fstab.world), the guest's script (4-guest.sh), and the image,
+# 1-install/disk.img, kept after a failure.
 #
 # Environment: SIZE (the image's size, default 16G: world's images too),
 # and boot-test.sh's (TIMEOUT, MEM, SMP...).
@@ -39,10 +48,12 @@ say() { echo "install-test: $*" >&2; }
 usage() { sed -n '/^# Usage:/,/^# Outputs/{/^# Outputs/q; s/^# \{0,1\}//; p}' "$0" >&2; exit 2; }
 
 OUT="$PWD/install-test"
+FROM=""
 while test $# -gt 0
 do
     case "$1" in
         --out) OUT="${2:?}"; shift 2 ;;
+        --from) FROM="${2:?}"; shift 2 ;;
         -h|--help) usage ;;
         -*) usage ;;
         *) break ;;
@@ -63,7 +74,7 @@ source "$REPO/common.sh"
 OUT="$(realpath -m "$OUT")"
 export SIZE="${SIZE:-16G}"
 mkdir -p "$OUT"
-IMG="$OUT/1-upgrade/disk.img"
+IMG="$OUT/1-install/disk.img"
 # The output belongs to whoever ran sudo, however this ends (on CI, the
 # agent, which uploads it and must be able to clean its checkout: root's
 # files left there fail the next job's checkout on that agent).
@@ -75,27 +86,63 @@ give_back() {
 }
 trap give_back EXIT
 
-# on_image FILE [ARG...]: swctl ARGs run on the image's root (which writes
-# its grub.cfg, by the boot test's settings, and its /init); then the
-# root's /etc/sw/fstab written as FILE (by libmount), and its /var/sw's
-# images named in FILE.images.  In a mount namespace of their own, so
-# nothing they mount reaches any other.
+# on_image [--own] [--to TAG] FILE [ARG...]: swctl ARGs run on the
+# image's root (which writes its grub.cfg, by the boot test's settings,
+# and its /init): this checkout's swctl, or with --own the image's own
+# (its /sw/swctl line's image, mounted: what the installed system runs);
+# with --to, its one source (/etc/sw/*.fstab.image) pointed first at the
+# world TAG of the same registry.  Then the root's /etc/sw/fstab written
+# as FILE (by libmount), its /var/sw's images named in FILE.images, and
+# the world it installed (/var/sw/fstab, its bytes) copied to FILE.world.
+# In a mount namespace of their own, so nothing they mount reaches any
+# other.
 on_image() {
-    unshare -m --propagation private bash -s "$REPO" "$IMG" "$@" << "EOF"
+    local own="" to=""
+    while true
+    do
+        case "$1" in
+            --own) own=1; shift ;;
+            --to) to="${2:?}"; shift 2 ;;
+            *) break ;;
+        esac
+    done
+    unshare -m --propagation private bash -s "$REPO" "$IMG" "$own" "$to" "$@" << "EOF"
 set -euo pipefail
-repo="$1" img="$2" out="$3"
-shift 3
+repo="$1" img="$2" own="$3" to="$4" out="$5"
+shift 5
 source "$repo/common.sh"
-loop="" mnt="$(mktemp -d)"
-trap 'mountpoint -q "$mnt" && umount "$mnt"; rmdir "$mnt"; test -z "$loop" || losetup -d "$loop"' EXIT
+loop="" mnt="$(mktemp -d)" sw="$(mktemp -d)"
+trap 'mountpoint -q "$sw" && umount "$sw"; mountpoint -q "$mnt" && umount "$mnt"; rmdir "$sw" "$mnt"; test -z "$loop" || losetup -d "$loop"' EXIT
 attach_image loop "$img"
 mount -o subvol=@ "${loop}p2" "$mnt"
-test $# -eq 0 || FLUFFY="$mnt" bash "$repo/swctl" "$@"
+if test -n "$to"
+then
+    sources=("$mnt"/etc/sw/*.fstab.image)
+    if (( ${#sources[@]} != 1 )) || test ! -f "${sources[0]}"
+    then
+        fatal "install-test: the image has no one source (/etc/sw/*.fstab.image)"
+    fi
+    ref="$(< "${sources[0]}")"
+    printf '%s:%s\n' "${ref%:*}" "$to" > "${sources[0]}"
+fi
+swctl="$repo/swctl"
+if test -n "$own"
+then
+    fstab_source src "$mnt/etc/sw/fstab" /sw/swctl
+    if test -z "$src"
+    then
+        fatal "install-test: the image mounts no /sw/swctl"
+    fi
+    mount_squashfs "$mnt$src" "$sw" ro
+    swctl="$sw/bin/swctl"
+fi
+test $# -eq 0 || FLUFFY="$mnt" bash "$swctl" "$@"
 table_load t "$mnt/etc/sw/fstab"
 table_save "$t" "$out"
 images=("$mnt"/var/sw/*.squashfs)
 test -e "${images[0]}" || images=()
 printf '%s\n' "${images[@]##*/}" > "$out.images"
+cp "$mnt/var/sw/fstab" "$out.world"
 EOF
 }
 
@@ -119,9 +166,47 @@ lines_of() {
     echo "$n"
 }
 
-say "1: swctl upgrade to $TAG, on a bare image"
-"$REPO/boot-test.sh" --install "$TAG" --keep --out "$OUT/1-upgrade"
-on_image "$OUT/1-upgrade.fstab"
+# world_has FS: whether the line FS names the image the world installed
+# (the global world, a file) has for its mount point; dies if not.
+world_has() {
+    local tgt src want
+    fs_str "$1" target tgt
+    fs_str "$1" source src
+    fstab_source want "$world" "$tgt"
+    if test "${src##*/}" != "${want##*/}"
+    then
+        die "$tgt mounts ${src##*/}; the world has ${want:-no line for it}"
+    fi
+}
+
+if test -z "$FROM"
+then
+    say "1: swctl upgrade to $TAG, on a bare image"
+    "$REPO/boot-test.sh" --install "$TAG" --keep --out "$OUT/1-install"
+    on_image "$OUT/1-upgrade.fstab"
+else
+    say "1: swctl upgrade to $FROM, on a bare image; vim kept, by its own swctl; then its own swctl upgrades it to $TAG"
+    "$REPO/boot-test.sh" --install "$FROM" --keep --out "$OUT/1-install"
+    on_image --own "$OUT/1-install.fstab" add vim
+    if ! kept_as "$OUT/1-install.fstab" vim user
+    then
+        die "vim isn't kept after $FROM's swctl add vim"
+    fi
+    on_image --own --to "$TAG" "$OUT/1-upgrade.fstab" upgrade
+    if ! kept_as "$OUT/1-upgrade.fstab" vim user
+    then
+        die "vim, kept by hand, isn't kept after the upgrade from $FROM"
+    fi
+    world="$OUT/1-upgrade.fstab.world"
+    table_load t "$OUT/1-upgrade.fstab"
+    table_each "$t" world_has
+    dlcall mnt_free_table "$t"
+    if ! test "$(wc -l < "$OUT/1-upgrade.fstab.images")" = "$(lines_of "$OUT/1-upgrade.fstab")"
+    then
+        die "$(wc -l < "$OUT/1-upgrade.fstab.images") images after the upgrade from $FROM, for $(lines_of "$OUT/1-upgrade.fstab") lines"
+    fi
+    "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/1-upgrade"
+fi
 
 say "2: swctl add vim, then swctl add world"
 on_image "$OUT/2-add-vim.fstab" add vim
@@ -343,4 +428,4 @@ then
     die "$(wc -l < "$OUT/6-upgrade.fstab.images") images after swctl upgrade, for $(lines_of "$OUT/6-upgrade.fstab") lines"
 fi
 
-say "PASS: upgrade ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), remove world (vim kept), each booted; add world and remove world on the running system with its own swctl ($(lines_of "$OUT/4-before.fstab") packages); the newest snapshot booted from swctl's grub.cfg; upgrade again, the images no line names deleted ($(wc -l < "$OUT/6-upgrade.fstab.images") kept)"
+say "PASS: upgrade${FROM:+ from $FROM by its own swctl, vim kept} ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), remove world (vim kept), each booted; add world and remove world on the running system with its own swctl ($(lines_of "$OUT/4-before.fstab") packages); the newest snapshot booted from swctl's grub.cfg; upgrade again, the images no line names deleted ($(wc -l < "$OUT/6-upgrade.fstab.images") kept)"
