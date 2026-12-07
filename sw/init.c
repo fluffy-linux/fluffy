@@ -18,6 +18,12 @@
 #define SW_DIR "/sw"
 #define SW_STAGING "/run/sw.boot"
 #define SYSTEMD_PATH "/sw/systemd/lib/systemd/systemd"
+/* Where swctl leaves the next tree for PID 1 to switch to as systemd
+ * re-executes (sw_reexec): in a tmpfs of swctl's own, private. */
+#define SW_NEXT "/run/swctl/stage/sw"
+#ifndef MOVE_MOUNT_BENEATH
+#define MOVE_MOUNT_BENEATH 0x00000200
+#endif
 #define EMERGENCY_SHELL "/sw/bash/bin/bash"
 
 static void log_msg(const char *msg)
@@ -289,8 +295,60 @@ static int sw_login(char *argv[])
     return 127;
 }
 
+/* kmsg: MSG, as "init: MSG", in the kernel's log (the journal's), where
+ * PID 1's stderr under systemd may reach no one. */
+static void kmsg(const char *msg)
+{
+    char line[512];
+    int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+    int n = snprintf(line, sizeof(line), "init: %s\n", msg);
+    if (fd < 0 || write(fd, line, (size_t)n) < 0)
+        fprintf(stderr, "init: %s", line + strlen("init: "));
+    if (fd >= 0)
+        close(fd);
+}
+
+/* sw_reexec: PID 1, as systemd's own binary: systemd re-executing itself
+ * (systemctl daemon-reexec, swctl's sw_switch), its binary's path covered
+ * by /init, a bind mount swctl made over it in the old tree.  So the new
+ * tree is put on /sw between the old systemd and the new, and no systemd
+ * ever runs on a tree not its own: the bind mount taken away (the old
+ * binary there again), the tree swctl left (SW_NEXT) put beneath /sw and
+ * the old one detached, then systemd, with the arguments it gave itself
+ * (its --deserialize fd among them, kept: nothing here closes a file).
+ * Whatever fails, systemd is run all the same, from the tree on /sw,
+ * new or old: PID 1 must never end.  swctl tells which by /sw. */
+static _Noreturn void sw_reexec(char *argv[])
+{
+    char msg[512];
+    if (umount2(SYSTEMD_PATH, MNT_DETACH) < 0) {
+        snprintf(msg, sizeof(msg), "%s not uncovered: %s", SYSTEMD_PATH, strerror(errno));
+        kmsg(msg);
+    }
+    if (move_mount(AT_FDCWD, SW_NEXT, AT_FDCWD, SW_DIR, MOVE_MOUNT_BENEATH) < 0) {
+        snprintf(msg, sizeof(msg), "%s not put beneath %s, systemd re-executed on the old tree: %s",
+                 SW_NEXT, SW_DIR, strerror(errno));
+        kmsg(msg);
+    } else if (umount2(SW_DIR, MNT_DETACH) < 0) {
+        snprintf(msg, sizeof(msg), "the old tree not detached from %s, systemd re-executed on it: %s",
+                 SW_DIR, strerror(errno));
+        kmsg(msg);
+    } else {
+        kmsg("/sw switched as systemd re-executed");
+    }
+    execv(SYSTEMD_PATH, argv);
+    snprintf(msg, sizeof(msg), "exec %s failed: %s", SYSTEMD_PATH, strerror(errno));
+    kmsg(msg);
+    execl(EMERGENCY_SHELL, EMERGENCY_SHELL, (char *)NULL);
+    for (;;)
+        pause();
+}
+
 /*
  * As sw-login (by that name): sw_login.
+ *
+ * As PID 1 under systemd's own path (its re-execution, swctl's bind
+ * mount over it): sw_reexec.
  *
  * As PID 1, under the kernel: the pseudo file systems, the packages of
  * /etc/sw/fstab, then systemd, given init's arguments.  With
@@ -314,6 +372,8 @@ int main(int argc, char *argv[])
         return sw_login(argv);
 
     int pid1 = getpid() == 1;
+    if (pid1 && !strcmp(argv[0], SYSTEMD_PATH))
+        sw_reexec(argv);
 
     if (!pid1) {
         if (argc < 2) {

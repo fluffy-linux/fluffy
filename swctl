@@ -458,9 +458,16 @@ sw_tree_line() {
 # sw_switch: on the running system whose /sw is a tree of its own
 # (sw_is_tree, the caller's to ask), /etc/sw/fstab's packages made a new
 # tree, put beneath /sw and the old one detached, at once (NOTES,
-# "Applying installs to a running system"), then systemd re-executed from
-# the new tree; any failure fatal (never an if's condition, where errexit
-# would not hold: round 22).  The tree is
+# "Applying installs to a running system"); any failure fatal (never an
+# if's condition, where errexit would not hold: round 22).  Under
+# systemd, the switch is made as systemd re-executes, so that no systemd
+# runs on a tree not its own (the old one, before, would start services,
+# load units and libraries from the new): the tree left in swctl's own
+# private tmpfs (sw_stage, SW_NEXT), /init bound over systemd's binary in
+# the old tree, and systemctl daemon-reexec, which runs it: /init, as PID
+# 1, puts the tree beneath /sw, detaches the old and runs the new
+# systemd (sw/init.c, sw_reexec).  Then /sw must be the tree left, or
+# what was left and bound is taken away and it is fatal.  The tree is
 # made in a mount namespace of swctl's own, / private there, so nothing of
 # it propagates; a clone of it is taken back, the namespace left.  A
 # process keeps every file it has open, and one in a mount namespace of
@@ -469,8 +476,30 @@ sw_tree_line() {
 # its own, say), so swctl joins PID 1's first.  The first switch since
 # boot makes the boot's tree private and puts the anchor beneath it
 # (sw_anchor) first: systemd made every mount shared when it started.
+# Where the next tree waits for PID 1 (sw/init.c's SW_NEXT), in a tmpfs
+# of swctl's own made private once a boot (sw_stage), so that putting a
+# tree there reaches no other mount namespace (/run is shared).
+sw_stage_dir=/run/swctl/stage
+sw_next="$sw_stage_dir/sw"
+systemd_bin=/sw/systemd/lib/systemd/systemd
+sw_stage() {
+    mkdir -p "$sw_stage_dir"
+    if test "$(stat -c %d "$sw_stage_dir")" == "$(stat -c %d "${sw_stage_dir%/*}")"
+    then
+        call mount string:tmpfs "string:$sw_stage_dir" string:tmpfs "ulong:$(( MS_NODEV | MS_NOSUID | MS_NOEXEC ))" string:mode=0700
+        call mount "$NULL" "string:$sw_stage_dir" "$NULL" "ulong:$(( MS_PRIVATE ))" "$NULL"
+    fi
+    mkdir -p "$sw_next"
+}
+# sw_unstage: what sw_switch left for a re-execution that didn't take
+# it, taken away (each only if there).
+sw_unstage() {
+    dlcall umount2 "string:$sw_next" "int:$(( MNT_DETACH ))"
+    dlcall umount2 "string:$systemd_bin" "int:$(( MNT_DETACH ))"
+}
+
 sw_switch() {
-    local t ns tree t0="${EPOCHREALTIME/./}" anchored=/run/swctl/anchored
+    local t ns tree dev rc t0="${EPOCHREALTIME/./}" anchored=/run/swctl/anchored
     exec {ns}< /proc/1/ns/mnt
     call setns "int:$ns" "int:$(( CLONE_NEWNS ))"
     exec {ns}<&-
@@ -495,14 +524,27 @@ sw_switch() {
     call -n tree open_tree "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE ))"
     call setns "int:$ns" "int:$(( CLONE_NEWNS ))"
     exec {ns}<&-
-    call move_mount "$tree" string: "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_BENEATH ))"
-    call umount2 string:/sw "int:$(( MNT_DETACH ))"
-    dlcall close "$tree"
-    log "swctl: /sw switched in $(( (${EPOCHREALTIME/./} - t0) / 1000 )) ms"
-    if test -d /run/systemd/system
+    if ! test -d /run/systemd/system
     then
-        systemctl daemon-reexec
+        call move_mount "$tree" string: "int:$(( AT_FDCWD ))" string:/sw "uint32:$(( MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_BENEATH ))"
+        call umount2 string:/sw "int:$(( MNT_DETACH ))"
+        dlcall close "$tree"
+        log "swctl: /sw switched in $(( (${EPOCHREALTIME/./} - t0) / 1000 )) ms"
+        return 0
     fi
+    sw_stage
+    call move_mount "$tree" string: "int:$(( AT_FDCWD ))" "string:$sw_next" "uint32:$(( MOVE_MOUNT_F_EMPTY_PATH ))"
+    dlcall close "$tree"
+    dev="$(stat -c %d "$sw_next")"
+    call mount string:/init "string:$systemd_bin" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+    rc=0
+    systemctl daemon-reexec || rc=$?
+    if test "$(stat -c %d /sw)" != "$dev"
+    then
+        sw_unstage
+        fatal "swctl: /sw not switched as systemd re-executed (systemctl daemon-reexec: status $rc; init's reason in the kernel's log)"
+    fi
+    log "swctl: /sw switched as systemd re-executed, in $(( (${EPOCHREALTIME/./} - t0) / 1000 )) ms"
 }
 
 # apply_change WHAT TABLE [WORLD]: the change WHAT put into effect, all

@@ -366,6 +366,23 @@ kept=(/.snapshots/*.swctl-*)
 test "${#kept[@]}" = "5" || fail "${#kept[@]} snapshots after eight changes, not 5: ${kept[*]}"
 test ! -e "${snaps[0]}" || fail "the oldest snapshot, ${snaps[0]}, is still there"
 running "after eight changes"
+# Each switch made by /init as systemd re-executed (sw/init.c,
+# sw_reexec), between the old systemd and the new, by the journal's
+# record of the kernel's log (init's lines, identified as init):
+# add world, remove world, undo and undo again, four (adding vim, kept
+# already, switches nothing); nothing left bound over systemd's binary or
+# waiting in swctl's stage.
+switched=0
+while IFS= read -r line
+do
+    if test "$line" == "/sw switched as systemd re-executed"
+    then
+        switched=$(( switched + 1 ))
+    fi
+done < <(journalctl -b -t init -o cat --no-pager)
+test "$switched" = 4 || fail "/init switched /sw as systemd re-executed $switched times, not 4"
+mounted_in 1 /sw/systemd/lib/systemd/systemd && fail "/init is still bound over systemd's binary"
+mounted_in 1 /run/swctl/stage/sw && fail "a tree is still waiting in /run/swctl/stage/sw"
 findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
 # For the next boot, from a snapshot (phase 5): this script's own unit
 # gone, grub's default the first snapshot's entry (grub.head is the
@@ -378,7 +395,7 @@ printf '%s\n' "${head//set default=0/set default=1}" > /etc/sw/grub.head
 "$swctl" add vim > /dev/null 2>&1 || fail "swctl add vim, the last: status $?"
 cfg="$(< /boot/grub/grub.cfg)"
 [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]] || fail "grub.cfg has no snapshot entry made the default"
-echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; undo and redo; running"
+echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree, /sw switched by /init between the old systemd and the new; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; undo and redo; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
 on_image "$OUT/4-after.fstab"
