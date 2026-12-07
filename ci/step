@@ -12,9 +12,10 @@
 # build's meta-data keys (targets, jobs, fstab:<pkg>, worlds), as the
 # agent's user: the job's token never reaches a command run as root,
 # which only reads and writes the rows' files.  Every call to it but an
-# annotation and an upload goes through agent, which tries a call again
-# before failing the step; an upload is made once, since one that landed
-# and lost its answer can't be made again (its keys are used).
+# annotation and an upload goes through agent, which fails the step if
+# it fails (buildkite-agent tries each request again itself); an upload
+# is made once too, since one that landed and lost its answer can't be
+# made again (its keys are used).
 #
 #   plan RECIPE...      the targets' plan (swbuild plan), resolved (swbuild
 #                       resolve, from nothing) against the cache: the row
@@ -153,9 +154,7 @@ test "${FLUFFY_CI_SEEDED:-}" != 1 || seeded=1
 worlds_kept="$here/${ns%:}${ns:+-}worlds"
 plan_file="" targets_file="" rows_dir=""
 tmp="$(mktemp -d)"
-agent_tries=3 # tries of a call to buildkite-agent: thousands a build
-rows_batch=100 # rows a meta-data set-batch request sets: about 30 kB of arguments
-export agent_tries
+rows_batch=10 # rows a meta-data set-batch request sets: the most Buildkite takes ("Too many items (maximum 10)", build 264; its documentation gives no limit)
 
 # cleanup: at the step's exit, its own directory and what it left half
 # written.
@@ -201,26 +200,18 @@ kept() {
 }
 
 # agent IN OUT ARG...: buildkite-agent ARGs, IN its stdin and OUT its
-# stdout (written anew each try), tried again on any failure, agent_tries
-# in all, 5 s and then 10 s apart; fatal after the last.  Exported, for
-# xargs' bash.
+# stdout; fatal, naming the call, if it fails.  buildkite-agent tries a
+# request again itself, ten times over about two minutes, before it gives
+# up (build 264), so a try of ours would only multiply that.  Exported,
+# for xargs' bash.
 agent() {
-    local try=1 in="$1" out="$2"
+    local in="$1" out="$2"
     shift 2
-    while true
-    do
-        if buildkite-agent "$@" < "$in" > "$out"
-        then
-            return 0
-        fi
-        if (( try >= agent_tries ))
-        then
-            echo "ci/step: buildkite-agent $1 $2 failed $try times" >&2
-            exit 1
-        fi
-        sleep $(( try * 5 ))
-        try=$(( try + 1 ))
-    done
+    if ! buildkite-agent "$@" < "$in" > "$out"
+    then
+        echo "ci/step: buildkite-agent $1 $2 failed" >&2
+        exit 1
+    fi
 }
 export -f agent
 
