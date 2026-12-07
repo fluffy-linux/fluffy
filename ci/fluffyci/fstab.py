@@ -167,3 +167,15 @@ def write(path, rows, intro=""):
         _ok(_lib.mnt_table_replace_file(tb, path.encode()), path)
     finally:
         _lib.mnt_unref_table(tb)
+
+
+def by_package(path):
+    """The lines of the fstab path that name a package's image and carry
+    its recipe checksum, by package: the first of a package's, as swbuild
+    takes it (table_names, fs_by_name), so ci/ reads the line swbuild
+    would."""
+    out = {}
+    for l in lines(path):
+        if l["package"] and l["recipe"] and l["image"]:
+            out.setdefault(l["package"], l)
+    return out

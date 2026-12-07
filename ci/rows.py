@@ -1,27 +1,71 @@
 #!/usr/bin/env python3
-"""rows.py OUT FSTAB...: the lines of the FSTABs (CI's rows: the build
-steps' fstab:<pkg> meta-data, a root's fstab, a world manifest), each
-once, sorted by its image's file, as the fstab OUT, replaced whole, with
-no comment: so that a step's rows are the same whatever order they came
-in.  Through libmount (fluffyci.fstab), as every fstab ci/ reads and
-writes.  Two different lines of one image are fatal."""
+"""rows.py OUT FSTAB...: the lines of the FSTABs (CI's rows: the
+fstab:<pkg> meta-data, a package's own line each; a root's fstab; a world
+manifest), each once, sorted by its image's file, as the fstab OUT,
+replaced whole, with no comment: so that a step's rows are the same
+whatever order they came in.  Through libmount (fluffyci.fstab), as every
+fstab ci/ reads and writes.  Two different lines of one image are fatal.
+
+rows.py --split FSTAB DIR PKG...: each PKG's line in FSTAB (the one
+naming its image: fluffyci.fstab.by_package) as the fstab DIR/PKG,
+alone: the row CI stores for it.
+
+rows.py --of PLAN PKG...: the packages whose lines PKGs' builds take,
+printed a line each: what each build step waits for in PLAN (swbuild
+plan's records in a file: its after=), and what those wait for, all the
+way down (cross, all they mount; natively, rule (2)'s alone), PKGs left
+out.  rows.py --every PLAN: every package of PLAN, a line each."""
 import os
 import sys
 
 # (-I leaves the script's directory off sys.path.)
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from fluffyci import fatal, fstab  # noqa: E402
+from fluffyci import fatal, fstab, plan  # noqa: E402
 
 
-def main(args):
-    if not args:
-        fatal(f"Usage: {sys.argv[0]} OUT FSTAB...")
+def merge(out, paths):
     by_file = {}
-    for path in args[1:]:
+    for path in paths:
         for row in fstab.lines(path):
             if by_file.setdefault(row["source"], row) != row:
                 fatal(f"rows: two lines of {row['source']} ({path})")
-    fstab.write(args[0], [by_file[s] for s in sorted(by_file)])
+    fstab.write(out, [by_file[s] for s in sorted(by_file)])
+
+
+def split(lines, d, pkgs):
+    own = fstab.by_package(lines)
+    for p in pkgs:
+        if p not in own:
+            fatal(f"rows: {lines} has no line of {p}'s image")
+        fstab.write(os.path.join(d, p), [own[p]])
+
+
+def of(plan_file, pkgs):
+    after = plan.after(plan.read(plan_file))
+    seen, todo = set(), list(pkgs)
+    for p in pkgs:
+        if p not in after:
+            fatal(f"rows: no package {p} in {plan_file}")
+    while todo:
+        for d in after[todo.pop()]:
+            if d not in seen:
+                seen.add(d)
+                todo.append(d)
+    print("".join(p + "\n" for p in sorted(seen - set(pkgs))), end="")
+
+
+def main(args):
+    usage = f"Usage: {sys.argv[0]} OUT FSTAB... | --split FSTAB DIR PKG... | --of PLAN PKG... | --every PLAN"
+    if args[:1] == ["--split"] and len(args) >= 3:
+        split(args[1], args[2], args[3:])
+    elif args[:1] == ["--of"] and len(args) >= 3:
+        of(args[1], args[2:])
+    elif args[:1] == ["--every"] and len(args) == 2:
+        print("".join(p["name"] + "\n" for p in plan.read(args[1])["packages"]), end="")
+    elif args and not args[0].startswith("--"):
+        merge(args[0], args[1:])
+    else:
+        fatal(usage)
 
 
 if __name__ == "__main__":

@@ -18,11 +18,8 @@ def start(targets, worlds=()):
                             stdout=subprocess.PIPE, text=True)
 
 
-def records(proc):
-    out, _ = proc.communicate()
-    if proc.returncode:
-        sys.exit(proc.returncode)
-    for line in out.splitlines():
+def records(text):
+    for line in text.splitlines():
         kind, *fields = line.split("\t")
         yield kind, fields
 
@@ -32,13 +29,28 @@ def fields(fs):
 
 
 def load(targets, proc=None, worlds=()):
-    """{"mode", "targets", "packages": [...], "steps": [...]} of
-    `swbuild plan [WORLDS] TARGET...` (recipe files' paths: the plan's
-    targets are their packages' names), or of proc, start's of them; each
-    package or step a dict of its fields (lists as lists, check as a bool),
-    with its name or id as "name" or "id"."""
+    """The plan (parse) of `swbuild plan [WORLDS] TARGET...` (recipe
+    files' paths: the plan's targets are their packages' names), or of
+    proc, start's of them."""
+    proc = proc or start(targets, worlds)
+    out, _ = proc.communicate()
+    if proc.returncode:
+        sys.exit(proc.returncode)
+    return parse(out)
+
+
+def read(path):
+    """The plan (parse) in the file path, swbuild plan's output."""
+    with open(path) as f:
+        return parse(f.read())
+
+
+def parse(text):
+    """{"mode", "targets", "packages": [...], "steps": [...]} of swbuild
+    plan's records, text; each package or step a dict of its fields (lists
+    as lists, check as a bool), with its name or id as "name" or "id"."""
     plan = {"packages": [], "steps": []}
-    for kind, fs in records(proc or start(targets, worlds)):
+    for kind, fs in records(text):
         rec = {k: ([] if v == "-" else v.split(",")) if k in LISTS else v for k, v in fields(fs[1:]).items()}
         if kind == "plan":
             if fs[0] != "1":
@@ -64,3 +76,9 @@ def world_args(args):
             fatal(f"{args[0]} takes a file")
         worlds, args = worlds + args[:2], args[2:]
     return worlds, args
+
+
+def after(plan):
+    """{package: the packages its build step waits for}: its build's
+    after= (cross, all it mounts; natively, rule (2)'s alone)."""
+    return {s["pkg"]: [a.split(":", 1)[1] for a in s["after"]] for s in plan["steps"] if s["kind"] == "build"}

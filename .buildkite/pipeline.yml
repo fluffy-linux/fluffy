@@ -35,21 +35,24 @@ steps:
   - label: "cross-plan"
     key: "cross-plan"
     depends_on: "lock"
-    # From swbuild's plan: cross-build-<pkg> and cross-check-<pkg> per
-    # package, in parallel on as many agents as there are, then
-    # cross-boot-test and cross-promote.
-    # As the agent's user, with no root (swbuild plan reads only the
-    # recipes), with FLUFFY and the queues from env: above and CROSS from
+    # The plan resolved against the cache (swbuild resolve): each cached
+    # package's row stored, and the steps of the affected cone uploaded at
+    # once, cross-build-<pkg> after the cone's builds it waits for and
+    # cross-check-<pkg>, in parallel on as many agents as there are; then
+    # a wait, cross-boot-test and cross-promote.  As the agent's user,
+    # with no root (swbuild plan and resolve read only the recipes and the
+    # cache), with FLUFFY and the queues from env: above and CROSS from
     # its own (the steps it uploads carry it on).  ci/step stores the
-    # build's cover (whose rows each build step reads) as its meta-data
-    # cross:cover before it uploads the steps, so before any can run.
+    # targets (whose plan every step takes its rows by) as its meta-data
+    # cross:targets before it uploads the steps, so before any can run.
     env:
       CROSS: "1"
     command: "ci/step plan sw/world"
 
-  # The uploaded steps go before this wait (the native half's plan's too,
-  # which it uploads), so unlock waits for all of them, both halves' promote too,
-  # whether they passed or not.
+  # The uploaded steps go before this wait (those the uploaded steps
+  # upload too, the native half's plan's among them), so unlock waits
+  # for all of them, both halves' promote too, whether they passed or
+  # not.
   - wait:
     continue_on_failure: true
 

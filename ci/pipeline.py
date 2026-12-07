@@ -1,39 +1,61 @@
 #!/usr/bin/env python3
-"""ci/pipeline.py --cover FILE [WORLDS] RECIPE...: CI's build of the
-packages of RECIPEs (recipe files' paths, as swbuild takes them, all in
-one directory) as a Buildkite pipeline, in JSON (which YAML includes), for
-`buildkite-agent pipeline upload`, from `swbuild plan [WORLDS] RECIPE...`;
-and into FILE the build's cover, which the plan step stores as the
-build's meta-data cover: a line per package, "PKG [DEP...]", the build
-steps whose rows cover what build-PKG mounts from this build (see cover).
-WORLDS, natively: --native-1 FSTAB (not at bootstrap) --cross FSTAB, the
-build's pinned worlds (ci/worlds.py), from which a native build takes
-every other mount.
+"""ci/pipeline.py steps|verify PLAN ...: CI's steps as Buildkite
+pipelines, in JSON (which YAML includes), for `buildkite-agent pipeline
+upload`: the one place a step is made (its key, its command and the
+environment it passes on, retry, timeout, artifacts and queue).  PLAN is
+the records of `swbuild plan [WORLDS] RECIPE...` in a file (ci/step runs
+the plan); RECIPE..., the targets, recipe files' paths, as swbuild takes
+them, all in one directory, where every package's recipe is.
 
-Each plan step becomes a Buildkite step, which ci/step runs, given the
-recipe of its package (in the targets' directory, as swbuild finds it):
-  build-<pkg>   with the rows of the build steps its line of the cover
-                names
-  check-<pkg>   after build-<pkg>; for a package with CHECKS, a step
-                check-<pkg>:<piece> per piece, after build-<pkg>, and
-                check-<pkg>, after them all, which marks it checked
-then CI's own policy, which the plan doesn't carry, for world's recipe
-alone (promote.py promotes it alone, and refuses anything else):
-  boot-test     after every build: world's images booted under KVM
+steps PLAN [--held N --gates] [--build PKG]... [--check PKG]...
+[--check-builds] [--converge PKG]... DIR RECIPE...: the steps of the work the plan step (or the
+converge step) found, as pipelines DIR/1.json, DIR/2.json, ..., each of
+at most UPLOAD steps (Buildkite takes 500 jobs an upload), a package's
+steps never split, uploaded in that order: an upload goes right after
+the step that makes it, so each later one lands ahead of the ones before,
+and the first holds the wait and the gates, which so come after every
+step.  Printed: how many jobs, how many pipelines, and the jobs reserved:
+the jobs, and the converge-PKG steps the converge step may upload later
+(one a package of a native world), each with every retry it can have
+(retry's limit), so that no retry of this half can take the build past
+Buildkite's QUOTA jobs, which it counts retries in and refuses past
+mid-build.  With --gates (the plan step's), and the jobs the build holds
+already (--held N: those the other halves reserved), a reserve past
+QUOTA is fatal, nothing written; converge's steps are reserved by its
+half's plan step.
+  build-<pkg>   --build: its image to build, after the build steps of the
+                packages it waits for (the plan's after=, those no other
+                one waits for) that are built here too (--build): the
+                affected cone, uploaded at once;
+                a build step whose image the cache has by then (early
+                cutoff) only stores its line (ci/step build)
+  check-<pkg>   --check, or --check-builds and a --build package with a
+                CHECK or CHECKS: its CHECK, after build-<pkg> when that is
+                a step here; for a package with CHECKS, a step
+                check-<pkg>:<piece> per piece and check-<pkg> after them
+                all, which marks it checked; one whose image is vetted or
+                .checked by then does nothing (ci/cache.py)
+  converge-<pkg>
+                --converge: round 2's image of it to build, with round 1's
+                world as native-1, which must be round 1's image (ci/step
+                converge-build)
+
+--gates (the plan step's): after the steps, a wait, then CI's own
+policy, which the plan doesn't carry, for world's recipe alone
+(promote.py promotes it alone, and refuses anything else):
+  boot-test     world's images booted under KVM
   boot-test-system
                 the same, for the packages kept from the start
                 (KEEP=system) alone: the least system boots
-  promote       after every build, check and boot test: the whole plan
-                vetted at once, and the world's manifest published (a
-                commit is all or nothing)
 and, for a native world:
-  converge-<pkg>
-                round 2, after every build: the package built again
-                with round 1's world as native-1, every mount round 1's
-                image, which must give round 1's image (ci/cache.py
-                converge); promote waits for them all
-  promote       --hold: the world published as world.<commit> alone,
-                nothing vetted, the branch's tag not moved
+  converge      round 2: every package resolved again with round 1's
+                world as native-1; each whose image is to be built a
+                converge-<pkg> step, uploaded before the next wait
+                (ci/step converge)
+  (a wait)
+  promote       --hold: the whole plan checked for vetting, and the world
+                published as world.<commit> alone, nothing vetted, the
+                branch's tag not moved (a commit is all or nothing)
   install-test  once promote has passed: swctl installs the world on a
                 bare VM (natively, the branch's last world first, upgraded
                 to this one by its own swctl), adds world and removes it,
@@ -41,6 +63,9 @@ and, for a native world:
   advance       once the install test has passed: promote again, without
                 --hold: the plan vetted, the branch's tag moved
 and, for a cross world:
+  (a wait)
+  promote       the whole plan vetted at once, and the world's manifest
+                published
   plan          once cross-promote has passed, the native half of the same
                 build planned (ci/step plan with no CROSS: a world without
                 CROSS is native; cross is kept to prove the bootstrap),
@@ -48,24 +73,28 @@ and, for a cross world:
                 commit's cross and native worlds are one build, under one
                 lock (user, 2026-12-06: "I still prefer native to be in
                 line and not asynchronous")
+A seed's gate is its seeded-plan, after the wait (see Steps).  No
+pipeline is written when there is no step.
+
+verify PLAN RECIPE...: a verify build's pipeline (FLUFFY_VERIFY=1), of a
+commit already promoted, static: its build steps alone, none waiting for
+another (each builds its package again from the commit's own world,
+ci/worlds.py own, and compares the image with the one vetted:
+ci/cache.py), keeping the image that differs as an artifact (verify/);
+no check, boot test or promote.  A cross verify build plans its native
+half at once (plan, waiting for nothing).
+
 The cross half's steps are the same, each key with cross- before it: the
 native half, Fluffy's real build, has the plain keys (the user, 2026-12-06:
-"native is our real goal").
-A step whose agent is lost is retried.
+"native is our real goal").  A step whose agent is lost is retried.
 
-With FLUFFY_VERIFY=1, a verify build of a commit already promoted: its
-build steps alone, none waiting for another (each builds its package
-again from the commit's own world, ci/worlds.py own, and compares the
-image with the one vetted: ci/cache.py), keeping the image that differs
-as an artifact (verify/); no check, boot test or promote.  A cross
-verify build plans its native half at once (plan, waiting for nothing).
-
-Environment: FLUFFY and CROSS, passed on to every step (but the
-native half's plan, which plans with no CROSS); FLUFFY_VERIFY; FLUFFY_CI_QUEUE,
-the queue of every step; FLUFFY_CI_PROMOTE_QUEUE, the queue of promote
-alone, whose agents hold the world's signing key.
+Environment: FLUFFY and CROSS, passed on to every step (but the native
+half's plan, which plans with no CROSS); FLUFFY_CI_SEED and
+FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_QUEUE, the queue of every step;
+FLUFFY_CI_PROMOTE_QUEUE, the queue of promote alone, whose agents hold
+the world's signing key.
 """
-import functools
+import argparse
 import json
 import os
 import re
@@ -77,6 +106,13 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fluffyci.plan  # noqa: E402
 from fluffyci import fatal  # noqa: E402
 
+# A step builds or checks one package: the slowest, check-gcc, takes about
+# an hour on gha's runners, so a step at twice that is wedged.  A job that
+# times out ends with exit status -1, as one whose agent was lost does, and
+# both are retried.
+RETRY = {"automatic": [{"exit_status": -1, "limit": 2}]}
+UPLOAD = 500  # steps an upload at most: Buildkite's 500 jobs an upload
+QUOTA = 4000  # jobs a build at most, retries included: Buildkite's
 
 
 def literal(s):
@@ -88,139 +124,104 @@ def step_key(s):
     return re.sub(r"[^a-zA-Z0-9_-]", "_", s)
 
 
-def cover(plan):
-    """For each package, the fewest build steps whose rows cover what its
-    build mounts from this build (the build steps its own waits for:
-    cross, all it mounts; natively, only rule (2)'s): build-Q's rows (its
-    out) are those of Q's whole plan, Q and what its build so mounts, with
-    their plans; so, biggest plan first (then by name), each not covered
-    yet."""
-    after = {s["pkg"]: [a.split(":", 1)[1] for a in s["after"]] for s in plan["steps"] if s["kind"] == "build"}
+class Steps:
+    """The steps of a half of a build, PLAN's, each a dict as Buildkite
+    takes it, whose command is ci/step's with the build's environment.
 
-    @functools.cache
-    def plan_of(p):
-        return frozenset({p}).union(*(plan_of(d) for d in after[p]))
+    A native half with no native-1 (the branch's first native world) is
+    seeded (ci/step plan sets FLUFFY_CI_SEED): its builds once, as the
+    seed, then its plan again with the seed as native-1 (seeded-plan:
+    FLUFFY_CI_SEEDED, which every step of that half carries), so that what
+    it promotes is built by a native toolchain and converge checks its
+    fixed point (the user, 2026-12-06: "add another build if no native to
+    converge in that case").  The seed is built, not tested: what it
+    builds is."""
 
-    out = {}
-    for name in (p["name"] for p in plan["packages"]):
-        covered, out[name] = set(), []
-        for d in sorted(after[name], key=lambda d: (-len(plan_of(d)), d)):
-            if d not in covered:
-                out[name].append(d)
-                covered |= plan_of(d)
-    return out
+    def __init__(self, plan, recipes):
+        if not recipes or len({os.path.dirname(r) for r in recipes}) != 1:
+            fatal(f"{sys.argv[0]}: the recipes are not all in one directory")
+        self.plan, self.recipes = plan, recipes
+        # The targets, as the steps that take them all pass them on.
+        self.tq = "".join(" " + shlex.quote(r) for r in recipes)
+        # The build's FLUFFY and CROSS, for ci/step to pass on.
+        env = ""
+        if os.environ.get("FLUFFY"):
+            env += "FLUFFY=" + shlex.quote(os.environ["FLUFFY"]) + " "
+        self.native_env = env
+        if "CROSS" in os.environ:
+            env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
+        self.seed = os.environ.get("FLUFFY_CI_SEED") == "1"
+        if self.seed:
+            env += "FLUFFY_CI_SEED=1 "
+        elif os.environ.get("FLUFFY_CI_SEEDED") == "1":
+            env += "FLUFFY_CI_SEEDED=1 "
+        self.cmd = env + "ci/step"
+        # The cross half's keys are its own (cross-), and the seed's
+        # (seed-): the native half, the real build, runs in the same build
+        # after them, under the plain keys.
+        self.half = "cross-" if plan["mode"] == "cross" else "seed-" if self.seed else ""
 
+    def recipe(self, pkg):
+        """pkg's recipe, in the targets' directory, quoted."""
+        return shlex.quote(os.path.join(os.path.dirname(self.recipes[0]), pkg))
 
-def main(args):
-    if len(args) < 3 or args[0] != "--cover":
-        fatal(f"Usage: {sys.argv[0]} --cover FILE [--native-1 FSTAB] [--cross FSTAB] <recipe...>")
-    cover_file = args[1]
-    worlds, recipes = fluffyci.plan.world_args(args[2:])
-    if not recipes or len({os.path.dirname(r) for r in recipes}) != 1:
-        fatal(f"{sys.argv[0]}: the recipes are not all in one directory")
-    plan = fluffyci.plan.load(recipes, worlds=worlds)
-    targets = plan["targets"]
-
-    def recipe(pkg):
-        return os.path.join(os.path.dirname(recipes[0]), pkg)
-
-    # The targets, as the steps that take them all pass them on.
-    tq = "".join(" " + shlex.quote(r) for r in recipes)
-
-    # The build's FLUFFY and CROSS, for ci/step to pass on.
-    env = ""
-    if os.environ.get("FLUFFY"):
-        env += "FLUFFY=" + shlex.quote(os.environ["FLUFFY"]) + " "
-    native_env = env
-    if "CROSS" in os.environ:
-        env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
-    # A native half with no native-1 (the branch's first native world) is
-    # seeded (ci/step plan sets FLUFFY_CI_SEED): its builds once, as the
-    # seed, then its plan again with the seed as native-1 (seeded-plan:
-    # FLUFFY_CI_SEEDED, which every step of that half carries), so that
-    # what it promotes is built by a native toolchain and converge checks
-    # its fixed point (the user, 2026-12-06: "add another build if no
-    # native to converge in that case").
-    seed = os.environ.get("FLUFFY_CI_SEED") == "1"
-    if seed:
-        env += "FLUFFY_CI_SEED=1 "
-    elif os.environ.get("FLUFFY_CI_SEEDED") == "1":
-        env += "FLUFFY_CI_SEEDED=1 "
-    step_cmd = env + "ci/step"
-    # The cross half's keys are its own (cross-), and the seed's (seed-):
-    # the native half, the real build, runs in the same build after them,
-    # under the plain keys.
-    half = "cross-" if plan["mode"] == "cross" else "seed-" if seed else ""
-    # A step builds or checks one package: the slowest, check-gcc, takes
-    # about an hour on gha's runners, so a step at twice that is wedged.  A
-    # job that times out ends with exit status -1, as one whose agent was
-    # lost does, and both are retried.
-    retry = {"automatic": [{"exit_status": -1, "limit": 2}]}
-    steps = []
-
-    def step(key, command, deps, **more):
-        s = {"label": half + key, "key": step_key(half + key), "command": literal(command),
-             "timeout_in_minutes": 120, **more, "retry": retry}
+    def step(self, key, command, deps=(), **more):
+        s = {"label": self.half + key, "key": step_key(self.half + key), "command": literal(command),
+             "timeout_in_minutes": 120, **more, "retry": RETRY}
         if deps:
-            s["depends_on"] = [step_key(half + d) for d in deps]
-        steps.append(s)
+            s["depends_on"] = [step_key(self.half + d) for d in deps]
         return s
 
-    def key(ref):
-        kind, pkg = ref.split(":", 1)
-        return f"{kind}-{pkg}"
-
-    def plan_step(key, more_env, deps):
+    def plan_step(self, key, more_env, deps):
         """KEY: the native half planned in this build (no CROSS), with
-        MORE_ENV, after DEPS; retried as every step is."""
-        s = {"label": key, "key": key, "command": literal(native_env + more_env + "ci/step plan" + tq),
-             "timeout_in_minutes": 30, "retry": retry}
+        MORE_ENV, after DEPS (keys); retried as every step is."""
+        s = {"label": key, "key": key, "command": literal(self.native_env + more_env + "ci/step plan" + self.tq),
+             "timeout_in_minutes": 30, "retry": RETRY}
         if deps:
             s["depends_on"] = deps
-        steps.append(s)
+        return s
 
-    def native_plan(deps):
-        """The native half planned in this build, after DEPS."""
-        plan_step("plan", "", deps)
+    def build(self, pkg, deps):
+        """build-PKG, after the build steps of deps."""
+        return [self.step(f"build-{pkg}", f"{self.cmd} build {self.recipe(pkg)}", [f"build-{d}" for d in deps])]
 
-    verify = os.environ.get("FLUFFY_VERIFY") == "1"
-    builds, checks, rows_from = [], [], cover(plan)
-    with open(cover_file, "w") as f:
-        f.writelines(" ".join([p["name"], *rows_from[p["name"]]]) + "\n" for p in plan["packages"])
-    for s in plan["steps"]:
-        p = shlex.quote(recipe(s["pkg"]))
-        if verify:
-            if s["kind"] == "build":
-                step(key(s["id"]), f"{step_cmd} build {p}", [], artifact_paths=["verify/*.squashfs"])
-            continue
-        if seed and s["kind"] != "build":
-            # (The seed is built, not tested: what it builds is.)
-            continue
-        if s["kind"] == "build":
-            cmd = f"{step_cmd} build {p}"
-            builds.append(key(s["id"]))
-        elif s["kind"] == "check":
-            # A piece of the package's CHECKS (CHECK PIECE), or its CHECK.
-            cmd = f"{step_cmd} check {p}" + (" " + shlex.quote(s["piece"]) if "piece" in s else "")
-            checks.append(key(s["id"]))
-        elif s["kind"] == "checked":
-            # Once every piece of its CHECKS passed: the package checked.
-            cmd = f"{step_cmd} checked {p}"
-            checks.append(key(s["id"]))
-        else:
-            fatal(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")
-        step(key(s["id"]), cmd, [key(a) for a in s["after"]])
+    def check(self, pkg, built):
+        """pkg's check steps, by the plan's: a step a piece of its CHECKS
+        (CHECK PIECE), and checked once every piece passed; or its CHECK;
+        after build-PKG when built."""
+        if self.seed:
+            fatal("ci/pipeline.py: the seed is built, not checked")
+        out = []
+        for s in self.plan["steps"]:
+            if s["pkg"] != pkg or s["kind"] == "build":
+                continue
+            key = s["id"].replace(":", "-", 1)
+            if s["kind"] == "check":
+                piece = " " + shlex.quote(s["piece"]) if "piece" in s else ""
+                out.append(self.step(key, f"{self.cmd} check {self.recipe(pkg)}{piece}",
+                                     [f"build-{pkg}"] if built else []))
+            elif s["kind"] == "checked":
+                out.append(self.step(key, f"{self.cmd} checked {self.recipe(pkg)}",
+                                     [a.replace(":", "-", 1) for a in s["after"]]))
+            else:
+                fatal(f"ci/pipeline.py: a step of a kind it doesn't know: {s['kind']}")
+        if not out:
+            fatal(f"ci/pipeline.py: {pkg} has no check in the plan")
+        return out
 
-    if verify and plan["mode"] == "cross":
-        native_plan([])
-    elif seed:
-        # The seed's builds alone, then the native half planned again on it.
-        plan_step("seeded-plan", "FLUFFY_CI_SEEDED=1 ", [step_key(half + b) for b in builds])
-    elif not verify and targets == ["world"]:
-        # After every build, whose rows it boots (natively, world's own
-        # build need not come last).  A short limit, so that a wedged boot
-        # cannot hold an agent (boot-test.sh's own limit for the boot is
-        # 3 minutes).
+    def converge(self, pkg):
+        if self.plan["mode"] != "native":
+            fatal("ci/pipeline.py: converge is native")
+        return [self.step(f"converge-{pkg}", f"{self.cmd} converge-build {self.recipe(pkg)}",
+                          artifact_paths=["converge/*.squashfs"])]
+
+    def gates(self):
+        """The wait and CI's gates after it, world's alone (see above)."""
+        if self.seed:
+            return [{"wait": None}, self.plan_step("seeded-plan", "FLUFFY_CI_SEEDED=1 ", [])]
+        if self.plan["targets"] != ["world"]:
+            return []
+        out = [{"wait": None}]
         # Twice, the same steps on two sets: world, and the packages its
         # lines keep (X-fluffy.keep, from the recipes' KEEP=system), the
         # least a system boots with.  Both must reach login: and systemd's
@@ -228,53 +229,134 @@ def main(args):
         # (--analyze: a script that needs bash, coreutils and gzip, which
         # the least system needn't have).  Each takes the world's lines
         # (ci/step world_rows) and deploys its targets and all they NEED
-        # (swbuild deploy; with no target, the kept set: the fstab's).
-        boots = {"boot-test": " --analyze" + tq,
-                 "boot-test-system": " --of" + tq}
+        # (swbuild deploy; with no target, the kept set: the fstab's).  A
+        # short limit, so that a wedged boot cannot hold an agent
+        # (boot-test.sh's own limit for the boot is 3 minutes).
+        boots = {"boot-test": " --analyze" + self.tq,
+                 "boot-test-system": ""}
         for label, args in boots.items():
-            step(label, step_cmd + " boot-test" + args, builds, timeout_in_minutes=15,
-                 artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*", "boot-test/boot-analyze.txt",
-                                 "boot-test/boot-plot.svg"])
-        # converge: natively, round 2, a step per package, after every
-        # build (round 1's world is all of their rows): a world that
-        # doesn't reach its fixed point in one round fails (the user,
-        # 2026-12-06: "converge failure = build failure").
-        converges = []
-        if plan["mode"] == "native":
-            for p in plan["packages"]:
-                converges.append(f"converge-{p['name']}")
-                step(converges[-1], f"{step_cmd} converge {shlex.quote(recipe(p['name']))}", builds,
-                     artifact_paths=["converge/*.squashfs"])
-        # promote: the whole plan vetted at once, after every build and
-        # check and both boot tests (and natively every converge step).
-        # Natively it holds (--hold: world.<commit> published alone) for
-        # the install test, which installs it by that tag: swctl installs
-        # it on a bare VM (the world's kept packages), adds world, removes
-        # it, each booted, then adds and removes world on the running
-        # system; the installer installs native worlds.  A short limit, for
-        # each boot's own is 3 minutes.  Then advance vets it and moves
-        # the branch's tag: nothing of a half is vetted before all its
-        # tests pass.
-        promoters = []
-        if plan["mode"] == "native":
-            promoters.append(step("promote", step_cmd + " promote --hold" + tq, builds + checks + list(boots) + converges))
-            step("install-test", step_cmd + " install-test", ["promote"], timeout_in_minutes=45,
-                 artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world", "install-test/*.sh",
-                                 "install-test/*/*.log", "install-test/*/grub.cfg"])
-            promoters.append(step("advance", step_cmd + " promote" + tq, ["install-test"]))
+            out.append(self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
+                                 artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
+                                                 "boot-test/boot-analyze.txt", "boot-test/boot-plot.svg"]))
+        native = self.plan["mode"] == "native"
+        if native:
+            # A world that doesn't reach its fixed point in one round fails
+            # (the user, 2026-12-06: "converge failure = build failure").
+            out.append(self.step("converge", self.cmd + " converge" + self.tq, timeout_in_minutes=30))
+        out.append({"wait": None})
+        # Natively promote holds (--hold: world.<commit> published alone)
+        # for the install test, which installs it by that tag: swctl
+        # installs it on a bare VM (the world's kept packages), adds world,
+        # removes it, each booted, then adds and removes world on the
+        # running system; the installer installs native worlds.  A short
+        # limit, for each boot's own is 3 minutes.  Then advance vets it
+        # and moves the branch's tag: nothing of a half is vetted before
+        # all its tests pass.
+        if native:
+            promoters = [self.step("promote", self.cmd + " promote --hold" + self.tq),
+                         self.step("advance", self.cmd + " promote" + self.tq, ["install-test"])]
+            out += [promoters[0],
+                    self.step("install-test", self.cmd + " install-test", ["promote"], timeout_in_minutes=45,
+                              artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world",
+                                              "install-test/*.sh", "install-test/*/*.log",
+                                              "install-test/*/grub.cfg"]),
+                    promoters[1]]
         else:
-            promoters.append(step("promote", step_cmd + " promote" + tq, builds + checks + list(boots)))
+            # The native half: once the cross world is promoted (it pins
+            # it), in this build, under its lock.
+            promoters = [self.step("promote", self.cmd + " promote" + self.tq)]
+            out += [promoters[0], self.plan_step("plan", "", [step_key("cross-promote")])]
         if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
             for s in promoters:
                 s["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
-        # The native half: once the cross world is promoted (it pins it),
-        # in this build, under its lock.
-        if plan["mode"] == "cross":
-            native_plan([step_key("cross-promote")])
-    # JSON, a step a line.
+        return out
+
+    def verify(self):
+        out = [self.step(f"build-{s['pkg']}", f"{self.cmd} build {self.recipe(s['pkg'])}",
+                         artifact_paths=["verify/*.squashfs"])
+               for s in self.plan["steps"] if s["kind"] == "build"]
+        if self.plan["mode"] == "cross":
+            out.append(self.plan_step("plan", "", []))
+        return out
+
+
+def pipeline(steps):
+    """The pipeline of steps, in JSON, a step a line."""
     head = {"agents": {"queue": os.environ["FLUFFY_CI_QUEUE"]}} if os.environ.get("FLUFFY_CI_QUEUE") else {}
-    print(json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +
-          ",\n".join(json.dumps(s) for s in steps) + "\n]}")
+    return (json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +
+            ",\n".join(json.dumps(s) for s in steps) + "\n]}")
+
+
+def write(steps, args):
+    """The units asked for, in plan order, each package's steps one, in
+    pipelines of at most UPLOAD steps; the gates in the first."""
+    names = {p["name"] for p in steps.plan["packages"]}
+    for kind in ("build", "check", "converge"):
+        for pkg in getattr(args, kind):
+            if pkg not in names:
+                fatal(f"ci/pipeline.py: no package {pkg} in the plan")
+    built, after = set(args.build), fluffyci.plan.after(steps.plan)
+    checks = {p["name"]: p for p in steps.plan["packages"]}
+    # What each build here waits for, all the way down, within the cone:
+    # a build step depends on those of its own that none of the others
+    # already waits for (fewer keys, the same order).
+    below, units = {}, []
+    for p in (p["name"] for p in steps.plan["packages"]):
+        direct = [d for d in after[p] if d in built]
+        below[p] = set(direct).union(*(below[d] for d in direct))
+        if p in built:
+            units.append(steps.build(p, [d for d in direct if not any(d in below[e] for e in direct)]))
+        if p in args.check or (args.check_builds and p in built and (checks[p]["check"] or checks[p]["checks"])):
+            units.append(steps.check(p, p in built))
+        if p in args.converge:
+            units.append(steps.converge(p))
+    gates = steps.gates() if args.gates else []
+    jobs = sum(1 for u in units + [gates] for s in u if "key" in s)
+    later = len(names) if any(s.get("key") == "converge" for s in gates) else 0
+    reserved = (jobs + later) * (1 + RETRY["automatic"][0]["limit"])
+    if args.gates and args.held + reserved > QUOTA:
+        fatal(f"ci/pipeline.py: {jobs} jobs (and {later} converge steps it may add), with every retry {reserved}, "
+              f"and the {args.held} the build holds already, could pass Buildkite's {QUOTA} jobs a build: nothing uploaded")
+    out, room = [[]], UPLOAD - len(gates)
+    for u in units:
+        if len(u) > room:
+            out.append([])
+            room = UPLOAD
+        out[-1] += u
+        room -= len(u)
+    out[0] += gates
+    if not out[0]:
+        out = []
+    for i, ss in enumerate(out, 1):
+        with open(os.path.join(args.dir, f"{i}.json"), "w") as f:
+            f.write(pipeline(ss) + "\n")
+    print(jobs, len(out), reserved)
+
+
+def main(args):
+    usage = (f"Usage: {sys.argv[0]} steps PLAN [--held N --gates] [--build PKG]... [--check PKG]... [--check-builds] "
+             "[--converge PKG]... "
+             "DIR <recipe...> | verify PLAN <recipe...>")
+    if len(args) < 2 or args[0] not in ("steps", "verify"):
+        fatal(usage)
+    plan = fluffyci.plan.read(args[1])
+    if args[0] == "verify":
+        print(pipeline(Steps(plan, args[2:]).verify()))
+    else:
+        p = argparse.ArgumentParser(prog=f"{sys.argv[0]} steps PLAN", usage=usage)
+        p.add_argument("--held", type=int)
+        p.add_argument("--gates", action="store_true")
+        p.add_argument("--check-builds", action="store_true")
+        for kind in ("build", "check", "converge"):
+            p.add_argument("--" + kind, action="append", default=[])
+        p.add_argument("dir")
+        p.add_argument("recipes", nargs="+")
+        a = p.parse_args(args[2:])
+        if a.gates != (a.held is not None):
+            fatal("ci/pipeline.py: --held N goes with --gates, the plan step's, alone")
+        if not os.path.isdir(a.dir):
+            fatal(f"ci/pipeline.py: no directory {a.dir}")
+        write(Steps(plan, a.recipes), a)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ and moves the branch's tag (its world.<commit> published already).  So
 nothing of a half of a build is vetted until all of that half's tests
 have passed (the user, 2026-12-06: no torn world).
 
-The rows (FILE: the targets' build steps' rows, see ci/step)
+The rows (FILE: the world's every line, its packages' rows, see ci/step)
 name each image: each package of the plan (swbuild plan) has the row
 naming its image's file, read through libmount (fluffyci.fstab), whose
 recipe checksum its build step's swbuild worked out.  Each image must be

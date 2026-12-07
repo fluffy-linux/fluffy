@@ -5,7 +5,9 @@ recipe file's path, as swbuild takes it), around swbuild, which builds and
 checks and only ever reads the cache.  WORLDS, natively: --native-1
 FSTAB (not at bootstrap) --cross FSTAB, the build's pinned worlds
 (ci/worlds.py), passed on to swbuild, which takes every mount from them
-but those built by this build's steps (their rows).
+but those built by this build's steps (their rows).  ci/cache.py
+unsettled|converged ...: what ci/step's plan and converge steps ask of
+it (below).
 
 The cache's tags are named by recipe checksums alone (see NOTES, "The
 cache's tags by recipe checksum").  CI's own (a commit is all or
@@ -23,8 +25,8 @@ as the same image, and stops when it is there as another
 since a tree isn't reproducible.
 
 The root's fstab is the step's rows (a build step's: the lines of every
-package of PKG's plan but PKG; a check step's: build-PKG's, with PKG's
-line), whole, as ci/step wrote them: swbuild then finds each
+package of PKG's plan but PKG; a check step's: those and PKG's line),
+whole, as ci/step wrote them: swbuild then finds each
 package by its line (one that is its recipe's), and fetches what PKG's
 build mounts.  The fstab is replaced, not merged: what the step was
 given is all it builds with, and a line an earlier step on the same
@@ -38,7 +40,7 @@ build: swbuild build --defer-check --resolve-unvetted, which takes a
 (any earlier CI build's, or a retried step's), swbuild writes its line
 without fetching it; otherwise it builds it with CHECK deferred, and the
 tree and image are published.  The root's fstab then holds the rows
-given and PKG's line, which ci/step passes on as the step's rows.
+given and PKG's line, which ci/step stores as PKG's row.
 
 check [PIECE]: once PKG's image is vetted or .checked, nothing.  Otherwise its
 CHECK runs on the published tree (swbuild check), against the images PKG was
@@ -62,6 +64,18 @@ as verify/), a world that needs more than one round to reach its fixed
 point being a failed build (the user, 2026-12-06: "converge failure =
 build failure").
 
+unsettled PLAN FSTAB PKG...: the plan step's: of PKGs, those with a CHECK or
+CHECKS (by PLAN, swbuild plan's records in a file) whose image, by their
+lines in FSTAB, is neither vetted nor .checked (settled, as check steps
+ask), printed a line each: their checks are still to run.  Read
+anonymously, with no memo (it runs as the agent's user, at times with no
+root), all at once.
+
+converged ROUND-1 ROUND-2 PKG...: the converge step's: each PKG whose
+round-2 image is cached (its line in ROUND-2, swbuild resolve's) checked
+against its line in ROUND-1, round 1's world: the same image, converged;
+another, NOT CONVERGED, fatal once all are checked.
+
 Tags found are remembered for the build in /sw/.build/cache-seen of the
 root (FLUFFY), one line "TAG DIGEST" each, swbuild's too (the build step's
 target found in the cache is not asked for again): while a vetted or
@@ -80,8 +94,10 @@ REPRODUCED.  Another: the step fails, the image built kept as its artifact
 compared with the vetted image's.
 
 Environment: FLUFFY, CROSS, FLUFFY_VERIFY; FLUFFY_CACHE_REGISTRY and a
-readable FLUFFY_CACHE_TOKEN_FILE.  Run as root.
+readable FLUFFY_CACHE_TOKEN_FILE.  Run as root; unsettled and converged
+as anyone, with no token.
 """
+import concurrent.futures
 import os
 import re
 import shutil
@@ -176,10 +192,10 @@ def line(p):
     """p's line in the root's fstab: the one whose image is p's package's
     (its file named by its sha256, which the plan can't know before the
     build: fstab.image_parts)."""
-    for l in fstab.lines(FSTAB):
-        if l["package"] == p["name"] and l["recipe"] and l["image"]:
-            return l
-    fatal(f"{p['name']}: the fstab has no line of its image")
+    l = fstab.by_package(FSTAB).get(p["name"])
+    if not l:
+        fatal(f"{p['name']}: the fstab has no line of its image")
+    return l
 
 
 def found(cache, l, tag):
@@ -206,8 +222,7 @@ def build(cache, worlds, recipe, round_1=None):
         if os.path.exists(TREE):
             os.remove(TREE)
         kept = keep(l, "converge")
-        fatal(f"NOT CONVERGED: {p['name']} built in round 2 (recipe {l['recipe']}) as {l['image']}, "
-              f"but round 1 (recipe {round_1['recipe']}) as {round_1['image']}; the image built is {kept}")
+        fatal(not_converged(p["name"], l, round_1) + f"; the image built is {kept}")
     if round_1 and l["recipe"] == round_1["recipe"]:
         log(f"CONVERGED: {p['name']}'s inputs came out of round 1 as they went in")
         if os.path.exists(TREE):
@@ -229,6 +244,12 @@ def build(cache, worlds, recipe, round_1=None):
         os.remove(TREE)
     if round_1:
         log(f"CONVERGED: {p['name']} built in round 2 as round 1's image, {l['image']}")
+
+
+def not_converged(name, l, round_1):
+    """The failure of name's round 2, its line l, against round_1's."""
+    return (f"NOT CONVERGED: {name} built in round 2 (recipe {l['recipe']}) as {l['image']}, "
+            f"but round 1 (recipe {round_1['recipe']}) as {round_1['image']}")
 
 
 def keep(l, d):
@@ -318,6 +339,38 @@ def checked(cache, worlds, recipe):
     log(f"CHECKED({checked_}: every piece of {', '.join(p['checks'])})")
 
 
+def unsettled(name, plan_file, lines, pkgs):
+    p = {q["name"]: q for q in plan.read(plan_file)["packages"]}
+    for n in pkgs:
+        if n not in p:
+            fatal(f"unsettled: no package {n} in the plan")
+    by = fstab.by_package(lines)
+    want = [n for n in pkgs if p[n]["check"] or p[n]["checks"]]
+    for n in want:
+        if n not in by:
+            fatal(f"unsettled: {lines} has no line of {n}'s image")
+    reg = registry.Registry(name, None, what="cache")
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        done = list(pool.map(lambda n: settled(reg, by[n]), want))
+    for n, d in zip(want, done):
+        if not d:
+            print(n)
+
+
+def converged(round_1, round_2, pkgs):
+    one, two = fstab.by_package(round_1), fstab.by_package(round_2)
+    bad = []
+    for n in pkgs:
+        if n not in one or n not in two:
+            fatal(f"converged: no line of {n}'s image in {round_1 if n not in one else round_2}")
+        if two[n]["image"] == one[n]["image"]:
+            log(f"CONVERGED: {n} cached in round 2 as round 1's image, {one[n]['image']}")
+        else:
+            bad.append(not_converged(n, two[n], one[n]) + "; round 2's is in the cache, by its recipe")
+    if bad:
+        fatal("\n".join(bad))
+
+
 def round_1_line(worlds, recipe):
     """converge's: RECIPE's package's line in its native-1, round 1's
     world."""
@@ -325,17 +378,27 @@ def round_1_line(worlds, recipe):
     if "--native-1" not in files or "CROSS" in os.environ:
         fatal("converge is native, and takes round 1's world as --native-1")
     name = os.path.basename(recipe)
-    for l in fstab.lines(files["--native-1"]):
-        if l["package"] == name and l["recipe"] and l["image"]:
-            return l
-    fatal(f"converge {name}: round 1's world has no line of its image")
+    l = fstab.by_package(files["--native-1"]).get(name)
+    if not l:
+        fatal(f"converge {name}: round 1's world has no line of its image")
+    return l
 
 
 def main(args):
-    worlds, rest = plan.world_args(args[1:])
     kind = args[0] if args else ""
+    if kind == "unsettled" and len(args) >= 3:
+        name = os.environ.get("FLUFFY_CACHE_REGISTRY")
+        if not name:
+            fatal("unsettled reads the cache: FLUFFY_CACHE_REGISTRY is not set")
+        unsettled(name, args[1], args[2], args[3:])
+        return
+    if kind == "converged" and len(args) >= 3:
+        converged(args[1], args[2], args[3:])
+        return
+    worlds, rest = plan.world_args(args[1:])
     if kind not in ("build", "check", "checked", "converge") or not 1 <= len(rest) <= (2 if kind == "check" else 1):
-        fatal(f"Usage: {sys.argv[0]} build|check|checked|converge [--native-1 FSTAB] [--cross FSTAB] <recipe> (check: [<piece>])")
+        fatal(f"Usage: {sys.argv[0]} build|check|checked|converge [--native-1 FSTAB] [--cross FSTAB] <recipe> (check: [<piece>]) "
+              "| unsettled PLAN FSTAB PKG... | converged ROUND-1 ROUND-2 PKG...")
     recipe = rest[0]
     name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not token_file or not os.access(token_file, os.R_OK):

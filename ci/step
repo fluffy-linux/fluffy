@@ -4,73 +4,105 @@
 # build's meta-data into a directory of its own, bootstraps the agent's
 # root and writes the rows as the root's fstab (/sw/.build/fstab) when the
 # step uses the root (not promote), runs the step as root, and stores what
-# the step leaves for the steps after it.  Rows are fstab lines:
-# build-<pkg>'s, the lines of its whole plan, are the build's meta-data
-# fstab:<pkg>, and swbuild builds or checks with them.  swbuild knows no
-# rows: only its fstab.  Only this script talks to buildkite-agent, and
-# names the build's meta-data keys (cover, fstab:<pkg>, worlds), as the agent's
-# user: the job's token never reaches a command run as root, which only
-# reads and writes the rows' files.
+# the step leaves for the steps after it.  Rows are fstab lines: each
+# package's own line is the build's meta-data fstab:<pkg> (about 250
+# bytes), and a step takes the lines of the packages it needs, assembled
+# (rows); swbuild builds or checks with them.  swbuild knows no rows: only
+# its fstab.  Only this script talks to buildkite-agent, and names the
+# build's meta-data keys (targets, jobs, fstab:<pkg>, worlds), as the
+# agent's user: the job's token never reaches a command run as root,
+# which only reads and writes the rows' files.  Every call to it but an
+# annotation and an upload goes through agent, which tries a call again
+# before failing the step; an upload is made once, since one that landed
+# and lost its answer can't be made again (its keys are used).
 #
-#   plan RECIPE...      ci/pipeline.py's pipeline of the targets, uploaded,
-#                       and the build's cover (below) stored first, as
-#                       the meta-data cover, so before any step can run
-#   build RECIPE        ci/cache.py build RECIPE, with the rows of the
-#                       build steps that cover what it mounts (its line
-#                       of the build's cover); its own rows, the root's
-#                       fstab then, stored as fstab:PKG
+#   plan RECIPE...      the targets' plan (swbuild plan), resolved (swbuild
+#                       resolve, from nothing) against the cache: the row
+#                       of each package cached (vetted or .built) set,
+#                       and the steps of the rest, the affected cone,
+#                       uploaded at once (ci/pipeline.py steps), each
+#                       build after the cone's builds it waits for; check
+#                       steps too for each cached image neither vetted
+#                       nor .checked; then a wait and CI's gates; an
+#                       annotation counting them; a verify build's static
+#                       pipeline uploaded instead
+#   build RECIPE        ci/cache.py build RECIPE, with the rows of what
+#                       its build waits for (its plan: rows.py --of): its
+#                       image, cached by now (early cutoff) or built; its
+#                       own line, from the root's fstab then, stored as
+#                       fstab:PKG.  A verify build's stores nothing
 #   check RECIPE [PIECE]
-#                       ci/cache.py check RECIPE [PIECE], with build-PKG's
-#                       rows: CHECK, or the piece of its CHECKS
-#   checked RECIPE      ci/cache.py checked RECIPE, with build-PKG's rows:
+#                       ci/cache.py check RECIPE [PIECE], with PKG's row
+#                       and those its build took: CHECK, or the piece of
+#                       its CHECKS
+#   checked RECIPE      ci/cache.py checked RECIPE, with the same rows:
 #                       once every piece of its CHECKS passed
-#   boot-test [--analyze] [--of WORLD] RECIPE...
-#                       swbuild fetch of the targets, with the rows of
-#                       WORLD (the targets themselves without it), as
-#                       promote takes them (world_rows), the images they
-#                       need to run, then boot-test.sh of them, which
-#                       deploys them and all they NEED (--analyze: with
-#                       systemd-analyze's report, which needs bash,
+#   boot-test [--analyze] [RECIPE...]
+#                       swbuild fetch of the targets (none: the packages
+#                       the world's lines keep), with the world's rows,
+#                       as promote takes them (world_rows), the images
+#                       they need to run, then boot-test.sh of them,
+#                       which deploys them and all they NEED (--analyze:
+#                       with systemd-analyze's report, which needs bash,
 #                       coreutils and gzip), its annotation posted pass or
 #                       fail
-#   converge RECIPE     natively, round 2: ci/cache.py converge RECIPE,
-#                       with round 1's world, every native build step's
-#                       rows (world_rows), as the root's fstab and as
-#                       --native-1 (the cross world pinned as ever): every
-#                       mount round 1's image, and RECIPE's image must be
-#                       round 1's
+#   converge RECIPE...  natively, round 2, a gate: every package of the
+#                       targets' plan resolved (swbuild resolve) with
+#                       round 1's world, every package's row
+#                       (world_rows), as --native-1 and as the fstab
+#                       resolved against (the cross world pinned as
+#                       ever): one whose round-2 recipe checksum is round
+#                       1's is converged as it is, one whose round-2
+#                       image is cached must be round 1's (ci/cache.py
+#                       converged), and each one left, whose image is to
+#                       be built, a converge-build step uploaded
+#                       (converge-PKG), before the gates' next wait
+#   converge-build RECIPE
+#                       natively, round 2 of one package: ci/cache.py
+#                       converge RECIPE, with round 1's world as the
+#                       root's fstab and as --native-1: every mount round
+#                       1's image, and RECIPE's image must be round 1's
 #   install-test        install-test.sh of this build's world, once
 #                       promoted (world.<commit>, .cross for a cross
 #                       world): swctl's upgrade, add world and remove
 #                       world, each booted; each boot's annotation posted
 #   promote [--hold] RECIPE...
-#                       ci/promote.py, with the targets' rows (a file, not
+#                       ci/promote.py, with the world's rows (a file, not
 #                       the fstab: promote builds nothing, and uses no
 #                       root); it promotes world's recipe alone; --hold,
 #                       world.<commit> published alone, for the install
 #                       test
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
-# name (the file's), names the meta-data: build-PKG's rows are fstab:PKG.
+# name (the file's), names the meta-data: PKG's row is fstab:PKG.
 #
 # A build is a commit's cross build, then its native build, in one
 # Buildkite build (ci/pipeline.py: the cross half's last step plans the
 # native half once its world is promoted).  The cross half's meta-data
-# keys and the agent's copy of its cover are its own: cross: before each
-# key (cross:fstab:PKG, cross:cover, cross:worlds), cross- before the
+# keys and the agent's copies are its own: cross: before each key
+# (cross:fstab:PKG, cross:targets, cross:worlds), cross- before the
 # copy's name; the native half, the real build, has the plain ones.
 #
-# The build's cover, which the plan step stores as the meta-data cover
-# (from ci/pipeline.py --cover), has a line per package, "PKG [DEP...]": the
-# build steps whose rows cover what build-PKG mounts.  A build step reads
-# its line from the agent's copy, fetched once a build.
+# A step's rows are assembled from the packages' own lines (rows): the
+# meta-data keys read once, then the keys needed, 8 at a time, each kept
+# in the agent's state of the build, so that an agent reads each once.
+# Which packages a step needs comes from the targets' plan, which the
+# plan step stores as the meta-data targets and every agent plans once
+# (plan_kept): a build step, what its build waits for, all the way down
+# (rows.py --of); a check step, those and its package; a world (the boot
+# tests, converge, promote), every package of the plan.
 #
 # The agent's state of a build is a directory named by its number
 # (BUILDKITE_BUILD_NUMBER) in ${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci:
 # the agent's user's own, not the checkout, which the agent cleans before
-# every job, nor FLUFFY's root, which is root's.  It holds the cover's
-# copy, written whole or not at all (a fetch's temporary file, then mv):
-# the cover is the build's, fixed, so a failing step leaves it.
+# every job, nor FLUFFY's root, which is root's.  It holds the targets,
+# their plan, the pinned worlds and the rows read or set, each written
+# whole or not at all (a temporary file, then mv): each is the build's,
+# fixed, so a failing step leaves them.  A step that runs before it is
+# made (enter_build: the plan step, the boot tests, converge, promote)
+# keeps them in its own directory instead (kept).  Every step runs under
+# errexit throughout, so that a failure stops it before anything half
+# made is kept.
 #
 # Natively (no CROSS; the native half, planned once the cross half's world
 # is promoted), the plan step first pins the build's two worlds
@@ -84,9 +116,6 @@
 # the seed's world as native-1 (the meta-data seed:world, FLUFFY_CI_SEEDED,
 # which every step of that half takes as its native-1): what it promotes
 # is built by a native toolchain, and converge checks its fixed point.
-# A native build step's rows are those of the build steps it waits for
-# (rule 2's alone); the boot test and promote take every build step's
-# rows, a native world being every package of the plan.
 #
 # A verify build (FLUFFY_VERIFY=1; see ci/pipeline.py) pins the commit's
 # own world instead (ci/worlds.py own: the world verified, and natively
@@ -99,7 +128,7 @@
 # key (FLUFFY_WORLD_KEY_FILE).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-kind="${1:?Usage: ci/step plan|build|check|checked|converge|boot-test|install-test|promote ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|converge|converge-build|boot-test|install-test|promote ARG...}"
 shift
 env=() wargs=()
 test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
@@ -121,10 +150,19 @@ test ! -v CROSS || ns="cross:"
 test "${FLUFFY_CI_SEED:-}" != 1 || ns="seed:"
 seeded=""
 test "${FLUFFY_CI_SEEDED:-}" != 1 || seeded=1
-cover_file="$here/${ns%:}${ns:+-}cover"
 worlds_kept="$here/${ns%:}${ns:+-}worlds"
+plan_file="" targets_file="" rows_dir=""
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp" "$cover_file.$$" "$worlds_kept.$$"' EXIT
+agent_tries=3 # tries of a call to buildkite-agent: thousands a build
+rows_batch=100 # rows a meta-data set-batch request sets: about 30 kB of arguments
+export agent_tries
+
+# cleanup: at the step's exit, its own directory and what it left half
+# written.
+cleanup() {
+    rm -rf "$tmp" "$worlds_kept.$$" "${plan_file:+$plan_file.$$}" "${targets_file:+$targets_file.$$}"
+}
+trap cleanup EXIT
 
 # took PART: how long PART took since the last part (or the start),
 # printed after the last part as one line: where a step's time goes.
@@ -135,8 +173,9 @@ took() {
     last="$now"
 }
 
-# enter_build: the agent's state made this build's, at its first build or
-# check step of the build: other builds' state removed, and the root's
+# enter_build: the agent's state made this build's, at its first step of
+# the build that uses its root (build, check, checked, converge-build):
+# other builds' state removed, and the root's
 # memo of tags found (/sw/.build/cache-seen, which ci/cache.py and swbuild
 # keep), as root, since the memo serves one build: between builds, gc may
 # delete a tag it names.
@@ -148,42 +187,123 @@ enter_build() {
     mkdir "$here"
 }
 
-deps=()
-# cover PKG: into deps, the packages whose build steps' rows cover what
-# build-PKG mounts, by PKG's line of the build's cover (the agent's copy,
-# fetched if it has none).
-cover() {
-    local line
-    if test ! -e "$cover_file"
+# kept VAR NAME: into VAR, where the agent keeps this half's NAME: in its
+# state of the build once made (enter_build), else in the step's own
+# directory.
+kept() {
+    local -n __kept="$1"
+    if test -d "$here"
     then
-        buildkite-agent meta-data get "${ns}cover" > "$cover_file.$$"
-        mv -f "$cover_file.$$" "$cover_file"
+        __kept="$here/${ns%:}${ns:+-}$2"
+    else
+        __kept="$tmp/${ns%:}${ns:+-}$2"
     fi
-    while read -ra line
-    do
-        if test "${line[0]:-}" == "$1"
-        then
-            deps=("${line[@]:1}")
-            return 0
-        fi
-    done < "$cover_file"
-    echo "ci/step: ${ns:+${ns%:}-}build-$1 has no line in the build's cover (the meta-data ${ns}cover)" >&2
-    exit 1
 }
 
-# rows PKG...: the rows of the build steps of PKGs, each into a file of
-# its own, at once, then all of them as $tmp/in, the rows the step takes,
-# each once, sorted (ci/rows.py: by libmount, as every fstab here).  Its
-# own returns, not errexit: boot-test calls it in front of ||.
-rows() {
-    local -a got=()
-    echo "ci/step: rows from: ${*/#/${ns}fstab:}"
-    if (( $# > 0 ))
+# agent IN OUT ARG...: buildkite-agent ARGs, IN its stdin and OUT its
+# stdout (written anew each try), tried again on any failure, agent_tries
+# in all, 5 s and then 10 s apart; fatal after the last.  Exported, for
+# xargs' bash.
+agent() {
+    local try=1 in="$1" out="$2"
+    shift 2
+    while true
+    do
+        if buildkite-agent "$@" < "$in" > "$out"
+        then
+            return 0
+        fi
+        if (( try >= agent_tries ))
+        then
+            echo "ci/step: buildkite-agent $1 $2 failed $try times" >&2
+            exit 1
+        fi
+        sleep $(( try * 5 ))
+        try=$(( try + 1 ))
+    done
+}
+export -f agent
+
+# plan_kept: into plan_file, the agent's plan of the build's targets (the
+# meta-data ${ns}targets, kept too): swbuild plan, with the worlds (wargs:
+# worlds first, natively), once an agent.
+plan_kept() {
+    local -a targets=()
+    kept targets_file targets
+    kept plan_file plan
+    if ! test -e "$targets_file"
     then
-        printf "${ns}fstab:%s\n" "$@" | xargs -P 8 -I {} sh -c 'buildkite-agent meta-data get "$1" > "$2/$1"' _ {} "$tmp" || return
-        got=("$tmp/${ns}fstab:"*)
+        agent /dev/null "$targets_file.$$" meta-data get "${ns}targets"
+        mv -f "$targets_file.$$" "$targets_file"
     fi
-    python3 -I ci/rows.py "$tmp/in" "${got[@]}"
+    if ! test -e "$plan_file"
+    then
+        mapfile -t targets < "$targets_file"
+        if ! ./swbuild plan "${wargs[@]}" "${targets[@]}" > "$plan_file.$$"
+        then
+            echo "ci/step: swbuild plan of ${targets[*]} failed: no plan kept" >&2
+            exit 1
+        fi
+        mv -f "$plan_file.$$" "$plan_file"
+    fi
+}
+
+# fetch_rows PKG...: into rows_dir (kept), the rows of PKGs (the meta-data
+# ${ns}fstab:PKG, each package's own line), those not there yet: the keys
+# read once, one missing fatal, then those needed at once (8 at a time).
+# A key's row is fixed once set, so an agent fetches each once a build.
+fetch_rows() {
+    local pkg key
+    local -a want=()
+    local -A has=()
+    kept rows_dir rows
+    mkdir -p "$rows_dir"
+    for pkg
+    do
+        if ! test -e "$rows_dir/$pkg"
+        then
+            want+=("$pkg")
+        fi
+    done
+    if (( ${#want[@]} == 0 ))
+    then
+        return 0
+    fi
+    agent /dev/null "$tmp/keys" meta-data keys
+    while read -r key
+    do
+        has["$key"]=1
+    done < "$tmp/keys"
+    for pkg in "${want[@]}"
+    do
+        if test -z "${has[${ns}fstab:$pkg]:-}"
+        then
+            echo "ci/step: no row of $pkg (the meta-data ${ns}fstab:$pkg)" >&2
+            exit 1
+        fi
+    done
+    if ! printf '%s\n' "${want[@]}" |
+        xargs -P 8 -I {} bash -c 'agent /dev/null "$3/.$1.$$" meta-data get "$2$1" && mv -f "$3/.$1.$$" "$3/$1"' \
+            _ {} "${ns}fstab:" "$rows_dir"
+    then
+        echo "ci/step: could not fetch the rows of ${#want[@]} packages (${want[*]:0:8}${want[8]:+ ...})" >&2
+        exit 1
+    fi
+}
+
+# rows PKG...: the rows of PKGs (fetch_rows) as $tmp/in, the rows the step
+# takes, each once, sorted (ci/rows.py: by libmount, as every fstab here).
+rows() {
+    echo "ci/step: rows of $# packages: ${*:1:8}${9:+ ...}"
+    fetch_rows "$@"
+    python3 -I ci/rows.py "$tmp/in" "${@/#/$rows_dir/}"
+}
+
+# needs PKG...: into pkgs, what PKGs' builds wait for, all the way down
+# (rows.py --of), by the targets' plan.
+needs() {
+    plan_kept
+    mapfile -t pkgs < <(python3 -I ci/rows.py --of "$plan_file" "$@")
 }
 
 # as_fstab: the rows the step takes as its root's fstab, replaced whole
@@ -198,67 +318,55 @@ as_fstab() {
 # (--native-1, --cross: natively); a verify build's own world too.  The
 # worlds are pinned by digest for the whole build, so an agent fetches
 # them once a build: kept in its state of the build (worlds_kept, as the
-# cover), once that is made (enter_build), and copied from there after.
-# Its own returns, not errexit: boot-test calls it in front of ||.
+# rows), once that is made (enter_build), and copied from there after.
 worlds() {
     test -n "$verify" || ! test -v CROSS || return 0
     if test -d "$worlds_kept"
     then
-        cp -R "$worlds_kept" "$tmp/worlds" || return
+        cp -R "$worlds_kept" "$tmp/worlds"
     else
         mkdir -p "$tmp/worlds"
-        buildkite-agent meta-data get "${ns}worlds" > "$tmp/worlds/pinned" || return
-        python3 -I ci/worlds.py fetch "$tmp/worlds" < "$tmp/worlds/pinned" || return
+        agent /dev/null "$tmp/worlds/pinned" meta-data get "${ns}worlds"
+        python3 -I ci/worlds.py fetch "$tmp/worlds" < "$tmp/worlds/pinned"
         # Whole or not at all: another step of the build on this agent may
         # keep its copy first, and then this one goes.
         if test -d "$here"
         then
-            cp -R "$tmp/worlds" "$worlds_kept.$$" || return
+            cp -R "$tmp/worlds" "$worlds_kept.$$"
             mv -T "$worlds_kept.$$" "$worlds_kept" 2> /dev/null || rm -rf "$worlds_kept.$$"
         fi
     fi
     if test -n "$seeded"
     then
         # A seeded half's native-1: the seed's world (seed_world).
-        buildkite-agent meta-data get seed:world > "$tmp/worlds/seed.got" || return
-        python3 -I ci/rows.py "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got" || return
+        agent /dev/null "$tmp/worlds/seed.got" meta-data get seed:world
+        python3 -I ci/rows.py "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got"
     fi
     test ! -e "$tmp/worlds/native-1.fstab" || wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
     test ! -e "$tmp/worlds/cross.fstab" || wargs+=(--cross "$tmp/worlds/cross.fstab")
 }
 
-# seed_world: the seeded-plan step's: the seed's world, every seed build
-# step's rows (as world_rows takes a native world's), stored as the
+# seed_world: the seeded-plan step's: the seed's world, every seed
+# package's row (as world_rows takes a native world's), stored as the
 # meta-data seed:world, and as this plan's --native-1.
 seed_world() {
     local ns_was="$ns"
     ns="seed:"
-    world_rows || return
+    world_rows
     ns="$ns_was"
     cp "$tmp/in" "$tmp/worlds/native-1.fstab"
-    buildkite-agent meta-data set seed:world < "$tmp/worlds/native-1.fstab" || return
+    agent "$tmp/worlds/native-1.fstab" /dev/null meta-data set seed:world
     wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
 }
 
-# every_pkg: into pkgs, natively, every package of the build (the first
-# word of each line of the meta-data cover), whose build steps' rows
-# promote takes: a native world is all of them.  Its own returns, as
-# worlds'.
-every_pkg() {
-    test ! -v CROSS || return 0
-    buildkite-agent meta-data get "${ns}cover" > "$tmp/every" || return
-    mapfile -t pkgs < <(awk 'NF { print $1 }' "$tmp/every")
-}
-
-# world_rows PKG...: the world's rows, its every line, as promote takes
-# them: the build steps' of PKGs, the world's targets (a cross world's own
-# build rows are its whole plan's lines), natively every build step's (a
-# native world is every package of the plan: every_pkg).  The boot tests
-# take them too, and swbuild deploy picks the targets and all they NEED.
-# Its own returns, as rows'.
+# world_rows: the world's rows, its every line, as promote takes them:
+# every package's of the targets' plan (natively a world is every package
+# of the plan; a cross plan is the targets' builds and all they wait for).
+# The boot tests take them too, and swbuild deploy picks the targets and
+# all they NEED.  Natively after worlds.
 world_rows() {
-    pkgs=("$@")
-    every_pkg || return
+    plan_kept
+    mapfile -t pkgs < <(python3 -I ci/rows.py --every "$plan_file")
     rows "${pkgs[@]}"
 }
 
@@ -267,8 +375,7 @@ world_rows() {
 # goes in a collapsed section of its own, and only when there is any: the
 # section's header before its first line, each line as it comes (a fresh
 # runner's first bootstrap has taken 18 to 44 s), and the section opened
-# if it failed.  Its own returns, not errexit: boot-test calls it in front
-# of ||.
+# if it failed: its return, the pipe's.
 bootstrap() {
     local rc=0
     if ! test -v BUILDKITE
@@ -288,11 +395,53 @@ bootstrap() {
     return "$rc"
 }
 
+# upload DIR: the pipelines ci/pipeline.py steps wrote into DIR uploaded
+# in order (DIR/1.json first: it holds the wait and the gates, and each
+# later one lands right after this step, ahead of them), each once.
+upload() {
+    local i=1
+    while test -e "$1/$i.json"
+    do
+        buildkite-agent pipeline upload "$1/$i.json"
+        i=$(( i + 1 ))
+    done
+}
+
+# held: into held, the jobs the build holds already: those the other
+# halves' plan steps reserved (the meta-data cross:jobs and seed:jobs,
+# ci/pipeline.py's count), for this half's to be counted against
+# Buildkite's 4,000 a build.
+held() {
+    local key
+    held=0
+    agent /dev/null "$tmp/keys" meta-data keys
+    while read -r key
+    do
+        if [[ "$key" == @(cross:jobs|seed:jobs) ]] && test "$key" != "${ns}jobs"
+        then
+            agent /dev/null "$tmp/held" meta-data get "$key"
+            held=$(( held + $(< "$tmp/held") ))
+        fi
+    done < "$tmp/keys"
+}
+
+# boot_annotation: boot-test.sh's annotation (the result, systemd-analyze's
+# times and plot), at the step's exit, whether the boot passed or not,
+# under the step's key: the world's boot and the kept set's
+# (KEEP=system) each have their own.
+boot_annotation() {
+    if test -s boot-test/annotation.md
+    then
+        buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-boot-test}" --style "$(cat boot-test/annotation-style)" < boot-test/annotation.md || true
+    fi
+}
+
 case "$kind" in
 plan)
     (( $# > 0 )) || { echo "Usage: ci/step plan RECIPE..." >&2; exit 2; }
-    # As the agent's user, with no root: swbuild plan reads only recipes
-    # (natively, and the worlds pinned first; a verify build's, its own).
+    # As the agent's user, with no root: swbuild plan and resolve read
+    # only recipes, the cache (natively, and the worlds pinned first; a
+    # verify build's, its own).
     if test -n "$verify" || ! test -v CROSS
     then
         mkdir "$tmp/worlds"
@@ -312,24 +461,112 @@ plan)
             fi
         fi
     fi
-    python3 -I ci/pipeline.py --cover "$tmp/cover" "${wargs[@]}" "$@" > "$tmp/pipeline.json"
-    test ! -e "$tmp/worlds/pinned" || buildkite-agent meta-data set "${ns}worlds" < "$tmp/worlds/pinned"
-    buildkite-agent meta-data set "${ns}cover" < "$tmp/cover"
-    buildkite-agent pipeline upload "$tmp/pipeline.json"
+    kept plan_file plan
+    ./swbuild plan "${wargs[@]}" "$@" > "$plan_file.$$"
+    mv -f "$plan_file.$$" "$plan_file"
+    took plan
+    if test -e "$tmp/worlds/pinned"
+    then
+        agent "$tmp/worlds/pinned" /dev/null meta-data set "${ns}worlds"
+    fi
+    if test -n "$verify"
+    then
+        python3 -I ci/pipeline.py verify "$plan_file" "$@" > "$tmp/pipeline.json"
+        buildkite-agent pipeline upload "$tmp/pipeline.json"
+        exit 0
+    fi
+    # The targets, for every later step's plan (plan_kept), stored first.
+    kept targets_file targets
+    printf '%s\n' "$@" > "$targets_file.$$"
+    mv -f "$targets_file.$$" "$targets_file"
+    agent "$targets_file" /dev/null meta-data set "${ns}targets"
+    # Every package resolved from nothing: each cached one's row set, the
+    # rest the affected cone (to build, or waiting for what is).
+    : > "$tmp/resolved"
+    ./swbuild resolve --fstab "$tmp/resolved" "${wargs[@]}" "$@" > "$tmp/states"
+    took resolve
+    cached=() built=() cone=() vetted=0
+    while read -r pkg state _
+    do
+        case "$state" in
+            vetted) cached+=("$pkg") vetted=$(( vetted + 1 )) ;;
+            built) cached+=("$pkg") built+=("$pkg") ;;
+            build|wait) cone+=(--build "$pkg") ;;
+            *) echo "ci/step: plan: $pkg is $state, resolved from nothing" >&2; exit 1 ;;
+        esac
+    done < "$tmp/states"
+    kept rows_dir rows
+    mkdir -p "$tmp/new" "$rows_dir"
+    if (( ${#cached[@]} > 0 ))
+    then
+        # rows_batch rows a request (meta-data set-batch: KEY=VALUE
+        # arguments, each value a row, its newline kept), then kept.
+        python3 -I ci/rows.py --split "$tmp/resolved" "$tmp/new" "${cached[@]}"
+        batch=()
+        for pkg in "${cached[@]}"
+        do
+            batch+=("${ns}fstab:$pkg=$(< "$tmp/new/$pkg")"$'\n')
+            if (( ${#batch[@]} == rows_batch ))
+            then
+                agent /dev/null /dev/null meta-data set-batch "${batch[@]}"
+                batch=()
+            fi
+        done
+        if (( ${#batch[@]} > 0 ))
+        then
+            agent /dev/null /dev/null meta-data set-batch "${batch[@]}"
+        fi
+        for pkg in "${cached[@]}"
+        do
+            mv -f "$tmp/new/$pkg" "$rows_dir/$pkg"
+        done
+    fi
+    took "rows set (${#cached[@]})"
+    # The checks: a cached image neither vetted nor .checked, at once; a
+    # package of the cone, after its build (the seed's none: it is built,
+    # not checked).
+    checks=()
+    if test "${FLUFFY_CI_SEED:-}" != 1
+    then
+        checks+=(--check-builds)
+        if (( ${#built[@]} > 0 ))
+        then
+            python3 -I ci/cache.py unsettled "$plan_file" "$tmp/resolved" "${built[@]}" > "$tmp/unsettled"
+            while read -r pkg
+            do
+                checks+=(--check "$pkg")
+            done < "$tmp/unsettled"
+        fi
+        took "checks looked up"
+    fi
+    # The jobs: refused before any upload if the build could pass 4,000
+    # (ci/pipeline.py), and reserved for the halves planned after this.
+    held
+    mkdir "$tmp/up"
+    python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --gates "${cone[@]}" "${checks[@]}" "$tmp/up" "$@" > "$tmp/count"
+    read -r jobs uploads reserved < "$tmp/count"
+    printf '%s\n' "$reserved" > "$tmp/reserved"
+    agent "$tmp/reserved" /dev/null meta-data set "${ns}jobs"
+    upload "$tmp/up"
+    took "upload"
+    summary="${ns:-native:}"
+    summary="${summary%:} half: $(wc -l < "$tmp/states") packages, ${#cached[@]} cached ($vetted vetted, ${#built[@]} .built), $(( ${#cone[@]} / 2 )) in the affected cone; this half's $jobs jobs in $uploads uploads; the build's jobs, with every retry, at most $(( held + reserved )) of Buildkite's 4,000"
+    echo "ci/step: $summary"
+    printf '%s\n' "$summary" | buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-plan}" --style info || true
+    echo "ci/step: $spent"
     ;;
 build)
     test $# -eq 1 || { echo "Usage: ci/step build RECIPE" >&2; exit 2; }
     recipe="$1"
     enter_build
+    worlds
     if test -n "$verify"
     then
         # The world verified, whole, as the rows.
-        worlds
         python3 -I ci/rows.py "$tmp/in" "$tmp/worlds/own.fstab"
     else
-        cover "${recipe##*/}"
-        rows "${deps[@]}"
-        worlds
+        needs "${recipe##*/}"
+        rows "${pkgs[@]}"
     fi
     took rows
     bootstrap
@@ -339,9 +576,14 @@ build)
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "${wargs[@]}" "$recipe"
     took cache.py
     test -z "$verify" || { echo "ci/step: $spent"; exit 0; }
-    # Its own rows: the root's fstab, the rows it was given and its line.
-    python3 -I ci/rows.py "$tmp/out" "$fstab"
-    buildkite-agent meta-data set "${ns}fstab:${recipe##*/}" < "$tmp/out"
+    # Its row: its own line, from the root's fstab; kept, as fetch_rows
+    # keeps the rows it fetches.
+    mkdir "$tmp/own"
+    python3 -I ci/rows.py --split "$fstab" "$tmp/own" "${recipe##*/}"
+    agent "$tmp/own/${recipe##*/}" /dev/null meta-data set "${ns}fstab:${recipe##*/}"
+    kept rows_dir rows
+    mkdir -p "$rows_dir"
+    mv -f "$tmp/own/${recipe##*/}" "$rows_dir/${recipe##*/}"
     took "meta-data set"
     echo "ci/step: $spent"
     ;;
@@ -354,8 +596,9 @@ check|checked)
     fi
     recipe="$1"
     enter_build
-    rows "${recipe##*/}"
     worlds
+    needs "${recipe##*/}"
+    rows "${recipe##*/}" "${pkgs[@]}"
     took rows
     bootstrap
     took bootstrap
@@ -366,12 +609,49 @@ check|checked)
     echo "ci/step: $spent"
     ;;
 converge)
-    test $# -eq 1 || { echo "Usage: ci/step converge RECIPE" >&2; exit 2; }
+    (( $# > 0 )) || { echo "Usage: ci/step converge RECIPE..." >&2; exit 2; }
     ! test -v CROSS || { echo "ci/step: converge is native" >&2; exit 2; }
+    # As the agent's user, with no root: round 1's world is every
+    # package's row, its native-1 too, and round 2 is resolved against
+    # them (natively there is no rule 2 then: every mount is native-1's,
+    # so no package of round 2 waits for another).
+    worlds
+    world_rows
+    took rows
+    cp "$tmp/in" "$tmp/round-1.fstab"
+    cp "$tmp/in" "$tmp/round-2.fstab"
+    wargs=(--native-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
+    ./swbuild resolve --fstab "$tmp/round-2.fstab" "${wargs[@]}" "$@" > "$tmp/states"
+    took resolve
+    converges=() cached=() same=0
+    while read -r pkg state _
+    do
+        case "$state" in
+            line) same=$(( same + 1 )) ;;
+            vetted|built) cached+=("$pkg") ;;
+            build) converges+=(--converge "$pkg") ;;
+            *) echo "ci/step: converge: $pkg is $state in round 2, where every mount is round 1's" >&2; exit 1 ;;
+        esac
+    done < "$tmp/states"
+    echo "ci/step: converge: $same as they were, ${#cached[@]} cached, $(( ${#converges[@]} / 2 )) to build"
+    if (( ${#cached[@]} > 0 ))
+    then
+        python3 -I ci/cache.py converged "$tmp/round-1.fstab" "$tmp/round-2.fstab" "${cached[@]}"
+    fi
+    # (Its jobs reserved by the plan step: ci/pipeline.py.)
+    mkdir "$tmp/up"
+    python3 -I ci/pipeline.py steps "$plan_file" "${converges[@]}" "$tmp/up" "$@" > /dev/null
+    upload "$tmp/up"
+    took upload
+    echo "ci/step: $spent"
+    ;;
+converge-build)
+    test $# -eq 1 || { echo "Usage: ci/step converge-build RECIPE" >&2; exit 2; }
+    ! test -v CROSS || { echo "ci/step: converge-build is native" >&2; exit 2; }
     recipe="$1"
     enter_build
     worlds
-    world_rows "${recipe##*/}"
+    world_rows
     took rows
     # Round 1's world as native-1, in place of the pinned one; the cross
     # world as pinned.
@@ -386,34 +666,26 @@ converge)
     echo "ci/step: $spent"
     ;;
 boot-test)
-    analyze=() of=()
-    test "${1:-}" != --analyze || { analyze=(--analyze); shift; }
-    test "${1:-}" != --of || { of=("${2:?Usage: ci/step boot-test [--analyze] [--of WORLD] [RECIPE...]}"); shift 2; }
-    (( ${#of[@]} > 0 )) || of=("$@")
-    # (No RECIPE: the packages the world's lines keep, as deploy takes them.)
-    (( ${#of[@]} > 0 )) || { echo "Usage: ci/step boot-test [--analyze] [--of WORLD] [RECIPE...]" >&2; exit 2; }
+    analyze=()
+    if test "${1:-}" == --analyze
+    then
+        analyze=(--analyze)
+        shift
+    fi
     # The world's rows (world_rows: every line, as promote takes them)
     # are the root's fstab: swbuild fetch and boot-test.sh's deploy take
-    # the targets and all they NEED by its lines, as a system mounts them
-    # (the -passN builds left out), fetch the images not here, all at
-    # once, as swctl add installs a signed manifest's lines.  (Those of this build's steps
-    # aren't vetted yet: promote comes after this.)  The annotation (the
-    # result, systemd-analyze's times and plot) is posted whether the boot
-    # passed or not, under the step's key: the world's boot and the kept
-    # set's (KEEP=system) each have their own.
-    # (One && chain: errexit doesn't hold in front of ||.)
-    rc=0
-    world_rows "${of[@]##*/}" &&
-        bootstrap &&
-        as_fstab &&
-        sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "$@" &&
-        sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test "${analyze[@]}" "$@" ||
-        rc=$?
-    if test -s boot-test/annotation.md
-    then
-        buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-boot-test}" --style "$(cat boot-test/annotation-style)" < boot-test/annotation.md || true
-    fi
-    exit "$rc"
+    # the targets (none: the packages the world's lines keep) and all they
+    # NEED by its lines, as a system mounts them (the -passN builds left
+    # out), fetch the images not here, all at once, as swctl add installs
+    # a signed manifest's lines.  (Those of this build's steps aren't
+    # vetted yet: promote comes after this.)
+    trap 'boot_annotation; cleanup' EXIT
+    worlds
+    world_rows
+    bootstrap
+    as_fstab
+    sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "$@"
+    sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test "${analyze[@]}" "$@"
     ;;
 install-test)
     test $# -eq 0 || { echo "Usage: ci/step install-test" >&2; exit 2; }
@@ -425,7 +697,8 @@ install-test)
     from=()
     if test ! -v CROSS
     then
-        n1="$(buildkite-agent meta-data get worlds | awk '$1 == "native-1" { print $2 }')"
+        agent /dev/null "$tmp/worlds.got" meta-data get worlds
+        n1="$(awk '$1 == "native-1" { print $2 }' "$tmp/worlds.got")"
         test -z "$n1" || from=(--from "$n1")
     fi
     rc=0
@@ -447,7 +720,7 @@ promote)
     fi
     (( $# > 0 )) || { echo "Usage: ci/step promote [--hold] RECIPE..." >&2; exit 2; }
     worlds
-    world_rows "${@##*/}"
+    world_rows
     sudo --preserve-env="$cache,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
         python3 -I ci/promote.py "${hold[@]}" --rows "$tmp/in" "${wargs[@]}" "$@"
     ;;
