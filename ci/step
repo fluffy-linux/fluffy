@@ -122,8 +122,9 @@ test "${FLUFFY_CI_SEED:-}" != 1 || ns="seed:"
 seeded=""
 test "${FLUFFY_CI_SEEDED:-}" != 1 || seeded=1
 cover_file="$here/${ns%:}${ns:+-}cover"
+worlds_kept="$here/${ns%:}${ns:+-}worlds"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp" "$cover_file.$$"' EXIT
+trap 'rm -rf "$tmp" "$cover_file.$$" "$worlds_kept.$$"' EXIT
 
 # took PART: how long PART took since the last part (or the start),
 # printed after the last part as one line: where a step's time goes.
@@ -194,13 +195,28 @@ as_fstab() {
 
 # worlds: natively, or in a verify build, the build's pinned worlds (the
 # meta-data worlds) fetched and verified into $tmp/worlds, as wargs
-# (--native-1, --cross: natively); a verify build's own world too.  Its
-# own returns, not errexit: boot-test calls it in front of ||.
+# (--native-1, --cross: natively); a verify build's own world too.  The
+# worlds are pinned by digest for the whole build, so an agent fetches
+# them once a build: kept in its state of the build (worlds_kept, as the
+# cover), once that is made (enter_build), and copied from there after.
+# Its own returns, not errexit: boot-test calls it in front of ||.
 worlds() {
     test -n "$verify" || ! test -v CROSS || return 0
-    mkdir -p "$tmp/worlds"
-    buildkite-agent meta-data get "${ns}worlds" > "$tmp/worlds/pinned" || return
-    python3 -I ci/worlds.py fetch "$tmp/worlds" < "$tmp/worlds/pinned" || return
+    if test -d "$worlds_kept"
+    then
+        cp -R "$worlds_kept" "$tmp/worlds" || return
+    else
+        mkdir -p "$tmp/worlds"
+        buildkite-agent meta-data get "${ns}worlds" > "$tmp/worlds/pinned" || return
+        python3 -I ci/worlds.py fetch "$tmp/worlds" < "$tmp/worlds/pinned" || return
+        # Whole or not at all: another step of the build on this agent may
+        # keep its copy first, and then this one goes.
+        if test -d "$here"
+        then
+            cp -R "$tmp/worlds" "$worlds_kept.$$" || return
+            mv -T "$worlds_kept.$$" "$worlds_kept" 2> /dev/null || rm -rf "$worlds_kept.$$"
+        fi
+    fi
     if test -n "$seeded"
     then
         # A seeded half's native-1: the seed's world (seed_world).
