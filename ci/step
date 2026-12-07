@@ -229,7 +229,16 @@ plan_kept() {
     fi
     if ! test -e "$plan_file"
     then
-        mapfile -t targets < "$targets_file"
+        # (One a line; an empty line is none: buildkite-agent's meta-data
+        # get adds a newline of its own to the value, build 265.)
+        local t
+        while IFS= read -r t
+        do
+            if test -n "$t"
+            then
+                targets+=("$t")
+            fi
+        done < "$targets_file"
         if ! ./swbuild plan "${wargs[@]}" "${targets[@]}" > "$plan_file.$$"
         then
             echo "ci/step: swbuild plan of ${targets[*]} failed: no plan kept" >&2
