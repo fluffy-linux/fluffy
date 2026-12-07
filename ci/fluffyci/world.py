@@ -15,8 +15,8 @@ from . import REPO, fatal, fstab
 
 # The format: its first line, then "# KEY VALUE" lines of these keys, in
 # this order, then the rows; a native world's header goes on with
-# NATIVE_KEYS: the worlds its build was pinned to (native-1's commit, or -
-# at bootstrap; cross's), and the mount points its builds took from each
+# NATIVE_KEYS: the worlds its build was pinned to (native-1's commit, -
+# at bootstrap, or seed when its build seeded itself; cross's), and the mount points its builds took from each
 # (comma-separated, - for none), its own builds' included.
 FORMAT = "# fluffy-world 2"
 KEYS = ("commit", "created", "branch", "mode", "targets")

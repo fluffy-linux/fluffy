@@ -43,7 +43,7 @@ The world manifest is the plan's fstab, written through libmount
 A native world's header goes on with what its build was pinned to and
 took from where (fluffyci.world.NATIVE_KEYS), from its plan's from=:
 
-  # native-1 <its commit, or - at bootstrap>
+  # native-1 <its commit, - at bootstrap, or seed: this build's own seed>
   # cross <its commit>
   # from-native-1 MOUNT,...
   # from-here MOUNT,...
@@ -112,6 +112,11 @@ def pinned(the_plan, worlds):
     out = {}
     for name in ("native-1", "cross"):
         f = files.get("--" + name)
+        if name == "native-1" and f and os.environ.get("FLUFFY_CI_SEEDED") == "1":
+            # A seeded world's native-1: its own build's seed (ci/step), no
+            # published world.
+            out[name] = "seed"
+            continue
         head = world.verify(f, f + ".sig") if f else None
         if f and head is None:
             fatal(f"promote: {f} is not a world manifest signed by a trusted key")

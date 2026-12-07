@@ -85,6 +85,9 @@ def own(reg, d):
     if mode == "native":
         pins = [("native-1", head.get("native-1"), "native"), ("cross", head.get("cross"), "cross")]
         for name, c, m in pins:
+            if c == "seed":
+                fatal(f"worlds: {tag} was seeded (its native-1 its own build's seed, never published): "
+                      "it can't be built again as it was")
             if c in (None, "-"):
                 if name == "cross":
                     fatal(f"worlds: {tag}'s header names no cross world")

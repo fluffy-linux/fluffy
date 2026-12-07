@@ -78,6 +78,12 @@
 # bootstrap; cross, this commit's cross world), verified, and stores the
 # record as the meta-data worlds; every later step fetches and verifies the
 # same two (ci/worlds.py fetch) and passes them on (--native-1, --cross).
+# With no native-1 (the branch's first native world), the native half is
+# seeded: its plan uploads its builds once as the seed (seed-build-PKG,
+# their keys seed:, FLUFFY_CI_SEED), then seeded-plan plans it again with
+# the seed's world as native-1 (the meta-data seed:world, FLUFFY_CI_SEEDED,
+# which every step of that half takes as its native-1): what it promotes
+# is built by a native toolchain, and converge checks its fixed point.
 # A native build step's rows are those of the build steps it waits for
 # (rule 2's alone); the boot test and promote take every build step's
 # rows, a native world being every package of the plan.
@@ -98,7 +104,7 @@ shift
 env=() wargs=()
 test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
 test ! -v CROSS || env+=("CROSS=$CROSS")
-cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY
+cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY,FLUFFY_CI_SEEDED
 verify=""
 test "${FLUFFY_VERIFY:-}" != 1 || verify=1
 fstab="${FLUFFY:-}/sw/.build/fstab"
@@ -107,11 +113,15 @@ build="${BUILDKITE_BUILD_NUMBER:?ci/step runs in a Buildkite job, which has a BU
 state="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci"
 here="$state/$build"
 # The half of the build this step is in: the cross half's keys and files
-# are its own (ns, the meta-data's prefix); the native half, Fluffy's real
-# build, has the plain ones (the user: "native is our real goal").
+# are its own (ns, the meta-data's prefix), and a native seed's
+# (FLUFFY_CI_SEED: ci/pipeline.py); the native half, Fluffy's real build,
+# has the plain ones (the user: "native is our real goal").
 ns=""
 test ! -v CROSS || ns="cross:"
-cover_file="$here/${ns:+cross-}cover"
+test "${FLUFFY_CI_SEED:-}" != 1 || ns="seed:"
+seeded=""
+test "${FLUFFY_CI_SEEDED:-}" != 1 || seeded=1
+cover_file="$here/${ns%:}${ns:+-}cover"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp" "$cover_file.$$"' EXIT
 
@@ -191,8 +201,27 @@ worlds() {
     mkdir -p "$tmp/worlds"
     buildkite-agent meta-data get "${ns}worlds" > "$tmp/worlds/pinned" || return
     python3 -I ci/worlds.py fetch "$tmp/worlds" < "$tmp/worlds/pinned" || return
+    if test -n "$seeded"
+    then
+        # A seeded half's native-1: the seed's world (seed_world).
+        buildkite-agent meta-data get seed:world > "$tmp/worlds/seed.got" || return
+        python3 -I ci/rows.py "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got" || return
+    fi
     test ! -e "$tmp/worlds/native-1.fstab" || wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
     test ! -e "$tmp/worlds/cross.fstab" || wargs+=(--cross "$tmp/worlds/cross.fstab")
+}
+
+# seed_world: the seeded-plan step's: the seed's world, every seed build
+# step's rows (as world_rows takes a native world's), stored as the
+# meta-data seed:world, and as this plan's --native-1.
+seed_world() {
+    local ns_was="$ns"
+    ns="seed:"
+    world_rows || return
+    ns="$ns_was"
+    cp "$tmp/in" "$tmp/worlds/native-1.fstab"
+    buildkite-agent meta-data set seed:world < "$tmp/worlds/native-1.fstab" || return
+    wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
 }
 
 # every_pkg: into pkgs, natively, every package of the build (the first
@@ -254,6 +283,18 @@ plan)
         python3 -I ci/worlds.py "$(test -n "$verify" && echo own || echo pin)" "$tmp/worlds" > "$tmp/worlds/pinned"
         test ! -e "$tmp/worlds/native-1.fstab" || wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
         test ! -e "$tmp/worlds/cross.fstab" || wargs+=(--cross "$tmp/worlds/cross.fstab")
+        # The branch's first native world (no native-1): seeded, once
+        # (ci/pipeline.py); the seeded plan takes the seed as native-1.
+        if test -z "$verify" && test ! -e "$tmp/worlds/native-1.fstab"
+        then
+            if test -n "$seeded"
+            then
+                seed_world
+            else
+                ns="seed:"
+                export FLUFFY_CI_SEED=1
+            fi
+        fi
     fi
     python3 -I ci/pipeline.py --cover "$tmp/cover" "${wargs[@]}" "$@" > "$tmp/pipeline.json"
     test ! -e "$tmp/worlds/pinned" || buildkite-agent meta-data set "${ns}worlds" < "$tmp/worlds/pinned"

@@ -132,10 +132,23 @@ def main(args):
     native_cmd = env + "ci/step"
     if "CROSS" in os.environ:
         env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
+    # A native half with no native-1 (the branch's first native world) is
+    # seeded (ci/step plan sets FLUFFY_CI_SEED): its builds once, as the
+    # seed, then its plan again with the seed as native-1 (seeded-plan:
+    # FLUFFY_CI_SEEDED, which every step of that half carries), so that
+    # what it promotes is built by a native toolchain and converge checks
+    # its fixed point (the user, 2026-12-06: "add another build if no
+    # native to converge in that case").
+    seed = os.environ.get("FLUFFY_CI_SEED") == "1"
+    if seed:
+        env += "FLUFFY_CI_SEED=1 "
+    elif os.environ.get("FLUFFY_CI_SEEDED") == "1":
+        env += "FLUFFY_CI_SEEDED=1 "
     step_cmd = env + "ci/step"
-    # The cross half's keys are its own (cross-): the native half, the real
-    # build, runs in the same build after it, under the plain keys.
-    half = "cross-" if plan["mode"] == "cross" else ""
+    # The cross half's keys are its own (cross-), and the seed's (seed-):
+    # the native half, the real build, runs in the same build after them,
+    # under the plain keys.
+    half = "cross-" if plan["mode"] == "cross" else "seed-" if seed else ""
     # A step builds or checks one package: the slowest, check-gcc, takes
     # about an hour on gha's runners, so a step at twice that is wedged.  A
     # job that times out ends with exit status -1, as one whose agent was
@@ -173,6 +186,9 @@ def main(args):
             if s["kind"] == "build":
                 step(key(s["id"]), f"{step_cmd} build {p}", [], artifact_paths=["verify/*.squashfs"])
             continue
+        if seed and s["kind"] != "build":
+            # (The seed is built, not tested: what it builds is.)
+            continue
         if s["kind"] == "build":
             cmd = f"{step_cmd} build {p}"
             builds.append(key(s["id"]))
@@ -190,6 +206,11 @@ def main(args):
 
     if verify and plan["mode"] == "cross":
         native_plan([])
+    elif seed:
+        # The seed's builds alone, then the native half planned again on it.
+        steps.append({"label": "seeded-plan", "key": "seeded-plan",
+                      "command": literal(native_cmd.replace("ci/step", "FLUFFY_CI_SEEDED=1 ci/step") + " plan" + tq),
+                      "depends_on": [step_key(half + b) for b in builds]})
     elif not verify and targets == ["world"]:
         # After every build, whose rows it boots (natively, world's own
         # build need not come last).  A short limit, so that a wedged boot
