@@ -11,10 +11,20 @@ VERSION=2.42.2
 # its login prompt.
 KEEP=system
 
+# Built straight from Fluffy's branch (our commits on upstream's v2.42.2
+# tag): swctl fetches the pinned commit with git.  The tag has no
+# configure, Makefile.in, gettext files, parsers or man pages, so MAKE
+# runs autogen.sh, as upstream makes its release tarball, with the
+# autoconf, automake and libtool the release was made with (2.72,
+# 1.18.1, 2.5.4), from their Fluffy branches, and gettext's autopoint;
+# make writes libsmartcols' filter parser and scanner and hwclock's date
+# parser with bison and flex.  No documentation: the man pages
+# (asciidoctor) and their translations (po4a) are not built.
 ARCHIVES=(
-    03a05d3adf9602ef128f2da05b84b3205ce60c351e5737c0370f74000679ce8a https://github.com/fluffy-linux/util-linux/releases/download/v$VERSION/util-linux-$VERSION.tar.xz
-    7479ec8c51e074b1ff7a7648b6f114f365b6fbebd1b3f7e360608e1ebf2fac48 file://util-linux-$VERSION-fluffy-source.patch
-    ed96fb13ef063fdfe0869f73ee081c64e86d4e38e3929809353e7f7f6bbbe323 file://util-linux-$VERSION-fluffy-test.patch
+    aafcda649850eb52a6fa6bd0f113f1810228216e https://github.com/fluffy-linux/util-linux.git#refs/heads/fluffy/v$VERSION
+    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72 autoconf
+    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1 automake
+    90e74a073f4fef41d75cecbb11c5086c54ac68f6 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4 libtool
     90d7fa2696fdd062ac66280049dabb8b64a8e08985c35356b74b089a73fd88e2 file://util-linux.passwd
     45385873a244b0a6e8ba7c068ef4707bd4d71c42b313de486020f744375364b4 file://util-linux.group
 )
@@ -32,9 +42,11 @@ then
     BUILD_NEEDS=(
         bash
         binutils
+        bison
         coreutils
         diffutils
         findutils
+        flex
         gawk
         gcc
         gettext
@@ -57,9 +69,11 @@ else
     BUILD_NEEDS=(
         bash
         binutils
+        bison
         coreutils
         diffutils
         findutils
+        flex
         gawk
         gcc
         gettext
@@ -80,11 +94,22 @@ else
     )
 fi
 
-MAKE() {
-    patch -Z -Np1 -i ../util-linux-$VERSION-fluffy-source.patch
-    patch -Z -Np1 -i ../util-linux-$VERSION-fluffy-test.patch
+source autoconf.common
+source automake.common
+source libtool.common
 
+# The autotools are built beside the source, not in it as usual: autogen.sh
+# lists every C file in the tree for xgettext (po/update-potfiles), the
+# autotools' own included.
+MAKE() {
     export CONFIG_SHELL=/sw/bash/bin/bash
+    local tools="$PWD/../autotools"
+    autoconf_build ../autoconf "$tools"
+    automake_build ../automake "$tools"
+    libtool_build ../libtool "$tools"
+    autopoint_wrapper "$tools"
+    # Copies, as in the release tarball, not links into the autotools.
+    LT_OPTS=--copy AM_OPTS=--copy $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site \
     $CONFIG_SHELL ./configure \
         --prefix=/sw/util-linux \
@@ -110,15 +135,26 @@ MAKE() {
         --with-tmpfilesdir=/sw/util-linux/lib/tmpfiles.d \
         --with-sysusersdir=/sw/util-linux/lib/sysusers.d \
         --without-tinfo \
+        --disable-asciidoc \
+        --disable-poman \
         ADJTIME_PATH=/var/lib/hwclock/adjtime \
         CPPFLAGS='-DVENDOR_USRDIRS="\"/sw/*/etc:/sw/*/lib\"" -DVENDOR_LOGINDEFS="\"/sw/*/etc/login.defs\"" -DVENDOR_OS_RELEASE_PATH="\"/sw/*/etc/os-release:/sw/*/lib/os-release\""' \
         --docdir=/sw/util-linux/share/doc/util-linux-$VERSION
     make usrsbin_execdir=/sw/util-linux/bin
 }
 
+# autogen.sh runs autopoint, which gettext installs with a #!/bin/sh line
+# (gettext's bug): put one that runs it with bash first in PATH, beside
+# the autotools.
+autopoint_wrapper() {
+    printf '#!%s\nexec %s /sw/gettext/bin/autopoint "$@"\n' \
+        "$CONFIG_SHELL" "$CONFIG_SHELL" > "$1/bin/autopoint"
+    chmod +x "$1/bin/autopoint"
+}
+
 CHECK() {
     make check-programs
-    bash ./tests/run.sh --nonroot login findmnt misc/glob-paths
+    bash ./tests/run.sh --nonroot login findmnt misc/glob-paths setarch
 }
 
 INSTALL() {
