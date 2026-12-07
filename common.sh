@@ -885,19 +885,48 @@ reg_manifest() {
     __manifest_out="${out%$'\n'*}"
 }
 
-# reg_image_digest TAG VAR: the tag's one layer's checksum into VAR;
-# 0 found, 1 not there, 2 on failure.
-reg_image_digest() {
-    local m
-    local -n __digest_out="$2"
-    reg_manifest "$1" m || return
-    m="${m#*\"layers\"}"
-    if ! [[ "$m" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]]
+# reg_image_digests VAR DIR TAG...: into the associative array VAR, by
+# tag, the image each TAG names (its manifest's one layer), the tags not
+# there left out, all looked up at once (curl's parallel transfers, their
+# manifests written into DIR, an empty directory, and removed); fatal on
+# any other answer.
+reg_image_digests() {
+    local -n __rid="$1"
+    local dir="$2" tag code file m get config="" n=0 seen=0
+    local -a tags=()
+    shift 2
+    if ! reg_auth
     then
-        log "registry: $1 has no layer"
-        return 2
+        fatal "registry: no registry token"
     fi
-    __digest_out="${BASH_REMATCH[1]}"
+    for tag
+    do
+        printf -v get 'url = "%s/manifests/%s"\noutput = "%s/%d"\n' "$reg_v2" "$tag" "$dir" "$n"
+        config+="$get" tags[n]="$tag" n=$(( n + 1 ))
+    done
+    while read -r code file
+    do
+        tag="${tags[${file##*/}]}" seen=$(( seen + 1 ))
+        case "$code" in
+            200)
+                m="$(< "$file")"
+                m="${m#*\"layers\"}"
+                if ! [[ "$m" =~ \"digest\":\"sha256:([0-9a-f]{64})\" ]]
+                then
+                    fatal "registry: $tag has no layer"
+                fi
+                __rid["$tag"]="${BASH_REMATCH[1]}"
+                ;;
+            404) ;;
+            *) fatal "registry: GET manifest $tag: HTTP $code" ;;
+        esac
+        rm -f -- "$file"
+    done < <(reg_curl "$config" -sS --retry 3 --retry-all-errors --parallel --parallel-max 50 \
+        -H "Accept: application/vnd.oci.image.manifest.v1+json" -w '%{http_code} %{filename_effective}\n')
+    if test "$seen" != "$n"
+    then
+        fatal "registry: $seen answers to $n lookups"
+    fi
 }
 
 # reg_layer TAG MEDIATYPE VAR: into VAR, the checksum of the tag's layer of

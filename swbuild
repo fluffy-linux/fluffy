@@ -772,16 +772,23 @@ fs_set() {
     call mnt_fs_set_options "$fs" "string:$4"
 }
 
-# fstab_register PKG SRC NEEDS RECIPE KEEP: PKG's line set to the image
-# SRC (its sha256 in its name), KEEP (system, or none), NEEDS and
-# RECIPE's checksum, and saved; an earlier image of it removed.  The one
+# fstab_line TABLE PKG SRC NEEDS RECIPE KEEP: the line fs (a new one,
+# added to TABLE, if NULL) made PKG's: the image SRC (its sha256 in its
+# name), KEEP (system, or none), NEEDS and RECIPE's checksum.  The one
 # place a line is made.
+fstab_line() {
+    local name needs="${4// /,}"
+    mount_name name "$2"
+    fs_set "$1" "$3" "$name" "${6:+X-fluffy.keep=$6,}${needs:+X-fluffy.needs=\"$needs\",}X-fluffy.recipe-checksum=$5"
+}
+
+# fstab_register PKG SRC NEEDS RECIPE KEEP: PKG's line in the fstab set
+# (fstab_line) and saved; an earlier image of it removed.
 fstab_register() {
-    local name needs="${3// /,}" t
+    local t
     table_load t "$FSTAB"
     fstab_get "$t" "$1" || true
-    mount_name name "$1"
-    fs_set "$t" "$2" "$name" "${5:+X-fluffy.keep=$5,}${needs:+X-fluffy.needs=\"$needs\",}X-fluffy.recipe-checksum=$4"
+    fstab_line "$t" "$@"
     table_save "$t" "$FSTAB"
     if test -n "$fs_src" && test "$fs_src" != "$2"
     then
@@ -1522,8 +1529,8 @@ format_recipe_mime() {
 # The plan (plan_pkgs), one per process, as global arrays by package name:
 # targets and order; pkg_dir, pkg_ver (VERSION), pkg_bneeds (SWBUILD and
 # BUILD_NEEDS), pkg_needs, pkg_keep, pkg_sourced, pkg_has_check and pkg_checks; pkg_mounts
-# (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk and
-# plan_state.
+# (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk,
+# plan_state and cache_tag.
 #
 # Natively (plan_native set; no CROSS): the two worlds pinned at plan time
 # (world_opts), native_1 and cross_world, fstabs' paths, whose lines of
@@ -1537,7 +1544,7 @@ plan_native="" native_1="" cross_world=""
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_keep=() pkg_sourced=() pkg_has_check=() pkg_checks=()
 declare -A pkg_mounts=() bneeds_mounts=() plan_run=() plan_at=() mount_rank=()
-declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=()
+declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=() cache_tag=()
 declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
 
 # plan_load RECIPE...: the plan, each recipe sourced once, printed as the
@@ -1803,10 +1810,11 @@ cache_enabled() {
 cache_unvetted=""
 registry_use "${FLUFFY_CACHE_REGISTRY:-/}" "${FLUFFY_CACHE_TOKEN_FILE:-}"
 
-# cache_seen TAG DIGEST: in a CI step, a tag found added to ci/cache.py's
-# memo of tags found (/sw/.build/cache-seen), which then doesn't ask again.
+# cache_seen TAG DIGEST: in a CI build step, a tag found added to
+# ci/cache.py's memo of tags found (/sw/.build/cache-seen), which then
+# doesn't ask again.
 cache_seen() {
-    if test -z "$ci_mode"
+    if test "$ci_mode" != "defer"
     then
         return 0
     fi
@@ -1840,7 +1848,8 @@ cache_fetch() {
     reg_get "${get[@]}"
 }
 
-# A CI step's mode: defer, check or fetch; empty in a local build.
+# A CI step's mode: defer (a build step), check, or resolve (the plan and
+# converge steps); empty in a local build.
 ci_mode=""
 
 # swbuild build-one CHECKOUT MODE RECIPE PROGRESS CHECKSUM PIECE: the build
@@ -2098,7 +2107,7 @@ build_deferred() {
     then
         native_targets build
     fi
-    local target="${targets[0]}" pkg img
+    local target="${targets[0]}" pkg
     local -a need=()
     plan_mounts "$target"
     read -ra need <<< "${pkg_mounts[$target]}"
@@ -2120,8 +2129,7 @@ build_deferred() {
     fi
     if test "${plan_state[$target]:-}" == "cache"
     then
-        pkg_image img "$target"
-        fstab_register "$target" "$img" "${pkg_needs[$target]}" "${pkg_recipe_chk[$target]}" "${pkg_keep[$target]}"
+        plan_register "$target"
         log "$target $(plan_label "$target"): CACHED"
         return 0
     fi
@@ -2269,13 +2277,53 @@ plan_fetch() {
         fi
     done
     cache_fetch "${fetch[@]}"
+    if (( ${#fetch[@]} > 0 ))
+    then
+        plan_register "${fetch[@]}"
+    fi
     for pkg in "${fetch[@]}"
     do
-        pkg_image img "$pkg"
-        fstab_register "$pkg" "$img" "${pkg_needs[$pkg]}" "${pkg_recipe_chk[$pkg]}" "${pkg_keep[$pkg]}"
         plan_state["$pkg"]=here
         log "$pkg $(plan_label "$pkg"): CACHED"
     done
+}
+
+# plan_line TABLE LINES PKG: PKG's line of TABLE made from the plan
+# (fstab_line): its image (pkg_image), NEEDS, recipe checksum and KEEP,
+# in place of the line LINES (table_names' of TABLE) has of it, whose
+# source is left in fs_src.  What a cached package's line is, wherever
+# one is written: the line a build of it writes.
+plan_line() {
+    local -n __pl_lines="$2"
+    local img
+    pkg_image img "$3"
+    fs_line "${__pl_lines[$3]:-$NULL}" || true
+    fstab_line "$1" "$3" "$img" "${pkg_needs[$3]}" "${pkg_recipe_chk[$3]}" "${pkg_keep[$3]}"
+}
+
+# plan_register PKG...: PKGs' lines in the fstab made from the plan
+# (plan_line), saved at once; the images of the lines they replace
+# removed, as fstab_register removes them.
+plan_register() {
+    local t pkg img
+    local -a old=()
+    local -A lines=()
+    table_load t "$FSTAB"
+    table_names lines "$t"
+    for pkg
+    do
+        plan_line "$t" lines "$pkg"
+        pkg_image img "$pkg"
+        if test -n "$fs_src" && test "$fs_src" != "$img"
+        then
+            old+=("$fs_src")
+        fi
+    done
+    table_save "$t" "$FSTAB"
+    if (( ${#old[@]} > 0 ))
+    then
+        rm -f -- "${old[@]}"
+    fi
 }
 
 # plan_resolve: each package not resolved yet whose build's mounts are
@@ -2283,65 +2331,97 @@ plan_fetch() {
 # plan_state:
 #   line   the fstab's line is its recipe's, and, in a local build, its
 #          image is here or a registry is set to fetch it from;
-#   cache  else a cache tag of its recipe names its image (a CI step looks
-#          up only a build step's target);
+#   cache  else a cache tag of its recipe names its image, the tag found
+#          in cache_tag (a local build and resolve look up every package,
+#          a CI build step only its target, other CI steps none);
 #   build  neither.
 # A package whose build mounts one still to be built waits for its image,
-# so a rebuild giving the same image changes no checksum after it.
+# so a rebuild giving the same image changes no checksum after it.  The
+# plan's order puts each package after what it mounts, so one pass
+# resolves every package whose mounts were resolved before it, a cached
+# one's dependants with it.  The lookups are made a level at a time: a
+# pass works out every package ready, those it can't settle by a line are
+# looked up together (reg_image_digests: vetted, and with cache_unvetted
+# .built, at once), and another pass follows while any was looked up.
 plan_resolve() {
-    local pkg chk b ready rc img tag t mime="$FSTAB.recipe.$$"
-    local -A lines=()
+    local pkg chk b ready tag t mime="$FSTAB.recipe.$$" pass=1
+    local -a ask=() tags=()
+    local -A lines=() found=()
     table_load t "$FSTAB"
     table_names lines "$t"
-    for pkg in "${order[@]}"
+    while test -n "$pass"
     do
-        if test -n "${plan_state[$pkg]:-}"
-        then
-            continue
-        fi
-        ready=1
-        plan_mounts "$pkg"
-        for b in ${pkg_mounts[$pkg]}
+        pass="" ask=()
+        for pkg in "${order[@]}"
         do
-            if test -z "${pkg_in_chk[$b]:-${pkg_img_chk[$b]:-}}"
+            if test -n "${plan_state[$pkg]:-}"
             then
-                ready=""
+                continue
             fi
-        done
-        if test -z "$ready"
-        then
-            continue
-        fi
-        # (The manifest in a file, sha256sum its one process: no subshells.)
-        format_recipe_mime "$pkg" > "$mime"
-        read -r chk _ < <(sha256sum < "$mime")
-        pkg_recipe_chk["$pkg"]="$chk"
-        fs_line "${lines[$pkg]:-$NULL}" || true
-        if test -n "$fs_img" && test "$fs_chk" == "$chk" &&
-            { test -n "$ci_mode" || check_sha256 "$fs_src" "$fs_img" || cache_enabled; }
-        then
-            pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=line
-            continue
-        fi
-        plan_state["$pkg"]=build
-        if ! cache_enabled
-        then
-            continue
-        fi
-        if test -n "$ci_mode" && { test "$ci_mode" != "defer" || test "$pkg" != "${targets[0]}"; }
-        then
-            continue
-        fi
-        for tag in "$chk" ${cache_unvetted:+"$chk.built"}
-        do
-            rc=0 img=""
-            reg_image_digest "$tag" img || rc=$?
-            case "$rc" in
-                0) pkg_img_chk["$pkg"]="$img" plan_state["$pkg"]=cache; cache_seen "$tag" "$img"; break ;;
-                1) ;;
-                *) fatal "cache: could not look up $tag in $FLUFFY_CACHE_REGISTRY" ;;
+            ready=1
+            plan_mounts "$pkg"
+            for b in ${pkg_mounts[$pkg]}
+            do
+                if test -z "${pkg_in_chk[$b]:-${pkg_img_chk[$b]:-}}"
+                then
+                    ready=""
+                fi
+            done
+            if test -z "$ready"
+            then
+                continue
+            fi
+            # (The manifest in a file, sha256sum its one process: no subshells.)
+            format_recipe_mime "$pkg" > "$mime"
+            read -r chk _ < <(sha256sum < "$mime")
+            pkg_recipe_chk["$pkg"]="$chk"
+            fs_line "${lines[$pkg]:-$NULL}" || true
+            if test -n "$fs_img" && test "$fs_chk" == "$chk" &&
+                { test -n "$ci_mode" || check_sha256 "$fs_src" "$fs_img" || cache_enabled; }
+            then
+                pkg_img_chk["$pkg"]="$fs_img" plan_state["$pkg"]=line
+                continue
+            fi
+            plan_state["$pkg"]=build
+            if ! cache_enabled
+            then
+                continue
+            fi
+            case "$ci_mode" in
+                ""|resolve) ask+=("$pkg") ;;
+                defer)
+                    if test "$pkg" == "${targets[0]}"
+                    then
+                        ask+=("$pkg")
+                    fi
+                    ;;
             esac
         done
+        if (( ${#ask[@]} > 0 ))
+        then
+            pass=1 found=()
+            tags=()
+            for pkg in "${ask[@]}"
+            do
+                tags+=("${pkg_recipe_chk[$pkg]}" ${cache_unvetted:+"${pkg_recipe_chk[$pkg]}.built"})
+            done
+            mkdir "$mime.d"
+            reg_image_digests found "$mime.d" "${tags[@]}"
+            rmdir "$mime.d"
+            for pkg in "${ask[@]}"
+            do
+                chk="${pkg_recipe_chk[$pkg]}"
+                for tag in "$chk" ${cache_unvetted:+"$chk.built"}
+                do
+                    if test -n "${found[$tag]:-}"
+                    then
+                        pkg_img_chk["$pkg"]="${found[$tag]}" plan_state["$pkg"]=cache cache_tag["$pkg"]="$tag"
+                        cache_seen "$tag" "${found[$tag]}"
+                        break
+                    fi
+                done
+            done
+        fi
     done
     rm -f -- "$mime"
 }
@@ -2613,6 +2693,75 @@ cmd_plan() {
     printf '%s\n' "${steps[@]}"
 }
 
+# swbuild resolve --fstab FILE RECIPE... (CI's plan and converge steps):
+# every package of the plan whose build's mounts are known resolved
+# against FILE's lines and the cache (plan_resolve, a level at a time), as
+# the agent's user: no root, no /sw, no memo, nothing fetched or removed.
+# Each package's state is printed, a line "PKG STATE [RECIPE-CHECKSUM]", in
+# plan order:
+#   line    FILE has its recipe's line
+#   vetted  else its recipe's vetted tag names its image
+#   built   else its recipe's .built tag does (CI's own)
+#   build   neither: its image is to be built
+#   wait    a mount of its build is not known yet (no checksum)
+# and the line of each vetted or built one goes into FILE, made as a build
+# step makes it (plan_line), so that FILE holds every line resolved; a
+# cached package's dependants resolve in the same run.  The checksum is
+# plan_resolve's, the one builds use.
+#
+# Natively, swbuild resolve --fstab FILE [--native-1 FSTAB] --cross FSTAB
+# RECIPE...: every package of the plan, each build's mounts taken by rule
+# A (plan_native_from), as the native half's build steps take them.
+cmd_resolve() {
+    local pkg t state usage="Usage: $0 resolve --fstab FILE [--native-1 FSTAB --cross FSTAB] <recipe...> (CROSS: $0 resolve --fstab FILE <recipe...>)"
+    local -A lines=()
+    if test "${1:-}" != "--fstab" || test $# -lt 3
+    then
+        fatal "$usage"
+    fi
+    if ! test -f "$2"
+    then
+        fatal "resolve: no fstab $2"
+    fi
+    FSTAB="$2"
+    shift 2
+    world_opts "$@"
+    shift "$world_n"
+    if test $# -lt 1
+    then
+        fatal "$usage"
+    fi
+    if ! cache_enabled
+    then
+        fatal "resolve looks every package up in the cache: FLUFFY_CACHE_REGISTRY is not set"
+    fi
+    ci_mode=resolve cache_unvetted=1
+    plan_pkgs "$@"
+    if test -n "$plan_native"
+    then
+        plan_native_from resolve
+    fi
+    plan_resolve
+    table_load t "$FSTAB"
+    table_names lines "$t"
+    for pkg in "${order[@]}"
+    do
+        state="${plan_state[$pkg]:-wait}"
+        if test "$state" == "cache"
+        then
+            state=built
+            if test "${cache_tag[$pkg]}" == "${pkg_recipe_chk[$pkg]}"
+            then
+                state=vetted
+            fi
+            plan_line "$t" lines "$pkg"
+        fi
+        printf '%s %s%s\n' "$pkg" "$state" "${pkg_recipe_chk[$pkg]:+ ${pkg_recipe_chk[$pkg]}}"
+    done
+    table_save "$t" "$FSTAB"
+    dlcall mnt_free_table "$t"
+}
+
 # swbuild deploy TARGET [RECIPE...]: the images a system mounts for
 # RECIPEs' packages (without RECIPEs, the packages the fstab keeps:
 # system_set) and all they NEED, from FLUFFY's lines and images (the running
@@ -2684,7 +2833,8 @@ if ! declare -F "cmd_${1//-/_}" > /dev/null
 then
     fatal "unknown command: $1"
 fi
-if test "$1" != "plan"
+# (plan and resolve run as anyone, and touch no /sw.)
+if test "$1" != "plan" && test "$1" != "resolve"
 then
     setup "$1"
 fi
