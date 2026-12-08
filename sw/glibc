@@ -26,6 +26,8 @@ ARCHIVES=(
     71f28b9ab3b67c0f9466803f6151812d4fc8e357 https://github.com/fluffy-linux/tz.git#refs/heads/fluffy/$TZDATA_VERSION
     0d0ebdf6c6a81658e352a96e703815779105a3489a52bc3c74746e07d368dda0 file://glibc.passwd
     b2b74131611f9116dfbae38c97575816812fe6273ccf795582bb12a5c21e2fea file://glibc.group
+    380f5fe21d755923b44203b58ca3c8b9681c485d152bd5d7e3914f67d821d32a file://glibc.host.conf
+    39f82ee81fc29be4a2b5644ade0c9a810076c25591367a25fb26650c5f4f7b68 file://glibc.config.site
 )
 
 if test -v CROSS
@@ -167,10 +169,14 @@ INSTALL() {
     mkdir -p $DESTDIR/sw/glibc/etc
     install -m 644 ../../glibc.passwd $DESTDIR/sw/glibc/etc/passwd
     install -m 644 ../../glibc.group $DESTDIR/sw/glibc/etc/group
-
-    cat > $DESTDIR/sw/glibc/etc/host.conf << "EOF"
-multi on
-EOF
+    install -m 644 ../../glibc.host.conf $DESTDIR/sw/glibc/etc/host.conf
+    # Autoconf's site defaults for every configure that builds for Fluffy
+    # (NOTES, "glibc's config.site"): spawn.h declares the POSIX names
+    # posix_spawn_file_actions_addchdir and addfchdir only as renames of
+    # the _np functions, so a link test of the names finds no symbol, and
+    # gnulib's modules would build their own under glibc's name.
+    mkdir -p $DESTDIR/sw/glibc/share
+    install -m 644 ../../glibc.config.site $DESTDIR/sw/glibc/share/config.site
 
     tar -xf ../../tz.tar
     cd tz
@@ -188,16 +194,5 @@ EOF
     cp -v zone.tab zone1970.tab iso3166.tab $ZONEINFO
     $zic -d $ZONEINFO -p America/New_York
     unset ZONEINFO
-
-    # Autoconf's site defaults for every configure that builds for Fluffy
-    # (NOTES, "glibc's config.site"): spawn.h declares the POSIX names
-    # posix_spawn_file_actions_addchdir and addfchdir only as renames of
-    # the _np functions, so a link test of the names finds no symbol, and
-    # gnulib's modules would build their own under glibc's name.
-    mkdir -p $DESTDIR/sw/glibc/share
-    cat > $DESTDIR/sw/glibc/share/config.site << "EOF"
-ac_cv_func_posix_spawn_file_actions_addchdir=yes
-ac_cv_func_posix_spawn_file_actions_addfchdir=yes
-EOF
     drop_docs $DESTDIR/sw/glibc
 }
