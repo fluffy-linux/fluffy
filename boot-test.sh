@@ -11,25 +11,25 @@
 #        sudo ./boot-test.sh [options] --install TAG
 #        sudo ./boot-test.sh [options] --image FILE
 #
-# Options (each also settable by the environment variable in capitals):
+# Options:
 #   --timeout N   hard limit, in seconds, from QEMU's start to "login:"
-#                 (TIMEOUT, default 180): QEMU runs under timeout(1), is
-#                 killed when it expires, and the test fails
+#                 (default 180): QEMU runs under timeout(1), is killed
+#                 when it expires, and the test fails
 #   --out DIR     where the image, the logs and the serial console's log
-#                 go (OUT, default ./boot-test)
-#   --keep        keep the image after a pass (KEEP=1; it is always kept
-#                 after a failure)
+#                 go (default ./boot-test)
+#   --keep        keep the image after a pass (it is always kept after a
+#                 failure)
 #   --analyze     also have the guest send systemd-analyze's report and
-#                 plot (ANALYZE=1): a script that needs bash, coreutils
-#                 and gzip, so only for a set of packages that has them
+#                 plot: a script that needs bash, coreutils and gzip, so
+#                 only for a set of packages that has them
 #   --install TAG instead of RECIPEs from FLUFFY, what an installed system
-#                 starts as (INSTALL=TAG): the image bootstrapped (its
-#                 trust, the checkout's), its source pointed at the world
-#                 TAG of the same registry, and swctl upgrade run on it
-#   --image FILE  boot FILE, an image made before (IMAGE=FILE; with
-#                 --keep, by --install), as it is, and keep it
+#                 starts as: the image bootstrapped (its trust, the
+#                 checkout's), its source pointed at the world TAG of the
+#                 same registry, and swctl upgrade run on it
+#   --image FILE  boot FILE, an image made before (with --keep, by
+#                 --install), as it is, and keep it
 #   --guest FILE  also run FILE, a script, in the guest once boot has
-#                 finished (GUEST=FILE), as root, its output on a fourth
+#                 finished, as root, its output on a fourth
 #                 serial port; the test fails unless it exits 0 within
 #                 GUEST_WAIT s.  It is put in the image (with --image too,
 #                 which it changes) as /etc/boot-test-guest, with its unit
@@ -75,7 +75,10 @@
 # Needs: root, /dev/kvm, chroot, qemu-system-x86_64,
 # timeout, sgdisk, losetup, mkfs.btrfs, btrfs, unshare, ctypes.sh (common.sh).
 set -euo pipefail
+# (Parsed again after the re-exec into a mount namespace, below.)
+args=("$@")
 RECIPES=()
+TIMEOUT=180 OUT="$PWD/boot-test" KEEP=0 ANALYZE=0 INSTALL="" IMAGE="" GUEST=""
 
 die() { echo "boot-test: $*" >&2; exit 1; }
 say() { echo "boot-test: $*" >&2; }
@@ -98,7 +101,6 @@ do
         *) RECIPES+=("$1"); shift ;;
     esac
 done
-INSTALL="${INSTALL:-}" IMAGE="${IMAGE:-}"
 # From FLUFFY (RECIPEs, or none: the kept set), unless --install or --image.
 case "${#RECIPES[@]}:${INSTALL:+i}:${IMAGE:+m}" in
     *::|0:i:|0::m) ;;
@@ -109,12 +111,7 @@ if test -z "$INSTALL$IMAGE"
 then
     DEPLOY=1
 fi
-TIMEOUT="${TIMEOUT:-180}"
-OUT="${OUT:-$PWD/boot-test}"
-KEEP="${KEEP:-0}"
-ANALYZE="${ANALYZE:-0}"
 ANALYZE_WAIT="${ANALYZE_WAIT:-60}"
-GUEST="${GUEST:-}"
 GUEST_WAIT="${GUEST_WAIT:-300}"
 if test -n "$GUEST"
 then
@@ -123,7 +120,6 @@ then
         die "no guest script $GUEST"
     fi
 fi
-export TIMEOUT OUT KEEP ANALYZE ANALYZE_WAIT INSTALL IMAGE GUEST GUEST_WAIT
 
 if ! test "$(id -u)" = "0"
 then
@@ -134,7 +130,7 @@ fi
 # host's, and all go away with this script however it ends.
 if test -z "${BOOT_TEST_UNSHARED:-}"
 then
-    BOOT_TEST_UNSHARED=1 exec unshare -m --propagation private "$0" "${RECIPES[@]}"
+    BOOT_TEST_UNSHARED=1 exec unshare -m --propagation private "$0" "${args[@]}"
 fi
 
 if test -n "$DEPLOY"

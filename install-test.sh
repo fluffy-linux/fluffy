@@ -40,7 +40,7 @@
 # 1-install/disk.img, kept after a failure.
 #
 # Environment: SIZE (the image's size, default 16G: world's images too),
-# and boot-test.sh's (TIMEOUT, MEM, SMP...).
+# and boot-test.sh's (MEM, SMP...).
 set -euo pipefail
 
 die() { echo "install-test: $*" >&2; exit 1; }
