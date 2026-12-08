@@ -1944,18 +1944,20 @@ root_recipes() {
 # swbuild build [--resolve-unvetted] RECIPE...: the images of RECIPEs'
 # packages and all they build with, in plan order, each by its line, else
 # from the cache, else built, until all are here.  --resolve-unvetted: the
-# .built tag counts too.  --defer-check: build_deferred.
+# .built tag counts too.  --defer-check [--rebuild]: build_deferred.
 #
 # Natively, swbuild build [--native-1 FSTAB] --cross FSTAB RECIPE...: only
 # RECIPEs' packages, and those built here by rule 2 that they mount
 # (native_targets); every other mount is taken as rule A says
 # (plan_native_from), by the build's own lines (native_inputs).
 cmd_build() {
+    local rebuild=""
     while :
     do
         case "${1:-}" in
             --defer-check) ci_mode=defer ;;
             --resolve-unvetted) cache_unvetted=1 ;;
+            --rebuild) rebuild=1 ;;
             *) break ;;
         esac
         shift
@@ -1966,10 +1968,14 @@ cmd_build() {
     then
         if test $# -ne 1
         then
-            fatal "Usage: $0 build --defer-check [--resolve-unvetted] <recipe>"
+            fatal "Usage: $0 build --defer-check [--resolve-unvetted] [--rebuild] [--native-1 FSTAB --cross FSTAB] <recipe>"
         fi
-        build_deferred "$1"
+        build_deferred "$1" "$rebuild"
         return
+    fi
+    if test -n "$rebuild"
+    then
+        fatal "build: --rebuild is --defer-check's"
     fi
     if test $# -lt 1
     then
@@ -2108,10 +2114,12 @@ native_inputs() {
     dlcall mnt_free_table "$built"
 }
 
-# build_deferred RECIPE (CI's build step): only RECIPE's package built,
-# CHECK deferred, and only what its build mounts fetched; the rest of its
-# plan by the lines the step was given, one missing being fatal.  A target
-# the cache has only gets its line, nothing fetched.  Natively, only what it
+# build_deferred RECIPE [REBUILD] (CI's build step): only RECIPE's
+# package built, CHECK deferred, and only what its build mounts fetched;
+# the rest of its plan by the lines the step was given, one missing being
+# fatal.  A target the cache has only gets its line, nothing fetched;
+# with REBUILD (--rebuild: a verify build's, ci/cache.py), it is built
+# again, its image cached or not, to compare.  Natively, only what it
 # mounts from this build needs lines; the rest is taken by rule A.
 build_deferred() {
     build_start "$1"
@@ -2133,9 +2141,7 @@ build_deferred() {
             fatal "defer $target: the fstab has no line of $pkg's recipe, which CI's steps are given"
         fi
     done
-    # A verify build (FLUFFY_VERIFY=1: ci/cache.py) builds its target
-    # again, its image cached or not, to compare.
-    if test "${FLUFFY_VERIFY:-}" == "1" && test "${plan_state[$target]:-}" != "build"
+    if test -n "${2:-}" && test "${plan_state[$target]:-}" != "build"
     then
         log "$target $(plan_label "$target"): verify: built again (its image is ${plan_state[$target]:-unknown})"
         plan_state["$target"]=build

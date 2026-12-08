@@ -87,8 +87,9 @@ and no one else can write it (a planted .checked tag would skip a
 package's tests), and a line that doesn't match is skipped.
 
 A verify build's build step (FLUFFY_VERIFY=1; see ci/pipeline.py)
-publishes nothing: swbuild builds PKG again even when its image is cached,
-and the image is compared with the one PKG's vetted tag names.  The same:
+publishes nothing: swbuild builds PKG again even when its image is cached
+(swbuild build --rebuild), and the image is compared with the one PKG's
+vetted tag names.  The same:
 REPRODUCED.  Another: the step fails, the image built kept as its artifact
 (verify/, in the checkout, the agent's user's) for its files to be
 compared with the vetted image's.
@@ -211,7 +212,7 @@ def build(cache, worlds, recipe, round_1=None):
     must be."""
     # Its plan, worked out while it builds: the build doesn't wait for it.
     planned = plan.start([recipe], worlds)
-    swbuild("build", "--defer-check", "--resolve-unvetted", *worlds, recipe)
+    swbuild("build", "--defer-check", "--resolve-unvetted", *(["--rebuild"] if VERIFY else []), *worlds, recipe)
     p = target(recipe, worlds, planned)
     l = line(p)
     vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
