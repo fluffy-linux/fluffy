@@ -91,9 +91,14 @@ END
     make
 }
 
+# libgcc has no test suite of its own (its make check is an empty
+# target; gcc's suites test it).  This tests what once broke silently:
+# the unwinder finds frames through PT_GNU_EH_FRAME, and without it every
+# pthread_exit, pthread_cancel and C++ throw aborts (libgcc-pass1's
+# CHECK).
 CHECK() {
     cd build
-    make check
+    readelf -lW libgcc_s.so.1 | grep -q GNU_EH_FRAME
 }
 
 INSTALL() {
