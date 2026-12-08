@@ -266,28 +266,8 @@ get_fs_opt() {
     esac
 }
 
-# fs_by_name VAR TABLE PKG: into VAR, TABLE's first line whose image is
-# PKG's, of any VERSION; NULL without one.
-fs_by_name() {
-    local -n __fbn="$1"
-    local __fbn_pkg="$3"
-    __fbn="$NULL"
-    fs_by_name_match() {
-        local src pkg ver
-        fs_str "$1" source src
-        if ! image_parts "$src" pkg ver || test "$pkg" != "$__fbn_pkg"
-        then
-            return 0
-        fi
-        __fbn="$1"
-        return 1 # found: stops table_each
-    }
-    table_each "$2" fs_by_name_match
-}
-
 # table_names VAR TABLE: into the associative array VAR, by package, the
-# line of TABLE fs_by_name gives for it: every package's at once, TABLE
-# read once, for lookups of many packages (a lookup each rereads TABLE).
+# first line of TABLE whose image is the package's, of any VERSION.
 table_names() {
     local -n __tn="$1"
     __tn=()

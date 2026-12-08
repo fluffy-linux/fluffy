@@ -744,7 +744,7 @@ mount_chroot_shm() {
 # none) as fs, and its source, its image's sha256 (in its name:
 # image_sum) and its recipe checksum as src, img and chk, each empty
 # without; 1 if FS is NULL.  fstab_get TABLE PKG VAR: the same of PKG's
-# line of TABLE (fs_by_name: of any version).
+# line of TABLE (table_names: of any version).
 fs_line() {
     local -n __fl="$2"
     local __fl_v
@@ -765,9 +765,9 @@ fs_line() {
     fi
 }
 fstab_get() {
-    local __fg
-    fs_by_name __fg "$1" "$2"
-    fs_line "$__fg" "$3"
+    local -A lines=()
+    table_names lines "$1"
+    fs_line "${lines[$2]:-$NULL}" "$3"
 }
 
 # fstab_line TABLE FS PKG SRC NEEDS RECIPE KEEP: the line FS of TABLE (a
@@ -2059,17 +2059,18 @@ native_targets() {
 }
 
 # input_line PKG BUILT VAR: natively, into the associative array VAR, the
-# line a build mounts PKG by as fs (mount_from: built here, the line of
-# BUILT, the build's fstab; else native-1's or cross's, world_finals),
-# its mount point's name, its image (named by its sha256: no build here
-# can replace it) and that sha256, as name, src and img.
+# line a build mounts PKG by as fs (mount_from: built here, its line in
+# BUILT, the build's fstab's lines by package, table_names; else
+# native-1's or cross's, world_finals), its mount point's name, its image
+# (named by its sha256: no build here can replace it) and that sha256, as
+# name, src and img.
 input_line() {
-    local -n __il="$3"
+    local -n __il="$3" __il_built="$2"
     local -A __il_l=()
     __il=([name]="${mount_from[$1]%%:*}")
     case "${mount_from[$1]}" in
         *:build:*)
-            if ! fstab_get "$2" "$1" __il_l
+            if ! fs_line "${__il_built[$1]:-$NULL}" __il_l
             then
                 fatal "native: no line of $1, built here"
             fi
@@ -2090,12 +2091,13 @@ input_line() {
 native_inputs() {
     local m t built line
     local -a get=()
-    local -A input=()
+    local -A input=() names=()
     table_load built "$FSTAB"
+    table_names names "$built"
     table_new t
     for m in ${pkg_mounts[$1]}
     do
-        input_line "$m" "$built" input
+        input_line "$m" names input
         if ! check_sha256 "${input[src]}" "${input[img]}" && ! cache_enabled
         then
             fatal "native: ${input[src]}, /sw/${input[name]}'s image (${mount_from[$m]#*:}), is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
@@ -2647,7 +2649,7 @@ plan_native_from() {
 #   plan  1  mode=cross|native  targets=PKG,...
 #   pkg   NAME  check=0|1  checks=PIECE,...  mounts=...  [from=...]
 #   step  ID  kind=build|check|checked  pkg=NAME  [piece=PIECE]  after=ID,...
-# A package's line is found by its name (fs_by_name): its image's file is
+# A package's line is found by its name (table_names): its image's file is
 # known only once it is built (its sha256 in its name).
 #
 # Natively, swbuild plan [--native-1 FSTAB] --cross FSTAB RECIPE...: every
