@@ -983,6 +983,8 @@ The fluffy-linux forks on GitHub are the hub: recipes and submodules fetch from 
 
 ### `pkgconf` (decided 2026-11-17, done 2026-11-18)
 
+*History (marked 2026-12-08, review round 25, B9): this records the move as it was done on 2026-11-18, not the recipes now.  Since then meson is a git entry, not "`meson.py` in the meson tarball", and no man page is packaged; the recipe lists below are not kept current (the rule they illustrate stands: a recipe BUILD_NEEDS `pkgconf` where its build runs `pkg-config`, or where aclocal needs `pkg.m4`); the **Open** question about a final's `NEEDS` naming a `-pass` package was settled on 2026-12-07 (a cross image may NEED a `-passN` where its final would close a cycle: "Runtime `NEEDS=(...)`"); man-db and btrfs-progs' patch are gone.*
+
 This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back, exactly as LFS 13.1 builds it, and Fluffy's home-grown replacement is gone.
 
 - **What went away:**
@@ -1007,7 +1009,7 @@ This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back
 - **Patches were generated from git (2026-11-18 to the git-sources move; superseded).** Each package's changes are real commits on `fluffy/<upstream-tag>` in its repository one level up (`../<pkg>`). The recipe applies one file, `sw/<pkg>-<ver>-fluffy.patch`, generated from them with stock git.
   - **Superseded.** Recipes now build straight from the forks' pinned `fluffy/<tag>` commits (`.git` ARCHIVES entries), so there are no patch files to generate or apply. swctl's `apply_patch` and `tools/series-equiv`, which applied and compared them, were removed on 2026-11-30 (no recipe called them).
 
-- **Archives (decided 2026-11-18).** swbuild unpacks `ARCHIVES[0]` (if it is a tarball) and changes into it. `ARCHIVES[1…N]` are placed one level up, beside that directory and never unpacked, and the recipe uses them from there, as LFS does:
+- **Archives (decided 2026-11-18).** *History (marked 2026-12-08, review round 25, B9): Fluffy's own recipes take only git sources now, and no docs tarball is unpacked (no documentation is packaged).  The layout below is still swbuild's for a recipe with tarballs (others' recipes).* swbuild unpacks `ARCHIVES[0]` (if it is a tarball) and changes into it. `ARCHIVES[1…N]` are placed one level up, beside that directory and never unpacked, and the recipe uses them from there, as LFS does:
   ```
   tar -xf ../mpfr-$MPFR_VERSION.tar.xz
   mv -v mpfr-$MPFR_VERSION mpfr
@@ -1046,8 +1048,8 @@ This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back
   - Use subshells, not self-invocation.
   - Use `call mount`, not the `mount` command; use libmount, not `grep`.
   - Never change `swbuild`'s shebang (it breaks the chroot).
-- **`swbuild` scope.** Keep it under ~1k LOC with one reusable DFS. Key generation is not part of `swbuild`. Logic that is "too magic" does not belong in it. It never pulls from the packages directory.
-- **Patches.**
+- **`swbuild` scope.** *(The line count is history, marked 2026-12-08, review round 25, B9: swbuild is about 2,800 lines now; the rest of this rule stands.)* Keep it under ~1k LOC with one reusable DFS. Key generation is not part of `swbuild`. Logic that is "too magic" does not belong in it. It never pulls from the packages directory.
+- **Patches.** *History (marked 2026-12-08, review round 25, B9): there are no patch files since the git-sources move (see "Patches were generated from git" above); a change is a commit on the fork's `fluffy/<tag>` branch.  The last two rules stand.*
   - Generated, then reviewed by hand ("auto generate, manual review"), and kept for reviewability.
   - Split into `-shell`, `-source`, and `-test`.
   - Never change file times (`patch -Z`).
@@ -1084,6 +1086,8 @@ This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back
   - Installed images may predate the current patches, so always rebuild.
 
 ## Bootstrap Milestones
+
+*History (marked 2026-12-08, review round 25, B9): a progress log of the tarball-and-patch bootstrap of 2026-11, kept as it was written.  It is not current status: much of it has since changed (man-pages gone, meson's and kmod's dependency hacks removed 2026-11-18, no documentation packaged since 2026-11-28, `create`, `ON=`, `SQUASHFS_NEEDS` and `check-toolchain` gone).*
 
 - **Chapter 8 Progress (Installing Basic System Software)**:
   - 8.3 `man-pages` (6.18) verified and registered (`man-pages-6.18.squashfs`).
@@ -1149,7 +1153,7 @@ This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back
   - As a result, `std::thread`, `std::mutex`, `std::condition_variable`, and C++11 concurrency symbols were omitted from `libstdc++.so.6`, breaking downstream C++ test suites (such as `mpdecimal`'s `tests++`).
   - **Fix in `sw/libstdcpp`**: Symlink `gthr-posix.h` to `libgcc/gthr-default.h` before running `configure`. Rebuilding `libstdcpp-16.2.0.squashfs` restored all `std::thread` symbols and full C++ concurrency across the system.
 
-- **Autosetup `$CROSS` Collision Note**:
+- **Autosetup `$CROSS` Collision Note**: *(Superseded: swbuild's `sandbox_env` unsets every exported variable, `CROSS` included, before a phase runs, so no recipe passes `CROSS=""`; sqlite doesn't.)*
   - `autosetup` (used by modern SQLite and other tools) defines its cross-compilation prefix directly from the `CROSS` environment variable: `define cross [get-env CROSS $cross]`.
   - When building with `CROSS=1 ./swbuild build ...`, `autosetup` treats `CROSS=1` as a tool prefix string `"1"` and attempts to invoke `1cc`, `1gcc`, `1ar`, `1ld`.
   - Recipes using `autosetup` must invoke configure with `CROSS="" ./configure ...` to ensure native tools (`cc`, `ar`, etc.) are resolved correctly.
