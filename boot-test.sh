@@ -351,7 +351,7 @@ then
 fi
 # Its grub.cfg, now that it has a grub: bootstrap.sh again, which does
 # only what is not done yet, and writes a root's once it boots (grub
-# installed, swctl mounted).
+# installed).
 if ! (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap-grub.log" 2>&1
 then
     cat "$OUT/bootstrap-grub.log" >&2
@@ -361,7 +361,7 @@ cfg="$MNT/boot/grub/grub.cfg"
 if ! test -f "$cfg"
 then
     cat "$OUT/bootstrap-grub.log" >&2
-    die "no grub.cfg was written on the image (the image mounts no /sw/linux, or no /sw/swctl)"
+    die "no grub.cfg was written on the image (the image mounts no /sw/linux)"
 fi
 cp "$cfg" "$OUT/grub.cfg"
 
