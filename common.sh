@@ -942,21 +942,14 @@ reg_image_digests() {
     fi
 }
 
-# reg_layer TAG MEDIATYPE VAR: into VAR, the checksum of the tag's layer of
-# MEDIATYPE (a world manifest's fstab or signature); 0 found, 1 not there,
-# 2 on failure.
+# reg_layer MANIFEST MEDIATYPE VAR: into VAR, the checksum of MANIFEST's
+# (reg_manifest's text) layer of MEDIATYPE (a world manifest's fstab or
+# signature); 1 without one.
 reg_layer() {
-    local m rc=0
     local -n __layer_out="$3"
-    reg_manifest "$1" m || rc=$?
-    if test "$rc" != 0
+    if ! [[ "$1" =~ \"mediaType\":\"${2//./\\.}\",\"digest\":\"sha256:([0-9a-f]{64})\" ]]
     then
-        return "$rc"
-    fi
-    if ! [[ "$m" =~ \"mediaType\":\"${2//./\\.}\",\"digest\":\"sha256:([0-9a-f]{64})\" ]]
-    then
-        log "registry: $1 has no $2 layer"
-        return 2
+        return 1
     fi
     __layer_out="${BASH_REMATCH[1]}"
 }

@@ -138,14 +138,6 @@ world_load() {
 world_check() {
     local key signify
     local -a keys=()
-    if ! test -f "$1"
-    then
-        fatal "swctl: no file $1"
-    fi
-    if ! test -f "$1.sig"
-    then
-        fatal "swctl: no signature $1.sig"
-    fi
     trusted_keys keys
     signify_cmd signify
     for key in "${keys[@]}"
@@ -802,16 +794,20 @@ cmd_upgrade() {
         fatal "Usage: $0 upgrade"
     fi
     lock
-    local ref tag fstab sig name t new="$root/var/sw/fstab.new"
+    local ref m fstab sig name new="$root/var/sw/fstab.new"
     local -A head=() old=() set=()
     source_ref ref
-    tag="${ref##*:}"
     registry_use "${ref%:*}"
-    if ! reg_layer "$tag" application/vnd.fluffy.fstab fstab
+    # (The tag moves: its manifest read once, both layers from that one.)
+    if ! reg_manifest "${ref##*:}" m
     then
         fatal "swctl: no world $ref"
     fi
-    if ! reg_layer "$tag" application/vnd.fluffy.signify sig
+    if ! reg_layer "$m" application/vnd.fluffy.fstab fstab
+    then
+        fatal "swctl: $ref has no fstab layer"
+    fi
+    if ! reg_layer "$m" application/vnd.fluffy.signify sig
     then
         fatal "swctl: no signature of the world $ref"
     fi
@@ -822,12 +818,7 @@ cmd_upgrade() {
     reg_get "$new" "$fstab" "$new.sig" "$sig"
     if test -f "$root/var/sw/fstab"
     then
-        table_load t "$root/var/sw/fstab"
-        if ! world_header "$t" old
-        then
-            fatal "swctl: the installed world is no world manifest"
-        fi
-        dlcall mnt_free_table "$t"
+        world_load "$root/var/sw/fstab" old
     fi
     world_check "$new" head
     if test -n "${old[created]:-}" && [[ "${head[created]}" < "${old[created]}" ]]
