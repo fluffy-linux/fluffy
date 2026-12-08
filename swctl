@@ -608,11 +608,12 @@ apply_change() {
 # rollback: after a change failed (apply_change), the running system put
 # back as its snapshot has it: /etc/sw/fstab (by libmount), the world
 # installed, /init and grub.cfg (as they were, their bytes), made
-# durable, /sw switched back if it was switched; then the snapshot
-# deleted, a failed change keeping none.  Without a snapshot (FLUFFY, or /
-# no btrfs subvolume) it can only say so.  Images fetched stay in
-# /var/sw, named by their sha256; the next upgrade deletes those no line
-# names.
+# durable; the snapshot deleted, a failed change keeping none; and last,
+# /sw switched back if it was switched (sw_switch, called plainly: a
+# failure there is fatal, its own message said, and nothing is left
+# undone after it).  Without a snapshot (FLUFFY, or / no btrfs subvolume)
+# it can only say so.  Images fetched stay in /var/sw, named by their
+# sha256; the next upgrade deletes those no line names.
 rollback() {
     local f t
     change_armed=""
@@ -640,12 +641,12 @@ rollback() {
         fi
     done
     sync_root
-    if test -n "$change_switched"
-    then
-        sw_switch || log "swctl: /sw not switched back: the next boot mounts what was"
-    fi
     btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_DESTROY" "${change_snap##*/}"
     log "swctl: put back; $change_snap deleted"
+    if test -n "$change_switched"
+    then
+        sw_switch
+    fi
 }
 
 # put_file SRC DST: DST made a copy of SRC (reflinked, its mode kept), at
@@ -658,17 +659,17 @@ put_file() {
     mv -f -- "$2.put" "$2"
 }
 
-# on_exit: at swctl's exit, a failed change rolled back (rollback), and
-# the files exit_rm names removed (a fetched world refused, or left
-# behind).
+# on_exit: at swctl's exit, the files exit_rm names removed (a fetched
+# world refused, or left behind), and a failed change rolled back
+# (rollback), last: its own last step may fail.
 exit_rm=()
 on_exit() {
     local rc=$?
+    rm -f -- "${exit_rm[@]}"
     if test "$rc" != 0 && test -n "$change_armed"
     then
         rollback
     fi
-    rm -f -- "${exit_rm[@]}"
 }
 trap on_exit EXIT
 
