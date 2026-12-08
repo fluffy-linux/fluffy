@@ -166,7 +166,10 @@ print("\n".join(r["name"] for r in json.load(sys.stdin)["repositories"]
         # The token the job gets is for this fork alone.
         printf '    env:\n      FLUFFY_MIRROR_REPO: "%s"\n' "$r"
         printf '    agents:\n      queue: "mirror"\n'
-        printf '    retry:\n      automatic:\n        limit: 2\n'
+        # A job whose agent was lost (exit -1) is retried, as CI's are
+        # (ci/pipeline.py); a failed sync is not: it retries a network
+        # failure itself, and nothing else.
+        printf '    retry:\n      automatic:\n        - exit_status: -1\n          limit: 2\n'
     done
 }
 
