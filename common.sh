@@ -495,7 +495,10 @@ attach_image() {
     udevadm settle 2> /dev/null || true
     for _ in $(seq 50)
     do
-        test -b "${__ai}p2" && return 0
+        if test -b "${__ai}p2"
+        then
+            return 0
+        fi
         sleep 0.1
     done
     fatal "${__ai}p2 did not appear ($2)"
@@ -943,9 +946,13 @@ reg_image_digests() {
 # MEDIATYPE (a world manifest's fstab or signature); 0 found, 1 not there,
 # 2 on failure.
 reg_layer() {
-    local m
+    local m rc=0
     local -n __layer_out="$3"
-    reg_manifest "$1" m || return
+    reg_manifest "$1" m || rc=$?
+    if test "$rc" != 0
+    then
+        return "$rc"
+    fi
     if ! [[ "$m" =~ \"mediaType\":\"${2//./\\.}\",\"digest\":\"sha256:([0-9a-f]{64})\" ]]
     then
         log "registry: $1 has no $2 layer"
@@ -1000,8 +1007,13 @@ reg_get() {
             mv -f "$file" "${file%.new}"
             unset 'want[$file]'
         fi
-    done < <(for file in "${!want[@]}"; do test -f "$file" && printf '%s\0' "$file"; done |
-        xargs -0 -r -n 1 -P "$(nproc)" sha256sum)
+    done < <(for file in "${!want[@]}"
+        do
+            if test -f "$file"
+            then
+                printf '%s\0' "$file"
+            fi
+        done | xargs -0 -r -n 1 -P "$(nproc)" sha256sum)
     local -a bad=("${!want[@]}")
     if (( ${#bad[@]} > 0 ))
     then

@@ -389,20 +389,20 @@ installed_world() {
 # Linux's mount API, through glibc's wrappers (2.36 on): open_tree's,
 # move_mount's, fsopen's, fsconfig's, fsmount's and mount_setattr's
 # flags.  Passed through $(( )): ctypes.sh reads 0x... as 0.
-AT_FDCWD=-100
-AT_EMPTY_PATH=0x1000
-AT_RECURSIVE=0x8000
-OPEN_TREE_CLONE=1
-OPEN_TREE_CLOEXEC=0x80000
-MOVE_MOUNT_F_EMPTY_PATH=0x4
-MOVE_MOUNT_BENEATH=0x200
-FSOPEN_CLOEXEC=1
-FSCONFIG_SET_STRING=1
-FSCONFIG_CMD_CREATE=6
-FSMOUNT_CLOEXEC=1
-MOUNT_ATTR_NOSUID=0x2
-MOUNT_ATTR_NODEV=0x4
-MOUNT_ATTR_NOEXEC=0x8
+AT_FDCWD=-100 # a path relative to the working directory
+AT_EMPTY_PATH=0x1000 # the fd itself, no path
+AT_RECURSIVE=0x8000 # open_tree, mount_setattr: every mount below too
+OPEN_TREE_CLONE=1 # open_tree: a detached copy of the tree
+OPEN_TREE_CLOEXEC=0x80000 # open_tree: its fd closed on exec
+MOVE_MOUNT_F_EMPTY_PATH=0x4 # move_mount: from the fd itself
+MOVE_MOUNT_BENEATH=0x200 # move_mount: beneath the mount at the target
+FSOPEN_CLOEXEC=1 # fsopen: its fd closed on exec
+FSCONFIG_SET_STRING=1 # fsconfig: a string option
+FSCONFIG_CMD_CREATE=6 # fsconfig: the superblock made
+FSMOUNT_CLOEXEC=1 # fsmount: its fd closed on exec
+MOUNT_ATTR_NOSUID=0x2 # setuid and setgid bits ignored
+MOUNT_ATTR_NODEV=0x4 # device files can't be opened
+MOUNT_ATTR_NOEXEC=0x8 # nothing on it runs
 
 # sw_anchor: an empty tmpfs, private, put beneath the running system's
 # /sw (once: sw_switch), so that what is put beneath /sw later is put
@@ -436,8 +436,8 @@ sw_anchor() {
 # before it reads what it changes: two at once could each write an
 # /etc/sw/fstab from the same old one, one's change lost, or switch /sw
 # and snapshot / in each other's midst.
-LOCK_EX=2
-LOCK_NB=4
+LOCK_EX=2 # flock: exclusive
+LOCK_NB=4 # flock: not waiting
 lock() {
     local fd r
     mkdir -p "$root/var/sw"
@@ -711,10 +711,10 @@ sync_root() {
 # 8; _IOW(0x94, 23, struct btrfs_ioctl_vol_args_v2) SNAP_CREATE_V2, the
 # struct a __s64 fd, transid, flags, 32 bytes of union, and the name at
 # 56; each struct 4096 bytes.
-BTRFS_IOC_SUBVOL_CREATE=0x5000940e
-BTRFS_IOC_SNAP_DESTROY=0x5000940f
-BTRFS_IOC_SNAP_CREATE_V2=0x50009417
-BTRFS_SUBVOL_RDONLY=2
+BTRFS_IOC_SUBVOL_CREATE=0x5000940e # a subvolume made
+BTRFS_IOC_SNAP_DESTROY=0x5000940f # a subvolume deleted
+BTRFS_IOC_SNAP_CREATE_V2=0x50009417 # a snapshot taken
+BTRFS_SUBVOL_RDONLY=2 # SNAP_CREATE_V2's flags: read-only
 
 # btrfs_ioctl DIR REQUEST NAME [FD FLAGS]: the ioctl REQUEST on DIR with
 # NAME, FD and FLAGS in its args: struct btrfs_ioctl_vol_args without FD
@@ -976,7 +976,10 @@ cmd_undo() {
         then
             fatal "swctl: $snap/etc/sw/fstab's $tgt names no image by its sha256: $src"
         fi
-        check_sha256 "$src" "$sum" && return 0
+        if check_sha256 "$src" "$sum"
+        then
+            return 0
+        fi
         if ! test -f "$snap$src"
         then
             fatal "swctl: $src is neither in /var/sw nor in $snap: nothing changed"
@@ -1083,15 +1086,20 @@ cmd_status() {
     then
         fatal "swctl: status is the running system's (no FLUFFY)"
     fi
-    local p unit line
+    local p unit line cg
     local -A count=()
     for p in /proc/[0-9]*
     do
-        if ! [[ ! "$p/root/sw" -ef /proc/1/root/sw ]]
+        if test "$p/root/sw" -ef /proc/1/root/sw
         then
             continue
         fi
         if ! test -e "$p/root/sw"
+        then
+            continue
+        fi
+        # (A process gone meanwhile has no cgroup: passed over.)
+        if ! { cg="$(< "$p/cgroup")"; } 2> /dev/null
         then
             continue
         fi
@@ -1104,9 +1112,11 @@ cmd_status() {
             then
                 continue
             fi
-            [[ "/${line#0::}/" =~ /([^/]+\.(service|scope|socket|mount|swap))/ ]] &&
+            if [[ "/${line#0::}/" =~ /([^/]+\.(service|scope|socket|mount|swap))/ ]]
+            then
                 unit="${BASH_REMATCH[1]}"
-        done < "$p/cgroup" 2> /dev/null || continue
+            fi
+        done <<< "$cg"
         count["${unit:-?}"]=$(( ${count[${unit:-?}]:-0} + 1 ))
     done
     if (( ${#count[@]} == 0 ))

@@ -15,18 +15,18 @@ checkout="$here"
 # A recipe's source X.common reads X.common beside it, never a file of PATH's.
 shopt -u sourcepath
 
-CLONE_NEWNET=0x40000000
+CLONE_NEWNET=0x40000000 # unshare: a network namespace of our own
 
 # bring_up_lo's: a socket(AF_INET, SOCK_DGRAM) to ioctl SIOCGIFFLAGS and
 # SIOCSIFFLAGS on, with a struct ifreq (IFREQ_SIZE bytes, its flags a
 # short at IFR_FLAGS), to set IFF_UP.
-AF_INET=2
-SOCK_DGRAM=2
-SIOCGIFFLAGS=0x8913
-SIOCSIFFLAGS=0x8914
-IFREQ_SIZE=40
-IFR_FLAGS=16
-IFF_UP=0x1
+AF_INET=2 # socket: IPv4
+SOCK_DGRAM=2 # socket: datagrams
+SIOCGIFFLAGS=0x8913 # ioctl: an interface's flags read
+SIOCSIFFLAGS=0x8914 # ioctl: an interface's flags set
+IFREQ_SIZE=40 # sizeof (struct ifreq)
+IFR_FLAGS=16 # offsetof (struct ifreq, ifr_flags)
+IFF_UP=0x1 # the interface is up
 
 # On Buildkite (BUILDKITE set) each phase's output goes in full
 # under a collapsed section named after it, opened on a failure; elsewhere,
@@ -398,7 +398,7 @@ git_submodules() {
             fatal "$repo: submodule $path has URL $rel; it must be relative, such as ../<name>.git"
         fi
         base="$repo"
-        while :
+        while true
         do
             case "$rel" in
                 ../*) base="${base%/*}"; rel="${rel#../}" ;;
@@ -916,8 +916,14 @@ format_elapsed() {
     (( h = total / 3600 )) || true
     (( m = (total % 3600) / 60 )) || true
     (( s = total % 60 )) || true
-    (( h > 0 )) && out+="${h}h"
-    (( m > 0 )) && out+="${m}m"
+    if (( h > 0 ))
+    then
+        out+="${h}h"
+    fi
+    if (( m > 0 ))
+    then
+        out+="${m}m"
+    fi
     if (( s > 0 )) || test -z "$out"
     then
         out+="${s}s"
@@ -1296,9 +1302,15 @@ fetch_archive() {
         fetch_git "$sum" "$url"
         return 0
     fi
-    check_sha256 "$file" "$sum" && return 0
+    if check_sha256 "$file" "$sum"
+    then
+        return 0
+    fi
     rm -f "$file.part.$$"
-    [[ "$url" == file://* && "$url" != file:///* ]] && url="file://$recipe_dir/${url#file://}"
+    if [[ "$url" == file://* && "$url" != file:///* ]]
+    then
+        url="file://$recipe_dir/${url#file://}"
+    fi
     # Retried as the cache's requests are: release downloads time out.
     curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
         --proto '=https,http,file' --output "$file.part.$$" -- "$url"
@@ -1952,7 +1964,7 @@ root_recipes() {
 # (plan_native_from), by the build's own lines (native_inputs).
 cmd_build() {
     local rebuild=""
-    while :
+    while true
     do
         case "${1:-}" in
             --defer-check) ci_mode=defer ;;
@@ -1990,12 +2002,15 @@ cmd_build() {
 
     local next t
     local -A built=()
-    while :
+    while true
     do
         plan_resolve
         for next in "${order[@]}"
         do
-            test "${plan_state[$next]:-}" == "build" && break
+            if test "${plan_state[$next]:-}" == "build"
+            then
+                break
+            fi
             next=""
         done
         plan_fetch "${order[@]}"
