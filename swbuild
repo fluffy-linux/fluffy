@@ -165,8 +165,8 @@ recipe_eval() {
 # as_root: root again (the saved uid), for one of swbuild's own steps in a
 # subshell.
 as_root() {
-    call setresuid 0 0 0
-    call setresgid 0 0 0
+    call setresuid uint32:0 uint32:0 uint32:0
+    call setresgid uint32:0 uint32:0 uint32:0
 }
 
 if test $# -lt 1
@@ -191,9 +191,9 @@ setup() {
     if test -n "${FLUFFY:-}" && test "$1" != "deploy"
     then
         mkdir -p /sw
-        call unshare $CLONE_NEWNS
-        call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
-        call mount "$FLUFFY/sw" /sw $NULL $(( MS_BIND | MS_REC )) $NULL
+        call unshare "int:$(( CLONE_NEWNS ))"
+        call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+        call mount "string:$FLUFFY/sw" string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     fi
     # (A fresh tree's fstab, empty: every command but deploy reads it.)
     if test "$1" != "deploy"
@@ -549,15 +549,15 @@ bring_up_lo() {
     local ptr flags fd
     local -a arr=(short)
 
-    call -n fd socket int:$AF_INET int:$SOCK_DGRAM int:0
-    call -n ptr -r pointer calloc ulong:1 ulong:$IFREQ_SIZE
+    call -n fd socket "int:$AF_INET" "int:$SOCK_DGRAM" int:0
+    call -n ptr -r pointer calloc ulong:1 "ulong:$IFREQ_SIZE"
     dlcall strcpy "$ptr" string:lo
-    call ioctl "$fd" ulong:$(( SIOCGIFFLAGS )) "$ptr"
+    call ioctl "$fd" "ulong:$(( SIOCGIFFLAGS ))" "$ptr"
     printf -v flags "pointer:0x%x" $(( ${ptr#*:} + IFR_FLAGS ))
     unpack "$flags" arr
     arr=(short:$(( ${arr[0]#*:} | IFF_UP )))
     pack "$flags" arr
-    call ioctl "$fd" ulong:$(( SIOCSIFFLAGS )) "$ptr"
+    call ioctl "$fd" "ulong:$(( SIOCSIFFLAGS ))" "$ptr"
     call close "$fd"
     dlcall free "$ptr"
 }
@@ -669,7 +669,7 @@ https           443/udp
 EOF
     fi
 
-    call mount "$chroot_etc" "$FLUFFY/etc" $NULL $(( MS_BIND | MS_REC )) $NULL
+    call mount "string:$chroot_etc" "string:$FLUFFY/etc" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
 
 # mount_chroot_resolv: the host's resolv.conf bound at resolved's stub in
@@ -684,7 +684,7 @@ mount_chroot_resolv() {
     fi
     mkdir -p "${stub%/*}"
     touch "$stub"
-    call mount /etc/resolv.conf "$stub" $NULL $MS_BIND $NULL
+    call mount string:/etc/resolv.conf "string:$stub" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     if test ! -L "$dst" && test ! -s "$dst"
     then
         ln -snf ../run/systemd/resolve/stub-resolv.conf "$dst"
@@ -703,7 +703,7 @@ mount_chroot_resolv() {
         mkdir -p "${dst%/*}"
         touch "$dst"
     fi
-    call mount /etc/resolv.conf "$dst" $NULL $MS_BIND $NULL
+    call mount string:/etc/resolv.conf "string:$dst" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
 }
 
 # root_mounts: FLUFFY's root made ready to chroot into: its API file
@@ -711,22 +711,22 @@ mount_chroot_resolv() {
 # own path.  root_enter: /sw bound in, chroot, and to the root's /.
 root_mounts() {
     mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$checkout"}
-    call mount /dev "$FLUFFY/dev" $NULL $MS_BIND $NULL
-    call mount /dev/pts "$FLUFFY/dev/pts" $NULL $MS_BIND $NULL
-    call mount proc "$FLUFFY/proc" proc 0 $NULL
-    call mount sysfs "$FLUFFY/sys" sysfs 0 $NULL
-    call mount tmpfs "$FLUFFY/run" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
-    call mount tmpfs "$FLUFFY/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
-    call mount tmpfs "$FLUFFY/var/tmp" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+    call mount string:/dev "string:$FLUFFY/dev" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+    call mount string:/dev/pts "string:$FLUFFY/dev/pts" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+    call mount string:proc "string:$FLUFFY/proc" string:proc ulong:0 "$NULL"
+    call mount string:sysfs "string:$FLUFFY/sys" string:sysfs ulong:0 "$NULL"
+    call mount string:tmpfs "string:$FLUFFY/run" string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
+    call mount string:tmpfs "string:$FLUFFY/tmp" string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=1777
+    call mount string:tmpfs "string:$FLUFFY/var/tmp" string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=1777
     mount_chroot_shm
     mount_chroot_etc
     mount_chroot_resolv
-    call mount "$checkout" "$FLUFFY$checkout" $NULL $MS_BIND $NULL
+    call mount "string:$checkout" "string:$FLUFFY$checkout" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
 }
 root_enter() {
-    call mount /sw "$FLUFFY/sw" $NULL $(( MS_BIND | MS_REC )) $NULL
-    call chroot "$FLUFFY"
-    call chdir /
+    call mount string:/sw "string:$FLUFFY/sw" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
+    call chroot "string:$FLUFFY"
+    call chdir string:/
 }
 
 # mount_chroot_shm: a tmpfs at the root's /dev/shm, wherever that leads.
@@ -737,7 +737,7 @@ mount_chroot_shm() {
         chroot_shm="$(link_in_root /dev/shm)"
     fi
     mkdir -p "$chroot_shm"
-    call mount tmpfs "$chroot_shm" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+    call mount string:tmpfs "string:$chroot_shm" string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=1777
 }
 
 # fs_line FS VAR: into the associative array VAR, the line FS (NULL:
@@ -991,34 +991,34 @@ make_dirs() {
 # again where it is mounted fails with EBUSY.
 sandbox_tools() {
     as_root
-    call unshare $(( CLONE_NEWNET | CLONE_NEWNS ))
+    call unshare "int:$(( CLONE_NEWNET | CLONE_NEWNS ))"
     bring_up_lo
-    call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
+    call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
     clear_sw
     if test -z "$SWBUILD"
     then
         mkdir -p /sw/bash/bin
         touch /sw/bash/bin/bash
-        call mount /bin/bash /sw/bash/bin/bash $NULL $MS_BIND $NULL
+        call mount string:/bin/bash string:/sw/bash/bin/bash "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     fi
     mount_pkgs "$@"
-    call mount /sw /sw $NULL $(( MS_BIND | MS_REC )) $NULL
+    call mount string:/sw string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
 
 # sandbox_root DIR: / read-only (entered again, so the mounts below are in
 # place), DIR the working directory, /tmp, /var/tmp and /dev/shm tmpfs.
 sandbox_root() {
     local d
-    call mount / / $NULL $(( MS_BIND | MS_REC )) $NULL
-    call chroot /..
-    call chdir "$1"
-    call mount none / $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
-    call mount tmpfs /tmp tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+    call mount string:/ string:/ "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
+    call chroot string:/..
+    call chdir "string:$1"
+    call mount string:none string:/ "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
+    call mount string:tmpfs string:/tmp string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=1777
     for d in /var/tmp /dev/shm
     do
         if test -d "$d"
         then
-            call mount tmpfs "$d" tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=1777"
+            call mount string:tmpfs "string:$d" string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=1777
         fi
     done
 }
@@ -1069,20 +1069,20 @@ phase_mounts() {
     make_dirs /work
     if test "$phase" == "INSTALL"
     then
-        call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV )) "mode=0755"
+        call mount string:tmpfs string:/sw/.build string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
         make_dirs "/sw/.build/destdir/sw/$mount_pkg"
-        call mount "$work_dir/installed" "/sw/.build/destdir/sw/$mount_pkg" $NULL $(( MS_BIND | MS_REC )) $NULL
-        call mount none /sw/.build $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+        call mount "string:$work_dir/installed" "string:/sw/.build/destdir/sw/$mount_pkg" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
+        call mount string:none string:/sw/.build "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
     else
-        call mount tmpfs /sw/.build tmpfs $(( MS_NOSUID | MS_NODEV | MS_RDONLY )) "mode=0555"
+        call mount string:tmpfs string:/sw/.build string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV | MS_RDONLY ))" string:mode=0555
     fi
     local dir=/work
     if test -n "$sub"
     then
-        call mount "$src_root" /work $NULL $(( MS_BIND | MS_REC )) $NULL
+        call mount "string:$src_root" string:/work "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
         if test "$phase" != "MAKE" || ! arc_has_dirs
         then
-            call mount none /work $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+            call mount string:none string:/work "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
         fi
         dir="/work$sub"
     fi
@@ -1096,11 +1096,11 @@ phase_mounts() {
         then
             xino=",xino=on"
         fi
-        call mount overlay "$dir" overlay 0 "lowerdir=$wd,upperdir=$work_dir/test-results,workdir=$work_dir/test-work$xino"
+        call mount string:overlay "string:$dir" string:overlay ulong:0 "string:lowerdir=$wd,upperdir=$work_dir/test-results,workdir=$work_dir/test-work$xino"
     else
-        call mount "$wd" "$dir" $NULL $(( MS_BIND | MS_REC )) $NULL
+        call mount "string:$wd" "string:$dir" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     fi
-    call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT | MS_RDONLY )) $NULL
+    call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
 }
 
 # lockdown_exec PHASE [ARG]: the recipe's MAKE, CHECK or INSTALL, as the build
@@ -1128,9 +1128,9 @@ lockdown_exec() (
     phase_mounts "$1" "$wd" "$sub"
     sandbox_root "$wd"
     cd "/work$sub"
-    call setgroups 0 $NULL
-    call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
-    call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
+    call setgroups ulong:0 "$NULL"
+    call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
+    call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" "uint32:$SUDO_UID"
     sandbox_env "$jobs"
     if test "$1" == "INSTALL"
     then
@@ -1146,7 +1146,7 @@ squashfs_exec() (
     jobs="$(nproc)"
     sandbox_tools ${SWBUILD:+"$SWBUILD"}
     sandbox_root "$wd"
-    call mount none /sw $NULL $(( MS_BIND | MS_REMOUNT )) $NULL
+    call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT ))" "$NULL"
     sandbox_env "$jobs"
     "$1"
 )
@@ -1238,12 +1238,12 @@ squash_image() {
 build_in_root() (
     as_root
 
-    call unshare $CLONE_NEWNS
-    call mount none / $NULL $(( MS_REC | MS_PRIVATE )) $NULL
+    call unshare "int:$(( CLONE_NEWNS ))"
+    call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
     # The chroot's / must be a mount root: each phase makes / private
     # again, and the kernel changes the propagation only of a mount's root.
     # So FLUFFY, maybe a plain directory, is bound onto itself first.
-    call mount "$FLUFFY" "$FLUFFY" $NULL $(( MS_BIND | MS_REC )) $NULL
+    call mount "string:$FLUFFY" "string:$FLUFFY" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     root_mounts
     # In a subshell: mount_pkgs fails by fatal, whose exit would
     # otherwise end this one with its message still in the log.
@@ -1346,8 +1346,8 @@ fetch_sources() {
     # Saved-uid and saved-gid 0 dropped for good before any download or
     # extraction.
     (
-        call setresgid "$SUDO_GID" "$SUDO_GID" "$SUDO_GID"
-        call setresuid "$SUDO_UID" "$SUDO_UID" "$SUDO_UID"
+        call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
+        call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" "uint32:$SUDO_UID"
         for i in "${!arc_url[@]}"
         do
             fetch_archive "$i"
@@ -1416,9 +1416,9 @@ build_single_pkg() {
 
         # The build user's ids, keeping saved-uid 0 for swbuild's own steps;
         # PREPARE drops it for good, in a subshell of its own.
-        call setgroups 0 $NULL
-        call setresgid "$SUDO_GID" "$SUDO_GID" 0
-        call setresuid "$SUDO_UID" "$SUDO_UID" 0
+        call setgroups ulong:0 "$NULL"
+        call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" uint32:0
+        call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" uint32:0
 
         mount_name mount_pkg "$pkg"
 
@@ -1886,7 +1886,7 @@ lower_priority() {
     esac
     if test -n "$ioprio_set"
     then
-        dlcall syscall long:$ioprio_set int:1 int:0 int:$(( 3 << 13 ))
+        dlcall syscall "long:$ioprio_set" int:1 int:0 "int:$(( 3 << 13 ))"
     fi
 }
 
