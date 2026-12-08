@@ -150,6 +150,11 @@ MAKE() {
     CONFIG_SITE=/sw/glibc/share/config.site make -j$(nproc) tooldir=/sw/binutils
 }
 
+# SOURCE_DATE_EPOCH, 1 in every phase, is unset: bfd dates every archive
+# member it writes by it, in ar's non-deterministic mode (U) too
+# (bfd_get_current_time), and ar.exp's "replacing non-deterministic
+# member" tests that ar ruU keeps a member newer than the file, which a
+# member dated 1970 never is.
 CHECK() {
     config_shell
     cd build
