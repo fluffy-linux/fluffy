@@ -816,6 +816,34 @@ write_grub() {
     mv -f "$cfg.new" "$cfg"
 }
 
+# source_file ROOT VAR: into VAR, ROOT's one source's file,
+# /etc/sw/<source>.fstab.image, which names where its newest world is
+# (REGISTRY:TAG); fatal on none, or more than one (several sources are an
+# open question: NOTES).
+source_file() {
+    local -n __sf="$2"
+    local -a found=("$1"/etc/sw/*.fstab.image)
+    if ! test -e "${found[0]}"
+    then
+        fatal "no source ($1/etc/sw/*.fstab.image)"
+    fi
+    if (( ${#found[@]} != 1 ))
+    then
+        fatal "more than one source (${found[*]}): not yet"
+    fi
+    __sf="${found[0]}"
+}
+
+# source_point ROOT TAG: ROOT's one source (source_file) pointed at the
+# world TAG of the same registry (the boot and install tests', to install
+# a given world).
+source_point() {
+    local f ref
+    source_file "$1" f
+    ref="$(< "$f")"
+    printf '%s:%s\n' "${ref%:*}" "$2" > "$f"
+}
+
 # The OCI registry images and worlds are fetched from, as HOST/REPOSITORY
 # (ghcr.io/fluffy-linux/sw), read anonymously or, given a file holding a
 # token, as its user: registry_use NAME [TOKEN-FILE].

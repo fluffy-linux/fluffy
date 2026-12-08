@@ -341,23 +341,15 @@ install() {
 }
 
 # source_ref VAR: into VAR, where the root's one source's newest world
-# is, REGISTRY:TAG (its /etc/sw/<source>.fstab.image); fatal on none, or
-# more than one (several sources are an open question: NOTES).
+# is, REGISTRY:TAG (source_file).
 source_ref() {
     local -n __sr="$1"
-    local -a f=("$root"/etc/sw/*.fstab.image)
-    if ! test -e "${f[0]}"
-    then
-        fatal "swctl: no source ($root/etc/sw/*.fstab.image)"
-    fi
-    if (( ${#f[@]} != 1 ))
-    then
-        fatal "swctl: more than one source (${f[*]}): not yet"
-    fi
-    __sr="$(< "${f[0]}")"
+    local f
+    source_file "$root" f
+    __sr="$(< "$f")"
     if ! [[ "$__sr" =~ ^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+:[A-Za-z0-9._-]+$ ]]
     then
-        fatal "swctl: ${f[0]} names no REGISTRY:TAG: $__sr"
+        fatal "swctl: $f names no REGISTRY:TAG: $__sr"
     fi
 }
 

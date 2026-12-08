@@ -132,13 +132,7 @@ attach_image loop "$img"
 mount -o subvol=@ "${loop}p2" "$mnt"
 if test -n "$to"
 then
-    sources=("$mnt"/etc/sw/*.fstab.image)
-    if (( ${#sources[@]} != 1 )) || test ! -f "${sources[0]}"
-    then
-        fatal "install-test: the image has no one source (/etc/sw/*.fstab.image)"
-    fi
-    ref="$(< "${sources[0]}")"
-    printf '%s:%s\n' "${ref%:*}" "$to" > "${sources[0]}"
+    source_point "$mnt" "$to"
 fi
 swctl="$repo/swctl"
 if test -n "$own"

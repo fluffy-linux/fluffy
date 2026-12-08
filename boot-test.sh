@@ -138,7 +138,7 @@ then
     FLUFFY="$(realpath "${FLUFFY:?set FLUFFY to the built Fluffy root}")"
 fi
 REPO="$(dirname "$(realpath "$0")")"
-# (common.sh: attach_image.)
+# (common.sh: attach_image, source_point.)
 source "$REPO/common.sh"
 OUT="$(realpath -m "$OUT")"
 SIZE="${SIZE:-5G}"
@@ -324,13 +324,7 @@ then
         cat "$OUT/bootstrap.log" >&2
         die "bootstrap.sh failed on the image"
     fi
-    sources=("$MNT"/etc/sw/*.fstab.image)
-    if (( ${#sources[@]} != 1 )) || test ! -f "${sources[0]}"
-    then
-        die "the image has no one source (/etc/sw/*.fstab.image)"
-    fi
-    ref="$(< "${sources[0]}")"
-    printf '%s:%s\n' "${ref%:*}" "$INSTALL" > "${sources[0]}"
+    source_point "$MNT" "$INSTALL"
     if ! FLUFFY="$MNT" bash "$REPO/swctl" upgrade > "$OUT/install.log" 2>&1
     then
         cat "$OUT/install.log" >&2
