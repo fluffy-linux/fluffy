@@ -595,27 +595,12 @@ cmd_sync() {
         specs+=(":$ref")
         lease+=("--force-with-lease=$ref:${fk[$ref]}")
     done
-    local out rc attempt delay=${FLUFFY_MIRROR_RETRY_DELAY:-30}
-    for (( attempt = 1; ; attempt++ ))
-    do
-        rc=0
-        out=$(fgit -c push.negotiate=false -c push.followTags=false \
-            push --porcelain --no-thin --no-verify --recurse-submodules=no \
-            fork "${lease[@]}" "${specs[@]}" 2>&1) || rc=$?
-        # Only a network or server failure is worth another try: a refused
-        # ref (a lease that failed, a rule) is refused again.
-        if (( rc == 0 )) || printf '%s\n' "$out" | grep -q '^!' || ! transient "$out"
-        then
-            break
-        fi
-        if (( attempt == 3 ))
-        then
-            break
-        fi
-        log "mirror: $repo: push attempt $attempt of 3 failed; retrying in ${delay}s"
-        sleep "$delay"
-        (( delay *= 2 ))
-    done
+    # (A refused ref, a lease that failed or a rule, fails as no network
+    # failure does, "failed to push some refs": retry tries it once.)
+    local out rc=0
+    out=$(retry 3 fgit -c push.negotiate=false -c push.followTags=false \
+        push --porcelain --no-thin --no-verify --recurse-submodules=no \
+        fork "${lease[@]}" "${specs[@]}") || rc=$?
     printf '%s\n' "$out" | grep -v '^Done$' >&2 || true
     if (( rc != 0 ))
     then
