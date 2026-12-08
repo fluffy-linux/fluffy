@@ -26,8 +26,15 @@ metrics), GITHUB_TOKEN (actions: write), GITHUB_REPOSITORY, GITHUB_REF_NAME;
 MAX (8), MIRROR_MAX (4), QUIET (300) and STALE (600) optional.  The tokens
 are never printed.  DRY_RUN=1: one round, saying what it would start and
 starting nothing (GITHUB_TOKEN then needs only to read the runs).
+
+HTTP is curl's, as everywhere in CI (ci/fluffyci/registry.py), its
+Authorization header in its config on stdin, never on a command line or
+in the environment: a request is tried once (the next round, 30 s later,
+asks again; a dispatch tried twice could start two runners), and any
+failure is the round's error.  (This file is fetched alone, without the
+rest of ci/: its own curl call.)
 """
-import calendar, json, os, time, urllib.request
+import calendar, json, os, subprocess, time
 
 BK, GH = os.environ["BUILDKITE_AGENT_TOKEN"], os.environ["GITHUB_TOKEN"]
 REPO, REF = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"]
@@ -38,12 +45,17 @@ API = f"https://api.github.com/repos/{REPO}/actions/workflows/buildkite-agent.ym
 
 
 def call(url, auth, method="GET", body=None):
-    req = urllib.request.Request(url, method=method,
-        headers={"Authorization": auth, "Accept": "application/vnd.github+json"},
-        data=None if body is None else json.dumps(body).encode())
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        text = resp.read()
-        return json.loads(text) if text else {}
+    """The JSON of url's answer, {} for none; RuntimeError on curl's
+    failure or an HTTP error (--fail)."""
+    config = f'header = "Authorization: {auth}"\nheader = "Accept: application/vnd.github+json"\n'
+    args = ["curl", "--config", "-", "--silent", "--show-error", "--fail", "--max-time", "30",
+            "--request", method, "--url", url]
+    if body is not None:
+        args += ["--header", "Content-Type: application/json", "--data-binary", json.dumps(body)]
+    r = subprocess.run(args, input=config.encode(), stdout=subprocess.PIPE)
+    if r.returncode:
+        raise RuntimeError(f"curl {method} {url.split('?')[0]}: {r.returncode}")
+    return json.loads(r.stdout) if r.stdout.strip() else {}
 
 
 QUEUES = {"gha": MAX, "gha-promote": 1, "mirror": MIRROR_MAX}

@@ -1,19 +1,19 @@
 """The binary cache's registry (an OCI registry, ghcr.io/fluffy-linux/sw),
 read through its HTTP API, and GitHub's packages API, which lists and
-deletes its versions.  A token is read from its file and only ever sent in
-a header."""
+deletes its versions, both with curl (request), as common.sh's registry
+client reads it.  A token is read from its file and only ever sent in a
+header, given to curl on its stdin: never on a command line (/proc) or
+in the environment."""
 import base64
 import datetime
 import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
+import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 from . import fatal, log
 
@@ -22,7 +22,7 @@ GITHUB = "https://api.github.com"
 # checksum alone, its image vetted, and CI's own, the checksum with the
 # suffix of a kind (see ci/cache.py).
 TAG_KINDS = ("built", "checked", "tree")
-BLOB_TRIES = 3  # fetches of a blob before giving up: one can end short with HTTP 200
+TRIES = 6  # tries of a request on any error but an HTTP answer: curl's, a blob's request's
 MANIFEST_TYPES = ", ".join([
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.oci.image.index.v1+json",
@@ -45,30 +45,75 @@ def epoch(s):
         return None
 
 
+def quoted(s):
+    """s as a curl config file's double-quoted string."""
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def response_headers(path):
+    """The headers of the last response curl dumped into path (one block
+    each answer, a redirect's or a retry's before it), by lowercase name."""
+    with open(path, "rb") as f:
+        blocks = [b for b in f.read().decode("latin-1").split("\r\n\r\n") if b.strip()]
+    h = {}
+    for line in (blocks[-1].split("\r\n")[1:] if blocks else []):
+        name, sep, value = line.partition(":")
+        if sep:
+            h[name.strip().lower()] = value.strip()
+    return h
+
+
 def request(url, headers, method="GET", *, what, into=None):
-    """(status, headers, body); what, the caller, names it in the log;
-    into, a file open for writing: a 200's body is written there in
-    chunks, not held (body is then empty).  Network errors and 5xx are
-    retried with a growing delay, 6 tries in all; rate limits (403 or 429 with
-    Retry-After, or with no requests left) are waited out, however often;
-    a request with few left waits for the window's reset before the
-    next."""
-    delay, failures = 5, 0
+    """(status, headers, body) of an HTTP request, made by curl, its headers
+    (a token among them) in its config on stdin; what, the caller, names
+    it in the log; headers, the response's by lowercase name.  curl tries
+    it TRIES times in all (--retry) on any error but an HTTP answer (a
+    connection lost, refused or stalled for a minute, a body cut short),
+    and on HTTP 408, 429 and 5xx; one that still fails is status 0.
+
+    into, a path: the body written there and not held (body is then
+    empty), and any answer but a 2xx an error (--fail).  Its tries are
+    this function's, each curl resuming where the file ends (--continue-at
+    -), so that a blob of gigabytes cut short isn't fetched again from its
+    start: curl's own --retry (8.5) starts again from the first byte
+    ("Throwing away N bytes").  A server that won't resume (curl's 33)
+    starts it again.
+
+    Python waits out GitHub's rate limits alone (403 or 429 with
+    Retry-After, or with no requests left), however often; a request with
+    few left waits for the window's reset before the next."""
+    tried = 0
     while True:
-        req = urllib.request.Request(url, method=method, headers=headers)
-        try:
-            with urllib.request.urlopen(req, timeout=60) as r:
-                status, h, body = r.status, r.headers, b""
-                if into is None or status != 200:
-                    body = r.read()
-                else:
-                    into.seek(0)
-                    into.truncate()
-                    shutil.copyfileobj(r, into, 1 << 20)
-        except urllib.error.HTTPError as e:
-            status, h, body = e.code, e.headers, e.read()
-        except (urllib.error.URLError, OSError) as e:
-            status, h, body = None, {}, str(e).encode()
+        tried += 1
+        with tempfile.TemporaryDirectory() as d:
+            dump, out = os.path.join(d, "headers"), into or os.path.join(d, "body")
+            args = ["curl", "--config", "-", "--silent", "--show-error", "--location",
+                    "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60",
+                    "--dump-header", dump, "--output", out, "--write-out", "%{http_code}"]
+            if method != "GET":
+                args += ["--request", method]
+            if into:
+                args += ["--fail", "--continue-at", "-"]
+            else:
+                args += ["--retry", str(TRIES - 1), "--retry-all-errors"]
+            config = "".join(f"header = {quoted(f'{k}: {v}')}\n" for k, v in headers.items())
+            r = subprocess.run(args + ["--url", url], input=config.encode(), stdout=subprocess.PIPE)
+            code = int(r.stdout or 0)
+            # An answer curl took whole, or an error's (--fail: no body).
+            status = code if r.returncode == 0 or code >= 400 else 0
+            h = response_headers(dump) if os.path.exists(dump) else {}
+            body = b""
+            if not into and os.path.exists(out):
+                with open(out, "rb") as f:
+                    body = f.read()
+        path = urllib.parse.urlsplit(url).path
+        if into and (status == 0 or status in (408, 500, 502, 503, 504)) and tried < TRIES:
+            if r.returncode == 33 and os.path.exists(into):
+                os.remove(into)
+            log(f"{what}: {method} {path}: curl {r.returncode}, HTTP {code}: again in {2 ** tried} s, "
+                f"from byte {os.path.getsize(into) if os.path.exists(into) else 0}")
+            time.sleep(2 ** tried)
+            continue
         remaining, reset = h.get("x-ratelimit-remaining"), h.get("x-ratelimit-reset")
         secondary = b"secondary rate limit" in body
         if status in (403, 429) and (h.get("retry-after") or remaining == "0" or secondary):
@@ -76,17 +121,11 @@ def request(url, headers, method="GET", *, what, into=None):
             # for at least a minute.
             wait = int(h.get("retry-after") or 0) or (
                 max(1, int(reset or 0) - int(time.time()) + 5) if remaining == "0" else 60)
-            log(f"{what}: rate limited ({method} {urllib.parse.urlsplit(url).path}): waiting {wait} s")
+            log(f"{what}: rate limited ({method} {path}): waiting {wait} s")
             time.sleep(min(wait, 3700))
             continue
-        if status is None or status >= 500:
-            failures += 1
-            if failures >= 6:
-                return status or 0, h, body
-            log(f"{what}: {method} {urllib.parse.urlsplit(url).path}: {status or body.decode(errors='replace')}; again in {delay} s")
-            time.sleep(delay)
-            delay = min(delay * 2, 300)
-            continue
+        if status == 0:
+            log(f"{what}: {method} {path}: curl failed ({r.returncode}) {TRIES} times")
         if remaining is not None and reset and int(remaining) < 10:
             wait = max(0, int(reset) - int(time.time()) + 5)
             log(f"{what}: {remaining} requests left: waiting {wait} s for the rate limit's reset")
@@ -118,6 +157,8 @@ class Registry:
         self.bearer = json.loads(body)["token"]
 
     def get(self, path, accept=None, into=None):
+        """The registry's answer to GET path (request's), with a bearer
+        token, got again once when it has expired (401)."""
         for again in (True, False):
             if self.bearer is None:
                 self.auth()
@@ -150,26 +191,23 @@ class Registry:
 
     def blob(self, digest, path):
         """The blob digest (sha256:...) into the file path, through
-        path.part, never held whole (a tree can be gigabytes); fatal unless
-        it is that blob.  Fetched again, up to BLOB_TRIES in all, when what
-        came is not: a download can end short with HTTP 200 (build 266's
-        check-gcc, its tree fetched while a build's every check started at
-        once), and one not the blob is never kept."""
+        path.part, never held whole (a tree can be gigabytes), resumed
+        where a transfer was cut short (request's into); fatal unless it is
+        that blob, and then nothing is kept."""
         part = path + ".part"
-        for tried in range(1, BLOB_TRIES + 1):
-            with open(part, "wb") as f:
-                status, _, _ = self.get(f"blobs/{digest}", into=f)
+        if os.path.exists(part):
+            os.remove(part)
+        status, _, _ = self.get(f"blobs/{digest}", into=part)
+        got = None
+        # (206: the end of a transfer resumed.)
+        if status in (200, 206) and os.path.exists(part):
             with open(part, "rb") as f:
                 got = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
-            if status == 200 and got == digest:
-                os.replace(part, path)
-                return
-            os.remove(part)
-            log(f"{self.what}: blob {digest}: HTTP {status}, {'its digest' if got == digest else got} "
-                f"(try {tried} of {BLOB_TRIES})")
-            if tried < BLOB_TRIES:
-                time.sleep(10 * tried)
-        fatal(f"{self.what}: could not fetch a good blob {digest} in {BLOB_TRIES} tries")
+        if got != digest:
+            if os.path.exists(part):
+                os.remove(part)
+            fatal(f"{self.what}: could not fetch the blob {digest} (HTTP {status}{', got ' + got if got else ''})")
+        os.replace(part, path)
 
     def digest(self, tag):
         """The image a tag names, the digest of its manifest's first layer
