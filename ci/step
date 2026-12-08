@@ -348,6 +348,19 @@ as_fstab() {
     sudo python3 -I ci/rows.py "$fstab" "$tmp/in"
 }
 
+# world_args: wargs, the worlds in $tmp/worlds as swbuild takes them:
+# --native-1 and --cross, each for its file there.
+world_args() {
+    if test -e "$tmp/worlds/native-1.fstab"
+    then
+        wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
+    fi
+    if test -e "$tmp/worlds/cross.fstab"
+    then
+        wargs+=(--cross "$tmp/worlds/cross.fstab")
+    fi
+}
+
 # worlds: natively, or in a verify build, the build's pinned worlds (the
 # meta-data worlds) fetched and verified into $tmp/worlds, as wargs
 # (--native-1, --cross: natively); a verify build's own world too.  The
@@ -383,14 +396,7 @@ worlds() {
         agent /dev/null "$tmp/worlds/seed.got" meta-data get seed:world
         python3 -I ci/rows.py "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got"
     fi
-    if test -e "$tmp/worlds/native-1.fstab"
-    then
-        wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
-    fi
-    if test -e "$tmp/worlds/cross.fstab"
-    then
-        wargs+=(--cross "$tmp/worlds/cross.fstab")
-    fi
+    world_args
 }
 
 # seed_world: the seeded-plan step's: the seed's world, every seed
@@ -508,14 +514,7 @@ plan)
             pin=own
         fi
         python3 -I ci/worlds.py "$pin" "$tmp/worlds" > "$tmp/worlds/pinned"
-        if test -e "$tmp/worlds/native-1.fstab"
-        then
-            wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
-        fi
-        if test -e "$tmp/worlds/cross.fstab"
-        then
-            wargs+=(--cross "$tmp/worlds/cross.fstab")
-        fi
+        world_args
         # The branch's first native world (no native-1): seeded, once
         # (ci/pipeline.py); the seeded plan takes the seed as native-1.
         if test -z "$verify" && test ! -e "$tmp/worlds/native-1.fstab"
