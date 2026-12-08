@@ -96,8 +96,12 @@ MAKE() {
 INSTALL() {
     cd build
     make MAKEINFO=true install
-    local inc_dir="$($FLUFFY_TGT-gcc -print-file-name=include)"
-    cat ../gcc/{limitx,glimits,limity}.h > "${DESTDIR}${inc_dir#$DESTDIR}/limits.h"
+    # The compiler just installed, by its path under DESTDIR, as LFS runs
+    # the installed one; being relocatable, it names its own directories
+    # there.
+    local gcc=$DESTDIR/sw/gcc/bin/$FLUFFY_TGT-gcc
+    local inc_dir="$($gcc -print-file-name=include)"
+    cat ../gcc/{limitx,glimits,limity}.h > "$inc_dir/limits.h"
 
     # A stock cross compiler without a sysroot searches no system header
     # directory, so add glibc's and the kernel's after gcc's own.  A specs
@@ -105,8 +109,8 @@ INSTALL() {
     # --eh-frame-hdr, which unwinding needs), so it is the complete
     # -dumpspecs output with only *cpp extended.
     # Written aside first: gcc would read a half-written specs file.
-    local specs="${DESTDIR}${inc_dir#$DESTDIR}/../specs"
-    $FLUFFY_TGT-gcc -dumpspecs |
+    local specs="$inc_dir/../specs"
+    $gcc -dumpspecs |
         sed '/^\*cpp:$/{n;s|$| %{!nostdinc:-idirafter /sw/glibc/include -idirafter /sw/linux-headers/include}|}' \
         > "$specs.new"
     grep -q -- '--eh-frame-hdr' "$specs.new"
