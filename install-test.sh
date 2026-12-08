@@ -64,7 +64,7 @@ then
     usage
 fi
 TAG="$1"
-if ! test "$(id -u)" = "0"
+if test "$(id -u)" != "0"
 then
     die "must run as root (sudo)"
 fi
@@ -112,7 +112,22 @@ repo="$1" img="$2" own="$3" to="$4" out="$5"
 shift 5
 source "$repo/common.sh"
 loop="" mnt="$(mktemp -d)" sw="$(mktemp -d)"
-trap 'mountpoint -q "$sw" && umount "$sw"; mountpoint -q "$mnt" && umount "$mnt"; rmdir "$sw" "$mnt"; test -z "$loop" || losetup -d "$loop"' EXIT
+cleanup() {
+    local d
+    for d in "$sw" "$mnt"
+    do
+        if mountpoint -q "$d"
+        then
+            umount "$d"
+        fi
+    done
+    rmdir "$sw" "$mnt"
+    if test -n "$loop"
+    then
+        losetup -d "$loop"
+    fi
+}
+trap cleanup EXIT
 attach_image loop "$img"
 mount -o subvol=@ "${loop}p2" "$mnt"
 if test -n "$to"
@@ -136,11 +151,17 @@ then
     mount_squashfs "$mnt$src" "$sw" ro
     swctl="$sw/bin/swctl"
 fi
-test $# -eq 0 || FLUFFY="$mnt" bash "$swctl" "$@"
+if test $# -gt 0
+then
+    FLUFFY="$mnt" bash "$swctl" "$@"
+fi
 table_load t "$mnt/etc/sw/fstab"
 table_save "$t" "$out"
 images=("$mnt"/var/sw/*.squashfs)
-test -e "${images[0]}" || images=()
+if ! test -e "${images[0]}"
+then
+    images=()
+fi
 printf '%s\n' "${images[@]##*/}" > "$out.images"
 cp "$mnt/var/sw/fstab" "$out.world"
 EOF
@@ -152,7 +173,10 @@ kept_as() {
     local t fs how=""
     table_load t "$1"
     dlcall -r pointer -n fs mnt_table_find_target "$t" "string:/sw/$2" int:0
-    test "$fs" == "$NULL" || get_fs_opt "$fs" X-fluffy.keep how || true
+    if test "$fs" != "$NULL"
+    then
+        get_fs_opt "$fs" X-fluffy.keep how || true
+    fi
     dlcall mnt_free_table "$t"
     test "$how" == "$3"
 }
@@ -203,7 +227,7 @@ else
     table_load t "$OUT/1-upgrade.fstab"
     table_each "$t" world_has
     dlcall mnt_free_table "$t"
-    if ! test "$(wc -l < "$OUT/1-upgrade.fstab.images")" = "$(lines_of "$OUT/1-upgrade.fstab")"
+    if test "$(wc -l < "$OUT/1-upgrade.fstab.images")" != "$(lines_of "$OUT/1-upgrade.fstab")"
     then
         die "$(wc -l < "$OUT/1-upgrade.fstab.images") images after the upgrade from $FROM, for $(lines_of "$OUT/1-upgrade.fstab") lines"
     fi
@@ -259,13 +283,26 @@ fail() { echo "FAIL: $*"; exit 1; }
 packages() { local d=("$sw"/*); echo "${#d[@]}"; }
 # PID 1 on an attached tree: a detached tree's paths show relative to it.
 pid1_new() { test "$(readlink /proc/1/exe)" = "/sw/systemd/lib/systemd/systemd"; }
-own_ns() { ! [[ /proc/$1/ns/mnt -ef /proc/1/ns/mnt ]]; }
-running() { local s; s="$(systemctl is-system-running)"; test "$s" = "running" || fail "the system is $s $1"; }
+own_ns() { ! test "/proc/$1/ns/mnt" -ef /proc/1/ns/mnt; }
+running() {
+    local s
+    s="$(systemctl is-system-running)"
+    if test "$s" != "running"
+    then
+        fail "the system is $s $1"
+    fi
+}
 # new_sees PATH: whether a service started now sees PATH.
 new_sees() { systemd-run --quiet --wait --collect /sw/bash/bin/bash -c "test -e $1"; }
 journald="$(systemctl show -p MainPID --value systemd-journald.service)"
-own_ns "$journald" || fail "journald (a service) is in PID 1's namespace"
-own_ns "$(systemctl show -p MainPID --value serial-getty@ttyS0.service)" && fail "the getty is not in PID 1's namespace"
+if ! own_ns "$journald"
+then
+    fail "journald (a service) is in PID 1's namespace"
+fi
+if own_ns "$(systemctl show -p MainPID --value serial-getty@ttyS0.service)"
+then
+    fail "the getty is not in PID 1's namespace"
+fi
 # A login as the getty makes one (sw-login, its login program), from PID
 # 1's namespace, its login a stand-in found first in PATH: a shell that
 # runs what it is sent.  Its namespace its own, a plain copy: mounts both
@@ -287,43 +324,103 @@ mounted_in() {
     dlcall mnt_free_table "$t"
     test "$f" != "$NULL"
 }
-own_ns "$session" || fail "the login is in PID 1's namespace"
+if ! own_ns "$session"
+then
+    fail "the login is in PID 1's namespace"
+fi
 in_session "mount -t tmpfs session-1 /mnt/session-1"
-mounted_in 1 /mnt/session-1 || fail "the login's mount didn't reach PID 1"
+if ! mounted_in 1 /mnt/session-1
+then
+    fail "the login's mount didn't reach PID 1"
+fi
 nsenter -t 1 -m mount -t tmpfs system-1 /mnt/system-1
-mounted_in "$session" /mnt/system-1 || fail "PID 1's mount didn't reach the login"
+if ! mounted_in "$session" /mnt/system-1
+then
+    fail "PID 1's mount didn't reach the login"
+fi
 before="$(packages)"
-test ! -e "$sw/gcc" || fail "gcc is installed before swctl add world"
-"$swctl" add world || fail "swctl add world: status $?"
+if test -e "$sw/gcc"
+then
+    fail "gcc is installed before swctl add world"
+fi
+if ! "$swctl" add world
+then
+    fail "swctl add world failed"
+fi
 added="$(packages)"
-test -d "$sw/gcc/bin" || fail "PID 1 sees no /sw/gcc/bin after swctl add world ($added packages)"
-new_sees /sw/gcc/bin || fail "a service started after swctl add world sees no /sw/gcc/bin"
-test ! -e "/proc/$journald/root/sw/gcc" || fail "journald, started before swctl add world, sees /sw/gcc"
-pid1_new || fail "PID 1 runs $(readlink /proc/1/exe) after swctl add world"
+if ! test -d "$sw/gcc/bin"
+then
+    fail "PID 1 sees no /sw/gcc/bin after swctl add world ($added packages)"
+fi
+if ! new_sees /sw/gcc/bin
+then
+    fail "a service started after swctl add world sees no /sw/gcc/bin"
+fi
+if test -e "/proc/$journald/root/sw/gcc"
+then
+    fail "journald, started before swctl add world, sees /sw/gcc"
+fi
+if ! pid1_new
+then
+    fail "PID 1 runs $(readlink /proc/1/exe) after swctl add world"
+fi
 running "after swctl add world"
 # swctl status names the units behind: journald among them, until it is
 # restarted.
-behind="$("$swctl" status)" && fail "swctl status says nothing is behind after swctl add world"
+if behind="$("$swctl" status)"
+then
+    fail "swctl status says nothing is behind after swctl add world"
+fi
 echo "swctl status after add world: ${behind//$'\n'/, }"
-[[ "$behind" == *systemd-journald.service:* ]] || fail "swctl status doesn't name journald: $behind"
+if ! [[ "$behind" == *systemd-journald.service:* ]]
+then
+    fail "swctl status doesn't name journald: $behind"
+fi
 # The login, from before the switch: its tree kept, and mounts both
 # ways still.
-test ! -e "/proc/$session/root/sw/gcc" || fail "the login sees /sw/gcc after the switch: not kept on its tree"
+if test -e "/proc/$session/root/sw/gcc"
+then
+    fail "the login sees /sw/gcc after the switch: not kept on its tree"
+fi
 in_session "mount -t tmpfs session-2 /mnt/session-2"
-mounted_in 1 /mnt/session-2 || fail "after the switch, the login's mount didn't reach PID 1"
+if ! mounted_in 1 /mnt/session-2
+then
+    fail "after the switch, the login's mount didn't reach PID 1"
+fi
 nsenter -t 1 -m mount -t tmpfs system-2 /mnt/system-2
-mounted_in "$session" /mnt/system-2 || fail "after the switch, PID 1's mount didn't reach the login"
+if ! mounted_in "$session" /mnt/system-2
+then
+    fail "after the switch, PID 1's mount didn't reach the login"
+fi
 in_session exit
 nsenter -t 1 -m umount /mnt/session-1 /mnt/session-2 /mnt/system-1 /mnt/system-2 2> /dev/null || true
 systemctl restart systemd-journald.service
 journald="$(systemctl show -p MainPID --value systemd-journald.service)"
 behind="$("$swctl" status)"
-[[ "$behind" != *systemd-journald.service:* ]] || fail "swctl status names journald after its restart: $behind"
-"$swctl" remove world || fail "swctl remove world: status $?"
-test ! -e "$sw/gcc" || fail "PID 1 sees /sw/gcc after swctl remove world"
-new_sees /sw/gcc && fail "a service started after swctl remove world sees /sw/gcc"
-test "$(packages)" = "$before" || fail "$(packages) packages after swctl remove world, $before before swctl add world"
-pid1_new || fail "PID 1 runs $(readlink /proc/1/exe) after swctl remove world"
+if [[ "$behind" == *systemd-journald.service:* ]]
+then
+    fail "swctl status names journald after its restart: $behind"
+fi
+if ! "$swctl" remove world
+then
+    fail "swctl remove world failed"
+fi
+if test -e "$sw/gcc"
+then
+    fail "PID 1 sees /sw/gcc after swctl remove world"
+fi
+if new_sees /sw/gcc
+then
+    fail "a service started after swctl remove world sees /sw/gcc"
+fi
+if test "$(packages)" != "$before"
+then
+    fail "$(packages) packages after swctl remove world, $before before swctl add world"
+fi
+if ! pid1_new
+then
+    fail "PID 1 runs $(readlink /proc/1/exe) after swctl remove world"
+fi
 running "after swctl remove world"
 # A read-only snapshot of / before each change (the image's root is the
 # btrfs subvolume @): the one before add world has no world line, the
@@ -333,40 +430,94 @@ running "after swctl remove world"
 source_of() {
     local src
     fstab_source src "$1" "$2"
-    test -n "$src" && echo "$src"
+    if test -z "$src"
+    then
+        return 1
+    fi
+    echo "$src"
 }
 snaps=(/.snapshots/*.swctl-*)
-test "${#snaps[@]}" = "2" || fail "${#snaps[@]} snapshots after add world and remove world: ${snaps[*]}"
-[[ "${snaps[0]}" == *.swctl-add && "${snaps[1]}" == *.swctl-remove ]] || fail "snapshots ${snaps[*]}"
-source_of "${snaps[0]}/etc/sw/fstab" /sw/world > /dev/null && fail "${snaps[0]}, before add world, has world"
-source_of "${snaps[1]}/etc/sw/fstab" /sw/world > /dev/null || fail "${snaps[1]}, before remove world, has no world"
-{ : > "${snaps[1]}/etc/sw/written"; } 2> /dev/null && fail "${snaps[1]} is writable"
+if test "${#snaps[@]}" != "2"
+then
+    fail "${#snaps[@]} snapshots after add world and remove world: ${snaps[*]}"
+fi
+if ! [[ "${snaps[0]}" == *.swctl-add && "${snaps[1]}" == *.swctl-remove ]]
+then
+    fail "snapshots ${snaps[*]}"
+fi
+if source_of "${snaps[0]}/etc/sw/fstab" /sw/world > /dev/null
+then
+    fail "${snaps[0]}, before add world, has world"
+fi
+if ! source_of "${snaps[1]}/etc/sw/fstab" /sw/world > /dev/null
+then
+    fail "${snaps[1]}, before remove world, has no world"
+fi
+if { : > "${snaps[1]}/etc/sw/written"; } 2> /dev/null
+then
+    fail "${snaps[1]} is writable"
+fi
 # The snapshot keeps its own images: world's, in the one before remove
 # world (an upgrade deletes /var/sw's; undo copies them back from it).
-test -f "${snaps[1]}$(source_of "${snaps[1]}/etc/sw/fstab" /sw/gcc)" ||
+if ! test -f "${snaps[1]}$(source_of "${snaps[1]}/etc/sw/fstab" /sw/gcc)"
+then
     fail "${snaps[1]} has no gcc image of its own"
+fi
 # swctl undo to the snapshot before remove world: world back at once;
 # then undo again (the newest snapshot, the one undo took): world gone
 # again.
-"$swctl" undo "${snaps[1]##*/}" || fail "swctl undo ${snaps[1]##*/}: status $?"
-test "$(packages)" = "$added" || fail "$(packages) packages after swctl undo, $added with world"
-new_sees /sw/gcc/bin || fail "a service started after swctl undo sees no /sw/gcc/bin"
-source_of /etc/sw/fstab /sw/world > /dev/null || fail "/etc/sw/fstab has no world after swctl undo"
-pid1_new || fail "PID 1 runs $(readlink /proc/1/exe) after swctl undo"
+if ! "$swctl" undo "${snaps[1]##*/}"
+then
+    fail "swctl undo ${snaps[1]##*/} failed"
+fi
+if test "$(packages)" != "$added"
+then
+    fail "$(packages) packages after swctl undo, $added with world"
+fi
+if ! new_sees /sw/gcc/bin
+then
+    fail "a service started after swctl undo sees no /sw/gcc/bin"
+fi
+if ! source_of /etc/sw/fstab /sw/world > /dev/null
+then
+    fail "/etc/sw/fstab has no world after swctl undo"
+fi
+if ! pid1_new
+then
+    fail "PID 1 runs $(readlink /proc/1/exe) after swctl undo"
+fi
 running "after swctl undo"
-"$swctl" undo || fail "swctl undo (redo): status $?"
-test "$(packages)" = "$before" || fail "$(packages) packages after swctl undo again, $before before"
-test ! -e "$sw/gcc" || fail "PID 1 sees /sw/gcc after swctl undo again"
+if ! "$swctl" undo
+then
+    fail "swctl undo (redo) failed"
+fi
+if test "$(packages)" != "$before"
+then
+    fail "$(packages) packages after swctl undo again, $before before"
+fi
+if test -e "$sw/gcc"
+then
+    fail "PID 1 sees /sw/gcc after swctl undo again"
+fi
 running "after swctl undo again"
 # Five snapshots kept: more changes (vim, kept already, added again) make
 # more, the oldest deleted.
 for _ in 1 2 3 4
 do
-    "$swctl" add vim > /dev/null 2>&1 || fail "swctl add vim: status $?"
+    if ! "$swctl" add vim > /dev/null 2>&1
+    then
+        fail "swctl add vim failed"
+    fi
 done
 kept=(/.snapshots/*.swctl-*)
-test "${#kept[@]}" = "5" || fail "${#kept[@]} snapshots after eight changes, not 5: ${kept[*]}"
-test ! -e "${snaps[0]}" || fail "the oldest snapshot, ${snaps[0]}, is still there"
+if test "${#kept[@]}" != "5"
+then
+    fail "${#kept[@]} snapshots after eight changes, not 5: ${kept[*]}"
+fi
+if test -e "${snaps[0]}"
+then
+    fail "the oldest snapshot, ${snaps[0]}, is still there"
+fi
 running "after eight changes"
 # Each switch made by /init as systemd re-executed (sw/init.c,
 # sw_reexec), between the old systemd and the new, by the journal's
@@ -382,9 +533,18 @@ do
         switched=$(( switched + 1 ))
     fi
 done < <(journalctl -b -t init -o cat --no-pager)
-test "$switched" = 4 || fail "/init switched /sw as systemd re-executed $switched times, not 4"
-mounted_in 1 /sw/systemd/lib/systemd/systemd && fail "/init is still bound over systemd's binary"
-mounted_in 1 /run/swctl/stage/sw && fail "a tree is still waiting in /run/swctl/stage/sw"
+if test "$switched" != "4"
+then
+    fail "/init switched /sw as systemd re-executed $switched times, not 4"
+fi
+if mounted_in 1 /sw/systemd/lib/systemd/systemd
+then
+    fail "/init is still bound over systemd's binary"
+fi
+if mounted_in 1 /run/swctl/stage/sw
+then
+    fail "a tree is still waiting in /run/swctl/stage/sw"
+fi
 findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
 # For the next boot, from a snapshot (phase 5): this script's own unit
 # gone, grub's default the first snapshot's entry (grub.head is the
@@ -394,9 +554,15 @@ rm -f /etc/systemd/system/multi-user.target.wants/boot-test-guest.service \
     /etc/systemd/system/boot-test-guest.service /etc/boot-test-guest /etc/boot-test-guest-run
 head="$(< /etc/sw/grub.head)"
 printf '%s\n' "${head//set default=0/set default=1}" > /etc/sw/grub.head
-"$swctl" add vim > /dev/null 2>&1 || fail "swctl add vim, the last: status $?"
+if ! "$swctl" add vim > /dev/null 2>&1
+then
+    fail "the last swctl add vim failed"
+fi
 cfg="$(< /boot/grub/grub.cfg)"
-[[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]] || fail "grub.cfg has no snapshot entry made the default"
+if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]]
+then
+    fail "grub.cfg has no snapshot entry made the default"
+fi
 echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree, /sw switched by /init between the old systemd and the new; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; undo and redo; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
@@ -442,7 +608,7 @@ image_named() {
 table_load t "$OUT/6-upgrade.fstab"
 table_each "$t" image_named
 dlcall mnt_free_table "$t"
-if ! test "$(wc -l < "$OUT/6-upgrade.fstab.images")" = "$(lines_of "$OUT/6-upgrade.fstab")"
+if test "$(wc -l < "$OUT/6-upgrade.fstab.images")" != "$(lines_of "$OUT/6-upgrade.fstab")"
 then
     die "$(wc -l < "$OUT/6-upgrade.fstab.images") images after swctl upgrade, for $(lines_of "$OUT/6-upgrade.fstab") lines"
 fi

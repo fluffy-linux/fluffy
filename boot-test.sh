@@ -207,7 +207,10 @@ cleanup() {
     fi
     if test -n "$MNT"
     then
-        mountpoint -q "$MNT" && umount "$MNT"
+        if mountpoint -q "$MNT"
+        then
+            umount "$MNT"
+        fi
         rmdir "$MNT"
     fi
     if test -n "$LOOP"
@@ -512,7 +515,10 @@ then
             then
                 break
             fi
-            grep -aq '@@boot-test-plot-end@@' "$REPORT" 2>/dev/null && break
+            if grep -aq '@@boot-test-plot-end@@' "$REPORT" 2>/dev/null
+            then
+                break
+            fi
         fi
         if ! kill -0 "$QEMU_PID" 2>/dev/null
         then
@@ -524,7 +530,10 @@ then
     then
         for _ in $(seq $(( GUEST_WAIT * 5 )))
         do
-            grep -aq '@@boot-test-guest-end@@' "$GUEST_LOG" 2>/dev/null && break
+            if grep -aq '@@boot-test-guest-end@@' "$GUEST_LOG" 2>/dev/null
+            then
+                break
+            fi
             if ! kill -0 "$QEMU_PID" 2>/dev/null
             then
                 break
