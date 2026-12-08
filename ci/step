@@ -125,8 +125,10 @@
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
-# promote alone gets the build's branch and commit and the world's signing
-# key (FLUFFY_WORLD_KEY_FILE).
+# ci/cache.py (cache) the cache's and FLUFFY_VERIFY; promote the cache's,
+# the build's branch and commit, the world's signing key
+# (FLUFFY_WORLD_KEY_FILE) and FLUFFY_CI_SEEDED (a seeded half's native-1
+# is its seed: ci/promote.py).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 kind="${1:?Usage: ci/step plan|build|check|checked|converge|converge-build|boot-test|install-test|promote ARG...}"
@@ -134,7 +136,7 @@ shift
 env=() wargs=()
 test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
 test ! -v CROSS || env+=("CROSS=$CROSS")
-cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY,FLUFFY_CI_SEEDED
+cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY
 verify=""
 test "${FLUFFY_VERIFY:-}" != 1 || verify=1
 fstab="${FLUFFY:-}/sw/.build/fstab"
@@ -721,7 +723,7 @@ promote)
     (( $# > 0 )) || { echo "Usage: ci/step promote [--hold] RECIPE..." >&2; exit 2; }
     worlds
     world_rows
-    sudo --preserve-env="$cache,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
+    sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_CI_SEEDED,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
         python3 -I ci/promote.py "${hold[@]}" --rows "$tmp/in" "${wargs[@]}" "$@"
     ;;
 *)

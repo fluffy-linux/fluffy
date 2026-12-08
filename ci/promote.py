@@ -79,7 +79,8 @@ rewritten).
 
 Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE; CROSS, as for
 the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
-FLUFFY_WORLD_KEY_FILE.
+FLUFFY_WORLD_KEY_FILE; FLUFFY_CI_SEEDED=1 in a seeded native half, whose
+native-1 is its own seed (ci/step).
 """
 import json
 import os
