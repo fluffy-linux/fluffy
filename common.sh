@@ -434,9 +434,10 @@ kept_roots() {
     table_each "$2" kept_root_line
 }
 
-# needs_closure VAR TABLE [-f] ROOT...: into VAR, ROOTs and all they NEED,
-# transitively, by TABLE's lines (table_names, X-fluffy.needs), each
-# after what it NEEDS, and each one's line into needs_line[NAME].  The one
+# needs_closure VAR LINES TABLE [-f] ROOT...: into VAR, ROOTs and all they
+# NEED, transitively, by TABLE's lines (table_names, X-fluffy.needs), each
+# after what it NEEDS, and into the associative array LINES, by name,
+# each one's line.  The one
 # walk of NEEDS: what a build mounts (swbuild's mount_pkgs), what goes on
 # a disk (swbuild deploy) and what a system installs (swctl install_set).
 # Without -f, NEEDS as their lines name them, a cycle fatal: a cross
@@ -445,11 +446,10 @@ kept_roots() {
 # (libgcc NEEDS glibc-pass1, which is glibc there), and the cycles that
 # makes passed over (glibc NEEDS libgcc).  Fatal on a name without a
 # line, naming what NEEDS it.
-declare -A needs_line=()
 needs_closure() {
-    local -n __nc="$1"
-    local __table="$2"
-    shift 2
+    local -n __nc="$1" __nc_lines="$2"
+    local __table="$3"
+    shift 3
     local __final=""
     if test "${1:-}" == "-f"
     then
@@ -458,14 +458,14 @@ needs_closure() {
     fi
     local -A __by=() __names=()
     table_names __names "$__table"
-    needs_line=()
+    __nc_lines=()
     needs_step() {
         local __ns_fs="${__names[$1]:-}" __ns_d
         if test -z "$__ns_fs"
         then
             fatal "no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"
         fi
-        needs_line["$1"]="$__ns_fs"
+        __nc_lines["$1"]="$__ns_fs"
         fs_needs step_deps "$__ns_fs" ${__final:+-f}
         for __ns_d in "${step_deps[@]}"
         do
