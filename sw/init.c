@@ -296,12 +296,15 @@ static int sw_login(char *argv[])
 }
 
 /* kmsg: MSG, as "init: MSG", in the kernel's log (the journal's), where
- * PID 1's stderr under systemd may reach no one. */
+ * PID 1's stderr under systemd may reach no one; cut to the line's
+ * buffer (snprintf gives the length it would have written). */
 static void kmsg(const char *msg)
 {
     char line[512];
     int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
     int n = snprintf(line, sizeof(line), "init: %s\n", msg);
+    if (n >= (int)sizeof(line))
+        n = sizeof(line) - 1;
     if (fd < 0 || write(fd, line, (size_t)n) < 0)
         fprintf(stderr, "init: %s", line + strlen("init: "));
     if (fd >= 0)
