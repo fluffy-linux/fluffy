@@ -32,8 +32,8 @@ build mounts.  The fstab is replaced, not merged: what the step was
 given is all it builds with, and a line an earlier step on the same
 agent left would count only if it were its recipe's anyway; the images
 stay, and one already here (its xattr checked) isn't downloaded again.
-PKG's own line is the one naming its image's file, as swbuild plan gives
-it, read through libmount (fluffyci.fstab): swbuild writes every line.
+PKG (the recipe file's name) has the line naming its image's file, read
+through libmount (fluffyci.fstab): swbuild writes every line.
 
 build: swbuild build --defer-check --resolve-unvetted, which takes a
 .built image too: when the cache has PKG's image, vetted or .built
@@ -183,19 +183,13 @@ def swbuild(*args):
         sys.exit(r.returncode)
 
 
-def target(recipe, worlds, proc=None):
-    """RECIPE's package as swbuild plan gives it (its name, checks, ...);
-    proc, its plan started already (plan.start)."""
-    return next(p for p in plan.load([recipe], proc, worlds)["packages"] if p["name"] == os.path.basename(recipe))
-
-
-def line(p):
-    """p's line in the root's fstab: the one whose image is p's package's
+def line(name):
+    """name's line in the root's fstab: the one whose image is name's
     (its file named by its sha256, which the plan can't know before the
     build: fstab.image_parts)."""
-    l = fstab.by_package(FSTAB).get(p["name"])
+    l = fstab.by_package(FSTAB).get(name)
     if not l:
-        fatal(f"{p['name']}: the fstab has no line of its image")
+        fatal(f"{name}: the fstab has no line of its image")
     return l
 
 
@@ -210,22 +204,20 @@ def found(cache, l, tag):
 def build(cache, worlds, recipe, round_1=None):
     """round_1, converge's: PKG's line in round 1's world, which its image
     must be."""
-    # Its plan, worked out while it builds: the build doesn't wait for it.
-    planned = plan.start([recipe], worlds)
+    name = os.path.basename(recipe)
     swbuild("build", "--defer-check", "--resolve-unvetted", *(["--rebuild"] if VERIFY else []), *worlds, recipe)
-    p = target(recipe, worlds, planned)
-    l = line(p)
+    l = line(name)
     vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
     if VERIFY:
-        verify(cache, p, l, vetted)
+        verify(cache, name, l, vetted)
         return
     if round_1 and l["image"] != round_1["image"]:
         if os.path.exists(TREE):
             os.remove(TREE)
         kept = keep(l, "converge")
-        fatal(not_converged(p["name"], l, round_1) + f"; the image built is {kept}")
+        fatal(not_converged(name, l, round_1) + f"; the image built is {kept}")
     if round_1 and l["recipe"] == round_1["recipe"]:
-        log(f"CONVERGED: {p['name']}'s inputs came out of round 1 as they went in")
+        log(f"CONVERGED: {name}'s inputs came out of round 1 as they went in")
         if os.path.exists(TREE):
             os.remove(TREE)
         return
@@ -244,7 +236,7 @@ def build(cache, worlds, recipe, round_1=None):
     if os.path.exists(TREE):
         os.remove(TREE)
     if round_1:
-        log(f"CONVERGED: {p['name']} built in round 2 as round 1's image, {l['image']}")
+        log(f"CONVERGED: {name} built in round 2 as round 1's image, {l['image']}")
 
 
 def not_converged(name, l, round_1):
@@ -266,18 +258,18 @@ def keep(l, d):
     return kept
 
 
-def verify(cache, p, l, vetted):
+def verify(cache, name, l, vetted):
     """A verify build's: the image just built against the one vetted."""
     if os.path.exists(TREE):
         os.remove(TREE)
     want = cache.digest(vetted)
     if not want:
-        fatal(f"verify {p['name']}: the cache has no {vetted}, the image to compare with")
+        fatal(f"verify {name}: the cache has no {vetted}, the image to compare with")
     if l["image"] == want:
         log(f"REPRODUCED({vetted}): {want}")
         return
     kept = keep(l, "verify")
-    fatal(f"NOT REPRODUCED: {p['name']} built as {l['image']}, but {vetted} is {want}; the image built is {kept}")
+    fatal(f"NOT REPRODUCED: {name} built as {l['image']}, but {vetted} is {want}; the image built is {kept}")
 
 
 def settled(cache, l):
@@ -293,31 +285,31 @@ def settled(cache, l):
     return False
 
 
-def need_built(cache, l, p, what):
-    """l's image's .built tag, which what (check, checked) of p needs:
+def need_built(cache, l, name, what):
+    """l's image's .built tag, which what (check, checked) of name needs:
     fatal unless the cache has it."""
     built = registry.recipe_tag(l["recipe"], "built")
     if not found(cache, l, built):
-        fatal(f"{what} {p['name']}: the cache has no {built} (build-{p['name']} publishes it)")
+        fatal(f"{what} {name}: the cache has no {built} (build-{name} publishes it)")
     return built
 
 
 def check(cache, worlds, recipe, piece=None):
-    p = target(recipe, worlds)
-    l = line(p)
+    name = os.path.basename(recipe)
+    l = line(name)
     if settled(cache, l):
         return
-    built = need_built(cache, l, p, "check")
+    built = need_built(cache, l, name, "check")
     checked, tree = (registry.recipe_tag(l["recipe"], k) for k in ("checked", "tree"))
     d = cache.digest(tree)
     if not d:
-        fatal(f"check {p['name']}: the cache has no {tree}")
+        fatal(f"check {name}: the cache has no {tree}")
     cache.blob("sha256:" + d, TREE)
     swbuild("check", *worlds, recipe, *([piece] if piece else []))
     if piece:
         # A piece alone checks nothing: checked marks the package, once
         # every piece of its CHECKS passed.
-        log(f"PASSED({p['name']}: {piece})")
+        log(f"PASSED({name}: {piece})")
         return
     section("PUBLISH")
     if not cache.tag(built, checked, l["image"]):
@@ -325,19 +317,19 @@ def check(cache, worlds, recipe, piece=None):
     log(f"CHECKED({checked})")
 
 
-def checked(cache, worlds, recipe):
+def checked(cache, recipe):
     """A package with CHECKS, every piece of which passed (the pipeline's
     check-<pkg>, after its pieces'): its image tagged .checked."""
-    p = target(recipe, worlds)
-    l = line(p)
+    name = os.path.basename(recipe)
+    l = line(name)
     if settled(cache, l):
         return
-    built = need_built(cache, l, p, "checked")
+    built = need_built(cache, l, name, "checked")
     checked_ = registry.recipe_tag(l["recipe"], "checked")
     section("PUBLISH")
     if not cache.tag(built, checked_, l["image"]):
         fatal(f"cache: could not tag {checked_}")
-    log(f"CHECKED({checked_}: every piece of {', '.join(p['checks'])})")
+    log(f"CHECKED({checked_}: every piece of {name}'s CHECKS)")
 
 
 def unsettled(name, plan_file, lines, pkgs):
@@ -410,8 +402,10 @@ def main(args):
         check(cache, worlds, *rest)
     elif kind == "converge":
         build(cache, worlds, recipe, round_1_line(worlds, recipe))
+    elif kind == "build":
+        build(cache, worlds, recipe)
     else:
-        (build if kind == "build" else checked)(cache, worlds, recipe)
+        checked(cache, recipe)
 
 
 if __name__ == "__main__":

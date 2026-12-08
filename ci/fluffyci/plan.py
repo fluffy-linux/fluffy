@@ -8,16 +8,6 @@ from . import REPO, fatal
 LISTS = {"targets", "mounts", "after", "from", "checks"}
 
 
-def start(targets, worlds=()):
-    """The checkout's `swbuild plan [WORLDS] TARGET...` started, from the
-    caller's directory, as swbuild reads a recipe's path, for load to
-    read: it reads only the recipes (and, natively, WORLDS: --native-1
-    FSTAB --cross FSTAB, the build's pinned worlds), so it can run beside
-    another swbuild."""
-    return subprocess.Popen([os.path.join(REPO, "swbuild"), "plan", *worlds, *targets],
-                            stdout=subprocess.PIPE, text=True)
-
-
 def records(text):
     for line in text.splitlines():
         kind, *fields = line.split("\t")
@@ -28,15 +18,16 @@ def fields(fs):
     return dict(f.split("=", 1) for f in fs)
 
 
-def load(targets, proc=None, worlds=()):
-    """The plan (parse) of `swbuild plan [WORLDS] TARGET...` (recipe
-    files' paths: the plan's targets are their packages' names), or of
-    proc, start's of them."""
-    proc = proc or start(targets, worlds)
-    out, _ = proc.communicate()
-    if proc.returncode:
-        sys.exit(proc.returncode)
-    return parse(out)
+def load(targets, worlds=()):
+    """The plan (parse) of the checkout's `swbuild plan [WORLDS]
+    TARGET...`, run from the caller's directory, as swbuild reads a
+    recipe's path (TARGETs, recipe files' paths: the plan's targets are
+    their packages' names; natively, WORLDS: --native-1 FSTAB --cross
+    FSTAB, the build's pinned worlds)."""
+    r = subprocess.run([os.path.join(REPO, "swbuild"), "plan", *worlds, *targets], stdout=subprocess.PIPE, text=True)
+    if r.returncode:
+        sys.exit(r.returncode)
+    return parse(r.stdout)
 
 
 def read(path):
