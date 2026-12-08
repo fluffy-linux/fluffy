@@ -48,7 +48,11 @@ set -euo pipefail
 INFRA_REF="${INFRA_REF:-main}"
 AGENT_QUEUE="${AGENT_QUEUE:-gha}"
 refuse() {
-    test -z "${!1:-}" || { echo "$1 is not for $AGENT_QUEUE agents" >&2; exit 1; }
+    if test -n "${!1:-}"
+    then
+        echo "$1 is not for $AGENT_QUEUE agents" >&2
+        exit 1
+    fi
 }
 case "$AGENT_QUEUE" in
     gha)
@@ -85,8 +89,11 @@ rm -rf "$infra"
 git init -q "$infra"
 git -C "$infra" fetch -q --depth 1 https://github.com/fluffy-linux/infra.git "$INFRA_REF"
 git -C "$infra" checkout -q FETCH_HEAD
-sudo bash "$infra/provision/provision.sh" > /tmp/provision.log 2>&1 \
-    || { tail -40 /tmp/provision.log; exit 1; }
+if ! sudo bash "$infra/provision/provision.sh" > /tmp/provision.log 2>&1
+then
+    tail -40 /tmp/provision.log
+    exit 1
+fi
 tail -3 /tmp/provision.log
 
 if test "$AGENT_QUEUE" = mirror
@@ -100,8 +107,11 @@ then
     sudo install -m 600 /dev/null /run/fluffy-mirror/app.pem
     printf '%s\n' "$MIRROR_APP_PRIVATE_KEY" | sudo tee /run/fluffy-mirror/app.pem > /dev/null
     unset MIRROR_APP_PRIVATE_KEY
-    sudo openssl pkey -in /run/fluffy-mirror/app.pem -noout ||
-        { echo "MIRROR_APP_PRIVATE_KEY is not a private key" >&2; exit 1; }
+    if ! sudo openssl pkey -in /run/fluffy-mirror/app.pem -noout
+    then
+        echo "MIRROR_APP_PRIVATE_KEY is not a private key" >&2
+        exit 1
+    fi
     sudo install -m 600 /dev/null /run/fluffy-mirror/app-id
     printf '%s\n' "$MIRROR_APP_ID" | sudo tee /run/fluffy-mirror/app-id > /dev/null
     if test -n "${MIRROR_APP_INSTALLATION_ID:-}"
@@ -124,9 +134,11 @@ then
 
     # The agent's user: no sudo but for the helper (the runner's user has
     # all of it, so a job running as that user could read the key).
-    id fluffy-mirror > /dev/null 2>&1 ||
+    if ! id fluffy-mirror > /dev/null 2>&1
+    then
         sudo useradd --system --create-home --home-dir /var/lib/fluffy-mirror \
             --shell /usr/sbin/nologin fluffy-mirror
+    fi
     echo 'fluffy-mirror ALL=(root) NOPASSWD: /usr/local/libexec/fluffy-mirror-token' > /tmp/mirror-sudoers
     sudo visudo -cqf /tmp/mirror-sudoers
     sudo install -o root -g root -m 440 /tmp/mirror-sudoers /etc/sudoers.d/fluffy-mirror
@@ -175,7 +187,10 @@ sudo mkdir -p /mnt/ci /mnt/buildkite/builds
 sudo chown "$(id -u):$(id -g)" /mnt/buildkite /mnt/buildkite/builds
 # A mount of its own (bootstrap.sh's FLUFFY must be one), bound on itself:
 # no /etc/fstab line, the runner never rebooting.
-mountpoint -q /mnt/ci || sudo mount --bind /mnt/ci /mnt/ci
+if ! mountpoint -q /mnt/ci
+then
+    sudo mount --bind /mnt/ci /mnt/ci
+fi
 sudo install -d -m 700 /run/fluffy-ci
 printf '%s' "$GHCR_TOKEN" | sudo tee /run/fluffy-ci/ghcr-token > /dev/null
 sudo chmod 600 /run/fluffy-ci/ghcr-token

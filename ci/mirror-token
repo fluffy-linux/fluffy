@@ -57,8 +57,10 @@ usage() {
 
 # A Buildkite job id is a UUID; it names a file, so nothing else will do.
 job_id() {
-    [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    if ! [[ $1 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+    then
         fatal "not a Buildkite job id: $1"
+    fi
 }
 
 b64url() {
@@ -70,12 +72,18 @@ b64url() {
 jwt() {
     local id now header payload sig
     id=$(tr -d '[:space:]' < "$app_dir/app-id")
-    [[ $id =~ ^([0-9]+|Iv[0-9A-Za-z._-]+)$ ]] || fatal "$app_dir/app-id: not an App id or client id"
+    if ! [[ $id =~ ^([0-9]+|Iv[0-9A-Za-z._-]+)$ ]]
+    then
+        fatal "$app_dir/app-id: not an App id or client id"
+    fi
     now=$(date +%s)
     header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
     payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $(( now - 60 )) $(( now + 540 )) "$id" | b64url)
     sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -binary -sign "$app_dir/app.pem" | b64url)
-    test -n "$sig" || fatal "signing the JWT failed"
+    if test -z "$sig"
+    then
+        fatal "signing the JWT failed"
+    fi
     printf '%s.%s.%s' "$header" "$payload" "$sig"
 }
 
@@ -85,7 +93,10 @@ jwt() {
 call() {
     local bearer=$1 method=$2 path=$3 out=$4 body=${5:-}
     local data=()
-    test -z "$body" || data=(-H 'Content-Type: application/json' --data-binary "$body")
+    if test -n "$body"
+    then
+        data=(-H 'Content-Type: application/json' --data-binary "$body")
+    fi
     printf 'header = "Authorization: Bearer %s"\n' "$bearer" |
         curl -sS --retry 5 --max-time 60 -K - -X "$method" -o "$out" -w '%{http_code}' \
             -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
@@ -107,16 +118,31 @@ installation_id() {
     else
         local resp status
         resp=$(mktemp)
-        status=$(call "$1" GET /app/installations "$resp") || { rm -f "$resp"; fatal "listing the App's installations failed"; }
-        test "$status" = 200 || { message "$resp" >&2; rm -f "$resp"; fatal "listing the App's installations: HTTP $status"; }
+        if ! status=$(call "$1" GET /app/installations "$resp")
+        then
+            rm -f "$resp"
+            fatal "listing the App's installations failed"
+        fi
+        if test "$status" != "200"
+        then
+            message "$resp" >&2
+            rm -f "$resp"
+            fatal "listing the App's installations: HTTP $status"
+        fi
         id=$(python3 -I -c 'import json, sys
 i = json.load(open(sys.argv[1]))
 print(i[0]["id"] if len(i) == 1 else "")' "$resp")
         rm -f "$resp"
-        test -n "$id" || fatal "the App has no installation, or more than one: set MIRROR_APP_INSTALLATION_ID"
+        if test -z "$id"
+        then
+            fatal "the App has no installation, or more than one: set MIRROR_APP_INSTALLATION_ID"
+        fi
         printf '%s\n' "$id" > "$app_dir/installation-id"
     fi
-    [[ $id =~ ^[0-9]+$ ]] || fatal "not an installation id: $id"
+    if ! [[ $id =~ ^[0-9]+$ ]]
+    then
+        fatal "not an installation id: $id"
+    fi
     printf '%s' "$id"
 }
 
@@ -125,21 +151,30 @@ cmd_issue() {
     job_id "$job"
     if test -n "$repo"
     then
-        [[ $repo =~ ^[A-Za-z0-9._-]{1,100}$ && $repo != . && $repo != .. ]] || fatal "not a repository name: $repo"
+        if ! [[ $repo =~ ^[A-Za-z0-9._-]{1,100}$ ]] || test "$repo" == "." || test "$repo" == ".."
+        then
+            fatal "not a repository name: $repo"
+        fi
         body=$(printf '{"repositories":["%s"],"permissions":{"contents":"write","workflows":"write","metadata":"read"}}' "$repo")
     else
         body='{"permissions":{"metadata":"read"}}'
     fi
-    test -r "$app_dir/app.pem" || fatal "no App key in $app_dir"
+    if ! test -r "$app_dir/app.pem"
+    then
+        fatal "no App key in $app_dir"
+    fi
     install -d -m 711 "$token_dir"
 
     local j inst resp status file
     j=$(jwt)
     inst=$(installation_id "$j")
     resp=$(mktemp "$token_dir/.resp.XXXXXX")
-    status=$(call "$j" POST "/app/installations/$inst/access_tokens" "$resp" "$body") ||
-        { rm -f "$resp"; fatal "asking GitHub for a token failed"; }
-    if test "$status" != 201
+    if ! status=$(call "$j" POST "/app/installations/$inst/access_tokens" "$resp" "$body")
+    then
+        rm -f "$resp"
+        fatal "asking GitHub for a token failed"
+    fi
+    if test "$status" != "201"
     then
         message "$resp" >&2
         rm -f "$resp"
@@ -166,7 +201,10 @@ cmd_revoke() {
     local job=$1 file resp status
     job_id "$job"
     file=$token_dir/$job
-    test -e "$file" || return 0
+    if ! test -e "$file"
+    then
+        return 0
+    fi
     resp=$(mktemp "$token_dir/.resp.XXXXXX")
     # 204: revoked; 401: already expired or revoked.
     status=$(call "$(tr -d '[:space:]' < "$file")" DELETE /installation/token "$resp") || status=failed
@@ -179,11 +217,17 @@ cmd_revoke() {
 
 case "${1:-}" in
     issue)
-        test $# -eq 2 || test $# -eq 3 || usage
+        if test $# -ne 2 && test $# -ne 3
+        then
+            usage
+        fi
         cmd_issue "$2" "${3:-}"
         ;;
     revoke)
-        test $# -eq 2 || usage
+        if test $# -ne 2
+        then
+            usage
+        fi
         cmd_revoke "$2"
         ;;
     *)

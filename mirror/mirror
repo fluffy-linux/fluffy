@@ -96,8 +96,11 @@ warn() {
 # is us or the mirror's App)?  Unknown (the API failed) counts as no.
 tagged_by_us() {
     local email
-    email=$(github "/repos/$org/$repo/git/tags/$1" |
-        python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tagger"]["email"].lower())') || return 1
+    if ! email=$(github "/repos/$org/$repo/git/tags/$1" |
+        python3 -I -c 'import json, sys; print(json.load(sys.stdin)["tagger"]["email"].lower())')
+    then
+        return 1
+    fi
     test "$email" = "$ours" || test "$email" = "$bot"
 }
 
@@ -126,14 +129,23 @@ retry() {
     do
         rc=0
         { err=$("$@" 2>&1 1>&3 3>&-) || rc=$?; } 3>&1
-        test -z "$err" || printf '%s\n' "$err" >&2
-        (( rc != 0 )) || return 0
+        if test -n "$err"
+        then
+            printf '%s\n' "$err" >&2
+        fi
+        if (( rc == 0 ))
+        then
+            return 0
+        fi
         if ! transient "$err"
         then
             log "mirror: that failure is not a network one; not retrying"
             return 1
         fi
-        (( i < tries )) || return 1
+        if (( i >= tries ))
+        then
+            return 1
+        fi
         log "mirror: attempt $i of $tries failed; retrying in ${delay}s"
         sleep "$delay"
         (( delay *= 2 ))
@@ -142,24 +154,33 @@ retry() {
 
 cmd_dag() {
     local page=1 repos=() batch
-    while :
+    while true
     do
         batch=$(github "/installation/repositories?per_page=100&page=$page" |
             python3 -I -c 'import json, sys
 print("\n".join(r["name"] for r in json.load(sys.stdin)["repositories"]
                 if not r["archived"] and r["owner"]["login"].lower() == sys.argv[1].lower()))' "$org")
-        test -n "$batch" || break
+        if test -z "$batch"
+        then
+            break
+        fi
         mapfile -t -O "${#repos[@]}" repos <<< "$batch"
         (( page++ ))
     done
-    test "${#repos[@]}" -gt 0 || fatal "the token's installation has no repositories"
+    if (( ${#repos[@]} == 0 ))
+    then
+        fatal "the token's installation has no repositories"
+    fi
     mapfile -t repos < <(printf '%s\n' "${repos[@]}" | sort)
     echo "steps:"
     local r
     for r in "${repos[@]}"
     do
         # The fluffy repository itself isn't a mirror.
-        test "$r" != fluffy || continue
+        if test "$r" == "fluffy"
+        then
+            continue
+        fi
         printf '  - label: "%s"\n' "$r"
         printf '    key: "sync-%s"\n' "$(printf '%s' "$r" | tr -c 'A-Za-z0-9_-' '_')"
         printf '    command: "./mirror/mirror sync %s"\n' "$r"
@@ -183,7 +204,7 @@ bot='362846658+fluffy-linux-mirror[bot]@users.noreply.github.com'
 # through the command line, the remote URL or the log.  Only fork commands
 # get it; upstream commands get no helper at all.
 auth=(-c credential.helper=
-      -c 'credential.helper=!f() { test "$1" = get || return 0; echo username=x-access-token; printf "password="; tr -d "[:space:]" < "$FLUFFY_MIRROR_TOKEN_FILE"; echo; }; f')
+      -c 'credential.helper=!f() { if test "$1" != get; then return 0; fi; echo username=x-access-token; printf "password="; tr -d "[:space:]" < "$FLUFFY_MIRROR_TOKEN_FILE"; echo; }; f')
 noauth=(-c credential.helper=)
 # Never gc, repack or write commit-graphs on their own: a sync is short.
 # No sparse packing: it can add objects (renames) the push doesn't have.
@@ -195,7 +216,10 @@ quiet=(-c gc.auto=0 -c maintenance.auto=false -c fetch.writeCommitGraph=false
 commits() {
     local input
     input=$(cat)
-    test -z "$input" || tgit log --no-walk=unsorted --stdin --format="$1" <<< "$input"
+    if test -n "$input"
+    then
+        tgit log --no-walk=unsorted --stdin --format="$1" <<< "$input"
+    fi
 }
 
 # tgit ARGS...: git in the scratch repository, without credentials.
@@ -239,10 +263,16 @@ fork_fetch() {
         shift 2
     done
     input=$(cat)
-    test -n "$input" || return 0
+    if test -z "$input"
+    then
+        return 0
+    fi
     log "mirror: $repo: fetching $what from the fork"
-    retry 3 fgit "${config[@]}" fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no \
-        "$@" --stdin fork <<< "$input" || fatal "$repo: fetching $what from the fork failed"
+    if ! retry 3 fgit "${config[@]}" fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no \
+        "$@" --stdin fork <<< "$input"
+    then
+        fatal "$repo: fetching $what from the fork failed"
+    fi
     nolazy
 }
 
@@ -258,10 +288,12 @@ upstream_fetch() {
     shift
     log "mirror: $repo: fetching $what from $url"
     tgit config remote.fork.promisor true
-    retry 5 tgit -c fetch.negotiationAlgorithm=skipping fetch -q --no-tags --no-write-fetch-head \
+    if ! retry 5 tgit -c fetch.negotiationAlgorithm=skipping fetch -q --no-tags --no-write-fetch-head \
         --recurse-submodules=no --filter=blob:limit=1024g upstream "$@" 2>&1 |
-        { grep -vx 'warning: filtering not recognized by server, ignoring' || true; } >&2 ||
+        { grep -vx 'warning: filtering not recognized by server, ignoring' || true; } >&2
+    then
         fatal "$repo: fetching $url failed"
+    fi
     nolazy
 }
 
@@ -282,8 +314,14 @@ cmd_sync() {
 
     # Compare.
     local uprefs forkrefs
-    uprefs=$(retry 5 refs "$url" "${noauth[@]}") || fatal "$repo: listing $url failed"
-    forkrefs=$(retry 3 refs "$fork" "${auth[@]}") || fatal "$repo: listing the fork failed"
+    if ! uprefs=$(retry 5 refs "$url" "${noauth[@]}")
+    then
+        fatal "$repo: listing $url failed"
+    fi
+    if ! forkrefs=$(retry 3 refs "$fork" "${auth[@]}")
+    then
+        fatal "$repo: listing the fork failed"
+    fi
     # up and fk: each ref's object; upc and fkc: an annotated tag's commit.
     local -A up=() fk=() upc=() fkc=()
     local sha ref
@@ -358,17 +396,24 @@ cmd_sync() {
             refs/heads/fluffy/*)
                 ;;
             refs/heads/*)
-                test -n "${up[$ref]:-}" || deletes+=("$ref")
+                if test -z "${up[$ref]:-}"
+                then
+                    deletes+=("$ref")
+                fi
                 ;;
         esac
     done < <(printf '%s\n' "${!fk[@]}" | sort)
 
     # Tags that name another commit than upstream's: ours stay (tags never
     # move), and the build says so.
-    (( ${#moved[@]} == 0 )) ||
+    if (( ${#moved[@]} > 0 ))
+    then
         warn moved-tags "upstream moved these tags; ours were kept" "${moved[@]}"
-    (( ${#retagged[@]} == 0 )) ||
+    fi
+    if (( ${#retagged[@]} > 0 ))
+    then
         warn our-tags "we made these tags, at other commits than upstream's" "${retagged[@]}"
+    fi
 
     if (( ${#creates[@]} + ${#updates[@]} + ${#deletes[@]} + ${#tags[@]} == 0 ))
     then
@@ -387,9 +432,11 @@ cmd_sync() {
     # 1. The fork's whole commit history: its branches but fluffy/*, and its
     # tags.
     log "mirror: $repo: fetching the fork's history (commits only)"
-    retry 3 fgit fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --filter=tree:0 fork \
-        '+refs/heads/*:refs/fork/heads/*' '^refs/heads/fluffy/*' '+refs/tags/*:refs/fork/tags/*' ||
+    if ! retry 3 fgit fetch -q --no-tags --no-write-fetch-head --recurse-submodules=no --filter=tree:0 fork \
+        '+refs/heads/*:refs/fork/heads/*' '^refs/heads/fluffy/*' '+refs/tags/*:refs/fork/tags/*'
+    then
         fatal "$repo: fetching the fork failed"
+    fi
     nolazy
     tgit for-each-ref --format='%(objectname)' refs/fork/ | sort -u > "$tmp/tips"
 
@@ -404,7 +451,10 @@ cmd_sync() {
     done
     while read -r sha email
     do
-        test "${email,,}" = "$ours" || unset "mine[$sha]"
+        if test "${email,,}" != "$ours"
+        then
+            unset "mine[$sha]"
+        fi
     done < <(printf '%s\n' "${!mine[@]}" | tgit cat-file --batch-check='%(objectname)' |
         awk '$2 != "missing" { print $1 }' | commits '%H %ce')
     local kept=() keep=()
@@ -425,13 +475,19 @@ cmd_sync() {
         warn kept-branches "these branches are at commits of ours, so they were kept, not deleted or moved" "${kept[@]}"
         for ref in "${updates[@]}"
         do
-            test -n "${mine[${fk[$ref]}]:-}" || keep+=("$ref")
+            if test -z "${mine[${fk[$ref]}]:-}"
+            then
+                keep+=("$ref")
+            fi
         done
         updates=("${keep[@]}")
         keep=()
         for ref in "${deletes[@]}"
         do
-            test -n "${mine[${fk[$ref]}]:-}" || keep+=("$ref")
+            if test -z "${mine[${fk[$ref]}]:-}"
+            then
+                keep+=("$ref")
+            fi
         done
         deletes=("${keep[@]}")
         if (( ${#creates[@]} + ${#updates[@]} + ${#deletes[@]} + ${#tags[@]} == 0 ))
@@ -469,7 +525,10 @@ cmd_sync() {
     do
         fetch+=("${from[$ref]:-$ref}")
     done
-    (( ${#want[@]} == 0 )) || upstream_fetch "${#want[@]} refs" "${fetch[@]}"
+    if (( ${#want[@]} > 0 ))
+    then
+        upstream_fetch "${#want[@]} refs" "${fetch[@]}"
+    fi
     if tgit cat-file --batch-check='%(objectname)' < "$tmp/values" | grep -q ' missing$'
     then
         fatal "$repo: upstream changed while it was fetched; the next sync catches up"
@@ -493,22 +552,31 @@ cmd_sync() {
     # anything it knows the fork has, which can be more than what is in the
     # trees the push compares against (a file reverted to an old version).
     : > "$tmp/missing.last"
-    while :
+    while true
     do
-        { cat "$tmp/values"; sed 's/^/^/' "$tmp/tips"; } |
-            tgit rev-list --objects --missing=print --stdin | sed -n 's/^?//p' | sort > "$tmp/missing" ||
+        if ! { cat "$tmp/values"; sed 's/^/^/' "$tmp/tips"; } |
+            tgit rev-list --objects --missing=print --stdin | sed -n 's/^?//p' | sort > "$tmp/missing"
+        then
             fatal "$repo: listing the objects to push failed"
-        test -s "$tmp/missing" || break
-        ! cmp -s "$tmp/missing" "$tmp/missing.last" ||
+        fi
+        if ! test -s "$tmp/missing"
+        then
+            break
+        fi
+        if cmp -s "$tmp/missing" "$tmp/missing.last"
+        then
             fatal "$repo: the fork did not send $(wc -l < "$tmp/missing") objects the push needs"
+        fi
         mv "$tmp/missing" "$tmp/missing.last"
         # Asked, under blob:none, for a tree and a blob in it, a server
         # leaves the blob out (and the fetch fails); the next round asks
         # for the blob alone.
         log "mirror: $repo: fetching $(wc -l < "$tmp/missing.last") objects the push needs from the fork"
-        fgit -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
-            --recurse-submodules=no --filter=blob:none --stdin fork < "$tmp/missing.last" ||
+        if ! fgit -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head \
+            --recurse-submodules=no --filter=blob:none --stdin fork < "$tmp/missing.last"
+        then
             log "mirror: $repo: the fork sent only some of them"
+        fi
         nolazy
     done
 
@@ -549,7 +617,10 @@ cmd_sync() {
         (( delay *= 2 ))
     done
     printf '%s\n' "$out" | grep -v '^Done$' >&2 || true
-    (( rc == 0 )) || fatal "$repo: pushing to the fork failed"
+    if (( rc != 0 ))
+    then
+        fatal "$repo: pushing to the fork failed"
+    fi
     echo "mirror: $repo: synced from $url"
 }
 
@@ -558,7 +629,10 @@ case "${1:-}" in
         cmd_dag
         ;;
     sync)
-        test $# -eq 2 || test $# -eq 3 || fatal "usage: $0 sync REPO [UPSTREAM-URL]"
+        if test $# -ne 2 && test $# -ne 3
+        then
+            fatal "usage: $0 sync REPO [UPSTREAM-URL]"
+        fi
         cmd_sync "$2" "${3:-}"
         ;;
     *)

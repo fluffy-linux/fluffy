@@ -132,17 +132,37 @@
 # is its seed: ci/promote.py).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# refuse MESSAGE: MESSAGE said, and the step stopped as called wrongly
+# (status 2).
+refuse() {
+    echo "$1" >&2
+    exit 2
+}
+
 kind="${1:?Usage: ci/step plan|build|check|checked|converge|converge-build|boot-test|install-test|promote ARG...}"
 shift
 env=() wargs=()
-test -z "${FLUFFY:-}" || env+=("FLUFFY=$FLUFFY")
-test ! -v CROSS || env+=("CROSS=$CROSS")
+if test -n "${FLUFFY:-}"
+then
+    env+=("FLUFFY=$FLUFFY")
+fi
+if test -v CROSS
+then
+    env+=("CROSS=$CROSS")
+fi
 cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY
 verify=""
-test "${FLUFFY_VERIFY:-}" != 1 || verify=1
+if test "${FLUFFY_VERIFY:-}" == "1"
+then
+    verify=1
+fi
 fstab="${FLUFFY:-}/sw/.build/fstab"
 build="${BUILDKITE_BUILD_NUMBER:?ci/step runs in a Buildkite job, which has a BUILDKITE_BUILD_NUMBER}"
-[[ "$build" =~ ^[0-9]+$ ]] || { echo "ci/step: not a build number: $build" >&2; exit 2; }
+if ! [[ "$build" =~ ^[0-9]+$ ]]
+then
+    refuse "ci/step: not a build number: $build"
+fi
 state="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci"
 here="$state/$build"
 # The half of the build this step is in: the cross half's keys and files
@@ -150,10 +170,19 @@ here="$state/$build"
 # (FLUFFY_CI_SEED: ci/pipeline.py); the native half, Fluffy's real build,
 # has the plain ones (the user: "native is our real goal").
 ns=""
-test ! -v CROSS || ns="cross:"
-test "${FLUFFY_CI_SEED:-}" != 1 || ns="seed:"
+if test -v CROSS
+then
+    ns="cross:"
+fi
+if test "${FLUFFY_CI_SEED:-}" == "1"
+then
+    ns="seed:"
+fi
 seeded=""
-test "${FLUFFY_CI_SEEDED:-}" != 1 || seeded=1
+if test "${FLUFFY_CI_SEEDED:-}" == "1"
+then
+    seeded=1
+fi
 worlds_kept="$here/${ns%:}${ns:+-}worlds"
 plan_file="" targets_file="" rows_dir=""
 tmp="$(mktemp -d)"
@@ -182,7 +211,10 @@ took() {
 # keep), as root, since the memo serves one build: between builds, gc may
 # delete a tag it names.
 enter_build() {
-    test ! -d "$here" || return 0
+    if test -d "$here"
+    then
+        return 0
+    fi
     mkdir -p "$state"
     find "$state" -mindepth 1 -maxdepth 1 ! -name "$build" -exec rm -rf -- {} +
     sudo rm -f -- "${FLUFFY:-}/sw/.build/cache-seen"
@@ -286,7 +318,7 @@ fetch_rows() {
         fi
     done
     if ! printf '%s\n' "${want[@]}" |
-        xargs -P 8 -I {} bash -c 'agent /dev/null "$3/.$1.$$" meta-data get "$2$1" && mv -f "$3/.$1.$$" "$3/$1"' \
+        xargs -P 8 -I {} bash -c 'agent /dev/null "$3/.$1.$$" meta-data get "$2$1"; mv -f "$3/.$1.$$" "$3/$1"' \
             _ {} "${ns}fstab:" "$rows_dir"
     then
         echo "ci/step: could not fetch the rows of ${#want[@]} packages (${want[*]:0:8}${want[8]:+ ...})" >&2
@@ -323,7 +355,10 @@ as_fstab() {
 # them once a build: kept in its state of the build (worlds_kept, as the
 # rows), once that is made (enter_build), and copied from there after.
 worlds() {
-    test -n "$verify" || ! test -v CROSS || return 0
+    if test -z "$verify" && test -v CROSS
+    then
+        return 0
+    fi
     if test -d "$worlds_kept"
     then
         cp -R "$worlds_kept" "$tmp/worlds"
@@ -336,7 +371,10 @@ worlds() {
         if test -d "$here"
         then
             cp -R "$tmp/worlds" "$worlds_kept.$$"
-            mv -T "$worlds_kept.$$" "$worlds_kept" 2> /dev/null || rm -rf "$worlds_kept.$$"
+            if ! mv -T "$worlds_kept.$$" "$worlds_kept" 2> /dev/null
+            then
+                rm -rf "$worlds_kept.$$"
+            fi
         fi
     fi
     if test -n "$seeded"
@@ -345,8 +383,14 @@ worlds() {
         agent /dev/null "$tmp/worlds/seed.got" meta-data get seed:world
         python3 -I ci/rows.py "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got"
     fi
-    test ! -e "$tmp/worlds/native-1.fstab" || wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
-    test ! -e "$tmp/worlds/cross.fstab" || wargs+=(--cross "$tmp/worlds/cross.fstab")
+    if test -e "$tmp/worlds/native-1.fstab"
+    then
+        wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
+    fi
+    if test -e "$tmp/worlds/cross.fstab"
+    then
+        wargs+=(--cross "$tmp/worlds/cross.fstab")
+    fi
 }
 
 # seed_world: the seeded-plan step's: the seed's world, every seed
@@ -394,7 +438,10 @@ bootstrap() {
             cat
         fi
     } || rc=$?
-    test "$rc" == 0 || echo "^^^ +++"
+    if test "$rc" != 0
+    then
+        echo "^^^ +++"
+    fi
     return "$rc"
 }
 
@@ -441,7 +488,10 @@ boot_annotation() {
 
 case "$kind" in
 plan)
-    (( $# > 0 )) || { echo "Usage: ci/step plan RECIPE..." >&2; exit 2; }
+    if (( $# == 0 ))
+    then
+        refuse "Usage: ci/step plan RECIPE..."
+    fi
     # Every sw/*.passwd and sw/*.group: the ranges, systemd's foreign
     # range, no duplicate, no member without its group (milliseconds).
     ./mkuid.sh --check
@@ -452,9 +502,20 @@ plan)
     if test -n "$verify" || ! test -v CROSS
     then
         mkdir "$tmp/worlds"
-        python3 -I ci/worlds.py "$(test -n "$verify" && echo own || echo pin)" "$tmp/worlds" > "$tmp/worlds/pinned"
-        test ! -e "$tmp/worlds/native-1.fstab" || wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
-        test ! -e "$tmp/worlds/cross.fstab" || wargs+=(--cross "$tmp/worlds/cross.fstab")
+        pin=pin
+        if test -n "$verify"
+        then
+            pin=own
+        fi
+        python3 -I ci/worlds.py "$pin" "$tmp/worlds" > "$tmp/worlds/pinned"
+        if test -e "$tmp/worlds/native-1.fstab"
+        then
+            wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
+        fi
+        if test -e "$tmp/worlds/cross.fstab"
+        then
+            wargs+=(--cross "$tmp/worlds/cross.fstab")
+        fi
         # The branch's first native world (no native-1): seeded, once
         # (ci/pipeline.py); the seeded plan takes the seed as native-1.
         if test -z "$verify" && test ! -e "$tmp/worlds/native-1.fstab"
@@ -563,7 +624,10 @@ plan)
     echo "ci/step: $spent"
     ;;
 build)
-    test $# -eq 1 || { echo "Usage: ci/step build RECIPE" >&2; exit 2; }
+    if test $# -ne 1
+    then
+        refuse "Usage: ci/step build RECIPE"
+    fi
     recipe="$1"
     enter_build
     worlds
@@ -582,7 +646,11 @@ build)
     took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "${wargs[@]}" "$recipe"
     took cache.py
-    test -z "$verify" || { echo "ci/step: $spent"; exit 0; }
+    if test -n "$verify"
+    then
+        echo "ci/step: $spent"
+        exit 0
+    fi
     # Its row: its own line, from the root's fstab; kept, as fetch_rows
     # keeps the rows it fetches.
     mkdir "$tmp/own"
@@ -597,9 +665,15 @@ build)
 check|checked)
     if test "$kind" == check
     then
-        (( $# == 1 || $# == 2 )) || { echo "Usage: ci/step check RECIPE [PIECE]" >&2; exit 2; }
+        if ! (( $# == 1 || $# == 2 ))
+        then
+            refuse "Usage: ci/step check RECIPE [PIECE]"
+        fi
     else
-        test $# -eq 1 || { echo "Usage: ci/step checked RECIPE" >&2; exit 2; }
+        if test $# -ne 1
+        then
+            refuse "Usage: ci/step checked RECIPE"
+        fi
     fi
     recipe="$1"
     enter_build
@@ -616,8 +690,14 @@ check|checked)
     echo "ci/step: $spent"
     ;;
 converge)
-    (( $# > 0 )) || { echo "Usage: ci/step converge RECIPE..." >&2; exit 2; }
-    ! test -v CROSS || { echo "ci/step: converge is native" >&2; exit 2; }
+    if (( $# == 0 ))
+    then
+        refuse "Usage: ci/step converge RECIPE..."
+    fi
+    if test -v CROSS
+    then
+        refuse "ci/step: converge is native"
+    fi
     # As the agent's user, with no root: round 1's world is every
     # package's row, its native-1 too, and round 2 is resolved against
     # them (natively there is no rule 2 then: every mount is native-1's,
@@ -653,8 +733,14 @@ converge)
     echo "ci/step: $spent"
     ;;
 converge-build)
-    test $# -eq 1 || { echo "Usage: ci/step converge-build RECIPE" >&2; exit 2; }
-    ! test -v CROSS || { echo "ci/step: converge-build is native" >&2; exit 2; }
+    if test $# -ne 1
+    then
+        refuse "Usage: ci/step converge-build RECIPE"
+    fi
+    if test -v CROSS
+    then
+        refuse "ci/step: converge-build is native"
+    fi
     recipe="$1"
     enter_build
     worlds
@@ -695,8 +781,14 @@ boot-test)
     sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test "${analyze[@]}" "$@"
     ;;
 install-test)
-    test $# -eq 0 || { echo "Usage: ci/step install-test" >&2; exit 2; }
-    ! test -v CROSS || { echo "ci/step: install-test is native" >&2; exit 2; }
+    if test $# -ne 0
+    then
+        refuse "Usage: ci/step install-test"
+    fi
+    if test -v CROSS
+    then
+        refuse "ci/step: install-test is native"
+    fi
     tag="world.${BUILDKITE_COMMIT:?}"
     # From the branch's last native world (the build's pinned native-1,
     # its line of the meta-data worlds; none at bootstrap, or seeded),
@@ -704,12 +796,18 @@ install-test)
     from=()
     agent /dev/null "$tmp/worlds.got" meta-data get worlds
     n1="$(awk '$1 == "native-1" { print $2 }' "$tmp/worlds.got")"
-    test -z "$n1" || from=(--from "$n1")
+    if test -n "$n1"
+    then
+        from=(--from "$n1")
+    fi
     rc=0
     sudo --preserve-env=BUILDKITE ./install-test.sh --out install-test "${from[@]}" "$tag" || rc=$?
     for phase in install-test/*/
     do
-        test -s "$phase/annotation.md" || continue
+        if ! test -s "$phase/annotation.md"
+        then
+            continue
+        fi
         buildkite-agent annotate --context "install-test-$(basename "$phase")" \
             --style "$(cat "$phase/annotation-style")" < "$phase/annotation.md" || true
     done
@@ -722,7 +820,10 @@ promote)
         hold=(--hold)
         shift
     fi
-    (( $# > 0 )) || { echo "Usage: ci/step promote [--hold] RECIPE..." >&2; exit 2; }
+    if (( $# == 0 ))
+    then
+        refuse "Usage: ci/step promote [--hold] RECIPE..."
+    fi
     worlds
     world_rows
     sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_CI_SEEDED,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \

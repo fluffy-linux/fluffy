@@ -2,5 +2,7 @@
 # The mirror agents' pre-exit hook (see environment): after each job,
 # however it ended, revoke its token and remove its file.  A token that
 # can't be revoked expires within the hour; that fails nothing.
-sudo -n /usr/local/libexec/fluffy-mirror-token revoke "$BUILDKITE_JOB_ID" ||
+if ! sudo -n /usr/local/libexec/fluffy-mirror-token revoke "$BUILDKITE_JOB_ID"
+then
     echo "mirror: this job's token could not be revoked; it expires within the hour" >&2
+fi
