@@ -134,7 +134,7 @@ MAKE() {
         --with-system-zlib \
         --with-zstd \
         --enable-languages=c,c++
-    CONFIG_SITE=/sw/glibc/share/config.site make
+    CONFIG_SITE=/sw/glibc/share/config.site make -j$(nproc)
 }
 
 # In six pieces, each its own CI step (CHECK PIECE), about ten minutes
@@ -168,11 +168,11 @@ CHECK() {
     done
     case "$1" in
         c-[123])
-            GCC_TEST_PARTITION="${1#c-}/3" COLUMNS=1024 make -k check-gcc-c || true
+            GCC_TEST_PARTITION="${1#c-}/3" COLUMNS=1024 make -j$(nproc) -k check-gcc-c || true
             grep -q '^# of expected passes' gcc/testsuite/gcc/gcc.sum
             ;;
         c++-[12])
-            GCC_TEST_PARTITION="${1#c++-}/2" COLUMNS=1024 make -k check-gcc-c++ || true
+            GCC_TEST_PARTITION="${1#c++-}/2" COLUMNS=1024 make -j$(nproc) -k check-gcc-c++ || true
             grep -q '^# of expected passes' gcc/testsuite/g++/g++.sum
             ;;
         rest)
@@ -181,7 +181,7 @@ CHECK() {
                 test "$t" == maybe-check-gcc || hosts+=("$t")
             done
             (( ${#hosts[@]} > 0 ))
-            COLUMNS=1024 make -k "${hosts[@]}" check-target || true
+            COLUMNS=1024 make -j$(nproc) -k "${hosts[@]}" check-target || true
             grep -q '^# of expected passes' $(find . -name libgomp.sum)
             ;;
     esac

@@ -73,17 +73,19 @@ MAKE() {
         --libdir=lib \
         shared \
         zlib-dynamic
-    make
+    make -j$(nproc)
 }
 
 CHECK() {
     config_shell
-    HARNESS_JOBS=$(nproc) make test
+    HARNESS_JOBS=$(nproc) make -j$(nproc) test
 }
 
+# DESTDIR on make's command line: openssl's Makefile sets
+# DESTDIR = itself, which one in the environment doesn't override.
 INSTALL() {
     config_shell
-    make INSTALL_LIBS= MANSUFFIX=ssl OPENSSLDIR=/sw/openssl/etc/ssl install
+    make DESTDIR=$DESTDIR INSTALL_LIBS= MANSUFFIX=ssl OPENSSLDIR=/sw/openssl/etc/ssl install
     mv -v $DESTDIR/sw/openssl/share/doc/openssl $DESTDIR/sw/openssl/share/doc/openssl-$VERSION
     cp -vfr doc/* $DESTDIR/sw/openssl/share/doc/openssl-$VERSION
 }

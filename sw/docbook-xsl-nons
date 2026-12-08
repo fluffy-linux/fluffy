@@ -70,14 +70,14 @@ MAKE() {
     for d in common lib html fo manpages htmlhelp javahelp eclipse roundtrip \
              slides website xhtml xhtml-1_1 webhelp xhtml5 epub3
     do
-        make -C xsl/$d repo_dir=$PWD XSLT=$xslt
+        make -j$(nproc) -C xsl/$d repo_dir=$PWD XSLT=$xslt
     done
     # extensions' targets that need no Java: the libxslt python helpers, and
     # the indexer's third-party jars and notices, which are in git.
-    make -C xsl/extensions repo_dir=$PWD xslt.py docbook.py README.LIBXSLT
+    make -j$(nproc) -C xsl/extensions repo_dir=$PWD xslt.py docbook.py README.LIBXSLT
     cp -p xsl-webhelpindexer/lib/*.jar xsl-webhelpindexer/*.txt xsl/extensions/
     # tests is filled by the release's distrib step, not base.
-    make -C xsl/tests repo_dir=$PWD
+    make -j$(nproc) -C xsl/tests repo_dir=$PWD
     perl releasetools/xslnons-build xsl nons
 
     # What the release leaves out (DISTRIB_EXCLUDES in xsl/Makefile,

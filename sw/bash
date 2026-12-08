@@ -86,7 +86,7 @@ MAKE() {
         --with-installed-readline \
         --docdir=/sw/bash/share/doc/bash-$VERSION \
         CPPFLAGS='-DSYS_PROFILE="\"/sw/*/etc/profile:/etc/profile\""'
-    make SHELL=/sw/bash/bin/bash
+    make -j$(nproc) SHELL=/sw/bash/bin/bash
 }
 
 CHECK() {
@@ -104,9 +104,11 @@ exit $value
     done
 }
 
+# DESTDIR on make's command line: bash's Makefile sets
+# DESTDIR = itself, which one in the environment doesn't override.
 INSTALL() {
     config_shell
-    make SHELL=/sw/bash/bin/bash install
+    make SHELL=/sw/bash/bin/bash DESTDIR=$DESTDIR install
     ln -sv bash $DESTDIR/sw/bash/bin/sh
 
     install -dm755 $DESTDIR/sw/bash/etc

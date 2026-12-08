@@ -103,7 +103,7 @@ EOF
         --enable-stack-protector=strong \
         --disable-nscd \
         libc_cv_slibdir=/sw/glibc/lib
-    make
+    make -j$(nproc)
 }
 
 # In four pieces, each its own CI step (CHECK PIECE), about ten minutes
@@ -137,7 +137,7 @@ CHECK() {
         nptl) subdirs='$(filter nptl htl,$(subdirs))' ;;
         rt) subdirs='$(filter rt,$(subdirs))' ;;
     esac
-    TIMEOUTFACTOR=10 make check "test-subdirs=$subdirs" || {
+    TIMEOUTFACTOR=10 make -j$(nproc) check "test-subdirs=$subdirs" || {
         if test -f tests.sum
         then
             for f in $(awk '/^FAIL:/ {print $2}' tests.sum)
@@ -155,12 +155,12 @@ INSTALL() {
     cd build
     # Serially: in parallel, two makes can install libc.so.6 at once, and
     # the second's mv of libc.so.6.new finds it gone (build 142, pass1).
-    make -j1 install
+    make install
     # Serially: in parallel, the locales go into locale-archive in a
     # different order each time, and so does its layout, so glibc's image
     # never came out the same twice (the same 886 locales, ~78 MB of
     # differing bytes).
-    make -j1 localedata/install-locales
+    make localedata/install-locales
 
     mkdir -p $DESTDIR/sw/glibc/etc
     install -m 644 ../../glibc.passwd $DESTDIR/sw/glibc/etc/passwd

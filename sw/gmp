@@ -112,14 +112,14 @@ MAKE() {
         --docdir=/sw/gmp/share/doc/gmp-$VERSION
     # doc/version.texi, which the tarball ships: outside maintainer mode
     # make doesn't write it by itself.
-    make -C doc stamp-vti
-    make
-    make html
+    make -j$(nproc) -C doc stamp-vti
+    make -j$(nproc)
+    make -j$(nproc) html
 }
 
 CHECK() {
     config_shell
-    make check 2>&1 | tee gmp-check-log
+    make -j$(nproc) check 2>&1 | tee gmp-check-log
     test "$(awk '/# PASS:/{total+=$3} ; END{print total}' gmp-check-log)" -ge 199
 }
 

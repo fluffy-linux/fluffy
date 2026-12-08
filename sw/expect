@@ -81,16 +81,18 @@ MAKE() {
         --mandir=/sw/expect/share/man \
         --enable-shared \
         --disable-rpath
-    make
+    make -j$(nproc)
 }
 
 CHECK() {
     config_shell
-    make test
+    make -j$(nproc) test
 }
 
+# DESTDIR on make's command line: expect's Makefile sets
+# DESTDIR = itself, which one in the environment doesn't override.
 INSTALL() {
     config_shell
-    make install
+    make DESTDIR=$DESTDIR install
     ln -svf expect$VERSION/libexpect$VERSION.so $DESTDIR/sw/expect/lib
 }

@@ -78,16 +78,18 @@ MAKE() {
         --with-curses \
         --docdir=/sw/readline/share/doc/readline-$VERSION \
         CPPFLAGS='-DSYS_INPUTRC="\"/sw/*/etc/inputrc:/etc/inputrc\""'
-    make SHELL=/sw/bash/bin/bash
+    make -j$(nproc) SHELL=/sw/bash/bin/bash
 }
 
 CHECK() {
     config_shell
-    make SHELL=/sw/bash/bin/bash check
+    make -j$(nproc) SHELL=/sw/bash/bin/bash check
 }
 
+# DESTDIR on make's command line: readline's Makefile sets
+# DESTDIR = itself, which one in the environment doesn't override.
 INSTALL() {
     config_shell
-    make SHELL=/sw/bash/bin/bash install
+    make SHELL=/sw/bash/bin/bash DESTDIR=$DESTDIR install
     install -v -m644 doc/*.{ps,pdf,html,dvi} $DESTDIR/sw/readline/share/doc/readline-$VERSION
 }

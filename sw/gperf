@@ -82,9 +82,7 @@ MAKE() {
     config_shell
     autoconf_build
     automake_build
-    # autogen.sh runs make -f Makefile.devel, whose rules run autoconf
-    # and autoheader in the same directories: not in parallel.
-    MAKEFLAGS= $CONFIG_SHELL ./autogen.sh
+    $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/gperf \
         --docdir=/sw/gperf/share/doc/gperf-$VERSION
@@ -96,7 +94,7 @@ MAKE() {
 # makefiles set SHELL = /bin/sh, and Fluffy has no /bin/sh: they get
 # bash.
 gperf_make() {
-    make SHELL=/sw/bash/bin/bash TEXI2PDF=: "$@"
+    make -j$(nproc) SHELL=/sw/bash/bin/bash TEXI2PDF=: "$@"
 }
 
 CHECK() {

@@ -79,7 +79,7 @@ MAKE() {
         --with-gxx-include-dir=/sw/libstdcpp/include/c++ \
         CXX='g++ -nostdinc++' \
         CXXFLAGS='-g -O2'
-    make
+    make -j$(nproc)
 }
 
 # In four shares, each its own CI step (CHECK PIECE), about ten minutes
@@ -93,7 +93,7 @@ CHECK() {
     config_shell
     cd build
     ulimit -s -H unlimited
-    GCC_TEST_PARTITION="$1/4" LD_LIBRARY_PATH="$PWD/src/.libs" make -k check
+    GCC_TEST_PARTITION="$1/4" LD_LIBRARY_PATH="$PWD/src/.libs" make -j$(nproc) -k check
     ../contrib/test_summary -t
     grep -q '^# of expected passes' testsuite/libstdc++.sum
     ! grep -E '^(FAIL|XPASS|UNRESOLVED|ERROR):' $(find . -name '*.sum')

@@ -1029,12 +1029,12 @@ sandbox_root() {
     done
 }
 
-# sandbox_env JOBS: an environment of nothing of swbuild's but TERM, JOBS
-# jobs (asked before sandbox_tools: a toolset may have no nproc), then the
+# sandbox_env: an environment of nothing of swbuild's but TERM, then the
 # build environment's own: the build tool's (tool_env), or, with the
-# host's tools, SWBUILD_ENV.  SOURCE_DATE_EPOCH is 1 for every
-# build, so a change that doesn't change the result gives the same image;
-# not 0, which makeinfo takes as unset.
+# host's tools, SWBUILD_ENV.  How many jobs a build runs is the recipe's
+# (make -j$(nproc)).  SOURCE_DATE_EPOCH is 1 for every build, so a change
+# that doesn't change the result gives the same image; not 0, which
+# makeinfo takes as unset.
 sandbox_env() {
     set +h
     umask 022
@@ -1046,7 +1046,7 @@ sandbox_env() {
             unset "$var"
         fi
     done
-    export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1 MAKEFLAGS="-j$1" TESTSUITEFLAGS="-j$1"
+    export HOME=/tmp TERM="$saved_term" LC_ALL=POSIX TZ=UTC0 SOURCE_DATE_EPOCH=1
     if test -n "$SWBUILD"
     then
         tool_env
@@ -1114,7 +1114,7 @@ phase_mounts() {
 # INSTALL with DESTDIR, and nothing more (a program INSTALL runs from
 # what it installed is named by the recipe, under $DESTDIR).
 lockdown_exec() (
-    local wd="$PWD" src_root="$work_dir/src" sub="" jobs
+    local wd="$PWD" src_root="$work_dir/src" sub=""
     case "$1" in
         MAKE|CHECK|INSTALL) ;;
         *) fatal "unknown phase: $1" ;;
@@ -1128,7 +1128,6 @@ lockdown_exec() (
         CHECK) mkdir -p "$work_dir/test-results" "$work_dir/test-work" ;;
         INSTALL) mkdir -p "$work_dir/installed" ;;
     esac
-    jobs="$(nproc)"
     sandbox_tools "${BUILD_NEEDS[@]}"
     phase_mounts "$1" "$wd" "$sub"
     sandbox_root "$wd"
@@ -1136,10 +1135,10 @@ lockdown_exec() (
     call setgroups ulong:0 "$NULL"
     call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
     call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" "uint32:$SUDO_UID"
-    sandbox_env "$jobs"
+    sandbox_env
     if test "$1" == "INSTALL"
     then
-        export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir"
+        export DESTDIR=/sw/.build/destdir
     fi
     "$@"
 )
@@ -1147,12 +1146,11 @@ lockdown_exec() (
 # squashfs_exec STEP: STEP, as root, with the build tool's tools (SWBUILD
 # and all it NEEDS), /sw writable.
 squashfs_exec() (
-    local wd="$PWD" jobs
-    jobs="$(nproc)"
+    local wd="$PWD"
     sandbox_tools ${SWBUILD:+"$SWBUILD"}
     sandbox_root "$wd"
     call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT ))" "$NULL"
-    sandbox_env "$jobs"
+    sandbox_env
     "$1"
 )
 

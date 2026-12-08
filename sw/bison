@@ -104,24 +104,24 @@ MAKE() {
         --docdir=/sw/bison/share/doc/bison-$VERSION \
         M4=/sw/m4/bin/m4
     # The translations as make dist merges them with the templates.
-    make -C po update-po
-    make -C runtime-po update-po
-    make -C gnulib-po update-po
-    make
+    make -j$(nproc) -C po update-po
+    make -j$(nproc) -C runtime-po update-po
+    make -j$(nproc) -C gnulib-po update-po
+    make -j$(nproc)
     # bison's parser as make dist ships it (its gen-synclines step): the
     # branch's src/parse-gram.c was made by bison 3.8.1 without #line
     # marks, and the release's by this bison, with them.  make then
     # builds bison again with it.
-    make gen-synclines distdir=.
-    make
+    make -j$(nproc) gen-synclines distdir=.
+    make -j$(nproc)
     # The installed examples without the #line marks extexi leaves in
     # them, as make dist ships them (its examples-unline step).
-    make examples-unline distdir=.
+    make -j$(nproc) examples-unline distdir=.
 }
 
 CHECK() {
     config_shell
-    make check
+    make -j$(nproc) check TESTSUITEFLAGS=-j$(nproc)
 }
 
 INSTALL() {
