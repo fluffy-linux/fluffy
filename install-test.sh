@@ -147,7 +147,7 @@ EOF
 }
 
 # kept_as FSTAB NAME HOW: whether FSTAB's line of /sw/NAME is kept HOW
-# (X-fluffy.keep: system or user).
+# (X-fluffy.keep, as the line has it: system, user or system,user).
 kept_as() {
     local t fs how=""
     table_load t "$1"

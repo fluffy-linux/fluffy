@@ -18,9 +18,11 @@
 #   /etc/sw/fstab                 the lines the system mounts, at boot
 #   /var/sw/fstab, fstab.sig      the world installed from, as signed
 #   /var/sw/*.squashfs            the images, named by their sha256
-# A line of /etc/sw/fstab is kept (X-fluffy.keep): keep=system, as its
-# world says (a package a system has from the start), or keep=user, by
-# swctl add.  The installed set is every kept line and all they NEED.
+# A line of /etc/sw/fstab is kept (X-fluffy.keep) for a reason or two:
+# system, as its world says (a package a system has from the start), and
+# user, by swctl add; kept both ways, keep="system,user", it is the
+# system's while its world keeps it, and the user's mark outlives a world
+# that stops.  The installed set is every kept line and all they NEED.
 # On the running system (no FLUFFY) whose /sw is a tree of its own
 # (sw/init.c), a change takes effect at once: the new /etc/sw/fstab's
 # packages, a new tree, replace the old one whole (sw_switch); a running
@@ -200,9 +202,15 @@ world_read() {
     table_each "$world_table" world_line
 }
 
+# kept_by REASONS REASON: whether REASONS, a keep mark's (kept_roots),
+# has REASON.
+kept_by() {
+    [[ ",$1," == *",$2,"* ]]
+}
+
 # The kept packages of the root's /etc/sw/fstab (kept_read, kept_roots):
-# kept, by name, how each is kept (system or user); kept_user, the names
-# the user keeps, sorted.
+# kept, by name, why each is kept (system, user, or system,user);
+# kept_user, the names the user keeps, sorted.
 declare -A kept=()
 kept_user=()
 kept_read() {
@@ -217,7 +225,7 @@ kept_read() {
     dlcall mnt_free_table "$t"
     for name in $(printf '%s\n' "${!kept[@]}" | LC_ALL=C sort)
     do
-        if test "${kept[$name]}" == "user"
+        if kept_by "${kept[$name]}" user
         then
             kept_user+=("$name")
         fi
@@ -225,19 +233,23 @@ kept_read() {
 }
 # install_set VAR USER...: into the associative array VAR, the packages
 # installed from the world read: those it keeps (keep=system), the USER
-# ones (keep=user), and all they NEED, recursively; fatal on a NEED the
-# world has no line of.  VAR[NAME] is system, user or needed.
+# ones (keep=user, beside system on one the world keeps), and all they
+# NEED, recursively; fatal on a NEED the world has no line of.  VAR[NAME]
+# is system, user, system,user or needed.
 install_set() {
     local -n __is="$1"
     local name
     local -a all=()
     local -A kept_w=()
     __is=()
-    # (kept_roots: the world's lines keep only keep=system packages.)
     kept_roots kept_w "$world_table"
     for name in "${!kept_w[@]}"
     do
-        __is["$name"]="${kept_w[$name]}"
+        if test "${kept_w[$name]}" != "system"
+        then
+            fatal "swctl: the world keeps $name as ${kept_w[$name]}: a world keeps a package for the system alone"
+        fi
+        __is["$name"]=system
     done
     for name in "${@:2}"
     do
@@ -248,6 +260,9 @@ install_set() {
         if test -z "${__is[$name]:-}"
         then
             __is["$name"]=user
+        elif ! kept_by "${__is[$name]}" user
+        then
+            __is["$name"]+=",user"
         fi
     done
     # (common.sh's needs_closure, by the world's lines, as a system mounts
@@ -293,13 +308,14 @@ table_mounts() {
 # images of SET (install_set's VAR's name) fetched into the root's /var/sw
 # from the registry, unless there (each named by its sha256: image_file,
 # so a new one never replaces one in use), then SET's lines made, the
-# world's, each naming its image there, keep=user on the user's, and
+# world's, each naming its image there, the user's keep=user (keep=
+# "system,user" on one the world keeps too), and
 # applied (apply_change), with WORLD (upgrade's, fetched and checked) as
 # the world installed.  The registry is the world's source's
 # (registry_use, before).
 install() {
     local -n __set="$1"
-    local name file t fs
+    local name file t fs how
     local -a get=()
     mkdir -p "$root/var/sw"
     for name in "${!__set[@]}"
@@ -316,9 +332,15 @@ install() {
         table_add_system fs "$t" "${w_fs[$name]}"
         image_file "$name" file
         call mnt_fs_set_source "$fs" "string:$file"
-        if test "${__set[$name]}" == "user"
+        how="${__set[$name]}"
+        if kept_by "$how" user
         then
-            fs_set_opt "$fs" X-fluffy.keep user
+            # (A list is quoted: libmount's values hold no bare comma.)
+            if [[ "$how" == *,* ]]
+            then
+                how="\"$how\""
+            fi
+            fs_set_opt "$fs" X-fluffy.keep "$how"
         fi
     done
     apply_change "$2" "$t" "${3:-}"
@@ -774,7 +796,8 @@ snapshots_prune() {
 # registry serving an old signed world) or lacks a package the user
 # keeps (remove it first); then installed: its images fetched, the world
 # kept as /var/sw/fstab, and /etc/sw/fstab its lines for every package it
-# keeps, the user keeps, and all they need (install).
+# keeps, the user keeps (whether the world keeps it too or not), and all
+# they need (install).
 cmd_upgrade() {
     if test $# -ne 0
     then
@@ -828,9 +851,10 @@ cmd_upgrade() {
     clean_images
 }
 
-# swctl add PKG...: PKGs kept (keep=user), and all they need installed
-# from the installed world (install); a package the system keeps already
-# is left as it is.
+# swctl add PKG...: PKGs kept by the user (keep=user), and all they need
+# installed from the installed world (install).  One the system keeps is
+# kept by the user too (keep="system,user"): it stays the system's while
+# the world keeps it, and the user's once a world stops.
 cmd_add() {
     if test $# -lt 1
     then
@@ -849,9 +873,12 @@ cmd_add() {
         then
             fatal "swctl: the installed world has no package $name"
         fi
-        case "${kept[$name]:-}" in
-            system) log "swctl: $name is kept by the system already" ;;
-            user) log "swctl: $name is kept already" ;;
+        case ",${kept[$name]:-}," in
+            *,user,*) log "swctl: $name is kept already" ;;
+            *,system,*)
+                log "swctl: $name is kept by the system; now by you too"
+                users+=("$name")
+                ;;
             *) users+=("$name") ;;
         esac
     done
@@ -860,10 +887,11 @@ cmd_add() {
     log "swctl: ${#set[@]} packages installed; $change_how"
 }
 
-# swctl remove PKG...: PKGs no longer kept (keep=user taken off), and
-# what nothing kept needs then no longer installed (install).  A package
-# the system keeps (keep=system) is refused, and so is one that isn't
-# kept, naming what needs it.
+# swctl remove PKG...: PKGs no longer kept by the user (keep=user taken
+# off), and what nothing kept needs then no longer installed (install);
+# one the system keeps too stays, the system's.  A package the system
+# alone keeps (keep=system) is refused, and so is one that isn't kept,
+# naming what needs it.
 cmd_remove() {
     if test $# -lt 1
     then
@@ -878,9 +906,9 @@ cmd_remove() {
     install_set now "${kept_user[@]}"
     for name
     do
-        case "${kept[$name]:-}" in
-            user) gone["$name"]=1 ;;
-            system) fatal "swctl: $name is kept by the system: not removed" ;;
+        case ",${kept[$name]:-}," in
+            *,user,*) gone["$name"]=1 ;;
+            *,system,*) fatal "swctl: $name is kept by the system: not removed" ;;
             *)
                 by=()
                 for p in "${!now[@]}"

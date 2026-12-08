@@ -401,15 +401,17 @@ fs_needs() {
 
 # kept_roots VAR TABLE: into the associative array VAR, the packages
 # TABLE's lines keep (X-fluffy.keep), by their mount points' names, each
-# how it is kept: system (a recipe's KEEP), user (swctl add), later a
-# bundle's.  The roots of what a system installs; the fstab is the one
-# place a package is kept (the user: "we should not mark kept things
-# outside fstab").
+# why it is kept, a list of reasons as the line has it: system (a
+# recipe's KEEP), user (swctl add), or both, "system,user" (later a
+# bundle's); fatal on a reason not known.  The roots of what a system
+# installs; the fstab is the one place a package is kept (the user: "we
+# should not mark kept things outside fstab").
 kept_roots() {
     local -n __kr="$1"
     __kr=()
     kept_root_line() {
-        local __kr_tgt __kr_v
+        local __kr_tgt __kr_v __kr_r
+        local -a __kr_rs=()
         if fs_is_pass "$1"
         then
             return 0
@@ -419,6 +421,14 @@ kept_roots() {
             return 0
         fi
         fs_str "$1" target __kr_tgt
+        IFS=, read -ra __kr_rs <<< "$__kr_v"
+        for __kr_r in "${__kr_rs[@]}"
+        do
+            case "$__kr_r" in
+                system|user) ;;
+                *) fatal "the line of $__kr_tgt is kept for a reason not known: X-fluffy.keep=$__kr_v" ;;
+            esac
+        done
         __kr["${__kr_tgt##*/}"]="$__kr_v"
     }
     table_each "$2" kept_root_line
