@@ -1099,7 +1099,9 @@ phase_mounts() {
 
 # lockdown_exec PHASE [ARG]: the recipe's MAKE, CHECK or INSTALL, as the build
 # user, with exactly its BUILD_NEEDS, $work_dir/src at /work (ARCHIVES[1..N]
-# beside the source, as ../<file>), no network, nothing else writable.
+# beside the source, as ../<file>), no network, nothing else writable;
+# INSTALL with DESTDIR, and nothing more (a program INSTALL runs from
+# what it installed is named by the recipe, under $DESTDIR).
 lockdown_exec() (
     local wd="$PWD" src_root="$work_dir/src" sub="" jobs
     case "$1" in
@@ -1126,7 +1128,7 @@ lockdown_exec() (
     sandbox_env "$jobs"
     if test "$1" == "INSTALL"
     then
-        export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir" PATH="/sw/.build/destdir/sw/$mount_pkg/bin:$PATH"
+        export DESTDIR=/sw/.build/destdir MAKEFLAGS="$MAKEFLAGS DESTDIR=/sw/.build/destdir"
     fi
     "$@"
 )
