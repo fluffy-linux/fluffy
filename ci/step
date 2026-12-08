@@ -63,10 +63,10 @@
 #                       converge RECIPE, with round 1's world as the
 #                       root's fstab and as --native-1: every mount round
 #                       1's image, and RECIPE's image must be round 1's
-#   install-test        install-test.sh of this build's world, once
-#                       promoted (world.<commit>, .cross for a cross
-#                       world): swctl's upgrade, add world and remove
-#                       world, each booted; each boot's annotation posted
+#   install-test        natively, install-test.sh of this build's world,
+#                       once promoted (held: world.<commit>): swctl's
+#                       upgrade, add world and remove world, each
+#                       booted; each boot's annotation posted
 #   promote [--hold] RECIPE...
 #                       ci/promote.py, with the world's rows (a file, not
 #                       the fstab: promote builds nothing, and uses no
@@ -691,18 +691,15 @@ boot-test)
     ;;
 install-test)
     test $# -eq 0 || { echo "Usage: ci/step install-test" >&2; exit 2; }
+    ! test -v CROSS || { echo "ci/step: install-test is native" >&2; exit 2; }
     tag="world.${BUILDKITE_COMMIT:?}"
-    test ! -v CROSS || tag+=.cross
-    # Natively, from the branch's last native world (the build's pinned
-    # native-1, its line of the meta-data worlds; none at bootstrap, or
-    # seeded), upgraded to this one by its own swctl, as users' are.
+    # From the branch's last native world (the build's pinned native-1,
+    # its line of the meta-data worlds; none at bootstrap, or seeded),
+    # upgraded to this one by its own swctl, as users' are.
     from=()
-    if test ! -v CROSS
-    then
-        agent /dev/null "$tmp/worlds.got" meta-data get worlds
-        n1="$(awk '$1 == "native-1" { print $2 }' "$tmp/worlds.got")"
-        test -z "$n1" || from=(--from "$n1")
-    fi
+    agent /dev/null "$tmp/worlds.got" meta-data get worlds
+    n1="$(awk '$1 == "native-1" { print $2 }' "$tmp/worlds.got")"
+    test -z "$n1" || from=(--from "$n1")
     rc=0
     sudo --preserve-env=BUILDKITE ./install-test.sh --out install-test "${from[@]}" "$tag" || rc=$?
     for phase in install-test/*/
