@@ -1049,16 +1049,7 @@ This reversed the earlier "`pkg-config` is verboten" decision. `pkgconf` is back
   - Fix problems at the proper place rather than disabling tests ("we should fix glibc").
   - Any patched behavior gets a test, and `CHECK()` runs wherever possible.
   - Custom flags go at the high end of the bit range.
-- **Versionless doc directories (decided 2026-11-17; cleanup pending).**
-  - Docs go in `/sw/<pkg>/share/doc/<pkg>`, never `/sw/<pkg>/share/doc/<pkg>-$VERSION`. Only one version of a package is installed at a time, and `/sw/<pkg>` already namespaces it, so the version suffix (inherited from LFS's shared `/usr/share/doc`) adds nothing. It also breaks links and paths from other packages on every upgrade.
-  - Autoconf's default `docdir` (`${datarootdir}/doc/${PACKAGE_TARNAME}`) is already versionless, so in most recipes the fix is to delete the `--docdir=` line.
-  - Recipes to convert, as of 2026-11-17:
-    - `--docdir=…-$VERSION`: `acl`, `attr`, `automake`, `bash`, `bison`, `bison-pass1`, `flex`, `expat`, `gettext`, `gmp`, `gperf`, `man-db`, `mpc`, `mpdecimal`, `mpdecimal-pass1`, `mpfr`, `pcre2`, `procps-ng`, `readline`, `sed`, `util-linux`, `xz`, `xz-pass1`.
-    - `-Ddocdir=…-$VERSION`: `systemd`.
-    - Hand-made `share/doc/<pkg>-$VERSION` in `INSTALL()`: `curl`, `dejagnu`, `expat`, `gawk`, `ncurses`, `python`, `readline`, `sed`, `tcl`.
-    - `vim`'s `share/doc/vim-$VERSION` symlink.
-    - `openssl`'s `mv share/doc/openssl share/doc/openssl-$VERSION`: drop the `mv` and keep upstream's name.
-  - Find any stragglers with `grep -n 'share/doc[^ ]*\$VERSION' sw/*`.
+- **No documentation (the owner, 2026-11-28; reversible).** No package ships man or info pages, HTML manuals or `share/doc`: a program's documentation is its `--help`; licences stay. Until 2026-12-07 swbuild left the directories out of every image (`squash_image`, image format 2); since then each recipe deletes its own, explicitly, as the last step of INSTALL (`drop.common`'s `drop_docs`, and `drop_la` for libtool's `.la` files, as LFS deletes them), swbuild leaving nothing out (format 4). (The 2026-11-17 rule for versionless `share/doc/<pkg>` directories, which this replaced, is moot.)
 - **No backward compatibility while developing**, including migration logic ("that's just backwards compat under a different name"). No `sbin`, and no `/bin/sh` symlink.
 - **Agents never run `sudo`.** Hand the user `sudo --preserve-env=FLUFFY,CROSS ./swbuild build sw/<pkg>` (always both: `CROSS` must pass through even when unset).
 - **Resources.** The build host is 16 GB / 8 cores, and builds run at low priority.

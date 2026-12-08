@@ -1213,27 +1213,11 @@ clear_work() (
     rm -rf "$work_dir"/{src,installed,test-results,test-work}
 )
 
-# squash_image: the image of what INSTALL installed, less any
-# documentation (mksquashfs -e: the tree is read-only here), named so the
-# recipe can stop making it.  share/locale and share/licenses stay.
+# squash_image: the image of what INSTALL installed, as it installed it
+# (what a package doesn't ship, its recipe deletes: drop.common).
 squash_image() {
-    local d
-    local -a dropped=()
-    for d in share/man share/info share/doc share/gtk-doc share/help share/html man info doc
-    do
-        if test -e "$work_dir/installed/$d" || test -L "$work_dir/installed/$d"
-        then
-            dropped+=("$d")
-        fi
-    done
-    if (( ${#dropped[@]} > 0 ))
-    then
-        log "no documentation: dropped ${dropped[*]}"
-    fi
     rm -f "$squashfs_new"
-    # -e takes the rest of the command line: it comes last.
-    mksquashfs "$work_dir/installed" "$squashfs_new" -all-root -comp zstd -quiet -no-progress \
-        ${dropped[@]:+-e "${dropped[@]}"}
+    mksquashfs "$work_dir/installed" "$squashfs_new" -all-root -comp zstd -quiet -no-progress
 }
 
 # build_in_root: the package built by swbuild run again in FLUFFY's root
@@ -1481,9 +1465,10 @@ build_single_pkg() {
 }
 
 # The image format: what swbuild itself puts into or leaves out of every
-# image (2: no documentation; 3: licence and notice files).  It is in every
-# recipe checksum, so raising it rebuilds every package.
-fluffy_image_format=3
+# image (2: no documentation; 3: licence and notice files; 4: nothing
+# left out, the documentation the recipe's to delete, drop.common).  It
+# is in every recipe checksum, so raising it rebuilds every package.
+fluffy_image_format=4
 
 # format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's
 # recipe checksum: a MIME multipart of the recipe, the sha256s of the files

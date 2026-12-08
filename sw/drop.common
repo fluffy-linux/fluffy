@@ -1,0 +1,23 @@
+# What a package installs and Fluffy doesn't package, deleted by the
+# recipe that installed it: INSTALL ends with
+#
+#     drop_docs $DESTDIR/sw/<pkg>
+#     drop_la $DESTDIR/sw/<pkg>
+#
+# (drop_la only where the package installs libtool archives).
+
+# drop_docs DIR: DIR's documentation, the man and info pages, share/doc
+# and the like: no documentation is packaged (NOTES, "No
+# documentation").  share/locale and share/licenses stay.
+drop_docs() {
+    rm -rf "$1"/share/{man,info,doc,gtk-doc,help,html} "$1"/{man,info,doc}
+}
+
+# drop_la DIR: libtool's .la files under DIR, as LFS deletes them ("only
+# useful when linking with static libraries ... potentially harmful when
+# using dynamic shared libraries"; texinfo's XS modules load without
+# theirs).  By bash's globstar, not find: not every build has findutils.
+drop_la() (
+    shopt -s globstar nullglob
+    rm -f "$1"/**/*.la
+)
