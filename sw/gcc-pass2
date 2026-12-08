@@ -44,33 +44,8 @@ source autoconf.common
 source automake.common
 source config_shell.common
 source drop.common
+source gcc-libs.common
 source libtool.common
-
-# gmp, mpfr and mpc, regenerated as sw/gmp, sw/mpfr and sw/mpc are
-# (.bootstrap's autoreconf -i, autogen.sh, autoreconf -fi), each with
-# its own autotools, built and installed in a prefix of its own.  Beside
-# gcc's tree, where swbuild placed them, as their releases were made: in
-# it, gmp's configure (no AC_CONFIG_AUX_DIR) would find gcc's top-level
-# install-sh, and libtoolize would write its ltmain.sh over gcc's.
-gcc_libs_regen() {
-    local lib
-    for lib in gmp mpfr mpc
-    do
-        (
-            config_shell
-            cd ..
-            autoconf_build $lib-autoconf "$PWD/$lib-autotools"
-            automake_build $lib-automake "$PWD/$lib-autotools"
-            libtool_build $lib-libtool "$PWD/$lib-autotools"
-            cd $lib
-            case $lib in
-                gmp) autoreconf -i ;;
-                mpfr) $CONFIG_SHELL ./autogen.sh ;;
-                mpc) autoreconf -fi ;;
-            esac
-        )
-    done
-}
 
 MAKE() {
     gcc_libs_regen

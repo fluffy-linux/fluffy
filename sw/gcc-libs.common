@@ -1,0 +1,32 @@
+# gcc_libs_regen, for gcc-pass1 and gcc-pass2, whose trees build gmp,
+# mpfr and mpc in-tree from their own ARCHIVES entries (DIRECTORY gmp,
+# mpfr, mpc, and each one's autotools as <lib>-autoconf, -automake,
+# -libtool).  A recipe that sources it sources autoconf.common,
+# automake.common, libtool.common and config_shell.common too, whose
+# functions it calls, and calls it first in MAKE.
+#
+# gmp, mpfr and mpc, regenerated as sw/gmp, sw/mpfr and sw/mpc are
+# (.bootstrap's autoreconf -i, autogen.sh, autoreconf -fi), each with
+# its own autotools, built and installed in a prefix of its own.  Beside
+# gcc's tree, where swbuild placed them, as their releases were made: in
+# it, gmp's configure (no AC_CONFIG_AUX_DIR) would find gcc's top-level
+# install-sh, and libtoolize would write its ltmain.sh over gcc's.
+gcc_libs_regen() {
+    local lib
+    for lib in gmp mpfr mpc
+    do
+        (
+            config_shell
+            cd ..
+            autoconf_build $lib-autoconf "$PWD/$lib-autotools"
+            automake_build $lib-automake "$PWD/$lib-autotools"
+            libtool_build $lib-libtool "$PWD/$lib-autotools"
+            cd $lib
+            case $lib in
+                gmp) autoreconf -i ;;
+                mpfr) $CONFIG_SHELL ./autogen.sh ;;
+                mpc) autoreconf -fi ;;
+            esac
+        )
+    done
+}
