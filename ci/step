@@ -400,7 +400,8 @@ worlds() {
 
 # seed_world: the seeded-plan step's: the seed's world, every seed
 # package's row (as world_rows takes a native world's), stored as the
-# meta-data seed:world, and as this plan's --native-1.
+# meta-data seed:world, and as this plan's native-1 (in place of the one
+# pinned, if any: world_args passes it on).
 seed_world() {
     local ns_was="$ns"
     ns="seed:"
@@ -408,7 +409,6 @@ seed_world() {
     ns="$ns_was"
     cp "$tmp/in" "$tmp/worlds/native-1.fstab"
     agent "$tmp/worlds/native-1.fstab" /dev/null meta-data set seed:world
-    wargs+=(--native-1 "$tmp/worlds/native-1.fstab")
 }
 
 # world_rows: the world's rows, its every line, as promote takes them:
@@ -514,22 +514,47 @@ plan)
         fi
         python3 -I ci/worlds.py "$pin" "$tmp/worlds" > "$tmp/worlds/pinned"
         world_args
-        # The branch's first native world (no native-1): seeded, once
-        # (ci/pipeline.py); the seeded plan takes the seed as native-1.
-        if test -z "$verify" && test ! -e "$tmp/worlds/native-1.fstab"
+        # A seeded half's plan takes the seed's world as native-1 (seed_world
+        # reads the seed half's plan, by the worlds pinned, then puts the
+        # seed's world in native-1's place).
+        if test -n "$seeded"
         then
-            if test -n "$seeded"
-            then
-                seed_world
-            else
-                ns="seed:"
-                export FLUFFY_CI_SEED=1
-            fi
+            seed_world
+            wargs=()
+            world_args
+        fi
+    fi
+    ./swbuild plan "${wargs[@]}" "$@" > "$tmp/plan"
+    # Natively, a plan that takes any mount from the cross world (the
+    # branch's first native world, with no native-1; or a package whose
+    # native-1 line no longer has its recipe's NEEDS) is seeded first: its
+    # builds once, as the seed, then planned again with the seed's world
+    # as native-1 (ci/pipeline.py), so that what it promotes is built by a
+    # native toolchain and converge finds its fixed point (the user: an
+    # image taken from cross means an extra round, 2026-12-06 and
+    # 2026-12-08).  A converged native world takes nothing from cross, so
+    # an ordinary build is never seeded (main's at 637fc46: 0 of 106).
+    # The seed is stage 1 of gcc's three (built with what came from cross),
+    # the seeded half stage 2 (built from the seed's world alone), converge
+    # stage 3 (built from stage 2, and the same): so a seeded plan that
+    # still takes anything from cross is a stage 2 built with stage 0, and
+    # fails.
+    if test -z "$verify" && ! test -v CROSS
+    then
+        from_cross="$(grep -oE '[^,[:space:]=]+:cross' "$tmp/plan" | sort -u | tr '\n' ' ')" || true
+        if test -n "$seeded" && test -n "$from_cross"
+        then
+            echo "ci/step: the seeded plan still takes ${from_cross}from the cross world" >&2
+            exit 1
+        fi
+        if test -z "$seeded" && test -n "$from_cross"
+        then
+            ns="seed:"
+            export FLUFFY_CI_SEED=1
         fi
     fi
     kept plan_file plan
-    ./swbuild plan "${wargs[@]}" "$@" > "$plan_file.$$"
-    mv -f "$plan_file.$$" "$plan_file"
+    mv -f "$tmp/plan" "$plan_file"
     took plan
     if test -e "$tmp/worlds/pinned"
     then
