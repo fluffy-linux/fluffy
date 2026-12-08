@@ -21,7 +21,7 @@ KEEP=system
 # parser with bison and flex.  No documentation: the man pages
 # (asciidoctor) and their translations (po4a) are not built.
 ARCHIVES=(
-    aafcda649850eb52a6fa6bd0f113f1810228216e https://github.com/fluffy-linux/util-linux.git#refs/heads/fluffy/v$VERSION
+    74214f1881b90f2121be0674fddd859a76d15343 https://github.com/fluffy-linux/util-linux.git#refs/heads/fluffy/v$VERSION
     2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72 autoconf
     dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1 automake
     90e74a073f4fef41d75cecbb11c5086c54ac68f6 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4 libtool
@@ -150,10 +150,13 @@ MAKE() {
     make -j$(nproc) usrsbin_execdir=/sw/util-linux/bin
 }
 
+# The whole suite as the build user: tests that need root skip
+# themselves, as under LFS's tester.  tests/run.sh by bash: it starts
+# #!/bin/bash (its scripts it runs with the bash in PATH).
 CHECK() {
     config_shell
     make -j$(nproc) check-programs
-    bash ./tests/run.sh --nonroot login findmnt misc/glob-paths setarch
+    bash ./tests/run.sh --nonroot
 }
 
 INSTALL() {

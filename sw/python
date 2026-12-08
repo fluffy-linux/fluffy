@@ -138,10 +138,18 @@ MAKE() {
     make -j$(nproc) SHELL=/sw/bash/bin/bash
 }
 
+# Not every test, but by name and with the reason:
+# - SOURCE_DATE_EPOCH, 1 in every phase, is unset: zipfile takes it as
+#   the date of the members it writes, and can't put a date before 1980
+#   in a zip header (struct.error, 'H' format requires 0 <= number <=
+#   65535), which fails about 330 tests of zipfile, zipimport, importlib,
+#   pathlib, pkgutil, shutil, pdb and zipapp.
+# - test_urllibnet, and test_urllib2's test_ftp_error, open
+#   www.pythontest.net, and a build has no network.
 CHECK() {
     config_shell
     unset SOURCE_DATE_EPOCH
-    make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllib2 -x test_urllibnet"
+    make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
 
 INSTALL() {

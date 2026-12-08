@@ -112,10 +112,13 @@ MAKE() {
 
 CHECK() {
     config_shell
-    # gnulib's test-regex-el fails here: the regex fastmap disagrees with
-    # the plain match for \xd3, \xf2 and \xf3 against \xf2 in the Greek
-    # (ISO-8859-7) locale.  Fluffy's tarball build marked it as expected
-    # to fail too; the cause is not tracked down.
+    # gnulib's test-regex-el fails, expectedly: it tests glibc bug 20381
+    # (open upstream), which gnulib fixed in its own regex (0eb6867f9c,
+    # 2026-05-05: "Someday this fix should be merged into glibc").  With
+    # RE_ICASE in the single-byte Greek locale (ISO-8859-7), \xf2 and
+    # \xf3 both upper-case to \xd3, and glibc's re_compile_fastmap marks
+    # only the pattern's own case pair, so a search with a fastmap misses
+    # what one without finds.  findutils uses glibc's regex.
     make -j$(nproc) check XFAIL_TESTS=test-regex-el
 }
 
