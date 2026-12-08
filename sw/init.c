@@ -311,6 +311,26 @@ static void kmsg(const char *msg)
         close(fd);
 }
 
+/* run_systemd: PID 1's end, systemd given ARGV (argv[0] its path); if it
+ * can't run, the emergency shell (/sw/systemd/bin/init is a link to
+ * SYSTEMD_PATH: no second try); if that can't either, a hang: PID 1 must
+ * never end.  Its failures logged by kmsg, which reaches the console
+ * too before systemd runs. */
+static _Noreturn void run_systemd(char *argv[])
+{
+    char msg[512];
+    argv[0] = (char *)SYSTEMD_PATH;
+    execv(SYSTEMD_PATH, argv);
+    snprintf(msg, sizeof(msg), "exec %s failed: %s; the emergency shell, %s", SYSTEMD_PATH, strerror(errno),
+             EMERGENCY_SHELL);
+    kmsg(msg);
+    execl(EMERGENCY_SHELL, EMERGENCY_SHELL, (char *)NULL);
+    snprintf(msg, sizeof(msg), "exec %s failed: %s", EMERGENCY_SHELL, strerror(errno));
+    kmsg(msg);
+    for (;;)
+        pause();
+}
+
 /* sw_reexec: PID 1, as systemd's own binary: systemd re-executing itself
  * (systemctl daemon-reexec, swctl's sw_switch), its binary's path covered
  * by /init, a bind mount swctl made over it in the old tree.  So the new
@@ -339,12 +359,7 @@ static _Noreturn void sw_reexec(char *argv[])
     } else {
         kmsg("/sw switched as systemd re-executed");
     }
-    execv(SYSTEMD_PATH, argv);
-    snprintf(msg, sizeof(msg), "exec %s failed: %s", SYSTEMD_PATH, strerror(errno));
-    kmsg(msg);
-    execl(EMERGENCY_SHELL, EMERGENCY_SHELL, (char *)NULL);
-    for (;;)
-        pause();
+    run_systemd(argv);
 }
 
 /*
@@ -432,21 +447,5 @@ int main(int argc, char *argv[])
     }
     log_msg("executing systemd...");
     setenv("TERM", "linux", 0);
-
-    argv[0] = (char *)SYSTEMD_PATH;
-    execv(SYSTEMD_PATH, argv);
-
-    /* Emergency shell (/sw/systemd/bin/init is a link to SYSTEMD_PATH:
-     * no second try) */
-    fprintf(stderr, "init: FATAL: failed to exec systemd: %s\n", strerror(errno));
-    fprintf(stderr, "init: spawning emergency shell: %s\n", EMERGENCY_SHELL);
-    char *const sh_argv[] = { (char *)EMERGENCY_SHELL, NULL };
-    execv(EMERGENCY_SHELL, sh_argv);
-
-    fprintf(stderr, "init: FATAL: emergency shell failed: %s\n", strerror(errno));
-    while (1) {
-        sleep(3600);
-    }
-
-    return 1;
+    run_systemd(argv);
 }
