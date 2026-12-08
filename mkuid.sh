@@ -32,12 +32,11 @@ then
     usage
 fi
 
-declare -A seen_user_file=()
-declare -A seen_uid_file=()
-declare -A seen_uid_user=()
-declare -A seen_group_file=()
-declare -A seen_gid_file=()
-declare -A seen_gid_group=()
+# The reserved names, each pinned to its id (a reserved user's group is
+# its uid too), by KIND:NAME.
+declare -A reserved=([group:root]=0 [group:tty]=5 [group:nogroup]=65534 [passwd:root]=0 [passwd:nobody]=65534)
+# By KIND:NAME and KIND:ID, where each was first seen; by KIND:ID, its name.
+declare -A seen_name=() seen_id=() seen_id_name=()
 declare -A used_ids=()
 declare -a pending_primary_gids=()
 declare -a pending_group_members=()
@@ -48,228 +47,138 @@ err() {
     errors=$(( errors + 1 ))
 }
 
+# check_file KIND FILE: FILE, a package's group(5) (KIND group) or
+# passwd(5) (KIND passwd) lines, each checked: its fields, its name, its
+# id (a reserved name's the one it is pinned to; any other's in [MIN_ID,
+# MAX_ID] and outside the foreign range), no name or id twice of a KIND;
+# a group's password field x or *, a user's gid numeric, its password
+# field x for root and * for every other (an unshadowed locked account),
+# its home and shell absolute.  Groups' members and users' primary groups
+# are checked once every file is read (pending_*).
+check_file() {
+    local kind="$1" f="$2" what idname fields lineno=0 loc line colons need name pass id rest gid gecos home shell want
+    if test "$kind" == group
+    then
+        what=group idname=GID fields=name:passwd:gid:members
+    else
+        what=user idname=UID fields=name:passwd:uid:gid:gecos:dir:shell
+    fi
+    if ! test -f "$SW_DIR/$(basename "$f" ".$kind")"
+    then
+        err "$f: no matching package recipe '$SW_DIR/$(basename "$f" ".$kind")'"
+    fi
+    while IFS= read -r line || test -n "$line"
+    do
+        lineno=$(( lineno + 1 ))
+        loc="$f:$lineno"
+        if test -z "$line" || [[ "$line" == \#* || "$line" == +* || "$line" == -* ]]
+        then
+            err "$loc: blank, comment, or NIS (+/-) lines are not valid in $kind(5)"
+            continue
+        fi
+        colons="${line//[^:]/}" need="${fields//[^:]/}"
+        if test "${#colons}" != "${#need}"
+        then
+            err "$loc: expected $(( ${#need} + 1 )) colon-separated fields ($fields)"
+            continue
+        fi
+        IFS=: read -r name pass id rest <<< "$line"
+        if [[ ! "$name" =~ ^[a-z_][a-z0-9_-]*$ ]]
+        then
+            err "$loc: invalid $what name '$name'"
+        fi
+        if [[ ! "$id" =~ ^(0|[1-9][0-9]*)$ ]]
+        then
+            err "$loc: $what '$name' has non-numeric $idname '$id'"
+            continue
+        fi
+        if test "$kind" == passwd
+        then
+            IFS=: read -r gid gecos home shell <<< "$rest"
+            if [[ ! "$gid" =~ ^(0|[1-9][0-9]*)$ ]]
+            then
+                err "$loc: user '$name' has non-numeric GID '$gid'"
+                continue
+            fi
+        fi
+        if test -n "${reserved[$kind:$name]:-}"
+        then
+            if test "$id" != "${reserved[$kind:$name]}"
+            then
+                err "$loc: $what '$name' must have $idname ${reserved[$kind:$name]} (got $id)"
+            fi
+            if test "$kind" == passwd && test "$gid" != "${reserved[$kind:$name]}"
+            then
+                err "$loc: user '$name' must have GID ${reserved[$kind:$name]} (got $gid)"
+            fi
+        elif (( id < MIN_ID || id > MAX_ID ))
+        then
+            err "$loc: $what '$name' $idname $id outside [$MIN_ID, $MAX_ID]"
+        elif (( id >= FOREIGN_MIN && id <= FOREIGN_MAX ))
+        then
+            err "$loc: $what '$name' $idname $id inside systemd's foreign UID range [$FOREIGN_MIN, $FOREIGN_MAX]"
+        fi
+        if test "$kind" == group
+        then
+            if test "$pass" != "x" && test "$pass" != "*"
+            then
+                err "$loc: group '$name' password field must be 'x' or '*' (got '$pass')"
+            fi
+            if test -n "$rest"
+            then
+                pending_group_members+=("$loc|$name|$rest")
+            fi
+        else
+            want="*"
+            if test "$name" == "root"
+            then
+                want="x"
+            fi
+            if test "$pass" != "$want"
+            then
+                err "$loc: user '$name' password field must be '$want' (got '$pass')"
+            fi
+            if [[ "$home" != /* ]]
+            then
+                err "$loc: user '$name' home directory '$home' must be an absolute path"
+            fi
+            if [[ "$shell" != /* ]]
+            then
+                err "$loc: user '$name' shell '$shell' must be an absolute path"
+            fi
+            pending_primary_gids+=("$loc|$name|$gid")
+        fi
+        if test -n "${seen_name[$kind:$name]:-}"
+        then
+            err "$loc: duplicate $what name '$name' (already in ${seen_name[$kind:$name]})"
+        else
+            seen_name["$kind:$name"]="$loc"
+        fi
+        if test -n "${seen_id[$kind:$id]:-}"
+        then
+            err "$loc: duplicate $idname $id for '$name' (already used by '${seen_id_name[$kind:$id]}' in ${seen_id[$kind:$id]})"
+        else
+            seen_id["$kind:$id"]="$loc" seen_id_name["$kind:$id"]="$name"
+        fi
+        used_ids[$id]=1
+    done < "$f"
+}
+
 shopt -s nullglob
-passwd_files=("$SW_DIR"/*.passwd)
-group_files=("$SW_DIR"/*.group)
+for f in "$SW_DIR"/*.group
+do
+    check_file group "$f"
+done
+for f in "$SW_DIR"/*.passwd
+do
+    check_file passwd "$f"
+done
 shopt -u nullglob
-
-for f in "${group_files[@]}"
-do
-    base="$(basename "$f" .group)"
-    if ! test -f "$SW_DIR/$base"
-    then
-        err "$f: no matching package recipe '$SW_DIR/$base'"
-    fi
-
-    lineno=0
-    while IFS= read -r line || test -n "$line"
-    do
-        lineno=$(( lineno + 1 ))
-        loc="$f:$lineno"
-
-        if test -z "$line" || [[ "$line" == \#* || "$line" == +* || "$line" == -* ]]
-        then
-            err "$loc: blank, comment, or NIS (+/-) lines are not valid in group(5)"
-            continue
-        fi
-
-        IFS=: read -r gname gpass gid gmembers extra <<< "$line"
-        colons="${line//[^:]/}"
-        if (( ${#colons} != 3 )) || test -n "${extra:-}"
-        then
-            err "$loc: expected 4 colon-separated fields (name:passwd:gid:members)"
-            continue
-        fi
-
-        if [[ ! "$gname" =~ ^[a-z_][a-z0-9_-]*$ ]]
-        then
-            err "$loc: invalid group name '$gname'"
-        fi
-
-        if test "$gpass" != "x" && test "$gpass" != "*"
-        then
-            err "$loc: group '$gname' password field must be 'x' or '*' (got '$gpass')"
-        fi
-
-        if [[ ! "$gid" =~ ^(0|[1-9][0-9]*)$ ]]
-        then
-            err "$loc: group '$gname' has non-numeric GID '$gid'"
-            continue
-        fi
-
-        if test "$gname" == "root"
-        then
-            if ! (( gid == 0 ))
-            then
-                err "$loc: group 'root' must have GID 0 (got $gid)"
-            fi
-        elif test "$gname" == "tty"
-        then
-            if ! (( gid == 5 ))
-            then
-                err "$loc: group 'tty' must have GID 5 (got $gid)"
-            fi
-        elif test "$gname" == "nogroup"
-        then
-            if ! (( gid == 65534 ))
-            then
-                err "$loc: group 'nogroup' must have GID 65534 (got $gid)"
-            fi
-        else
-            if (( gid < MIN_ID || gid > MAX_ID ))
-            then
-                err "$loc: group '$gname' GID $gid outside [$MIN_ID, $MAX_ID]"
-            elif (( gid >= FOREIGN_MIN && gid <= FOREIGN_MAX ))
-            then
-                err "$loc: group '$gname' GID $gid inside systemd's foreign UID range [$FOREIGN_MIN, $FOREIGN_MAX]"
-            fi
-        fi
-
-        if test -n "${seen_group_file[$gname]:-}"
-        then
-            err "$loc: duplicate group name '$gname' (already in ${seen_group_file[$gname]})"
-        else
-            seen_group_file[$gname]="$loc"
-        fi
-
-        if test -n "${seen_gid_file[$gid]:-}"
-        then
-            err "$loc: duplicate GID $gid for '$gname' (already used by '${seen_gid_group[$gid]}' in ${seen_gid_file[$gid]})"
-        else
-            seen_gid_file[$gid]="$loc"
-            seen_gid_group[$gid]="$gname"
-        fi
-
-        if test -n "$gmembers"
-        then
-            pending_group_members+=("$loc|$gname|$gmembers")
-        fi
-
-        used_ids[$gid]=1
-    done < "$f"
-done
-
-for f in "${passwd_files[@]}"
-do
-    base="$(basename "$f" .passwd)"
-    if ! test -f "$SW_DIR/$base"
-    then
-        err "$f: no matching package recipe '$SW_DIR/$base'"
-    fi
-
-    lineno=0
-    while IFS= read -r line || test -n "$line"
-    do
-        lineno=$(( lineno + 1 ))
-        loc="$f:$lineno"
-
-        if test -z "$line" || [[ "$line" == \#* || "$line" == +* || "$line" == -* ]]
-        then
-            err "$loc: blank, comment, or NIS (+/-) lines are not valid in passwd(5)"
-            continue
-        fi
-
-        IFS=: read -r uname upass uid gid gecos home shell extra <<< "$line"
-        colons="${line//[^:]/}"
-        if (( ${#colons} != 6 )) || test -n "${extra:-}"
-        then
-            err "$loc: expected 7 colon-separated fields (name:passwd:uid:gid:gecos:dir:shell)"
-            continue
-        fi
-
-        if [[ ! "$uname" =~ ^[a-z_][a-z0-9_-]*$ ]]
-        then
-            err "$loc: invalid user name '$uname'"
-        fi
-
-        if [[ ! "$uid" =~ ^(0|[1-9][0-9]*)$ ]]
-        then
-            err "$loc: user '$uname' has non-numeric UID '$uid'"
-            continue
-        fi
-
-        if [[ ! "$gid" =~ ^(0|[1-9][0-9]*)$ ]]
-        then
-            err "$loc: user '$uname' has non-numeric GID '$gid'"
-            continue
-        fi
-
-        if test "$uname" == "root"
-        then
-            if ! (( uid == 0 ))
-            then
-                err "$loc: user 'root' must have UID 0 (got $uid)"
-            fi
-            if ! (( gid == 0 ))
-            then
-                err "$loc: user 'root' must have GID 0 (got $gid)"
-            fi
-            if test "$upass" != "x"
-            then
-                err "$loc: user 'root' password field must be 'x' (got '$upass')"
-            fi
-        elif test "$uname" == "nobody"
-        then
-            if ! (( uid == 65534 ))
-            then
-                err "$loc: user 'nobody' must have UID 65534 (got $uid)"
-            fi
-            if ! (( gid == 65534 ))
-            then
-                err "$loc: user 'nobody' must have GID 65534 (got $gid)"
-            fi
-            if test "$upass" != "*"
-            then
-                err "$loc: user 'nobody' password field must be '*' (got '$upass')"
-            fi
-        else
-            if (( uid < MIN_ID || uid > MAX_ID ))
-            then
-                err "$loc: user '$uname' UID $uid outside [$MIN_ID, $MAX_ID]"
-            elif (( uid >= FOREIGN_MIN && uid <= FOREIGN_MAX ))
-            then
-                err "$loc: user '$uname' UID $uid inside systemd's foreign UID range [$FOREIGN_MIN, $FOREIGN_MAX]"
-            fi
-            if test "$upass" != "*"
-            then
-                err "$loc: vendor user '$uname' password field must be '*' (unshadowed locked account; got '$upass')"
-            fi
-        fi
-
-        if [[ "$home" != /* ]]
-        then
-            err "$loc: user '$uname' home directory '$home' must be an absolute path"
-        fi
-
-        if [[ "$shell" != /* ]]
-        then
-            err "$loc: user '$uname' shell '$shell' must be an absolute path"
-        fi
-
-        if test -n "${seen_user_file[$uname]:-}"
-        then
-            err "$loc: duplicate user name '$uname' (already in ${seen_user_file[$uname]})"
-        else
-            seen_user_file[$uname]="$loc"
-        fi
-
-        if test -n "${seen_uid_file[$uid]:-}"
-        then
-            err "$loc: duplicate UID $uid for '$uname' (already used by '${seen_uid_user[$uid]}' in ${seen_uid_file[$uid]})"
-        else
-            seen_uid_file[$uid]="$loc"
-            seen_uid_user[$uid]="$uname"
-        fi
-
-        used_ids[$uid]=1
-        pending_primary_gids+=("$loc|$uname|$gid")
-    done < "$f"
-done
 
 for entry in "${pending_primary_gids[@]}"
 do
     IFS='|' read -r loc uname gid <<< "$entry"
-    if test -z "${seen_gid_file[$gid]:-}"
+    if test -z "${seen_id[group:$gid]:-}"
     then
         err "$loc: user '$uname' references primary GID $gid not defined in any $SW_DIR/*.group"
     fi
@@ -281,7 +190,7 @@ do
     IFS=',' read -ra members <<< "$gmembers"
     for m in "${members[@]}"
     do
-        if test -z "$m" || test -z "${seen_user_file[$m]:-}"
+        if test -z "$m" || test -z "${seen_name[passwd:$m]:-}"
         then
             err "$loc: group '$gname' lists unknown member '$m' not defined in any $SW_DIR/*.passwd"
         fi
