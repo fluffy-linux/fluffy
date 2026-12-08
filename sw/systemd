@@ -263,17 +263,13 @@ EOF
     printf 'disable *\n' > $DESTDIR/sw/systemd/lib/systemd/system-preset/99-default.preset
     printf 'disable *\n' > $DESTDIR/sw/systemd/lib/systemd/user-preset/99-default.preset
 
-    # agetty lives in util-linux, so util-linux owns the getty service units.
     SYSUNITDIR=$DESTDIR/sw/systemd/lib/systemd/system
-    rm -fv \
-        $SYSUNITDIR/getty@.service \
-        $SYSUNITDIR/serial-getty@.service \
-        $SYSUNITDIR/console-getty.service \
-        $SYSUNITDIR/container-getty@.service \
-        $SYSUNITDIR/autovt@.service
-    rm -rfv $SYSUNITDIR/getty.target.wants
-
     ln -sfv reboot.target $SYSUNITDIR/ctrl-alt-del.target
+    # getty@'s [Install] links, which a preset would put in /etc: the
+    # autovt@ alias, and the getty on tty1 (its DefaultInstance).
+    ln -sfv getty@.service $SYSUNITDIR/autovt@.service
+    mkdir -pv $SYSUNITDIR/getty.target.wants
+    ln -sfv ../getty@.service $SYSUNITDIR/getty.target.wants/getty@tty1.service
     ln -sfv systemd-networkd.service $SYSUNITDIR/dbus-org.freedesktop.network1.service
     ln -sfv systemd-oomd.service $SYSUNITDIR/dbus-org.freedesktop.oom1.service
     ln -sfv systemd-resolved.service $SYSUNITDIR/dbus-org.freedesktop.resolve1.service
