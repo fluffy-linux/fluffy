@@ -179,7 +179,10 @@ CHECK() {
         rest)
             for t in $(sed -n '/^check-host:/,/^$/{s/^check-host://; s/\\//; p}' Makefile)
             do
-                test "$t" == maybe-check-gcc || hosts+=("$t")
+                if test "$t" != "maybe-check-gcc"
+                then
+                    hosts+=("$t")
+                fi
             done
             (( ${#hosts[@]} > 0 ))
             COLUMNS=1024 make -j$(nproc) -k "${hosts[@]}" check-target || true

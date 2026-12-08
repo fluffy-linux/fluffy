@@ -138,7 +138,8 @@ CHECK() {
         nptl) subdirs='$(filter nptl htl,$(subdirs))' ;;
         rt) subdirs='$(filter rt,$(subdirs))' ;;
     esac
-    TIMEOUTFACTOR=10 make -j$(nproc) check "test-subdirs=$subdirs" || {
+    if ! TIMEOUTFACTOR=10 make -j$(nproc) check "test-subdirs=$subdirs"
+    then
         if test -f tests.sum
         then
             for f in $(awk '/^FAIL:/ {print $2}' tests.sum)
@@ -148,7 +149,7 @@ CHECK() {
             done
         fi
         return 1
-    }
+    fi
 }
 
 INSTALL() {
