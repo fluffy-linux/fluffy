@@ -1484,8 +1484,10 @@ format_recipe_mime() {
         printf -- '--%s\r\nContent-Type: %s; charset="utf-8"\r\nContent-Disposition: inline; filename="%s"\r\n\r\n' \
             "$boundary" "$1" "$2"
     }
-    printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
-        "$fluffy_image_format" "$boundary"
+    # The architecture, which nothing else names where a build mounts no
+    # image (binutils-pass1, linux-headers): each architecture's own.
+    printf 'MIME-Version: 1.0\r\nX-Fluffy-Image-Format: %s\r\nX-Fluffy-Arch: %s\r\nContent-Type: multipart/mixed; boundary="%s"\r\n\r\n' \
+        "$fluffy_image_format" "$HOSTTYPE" "$boundary"
     # (Read and sorted by bash: a plan works out every package's checksum.)
     mime_part text/x-shellscript "$pkg"
     IFS= read -r -d '' body < "${pkg_dir[$pkg]}/$pkg" || true
