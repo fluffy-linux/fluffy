@@ -96,22 +96,12 @@ MAKE() {
     autoconf_build
     automake_build
     libtool_build
-    autopoint_wrapper
     # With the options of its #! line.
     $CONFIG_SHELL -efu ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/kbd \
         --disable-vlock
     make -j$(nproc)
-}
-
-# autogen.sh runs autopoint, which gettext installs with a #!/bin/sh line
-# (gettext's bug): put one that runs it with bash first in PATH, beside
-# the autotools.
-autopoint_wrapper() {
-    printf '#!%s\nexec %s /sw/gettext/bin/autopoint "$@"\n' \
-        "$CONFIG_SHELL" "$CONFIG_SHELL" > .autotools/bin/autopoint
-    chmod +x .autotools/bin/autopoint
 }
 
 CHECK() {

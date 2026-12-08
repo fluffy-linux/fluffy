@@ -83,20 +83,10 @@ MAKE() {
     config_shell
     autoconf_build
     automake_build
-    autopoint_wrapper
     $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/psmisc
     make -j$(nproc)
-}
-
-# autogen.sh runs autopoint, which gettext installs with a #!/bin/sh line
-# (gettext's bug): put one that runs it with bash first in PATH, beside
-# the autotools.
-autopoint_wrapper() {
-    printf '#!%s\nexec %s /sw/gettext/bin/autopoint "$@"\n' \
-        "$CONFIG_SHELL" "$CONFIG_SHELL" > .autotools/bin/autopoint
-    chmod +x .autotools/bin/autopoint
 }
 
 CHECK() {

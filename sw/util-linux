@@ -115,7 +115,6 @@ MAKE() {
     autoconf_build ../autoconf "$tools"
     automake_build ../automake "$tools"
     libtool_build ../libtool "$tools"
-    autopoint_wrapper "$tools"
     # Copies, as in the release tarball, not links into the autotools.
     LT_OPTS=--copy AM_OPTS=--copy $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site \
@@ -149,15 +148,6 @@ MAKE() {
         CPPFLAGS='-DVENDOR_USRDIRS="\"/sw/*/etc:/sw/*/lib\"" -DVENDOR_LOGINDEFS="\"/sw/*/etc/login.defs\"" -DVENDOR_OS_RELEASE_PATH="\"/sw/*/etc/os-release:/sw/*/lib/os-release\""' \
         --docdir=/sw/util-linux/share/doc/util-linux-$VERSION
     make -j$(nproc) usrsbin_execdir=/sw/util-linux/bin
-}
-
-# autogen.sh runs autopoint, which gettext installs with a #!/bin/sh line
-# (gettext's bug): put one that runs it with bash first in PATH, beside
-# the autotools.
-autopoint_wrapper() {
-    printf '#!%s\nexec %s /sw/gettext/bin/autopoint "$@"\n' \
-        "$CONFIG_SHELL" "$CONFIG_SHELL" > "$1/bin/autopoint"
-    chmod +x "$1/bin/autopoint"
 }
 
 CHECK() {
