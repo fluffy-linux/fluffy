@@ -40,14 +40,13 @@
 #   checked RECIPE      ci/cache.py checked RECIPE, with the same rows:
 #                       once every piece of its CHECKS passed
 #   boot-test [--analyze] [RECIPE...]
-#                       swbuild fetch of the targets (none: the packages
+#                       boot-test.sh of the targets (none: the packages
 #                       the world's lines keep), with the world's rows,
-#                       as promote takes them (world_rows), the images
-#                       they need to run, then boot-test.sh of them,
-#                       which deploys them and all they NEED (--analyze:
-#                       with systemd-analyze's report, which needs bash,
-#                       coreutils and gzip), its annotation posted pass or
-#                       fail
+#                       as promote takes them (world_rows), which deploys
+#                       them and all they NEED, fetching the images not
+#                       here (--analyze: with systemd-analyze's report,
+#                       which needs bash, coreutils and gzip), its
+#                       annotation posted pass or fail
 #   converge RECIPE...  natively, round 2, a gate: every package of the
 #                       targets' plan resolved (swbuild resolve) with
 #                       round 1's world, every package's row
@@ -765,19 +764,18 @@ boot-test)
         shift
     fi
     # The world's rows (world_rows: every line, as promote takes them)
-    # are the root's fstab: swbuild fetch and boot-test.sh's deploy take
-    # the targets (none: the packages the world's lines keep) and all they
+    # are the root's fstab: boot-test.sh's swbuild deploy takes the
+    # targets (none: the packages the world's lines keep) and all they
     # NEED by its lines, as a system mounts them (the -passN builds left
-    # out), fetch the images not here, all at once, as swctl add installs
-    # a signed manifest's lines.  (Those of this build's steps aren't
-    # vetted yet: promote comes after this.)
+    # out), fetches the images not here, all at once, as swctl add
+    # installs a signed manifest's lines.  (Those of this build's steps
+    # aren't vetted yet: promote comes after this.)
     trap 'boot_annotation; cleanup' EXIT
     worlds
     world_rows
     bootstrap
     as_fstab
-    sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./swbuild fetch "$@"
-    sudo --preserve-env=BUILDKITE "${env[@]}" ./boot-test.sh --out boot-test "${analyze[@]}" "$@"
+    sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./boot-test.sh --out boot-test "${analyze[@]}" "$@"
     ;;
 install-test)
     if test $# -ne 0

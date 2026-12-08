@@ -35,8 +35,11 @@
 #                 which it changes) as /etc/boot-test-guest, with its unit
 #
 # Environment:
-#   FLUFFY        a Fluffy root holding RECIPEs' images and their lines
+#   FLUFFY        a Fluffy root holding RECIPEs' lines, and their images
 #                 (RECIPEs alone)
+#   FLUFFY_CACHE_REGISTRY
+#                 the cache swbuild deploy fetches the images FLUFFY lacks
+#                 from (CI's: its build root has only the lines)
 #   SIZE          the image's size (default 5G)
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)

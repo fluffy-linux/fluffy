@@ -2218,22 +2218,22 @@ cmd_check() {
     rm -f "$tree_file"
 }
 
-# system_set VAR LINES CMD TABLE [RECIPE...]: into VAR, the targets and
-# all they NEED, as a system mounts them (needs_closure -f: a -passN NEED
-# read as its final), by TABLE's lines, and into LINES, by name, each
-# one's line: what CMD, deploy or fetch, takes.  Without RECIPEs, the
-# packages TABLE keeps (kept_roots).
+# system_set VAR LINES TABLE [RECIPE...]: into VAR, the targets and all
+# they NEED, as a system mounts them (needs_closure -f: a -passN NEED read
+# as its final), by TABLE's lines, and into LINES, by name, each one's
+# line: what deploy takes.  Without RECIPEs, the packages TABLE keeps
+# (kept_roots).
 system_set() {
-    local __ss_set="$1" __ss_lines="$2" cmd="$3" t="$4" arg name
+    local __ss_set="$1" __ss_lines="$2" t="$3" arg name
     local -a todo=()
-    shift 4
+    shift 3
     for arg
     do
         recipe_arg "$arg"
         mount_name name "$recipe_name"
         if test "$name" != "$recipe_name"
         then
-            fatal "$cmd: $recipe_name is a -passN build, which no system mounts"
+            fatal "deploy: $recipe_name is a -passN build, which no system mounts"
         fi
         todo+=("$recipe_name")
     done
@@ -2243,33 +2243,11 @@ system_set() {
         kept_roots kept "$t"
         if (( ${#kept[@]} == 0 ))
         then
-            fatal "$cmd: the fstab keeps no package (X-fluffy.keep), and no package was named"
+            fatal "deploy: the fstab keeps no package (X-fluffy.keep), and no package was named"
         fi
         mapfile -t todo < <(printf '%s\n' "${!kept[@]}" | LC_ALL=C sort)
     fi
     needs_closure "$__ss_set" "$__ss_lines" "$t" -f "${todo[@]}"
-}
-
-# swbuild fetch [RECIPE...] (CI's boot test): the images of system_set
-# (without RECIPEs, the kept set's), each fetched by its line's image
-# checksum if it is not here.
-cmd_fetch() {
-    local name src img fstab
-    local -a sys_set=() get=()
-    local -A lines=()
-    table_load fstab "$FSTAB"
-    system_set sys_set lines fetch "$fstab" "$@"
-    for name in "${sys_set[@]}"
-    do
-        fs_str "${lines[$name]}" source src
-        if ! image_sum img "$src"
-        then
-            fatal "fetch: $name's line names no image by its sha256: $src"
-        fi
-        get+=("$src" "$img")
-    done
-    reg_get "${get[@]}"
-    log "fetch: ${#sys_set[@]} images here"
 }
 
 # plan_fetch PKG...: the images of PKGs resolved line or cache made here:
@@ -2789,8 +2767,10 @@ cmd_resolve() {
 # swbuild deploy TARGET [RECIPE...]: the images a system mounts for
 # RECIPEs' packages (without RECIPEs, the packages the fstab keeps:
 # system_set) and all they NEED, from FLUFFY's lines and images (the running
-# system's without FLUFFY), copied into TARGET/sw (one there with the
-# line's sha256 kept; never over another image), and their lines as
+# system's without FLUFFY; an image not there fetched into it first, by
+# its line's image checksum, when a cache, FLUFFY_CACHE_REGISTRY, is set:
+# CI's boot test), copied into TARGET/sw (one there with the line's
+# sha256 kept; never over another image), and their lines as
 # TARGET/etc/swbuild/fstab, replaced whole, in the fstab's order.  No
 # -passN build: a NEED of one is the final image the system mounts at its
 # mount point, and one without that final is fatal.  bootstrap.sh merges TARGET/etc/swbuild/fstab over
@@ -2801,15 +2781,15 @@ cmd_deploy() {
         fatal "Usage: $0 deploy <target> [recipe...]"
     fi
     local target="$1" name src img t fstab
-    local -a sys_set=()
-    local -A deployed=() lines=()
+    local -a sys_set=() get=()
+    local -A deployed=() lines=() file=() sum=()
     shift
     if ! test -d "$target"
     then
         fatal "deploy: no directory $target"
     fi
     table_load fstab "$FSTAB"
-    system_set sys_set lines deploy "$fstab" "$@"
+    system_set sys_set lines "$fstab" "$@"
     # Each image under its own name, its sha256 in it: another build of
     # its VERSION TARGET has is another file, which stays, so removing the
     # deploy undoes it.
@@ -2821,14 +2801,20 @@ cmd_deploy() {
         then
             fatal "deploy: $name's line names no image by its sha256: $src"
         fi
-        if ! test -f "${FLUFFY:-}$src"
-        then
-            fatal "deploy: ${FLUFFY:-}$src, the image $name's line names, is missing"
-        fi
+        file["$name"]="$src" sum["$name"]="$img"
         if ! check_sha256 "${FLUFFY:-}$src" "$img"
         then
-            fatal "deploy: ${FLUFFY:-}$src is not the image $name's line names"
+            if ! cache_enabled
+            then
+                fatal "deploy: ${FLUFFY:-}$src, the image $name's line names, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+            fi
+            get+=("${FLUFFY:-}$src" "$img")
         fi
+    done
+    reg_get "${get[@]}"
+    for name in "${sys_set[@]}"
+    do
+        src="${file[$name]}" img="${sum[$name]}"
         if ! check_sha256 "$target$src" "$img"
         then
             cp --reflink=auto -- "${FLUFFY:-}$src" "$target$src.new"
