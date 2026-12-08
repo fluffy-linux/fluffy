@@ -199,10 +199,9 @@ fi
 # them is given the checkout's boot/grub/grub.head and grub.entries (the
 # user's machine's: a 4K console, a libvirt entry).  Only for a root that
 # boots, one with grub installed (its /boot/grub/i386-pc or x86_64-efi,
-# grub-install's) and swctl: a CI step's build root never boots, and is
-# bootstrapped before its step fetches the images its fstab names, which
-# its /init would refuse (build 257); the boot test writes its image's
-# after installing grub.
+# grub-install's) and swctl: a CI step's build root never boots (its
+# /init would refuse the images its step has yet to fetch: build 257);
+# the boot test runs this again once it has installed grub.
 mkdir -p "$FLUFFY/etc/sw"
 for f in grub.head grub.entries
 do

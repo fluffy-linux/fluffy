@@ -356,18 +356,18 @@ then
     cat "$OUT/grub-install.log" >&2
     die "grub-install failed"
 fi
-# Its grub.cfg, now that it has a grub: write_grub, inside the image with
-# its own swctl's common.sh, as bootstrap.sh writes a booting root's.
-if ! chroot "$MNT" /init /sw/bash/bin/bash -c 'source /sw/swctl/bin/common.sh && write_grub ""' \
-    > "$OUT/grub-write.log" 2>&1
+# Its grub.cfg, now that it has a grub: bootstrap.sh again, which does
+# only what is not done yet, and writes a root's once it boots (grub
+# installed, swctl mounted).
+if ! (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap-grub.log" 2>&1
 then
-    cat "$OUT/grub-write.log" >&2
-    die "write_grub failed on the image"
+    cat "$OUT/bootstrap-grub.log" >&2
+    die "bootstrap.sh failed on the image, with grub installed"
 fi
 cfg="$MNT/boot/grub/grub.cfg"
 if ! test -f "$cfg"
 then
-    cat "$OUT/grub-write.log" >&2
+    cat "$OUT/bootstrap-grub.log" >&2
     die "no grub.cfg was written on the image (the image mounts no /sw/linux, or no /sw/swctl)"
 fi
 cp "$cfg" "$OUT/grub.cfg"
