@@ -39,7 +39,6 @@ then
         gperf-pass1
         grep-pass1
         gzip-pass1
-        help2man-pass1
         libgcc
         linux-headers
         make-pass1
@@ -64,7 +63,6 @@ else
         gperf
         grep
         gzip
-        help2man
         libgcc
         linux-headers
         make
@@ -79,9 +77,8 @@ fi
 
 # Bootstrapped with the autotools m4's release tarball was made with.
 # bootstrap runs autopoint and gzip, the build gperf (gnulib's lookup
-# tables), xgettext, msgmerge and msgfmt (the translations), makeinfo
-# (the manual) and help2man, with perl (the man page), which the release
-# tarball ships made.  m4 comes before all of them (gcc needs gmp, which
+# tables), xgettext, msgmerge and msgfmt (the translations) and makeinfo
+# (the manual), which the release tarball ships made.  m4 comes before all of them (gcc needs gmp, which
 # needs m4), so in cross-build their pass1 builds stand in.
 source autoconf.common
 source automake.common
@@ -97,16 +94,20 @@ MAKE() {
         --prefix=/sw/m4
     # The translations as make dist merges them with m4.pot.
     make -j$(nproc) -C po update-po
-    make -j$(nproc)
+    make -j$(nproc) $NO_DOCS
 }
+
+# No documentation: the man page (help2man's) is left out of every make,
+# and the rule that makes it (one of BUILT_SOURCES) runs true.
+NO_DOCS='HELP2MAN=true man_MANS='
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) $NO_DOCS check
 }
 
 INSTALL() {
     config_shell
-    make install
+    make $NO_DOCS install
     drop_docs $DESTDIR/sw/m4
 }

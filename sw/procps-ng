@@ -9,17 +9,16 @@ VERSION=4.0.7
 
 # Built straight from Fluffy's branch (our commits on upstream's v4.0.7
 # tag): swbuild fetches the pinned commit with git.  The tag has no
-# configure, Makefile.in, gettext files or translated man pages, so MAKE
-# runs autogen.sh, as upstream makes its release tarball, with the
-# autoconf, automake and libtool the release was made with (2.72, 1.17,
-# 2.5.4), from their Fluffy branches, and gettext's autopoint; make
-# writes the translated man pages with po4a, run from its git tree.
+# configure, Makefile.in or gettext files, so MAKE runs autogen.sh, as
+# upstream makes its release tarball, with the autoconf, automake and
+# libtool the release was made with (2.72, 1.17, 2.5.4), from their
+# Fluffy branches, and gettext's autopoint.  No translated man pages:
+# configure finds no po4a.
 ARCHIVES=(
     428e6866e0f48fc700746d3d14918f593ccde663 https://github.com/fluffy-linux/procps.git#refs/heads/fluffy/v$VERSION
     2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
     9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17
     b381d8fba8bb438b60e06fc3b6aa1981626ea089 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4-debian
-    5d4c70797ee716aefe259fb57bb9c9c416fd2782 https://github.com/fluffy-linux/po4a.git#refs/heads/fluffy/v0.74
 )
 
 NEEDS=(
@@ -94,7 +93,6 @@ MAKE() {
     automake_build
     libtool_build
     autopoint_wrapper
-    po4a_build
     $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site \
     $CONFIG_SHELL ./configure \
@@ -115,17 +113,6 @@ autopoint_wrapper() {
     printf '#!%s\nexec %s /sw/gettext/bin/autopoint "$@"\n' \
         "$CONFIG_SHELL" "$CONFIG_SHELL" > .autotools/bin/autopoint
     chmod +x .autotools/bin/autopoint
-}
-
-# po4a, run from its git tree by perl, beside the autotools, where
-# configure finds it: its Man module needs nothing beyond perl's own
-# modules and gettext's msgmerge and msgfmt.
-po4a_build() {
-    mkdir -p .po4a
-    tar -xf ../po4a.tar -C .po4a
-    printf '#!%s\nexec perl -I %s %s "$@"\n' "$CONFIG_SHELL" \
-        "$PWD/.po4a/po4a/lib" "$PWD/.po4a/po4a/po4a" > .autotools/bin/po4a
-    chmod +x .autotools/bin/po4a
 }
 
 CHECK() {

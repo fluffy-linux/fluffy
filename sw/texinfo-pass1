@@ -7,9 +7,9 @@ VERSION=7.3
 # has no configure or Makefile.in files, so MAKE runs autogen.sh with
 # the autoconf, automake and libtool the release tarball was made with
 # (2.72, 1.18.1, 2.5.4); make writes what else the tarball ships made:
-# texindex.awk (gawk), the stamped tta/C sources (perl and gawk), the
-# message catalogs and the man pages (help2man), but this pass leaves
-# those two out (see texinfo_make).  The two gperf tables tta's gnulib
+# texindex.awk (gawk), the stamped tta/C sources (perl and gawk) and the
+# message catalogs, but this pass leaves the catalogs out (see
+# texinfo_make).  The two gperf tables tta's gnulib
 # needs are committed on the branch (they would need a cycle).
 ARCHIVES=(
     0530744fcb04fe73c6b6c0d7f568c3a0765f4f54 https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION
@@ -50,15 +50,14 @@ source config_shell.common
 source drop.common
 source libtool.common
 
-# Two things the release tarball ships made are left out of this pass,
-# since what makes them is built with its makeinfo: the message catalogs
-# (gettext-pass1 builds its manuals with it), both the programs' (with
+# The message catalogs the release tarball ships made are left out of
+# this pass, since what makes them is built with its makeinfo
+# (gettext-pass1 builds its manuals with it): both the programs' (with
 # --disable-nls) and texi2any's translations of the strings it writes
-# into documents, and the man pages help2man writes (all but pod2texi.1
-# and the hand-written ones: help2man-pass1 builds its manual with it).
-# The final texinfo has both.
+# into documents.  The final texinfo has them.  No documentation: the man
+# pages are left out (man_MANS=), as in the final.
 texinfo_make() {
-    make -j$(nproc) generated_mans=pod2texi.1 document_strings_mo_files= "$@"
+    make -j$(nproc) man_MANS= document_strings_mo_files= "$@"
 }
 
 MAKE() {

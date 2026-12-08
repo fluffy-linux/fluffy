@@ -11,9 +11,7 @@ VERSION=2.73
 # tag): swbuild fetches the pinned commit with git.  The tag has no
 # configure or Makefile.in, so MAKE regenerates them with autoconf-pass1
 # and automake-pass1 in cross-build, the previous autoconf and automake in
-# fluffy-build.  The man pages are made with help2man 1.49.3, the
-# release's: help2man-pass1 in cross-build, since help2man's own build
-# needs coreutils, whose build needs autoconf.
+# fluffy-build.
 ARCHIVES=(
     d956a6c0eee45c59523a7404e5ebc83705f4065c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v$VERSION
 )
@@ -58,7 +56,6 @@ then
         glibc
         grep
         gzip-pass1
-        help2man-pass1
         libgcc
         libstdcpp
         libtool
@@ -84,7 +81,6 @@ else
         glibc
         grep
         gzip
-        help2man
         libgcc
         libstdcpp
         libtool
@@ -109,16 +105,19 @@ MAKE() {
     autoreconf -i
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/autoconf
-    make -j$(nproc)
+    make -j$(nproc) $NO_DOCS
 }
+
+# No documentation: the man pages (help2man's) are left out of every make.
+NO_DOCS='dist_man_MANS='
 
 CHECK() {
     config_shell
-    make -j$(nproc) check TESTSUITEFLAGS=-j$(nproc)
+    make -j$(nproc) $NO_DOCS check TESTSUITEFLAGS=-j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    make install
+    make $NO_DOCS install
     drop_docs $DESTDIR/sw/autoconf
 }

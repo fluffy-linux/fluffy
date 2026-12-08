@@ -20,11 +20,8 @@ NEEDS=(
 )
 
 # From git the build also runs bison (the grammars), gperf (gnulib's
-# lookup tables), makeinfo (the manuals) and help2man (the man pages,
-# which it writes by running the programs; spit is a Python script),
-# which the release tarball ships made.  gettext's own copy of help2man
-# needs perl's Locale::gettext, which Fluffy lacks (it is in neither LFS
-# nor BLFS), so MAKE runs Fluffy's help2man instead.
+# lookup tables) and makeinfo (the manuals), which the release tarball
+# ships made.
 BUILD_NEEDS=(
     bash-pass1
     bison-pass1
@@ -37,7 +34,6 @@ BUILD_NEEDS=(
     gperf-pass1
     grep-pass1
     gzip-pass1
-    help2man-pass1
     linux-headers
     make-pass1
     ncurses-pass1
@@ -67,9 +63,9 @@ MAKE() {
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/gettext \
         --disable-shared
-    # The man pages' HTML is groff's, and groff comes later; this pass
-    # installs no documentation.
-    make -j$(nproc) man_HTML= HELP2MAN='$(PERL) -w -- '"$(command -v help2man)"
+    # No documentation: the man pages (help2man's) and their HTML
+    # (groff's) are not made.
+    make -j$(nproc) man_MANS= notrans_man_MANS= man_HTML=
 }
 
 # As LFS's chapter 7 gettext: msgfmt, msgmerge and xgettext.  Beyond LFS,

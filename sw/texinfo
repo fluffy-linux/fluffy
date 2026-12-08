@@ -12,8 +12,8 @@ VERSION=7.3
 # has no configure or Makefile.in files, so MAKE runs autogen.sh with
 # the autoconf, automake and libtool the release tarball was made with
 # (2.72, 1.18.1, 2.5.4); make writes what else the tarball ships made:
-# texindex.awk (gawk), the stamped tta/C sources (perl and gawk), the
-# message catalogs and the man pages (help2man).  The two gperf tables
+# texindex.awk (gawk), the stamped tta/C sources (perl and gawk) and the
+# message catalogs.  The two gperf tables
 # tta's gnulib needs are committed on the branch (they would need a cycle).
 ARCHIVES=(
     0530744fcb04fe73c6b6c0d7f568c3a0765f4f54 https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION
@@ -43,7 +43,6 @@ then
         glibc
         grep
         gzip
-        help2man-pass1
         libgcc
         linux-headers
         make
@@ -67,7 +66,6 @@ else
         glibc
         grep
         gzip
-        help2man
         libgcc
         linux-headers
         make
@@ -94,17 +92,20 @@ MAKE() {
     $CONFIG_SHELL ./autogen.sh
     $CONFIG_SHELL ./configure \
         --prefix=/sw/texinfo
-    make -j$(nproc)
+    make -j$(nproc) $NO_DOCS
 }
+
+# No documentation: the man pages (help2man's and pod2man's) are left out of every make.
+NO_DOCS='man_MANS='
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) $NO_DOCS check
 }
 
 INSTALL() {
     config_shell
-    make install
+    make $NO_DOCS install
     drop_docs $DESTDIR/sw/texinfo
     drop_la $DESTDIR/sw/texinfo
 }

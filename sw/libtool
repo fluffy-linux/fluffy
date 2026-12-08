@@ -12,13 +12,10 @@ VERSION=2.6.2
 # gl-mod/bootstrap submodules.  The tag has no configure or Makefile.in;
 # its bootstrap makes them with autoconf-pass1 and automake-pass1 in
 # cross-build, the previous autoconf and automake in fluffy-build (2.73
-# and 1.18.1, the versions the release tarball was made with).  The man
-# pages are made with help2man, the release's 1.49.3, from its tag (a Perl
-# script that writes itself; Fluffy doesn't package it), the manual with
-# makeinfo.
+# and 1.18.1, the versions the release tarball was made with).  The
+# manual is made with makeinfo.
 ARCHIVES=(
     4acc227f2ea2f06c01546b46326732d5f6d6ccfa https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v$VERSION
-    0503f547e06b5d3fd91533aae86b560e104140d7 https://github.com/fluffy-linux/help2man.git#refs/tags/v1.49.3
 )
 
 NEEDS=(
@@ -84,25 +81,24 @@ source config_shell.common
 source drop.common
 
 MAKE() {
-    mkdir .help2man
-    tar -xf ../help2man.tar -C .help2man
-    perl .help2man/help2man/help2man.PL --stdout > .help2man/help2man.pl
-
     config_shell
     $CONFIG_SHELL ./bootstrap --skip-git --skip-po --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/libtool
-    make -j$(nproc) HELP2MAN="perl $PWD/.help2man/help2man.pl"
+    make -j$(nproc) $NO_DOCS
 }
+
+# No documentation: the man pages (help2man's) are left out of every make.
+NO_DOCS='dist_man1_MANS='
 
 CHECK() {
     config_shell
-    make -j$(nproc) HELP2MAN="perl $PWD/.help2man/help2man.pl" check TESTSUITEFLAGS=-j$(nproc)
+    make -j$(nproc) $NO_DOCS check TESTSUITEFLAGS=-j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    make HELP2MAN="perl $PWD/.help2man/help2man.pl" install
+    make $NO_DOCS install
     rm -fv $DESTDIR/sw/libtool/lib/libltdl.a
     drop_docs $DESTDIR/sw/libtool
     drop_la $DESTDIR/sw/libtool

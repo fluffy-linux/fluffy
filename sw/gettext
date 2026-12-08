@@ -47,9 +47,7 @@ then
         glibc
         gperf-pass1
         grep-pass1
-        groff-pass1
         gzip-pass1
-        help2man-pass1
         libgcc
         libstdcpp
         linux-headers
@@ -79,9 +77,7 @@ else
         glibc
         gperf
         grep
-        groff
         gzip
-        help2man
         libgcc
         libstdcpp
         linux-headers
@@ -98,13 +94,9 @@ else
 fi
 
 # From git the build also runs bison (the grammars), gperf (gnulib's
-# lookup tables), makeinfo (the manuals), help2man (the man pages, which
-# it writes by running the programs; spit is a Python script) and groff
-# (their HTML), which the release tarball ships made.  In cross-build
-# gperf, groff, help2man, python and texinfo come after gettext and need
-# it, so their pass1 builds stand in.  gettext's own copy of help2man
-# needs perl's Locale::gettext, which Fluffy lacks (it is in neither LFS
-# nor BLFS), so MAKE runs Fluffy's help2man instead.
+# lookup tables) and makeinfo (the manuals), which the release tarball
+# ships made.  In cross-build gperf, python and texinfo come after
+# gettext and need it, so their pass1 builds stand in.
 source autoconf.common
 source automake.common
 source config_shell.common
@@ -123,26 +115,28 @@ MAKE() {
         --prefix=/sw/gettext \
         --disable-static \
         --docdir=/sw/gettext/share/doc/gettext-$VERSION
-    make -j$(nproc) HELP2MAN='$(PERL) -w -- '"$(command -v help2man)"
+    make -j$(nproc) $NO_DOCS
     # The examples' translations, installed with them, as make dist
     # writes them from the release's templates.
     make -j$(nproc) -C gettext-tools/examples/po update-po
 }
 
+# No documentation: the man pages (help2man's, from the programs) and
+# their HTML (groff's) are left out of every make.
+NO_DOCS='man_MANS= notrans_man_MANS= man_HTML='
+
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) $NO_DOCS check
 }
 
-# Beyond LFS: spit, a Python script, and its pages are left out; they are
-# sw/gettext-spit, which NEEDS python (gettext can't: see there).
+# Beyond LFS: spit, a Python script, is left out; it is sw/gettext-spit,
+# which NEEDS python (gettext can't: see there).
 INSTALL() {
     config_shell
-    make install
+    make $NO_DOCS install
     chmod -v 0755 $DESTDIR/sw/gettext/lib/preloadable_libintl.so
-    rm -v $DESTDIR/sw/gettext/bin/spit \
-        $DESTDIR/sw/gettext/share/man/man1/spit.1 \
-        $DESTDIR/sw/gettext/share/doc/gettext-$VERSION/spit.1.html
+    rm -v $DESTDIR/sw/gettext/bin/spit
     drop_docs $DESTDIR/sw/gettext
     drop_la $DESTDIR/sw/gettext
 }

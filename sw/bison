@@ -13,9 +13,9 @@ VERSION=3.8.2
 # configure, Makefile.in, gnulib files, translations or built manuals,
 # so MAKE runs bootstrap with the autoconf and automake the release
 # tarball was made with (2.71, 1.16.4), and gettext's autopoint; make
-# writes the man page with help2man, the manual with makeinfo, the
-# scanners with flex and gnulib's iconv_open tables with gperf, and the
-# translations are merged as the release's make dist did.
+# writes the manual with makeinfo, the scanners with flex and gnulib's
+# iconv_open tables with gperf, and the translations are merged as the
+# release's make dist did.
 ARCHIVES=(
     7e74d4f28c2d9198c51d3f5ef89b966026eb77b9 https://github.com/fluffy-linux/bison.git#refs/heads/fluffy/v$VERSION
     f34e77a91cea33634e90ced37d73f02f9b05d6b1 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.71
@@ -47,7 +47,6 @@ then
         gperf-pass1
         grep-pass1
         gzip-pass1
-        help2man-pass1
         libgcc
         linux-headers
         m4
@@ -74,7 +73,6 @@ else
         gperf
         grep
         gzip
-        help2man
         libgcc
         linux-headers
         m4
@@ -108,25 +106,28 @@ MAKE() {
     make -j$(nproc) -C po update-po
     make -j$(nproc) -C runtime-po update-po
     make -j$(nproc) -C gnulib-po update-po
-    make -j$(nproc)
+    make -j$(nproc) $NO_DOCS
     # bison's parser as make dist ships it (its gen-synclines step): the
     # branch's src/parse-gram.c was made by bison 3.8.1 without #line
     # marks, and the release's by this bison, with them.  make then
     # builds bison again with it.
     make -j$(nproc) gen-synclines distdir=.
-    make -j$(nproc)
+    make -j$(nproc) $NO_DOCS
     # The installed examples without the #line marks extexi leaves in
     # them, as make dist ships them (its examples-unline step).
     make -j$(nproc) examples-unline distdir=.
 }
 
+# No documentation: the man pages (bison.1, help2man's, and yacc.1) are left out of every make.
+NO_DOCS='dist_man_MANS= nodist_man_MANS='
+
 CHECK() {
     config_shell
-    make -j$(nproc) check TESTSUITEFLAGS=-j$(nproc)
+    make -j$(nproc) $NO_DOCS check TESTSUITEFLAGS=-j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    make install
+    make $NO_DOCS install
     drop_docs $DESTDIR/sw/bison
 }
