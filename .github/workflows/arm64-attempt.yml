@@ -1,0 +1,82 @@
+# arm64, attempt 0: how far a cross world gets on an arm64 runner.
+#
+# Runs only on a push to this branch.  One GitHub-hosted arm64 runner
+# (ubuntu-24.04-arm): what the runner has (architecture, CPUs, memory,
+# disk, /dev/kvm), then the host set up as the infra repository's
+# provision/provision.sh does but for what a local build needs (its ORAS
+# is linux_amd64, and nothing is published here), then CROSS=1
+# swbuild build sw/world in /mnt/ci, as a cross build runs locally, until
+# its first failure or the job's limit.  host-build takes the target from
+# uname -m: aarch64-fluffy-linux-gnu.
+#
+# Nothing is shared with the x86_64 world: no FLUFFY_CACHE_REGISTRY, so
+# swbuild neither looks up nor fetches anything in the registry (and a
+# local build never publishes); the root's fstab is this runner's own; no
+# Buildkite, no secrets, no token permissions.
+name: arm64-attempt-0
+
+on:
+  push:
+    branches: ["arm64-attempt-0"]
+
+permissions: {}
+
+jobs:
+  attempt:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+      - name: The runner
+        run: |
+          uname -a
+          nproc
+          free -h
+          df -h / /mnt || df -h /
+          if test -e /dev/kvm; then ls -l /dev/kvm; else echo "no /dev/kvm"; fi
+
+      - name: The host (provision.sh's, less ORAS and the Buildkite agent)
+        run: |
+          set -euxo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          sudo -E apt-get update
+          sudo -E apt-get -y install --no-install-recommends \
+              autoconf automake autopoint bison build-essential bzip2 ca-certificates curl \
+              flex gawk gettext git gnupg gperf gzip help2man libdw-dev libelf-dev libffi-dev libltdl-dev libtool m4 patch \
+              perl pkg-config python3 signify-openbsd squashfs-tools texinfo xz-utils zlib1g-dev
+          sudo install -d -m 755 /sw/bash/bin
+          sudo ln -sfn /usr/bin/bash /sw/bash/bin/bash
+          sudo ln -sfn bash /sw/bash/bin/sh
+          # ctypes.sh at infra's provision/versions commit.
+          git init -q /tmp/ctypes.sh
+          git -C /tmp/ctypes.sh fetch -q --depth 1 \
+              https://github.com/fluffy-linux/ctypes.sh.git ca66ae5299e12407a6cae98be4a01b45b648e24d
+          git -C /tmp/ctypes.sh checkout -q FETCH_HEAD
+          (cd /tmp/ctypes.sh && autoreconf -vif && ./configure && make && sudo make install)
+          sudo ldconfig
+
+      - name: Fluffy, and its root
+        run: |
+          set -euxo pipefail
+          git init -q "$HOME/fluffy"
+          git -C "$HOME/fluffy" fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C "$HOME/fluffy" checkout -q FETCH_HEAD
+          sudo mkdir -p /mnt/ci/sw
+          # A mount of its own, bound on itself, as gha-agent.sh's.
+          if ! mountpoint -q /mnt/ci; then sudo mount --bind /mnt/ci /mnt/ci; fi
+
+      - name: CROSS=1 swbuild build sw/world
+        run: |
+          cd "$HOME/fluffy"
+          time sudo env -u FLUFFY_CACHE_REGISTRY FLUFFY=/mnt/ci CROSS=1 ./swbuild build sw/world
+
+      - name: How far it got
+        if: always()
+        run: |
+          if test -f /mnt/ci/sw/.build/fstab
+          then
+              echo "$(wc -l < /mnt/ci/sw/.build/fstab) packages built:"
+              sed -E 's|^/sw/([^ ]+)\.squashfs .*|\1|' /mnt/ci/sw/.build/fstab
+          else
+              echo "nothing built"
+          fi
+          df -h / /mnt || df -h /
