@@ -17,16 +17,17 @@
 # is made once too, since one that landed and lost its answer can't be
 # made again (its keys are used).
 #
-#   plan RECIPE...      the targets' plan (swbuild plan), resolved (swbuild
-#                       resolve, from nothing) against the cache: the row
-#                       of each package cached (vetted or .built) set,
-#                       and the steps of the rest, the affected cone,
-#                       uploaded at once (ci/pipeline.py steps), each
-#                       build after the cone's builds it waits for; check
-#                       steps too for each cached image neither vetted
-#                       nor .checked; then a wait and CI's gates; an
-#                       annotation counting them; a verify build's static
-#                       pipeline uploaded instead
+#   plan RECIPE...      every recipe's users and groups checked (mkuid.sh
+#                       --check); the targets' plan (swbuild plan),
+#                       resolved (swbuild resolve, from nothing) against
+#                       the cache: the row of each package cached (vetted
+#                       or .built) set, and the steps of the rest, the
+#                       affected cone, uploaded at once (ci/pipeline.py
+#                       steps), each build after the cone's builds it
+#                       waits for; check steps too for each cached image
+#                       neither vetted nor .checked; then a wait and CI's
+#                       gates; an annotation counting them; a verify
+#                       build's static pipeline uploaded instead
 #   build RECIPE        ci/cache.py build RECIPE, with the rows of what
 #                       its build waits for (its plan: rows.py --of): its
 #                       image, cached by now (early cutoff) or built; its
@@ -441,6 +442,10 @@ boot_annotation() {
 case "$kind" in
 plan)
     (( $# > 0 )) || { echo "Usage: ci/step plan RECIPE..." >&2; exit 2; }
+    # Every sw/*.passwd and sw/*.group: the ranges, systemd's foreign
+    # range, no duplicate, no member without its group (milliseconds).
+    ./mkuid.sh --check
+    took mkuid
     # As the agent's user, with no root: swbuild plan and resolve read
     # only recipes, the cache (natively, and the worlds pinned first; a
     # verify build's, its own).
