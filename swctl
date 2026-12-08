@@ -162,43 +162,44 @@ world_check() {
 
 # The world read (world_read): its lines by package (the name of their
 # mount point, /sw/NAME): w_fs (the line), w_needs (fs_needs -f), w_img
-# (the image's sha256), w_src (the image's file, as the world names it).  A cross world's -passN builds, the bootstrap's stages
-# mounted where their final is, are no package to install (NOTES: they
+# (the image's sha256), w_src (the image's file, as the world names
+# it).  A cross world's -passN builds, the bootstrap's stages mounted
+# where their final is, are no package to install (NOTES: they
 # are never distributed): their lines are passed over, and a NEED of one
 # is read as the final there (libgcc NEEDS glibc-pass1, which is glibc),
 # as swbuild deploy and bootstrap.sh read them.
 declare -A w_fs=() w_needs=() w_img=() w_src=()
 world_table="$NULL"
-world_line() {
-    local tgt name v
-    local -a needs=()
-    if fs_is_pass "$1"
-    then
-        return 0
-    fi
-    fs_str "$1" target tgt
-    name="${tgt##*/}"
-    if test "$tgt" != "/sw/$name"
-    then
-        fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
-    fi
-    require_plain_name "$name" "swctl: a world's line mounts no /sw/NAME: $tgt"
-    if test -n "${w_fs[$name]:-}"
-    then
-        fatal "swctl: two lines of $name in the world"
-    fi
-    w_fs["$name"]="$1"
-    fs_needs needs "$1" -f
-    w_needs["$name"]="${needs[*]}"
-    if ! fs_sum v "$1"
-    then
-        fatal "swctl: the world's line of $name names no image by its sha256"
-    fi
-    w_img["$name"]="$v"
-    fs_str "$1" source v
-    w_src["$name"]="$v"
-}
 world_read() {
+    world_line() {
+        local tgt name v
+        local -a needs=()
+        if fs_is_pass "$1"
+        then
+            return 0
+        fi
+        fs_str "$1" target tgt
+        name="${tgt##*/}"
+        if test "$tgt" != "/sw/$name"
+        then
+            fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
+        fi
+        require_plain_name "$name" "swctl: a world's line mounts no /sw/NAME: $tgt"
+        if test -n "${w_fs[$name]:-}"
+        then
+            fatal "swctl: two lines of $name in the world"
+        fi
+        w_fs["$name"]="$1"
+        fs_needs needs "$1" -f
+        w_needs["$name"]="${needs[*]}"
+        if ! fs_sum v "$1"
+        then
+            fatal "swctl: the world's line of $name names no image by its sha256"
+        fi
+        w_img["$name"]="$v"
+        fs_str "$1" source v
+        w_src["$name"]="$v"
+    }
     table_each "$world_table" world_line
 }
 
@@ -291,15 +292,15 @@ image_file() {
 
 # table_mounts VAR TABLE: into VAR, TABLE's mounts, "SOURCE TARGET" a
 # line, sorted: what mounts_changed compares.
-mount_pair() {
-    local src tgt
-    fs_str "$1" source src
-    fs_str "$1" target tgt
-    __tm_pairs+=("$src $tgt")
-}
 table_mounts() {
     local -n __tm="$1"
     local -a __tm_pairs=()
+    mount_pair() {
+        local src tgt
+        fs_str "$1" source src
+        fs_str "$1" target tgt
+        __tm_pairs+=("$src $tgt")
+    }
     table_each "$2" mount_pair
     __tm="$(printf '%s\n' "${__tm_pairs[@]}" | LC_ALL=C sort)"
 }
@@ -469,14 +470,6 @@ sw_is_tree() {
     test "$type" == "tmpfs"
 }
 
-# sw_tree_line FS: the line FS's package mounted on /sw/NAME (sw_switch).
-sw_tree_line() {
-    local src tgt
-    fs_str "$1" source src
-    fs_str "$1" target tgt
-    mount_squashfs "$src" "$tgt" ro,X-mount.mkdir
-}
-
 # sw_switch: on the running system whose /sw is a tree of its own
 # (sw_is_tree, the caller's to ask), /etc/sw/fstab's packages made a new
 # tree, put beneath /sw and the old one detached, at once (NOTES,
@@ -522,6 +515,13 @@ sw_unstage() {
 
 sw_switch() {
     local t ns tree dev rc t0="${EPOCHREALTIME/./}" anchored=/run/swctl/anchored
+    # sw_tree_line FS: the line FS's package mounted on /sw/NAME.
+    sw_tree_line() {
+        local src tgt
+        fs_str "$1" source src
+        fs_str "$1" target tgt
+        mount_squashfs "$src" "$tgt" ro,X-mount.mkdir
+    }
     exec {ns}< /proc/1/ns/mnt
     call setns "int:$ns" "int:$(( CLONE_NEWNS ))"
     exec {ns}<&-
@@ -944,39 +944,6 @@ cmd_remove() {
     log "swctl: ${#set[@]} packages installed; $change_how"
 }
 
-# The images /etc/sw/fstab names (clean_line), by path.
-declare -A named=()
-clean_line() {
-    local src
-    fs_str "$1" source src
-    named["$src"]=1
-}
-
-# The lines undo puts back (undo_line): each one's image there, from the
-# snapshot's /var/sw if not.
-undo_snap=""
-undo_line() {
-    local src tgt sum
-    fs_str "$1" source src
-    fs_str "$1" target tgt
-    if ! image_sum sum "$src"
-    then
-        fatal "swctl: $undo_snap/etc/sw/fstab's $tgt names no image by its sha256: $src"
-    fi
-    check_sha256 "$src" "$sum" && return 0
-    if ! test -f "$undo_snap$src"
-    then
-        fatal "swctl: $src is neither in /var/sw nor in $undo_snap: nothing changed"
-    fi
-    cp --reflink=auto "$undo_snap$src" "$src.new"
-    if ! check_sha256 "$src.new" "$sum"
-    then
-        rm -f "$src.new"
-        fatal "swctl: $undo_snap$src is not its image: nothing changed"
-    fi
-    mv -f "$src.new" "$src"
-}
-
 # swctl undo [SNAPSHOT]: the packages the running system had when
 # SNAPSHOT (one of /.snapshots' swctl made, by its name; the newest by
 # default) was taken, put back, at once: its /etc/sw/fstab and the world
@@ -1001,6 +968,29 @@ cmd_undo() {
     local snap t linux_old linux_new
     local -a snaps=()
     local -A head=()
+    # undo_line FS: the line FS's image in /var/sw, copied from the
+    # snapshot's if not.
+    undo_line() {
+        local src tgt sum
+        fs_str "$1" source src
+        fs_str "$1" target tgt
+        if ! image_sum sum "$src"
+        then
+            fatal "swctl: $snap/etc/sw/fstab's $tgt names no image by its sha256: $src"
+        fi
+        check_sha256 "$src" "$sum" && return 0
+        if ! test -f "$snap$src"
+        then
+            fatal "swctl: $src is neither in /var/sw nor in $snap: nothing changed"
+        fi
+        cp --reflink=auto "$snap$src" "$src.new"
+        if ! check_sha256 "$src.new" "$sum"
+        then
+            rm -f "$src.new"
+            fatal "swctl: $snap$src is not its image: nothing changed"
+        fi
+        mv -f "$src.new" "$src"
+    }
     snapshots_of snaps ""
     if (( ${#snaps[@]} == 0 ))
     then
@@ -1021,7 +1011,6 @@ cmd_undo() {
     fi
     world_load "$snap/var/sw/fstab" head
     fstab_source linux_old /etc/sw/fstab /sw/linux
-    undo_snap="$snap"
     table_load t "$snap/etc/sw/fstab"
     table_each "$t" undo_line
     table_source linux_new "$t" /sw/linux
@@ -1045,7 +1034,13 @@ cmd_undo() {
 # "it's not something a user should ever have to worry about").
 clean_images() {
     local t f n=0 bytes=0 size
-    named=()
+    # The images /etc/sw/fstab names (clean_line), by path.
+    local -A named=()
+    clean_line() {
+        local src
+        fs_str "$1" source src
+        named["$src"]=1
+    }
     if ! test -f "$root/etc/sw/fstab"
     then
         fatal "swctl: no $root/etc/sw/fstab"

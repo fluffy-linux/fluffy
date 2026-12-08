@@ -157,9 +157,11 @@ kept_as() {
     test "$how" == "$3"
 }
 # lines_of FSTAB: how many lines FSTAB has.
-count_line() { n=$(( n + 1 )); }
 lines_of() {
     local t n=0
+    count_line() {
+        n=$(( n + 1 ))
+    }
     table_load t "$1"
     table_each "$t" count_line
     dlcall mnt_free_table "$t"

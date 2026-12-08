@@ -1748,12 +1748,6 @@ plan_label() {
     printf '[%d/%d]' "$(( plan_at[$1] + 1 ))" "${#order[@]}"
 }
 
-# plan_needs_step PKG: dfs's step over the plan's NEEDS.
-plan_needs_step() {
-    # (Names are plain, checked: split as words, no here-string's pipe.)
-    step_deps=(${pkg_needs[$1]:-})
-}
-
 # plan_mounts PKG: pkg_mounts[PKG], what PKG's build mounts (its
 # BUILD_NEEDS and all they NEED, in plan order), worked out once.
 plan_mounts() {
@@ -1762,7 +1756,12 @@ plan_mounts() {
     then
         return 0
     fi
-    # run_set P: plan_run[P], P and all it NEEDS (which may loop natively).
+    # run_set P: plan_run[P], P and all it NEEDS (which may loop natively),
+    # by plan_needs_step, dfs's step over the plan's NEEDS.
+    plan_needs_step() {
+        # (Names are plain, checked: split as words, no here-string's pipe.)
+        step_deps=(${pkg_needs[$1]:-})
+    }
     run_set() {
         if test -n "${plan_run[$1]+x}"
         then
