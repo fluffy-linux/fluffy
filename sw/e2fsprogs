@@ -65,12 +65,16 @@ else
     )
 fi
 
+source config_shell.common
+
+# e2fsprogs' makefiles (MCONFIG) set SHELL = /bin/sh and their rules
+# run $(SHELL), and Fluffy has no /bin/sh: every make names bash.
 MAKE() {
 
     mkdir -p build
     cd build
 
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     CONFIG_SITE=/sw/glibc/share/config.site \
     CPPFLAGS='-DVENDOR_E2FSCK_CONF="\"/sw/*/etc/e2fsck.conf\"" -DVENDOR_MKE2FS_CONF="\"/sw/*/etc/mke2fs.conf\""' \
     $CONFIG_SHELL ../configure \
@@ -86,21 +90,23 @@ MAKE() {
         --with-systemd-unit-dir=/sw/e2fsprogs/lib/systemd/system \
         --with-udev-rules-dir=/sw/e2fsprogs/lib/udev/rules.d \
         --without-crond-dir
-    make
+    make SHELL=/sw/bash/bin/bash
 }
 
 CHECK() {
+    config_shell
     local d
     for d in lib/et lib/ss lib/e2p lib/ext2fs lib/support misc e2fsck debugfs resize
     do
-        make -C "build/$d" check
+        make SHELL=/sw/bash/bin/bash -C "build/$d" check
     done
 }
 
 INSTALL() {
+    config_shell
     cd build
-    make install
-    make install-libs
+    make SHELL=/sw/bash/bin/bash install
+    make SHELL=/sw/bash/bin/bash install-libs
     rm -fv $DESTDIR/sw/e2fsprogs/lib/{libcom_err,libe2p,libext2fs,libss}.a
     chmod -v u+w $DESTDIR/sw/e2fsprogs/lib/{libcom_err,libe2p,libext2fs,libss}.so.* 2>/dev/null || true
 

@@ -80,12 +80,14 @@ else
     )
 fi
 
+source config_shell.common
+
 MAKE() {
     mkdir .help2man
     tar -xf ../help2man.tar -C .help2man
     perl .help2man/help2man/help2man.PL --stdout > .help2man/help2man.pl
 
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     $CONFIG_SHELL ./bootstrap --skip-git --skip-po --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/libtool
@@ -93,10 +95,12 @@ MAKE() {
 }
 
 CHECK() {
+    config_shell
     make HELP2MAN="perl $PWD/.help2man/help2man.pl" check
 }
 
 INSTALL() {
+    config_shell
     make HELP2MAN="perl $PWD/.help2man/help2man.pl" install
     rm -fv $DESTDIR/sw/libtool/lib/libltdl.a
 }

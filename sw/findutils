@@ -94,9 +94,10 @@ fi
 # and needs it, so in cross-build texinfo-pass1 stands in.
 source autoconf.common
 source automake.common
+source config_shell.common
 
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     autoconf_build
     automake_build
     $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
@@ -109,6 +110,7 @@ MAKE() {
 }
 
 CHECK() {
+    config_shell
     # gnulib's test-regex-el fails here: the regex fastmap disagrees with
     # the plain match for \xd3, \xf2 and \xf3 against \xf2 in the Greek
     # (ISO-8859-7) locale.  Fluffy's tarball build marked it as expected
@@ -117,6 +119,7 @@ CHECK() {
 }
 
 INSTALL() {
+    config_shell
     make install localstatedir=/sw/findutils/var/locate
     rm -rf $DESTDIR/sw/findutils/var
 }

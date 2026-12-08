@@ -102,13 +102,14 @@ fi
 
 source autoconf.common
 source automake.common
+source config_shell.common
 source libtool.common
 
 # The autotools are built beside the source, not in it as usual: autogen.sh
 # lists every C file in the tree for xgettext (po/update-potfiles), the
 # autotools' own included.
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     local tools="$PWD/../autotools"
     autoconf_build ../autoconf "$tools"
     automake_build ../automake "$tools"
@@ -159,11 +160,13 @@ autopoint_wrapper() {
 }
 
 CHECK() {
+    config_shell
     make check-programs
     bash ./tests/run.sh --nonroot login findmnt misc/glob-paths setarch
 }
 
 INSTALL() {
+    config_shell
     make usrsbin_execdir=/sw/util-linux/bin install
     find $DESTDIR/sw/util-linux -name '*.la' -delete
     rm -rf $DESTDIR/sw/util-linux/lib/sysusers.d

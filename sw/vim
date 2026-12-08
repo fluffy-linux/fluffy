@@ -70,19 +70,24 @@ else
     )
 fi
 
+source config_shell.common
+
+# vim's src/Makefile sets SHELL = /bin/sh, and Fluffy has no /bin/sh:
+# every make names bash.
 MAKE() {
 
     echo '#define SYS_VIMRC_FILE "/sw/vim/etc/vimrc"' >> src/feature.h
 
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/vim \
         --with-tlib=ncurses
-    make
+    make SHELL=/sw/bash/bin/bash
 }
 
 INSTALL() {
-    make install
+    config_shell
+    make SHELL=/sw/bash/bin/bash install
 
     ln -sv vim $DESTDIR/sw/vim/bin/vi
 

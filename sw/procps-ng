@@ -84,10 +84,11 @@ fi
 
 source autoconf.common
 source automake.common
+source config_shell.common
 source libtool.common
 
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     autoconf_build
     automake_build
     libtool_build
@@ -127,10 +128,15 @@ po4a_build() {
 }
 
 CHECK() {
+    config_shell
     make check
 }
 
+# po/Makefile, from the gettext 0.14.1 autopoint gives configure.ac's
+# AM_GNU_GETTEXT_VERSION, sets SHELL = /bin/sh and runs mkinstalldirs with
+# $(SHELL), and Fluffy has no /bin/sh: make install names bash.
 INSTALL() {
-    make install
+    config_shell
+    make SHELL=/sw/bash/bin/bash install
     find $DESTDIR/sw/procps-ng -name '*.la' -delete
 }

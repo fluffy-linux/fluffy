@@ -83,6 +83,8 @@ else
     )
 fi
 
+source config_shell.common
+
 # As BLFS 13.1-systemd builds it.  git's tag has no configure (only its
 # release tarball does), so BLFS's configure options become the Makefile
 # variables they set:
@@ -94,6 +96,7 @@ fi
 # wish, and Fluffy has no Tk, so they're not built (BLFS has Tk as an
 # option).
 MAKE() {
+    config_shell
     cat > config.mak << END
 prefix = /sw/git
 perllibdir = /sw/git/lib/perl5/5.44/site_perl
@@ -115,9 +118,11 @@ END
 # No controlling terminal: some tests check that git fails rather than
 # prompts, and with one git would ask on /dev/tty and wait.
 CHECK() {
+    config_shell
     GIT_UNZIP=nonexist setsid -w make test -k
 }
 
 INSTALL() {
+    config_shell
     make install
 }

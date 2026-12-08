@@ -45,9 +45,10 @@ BUILD_NEEDS=(
 
 source autoconf.common
 source automake.common
+source config_shell.common
 
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     autoconf_build
     automake_build
     # autogen.sh runs make -f Makefile.devel, whose rules run autoconf
@@ -58,11 +59,12 @@ MAKE() {
     gperf_make
 }
 
-# As gperf's: no PDF.
+# As gperf's: no PDF, and bash as make's SHELL.
 gperf_make() {
-    make TEXI2PDF=: "$@"
+    make SHELL=/sw/bash/bin/bash TEXI2PDF=: "$@"
 }
 
 INSTALL() {
+    config_shell
     gperf_make install
 }

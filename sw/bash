@@ -73,21 +73,27 @@ else
     )
 fi
 
+source config_shell.common
+
+# bash's configure writes SHELL = /bin/sh into its makefiles
+# (MAKE_SHELL), whose rules run $(SHELL) scripts, and Fluffy has no
+# /bin/sh: every make names bash.
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/bash \
         --without-bash-malloc \
         --with-installed-readline \
         --docdir=/sw/bash/share/doc/bash-$VERSION \
         CPPFLAGS='-DSYS_PROFILE="\"/sw/*/etc/profile:/etc/profile\""'
-    make
+    make SHELL=/sw/bash/bin/bash
 }
 
 CHECK() {
+    config_shell
     expect -c '
 set timeout -1
-spawn make tests
+spawn make SHELL=/sw/bash/bin/bash tests
 expect eof
 lassign [wait] _ _ _ value
 exit $value
@@ -99,7 +105,8 @@ exit $value
 }
 
 INSTALL() {
-    make install
+    config_shell
+    make SHELL=/sw/bash/bin/bash install
     ln -sv bash $DESTDIR/sw/bash/bin/sh
 
     install -dm755 $DESTDIR/sw/bash/etc

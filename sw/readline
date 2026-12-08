@@ -65,22 +65,29 @@ else
     )
 fi
 
+source config_shell.common
+
+# readline's configure writes SHELL = /bin/sh into its makefiles
+# (MAKE_SHELL), whose rules run $(SHELL) scripts, and Fluffy has no
+# /bin/sh: every make names bash.
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/readline \
         --disable-static \
         --with-curses \
         --docdir=/sw/readline/share/doc/readline-$VERSION \
         CPPFLAGS='-DSYS_INPUTRC="\"/sw/*/etc/inputrc:/etc/inputrc\""'
-    make
+    make SHELL=/sw/bash/bin/bash
 }
 
 CHECK() {
-    make check
+    config_shell
+    make SHELL=/sw/bash/bin/bash check
 }
 
 INSTALL() {
-    make install
+    config_shell
+    make SHELL=/sw/bash/bin/bash install
     install -v -m644 doc/*.{ps,pdf,html,dvi} $DESTDIR/sw/readline/share/doc/readline-$VERSION
 }

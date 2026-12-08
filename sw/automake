@@ -106,8 +106,10 @@ else
     )
 fi
 
+source config_shell.common
+
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     $CONFIG_SHELL ./bootstrap
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/automake \
@@ -116,12 +118,14 @@ MAKE() {
 }
 
 CHECK() {
+    config_shell
     make -j$(($(nproc)>4?$(nproc):4)) check
 }
 
 # aclocal finds other packages' macros (libtool's, pkgconf's, gettext's)
 # through a dirlist in its own macro directory; its lines may be globs.
 INSTALL() {
+    config_shell
     make install
     echo '/sw/*/share/aclocal' > $DESTDIR/sw/automake/share/aclocal/dirlist
 }

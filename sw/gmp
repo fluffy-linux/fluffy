@@ -88,10 +88,11 @@ fi
 
 source autoconf.common
 source automake.common
+source config_shell.common
 source libtool.common
 
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     autoconf_build
     automake_build
     libtool_build
@@ -117,11 +118,13 @@ MAKE() {
 }
 
 CHECK() {
+    config_shell
     make check 2>&1 | tee gmp-check-log
     test "$(awk '/# PASS:/{total+=$3} ; END{print total}' gmp-check-log)" -ge 199
 }
 
 INSTALL() {
+    config_shell
     make install
     make install-html
     rm -fv $DESTDIR/sw/gmp/lib/libgmp*.la

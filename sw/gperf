@@ -76,9 +76,10 @@ fi
 
 source autoconf.common
 source automake.common
+source config_shell.common
 
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     autoconf_build
     automake_build
     # autogen.sh runs make -f Makefile.devel, whose rules run autoconf
@@ -91,15 +92,19 @@ MAKE() {
 }
 
 # The PDF manual, which needs TeX, is never installed (doc's check
-# target remakes all the manuals, so CHECK skips it too).
+# target remakes all the manuals, so CHECK skips it too).  gperf's
+# makefiles set SHELL = /bin/sh, and Fluffy has no /bin/sh: they get
+# bash.
 gperf_make() {
-    make TEXI2PDF=: "$@"
+    make SHELL=/sw/bash/bin/bash TEXI2PDF=: "$@"
 }
 
 CHECK() {
+    config_shell
     gperf_make check
 }
 
 INSTALL() {
+    config_shell
     gperf_make install
 }

@@ -82,9 +82,10 @@ fi
 # with.  bootstrap also checks for bison, m4 and gzip.
 source autoconf.common
 source automake.common
+source config_shell.common
 
 MAKE() {
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     autoconf_build
     automake_build
     $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
@@ -105,10 +106,12 @@ MAKE() {
 NO_DOCS='dist_man_MANS= INFO_DEPS='
 
 CHECK() {
+    config_shell
     make $NO_DOCS 'LOG_COMPILER=bash -c '\''case "$$0" in *.sh) exec bash "$$0" "$$@";; *) exec "$$0" "$$@";; esac'\''' check
 }
 
 INSTALL() {
+    config_shell
     make $NO_DOCS SUIDMODE="-m 4755" install
     install -d -m755 $DESTDIR/sw/inetutils/sbin
     ln -sfv ../bin/ifconfig $DESTDIR/sw/inetutils/sbin/ifconfig

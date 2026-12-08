@@ -70,6 +70,12 @@ else
     )
 fi
 
+source config_shell.common
+
+# tcl's configure writes SHELL = /bin/sh into its Makefile
+# (MAKEFILE_SHELL), whose rules run $(SHELL) and the bundled packages'
+# configure scripts with it, and Fluffy has no /bin/sh: every make names
+# bash.
 MAKE() {
     # The release's packages each carry a copy of TEA's tclconfig (their
     # "make dist" adds it); from git they share pkgs/tclconfig.
@@ -80,13 +86,13 @@ MAKE() {
 
     SRCDIR=$(pwd)
     cd unix
-    export CONFIG_SHELL=/sw/bash/bin/bash
+    config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/tcl \
         --mandir=/sw/tcl/share/man \
         --disable-rpath \
         TCL_PACKAGE_PATH="/sw/*/lib"
-    make
+    make SHELL=/sw/bash/bin/bash
 
     # Linux From Scratch's edits (13.1-systemd, chapter 8, "Tcl-8.6.18"):
     # configure writes the build and source directories into
@@ -117,19 +123,21 @@ MAKE() {
 }
 
 CHECK() {
+    config_shell
     cd unix
     # Each test's name as it starts (t), and a failure's body (b, the
     # default): a hung test is the last one named.  (CI build 143's
     # check-tcl hung for hours with only "socket.test" to go on.)
-    LC_ALL=C.UTF-8 make test TESTFLAGS="-verbose bt"
+    LC_ALL=C.UTF-8 make SHELL=/sw/bash/bin/bash test TESTFLAGS="-verbose bt"
 }
 
 INSTALL() {
+    config_shell
     cd unix
-    make install
+    make SHELL=/sw/bash/bin/bash install
     chmod 644 $DESTDIR/sw/tcl/lib/libtclstub8.6.a
     chmod -v u+w $DESTDIR/sw/tcl/lib/libtcl8.6.so
-    make install-private-headers
+    make SHELL=/sw/bash/bin/bash install-private-headers
     ln -sfv tclsh8.6 $DESTDIR/sw/tcl/bin/tclsh
     if test -f $DESTDIR/sw/tcl/share/man/man3/Thread.3
     then
