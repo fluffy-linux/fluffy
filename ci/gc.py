@@ -3,11 +3,15 @@
          [--max-minutes M]
 
 The binary cache's garbage collector.  It keeps:
-  - the roots: for each mode (cross, native), the N (10) newest world
-    manifests of the branch (main) and the one its moving tag names, with
-    every image their rows name: a tag <recipe-checksum>, or that with
-    .built, .checked or .tree (the deferred checks' tree), whose recipe
-    checksum is a row's;
+  - the roots: for each mode (cross, native), the N (10) newest vetted
+    world manifests of the branch (main) and the one its moving tag
+    names, with every image their rows name: a tag <recipe-checksum>, or
+    that with .built, .checked or .tree (the deferred checks' tree), whose
+    recipe checksum is a row's.  A world is vetted when every row's
+    recipe is (its tag <recipe-checksum> is there): a held native world
+    whose install test failed is not, and is no root (the owner: "A
+    failing package has no need to stay"), nor does it take a vetted
+    world's place among the N;
   - anything created or tagged in the last D (3) days: a running or recent
     build's .built, .checked and .tree images, and worlds of other branches
     while they are new.  Three days is far longer than a build (a step's
@@ -182,26 +186,34 @@ def options():
 
 def roots_of(reg, vers, manifests, tmp, branch, keep):
     """The roots, {digest: (mode, commit, fstab file)}: per mode, the
-    branch's keep newest worlds and the one its moving tag names."""
+    branch's keep newest vetted worlds (every row's recipe vetted) and
+    the one its moving tag names."""
     tags_of = {digest: ts for _, digest, _, ts in vers}
+    vetted = {m.group(1) for _, _, _, ts in vers for t in ts if (m := RECIPE_TAG.fullmatch(t)) and not m.group(2)}
     moving_tag = {world.branch_tag(branch, mode): mode for mode in ("cross", "native")}
     moving = {}
     for _, digest, _, ts in vers:
         for t in ts:
             if t in moving_tag:
                 moving[moving_tag[t]] = digest
-    roots, mode_n = {}, {}
+    roots, mode_n, unvetted = {}, {}, {}
     for digest, created, mode, wbranch, rev, f in sorted(
             worlds(reg, vers, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
         if world.commit_tag(rev, mode) not in tags_of.get(digest, []):
             continue
-        if wbranch == branch and mode_n.get(mode, 0) < keep or moving.get(mode) == digest:
+        if moving.get(mode) == digest:
             roots[digest] = (mode, rev, f)
-            if wbranch == branch:
-                mode_n[mode] = mode_n.get(mode, 0) + 1
+        if wbranch != branch or mode_n.get(mode, 0) >= keep:
+            continue
+        if not all(row["recipe"] in vetted for row in fstab.lines(f)):
+            unvetted[mode] = unvetted.get(mode, 0) + 1
+            continue
+        roots[digest] = (mode, rev, f)
+        mode_n[mode] = mode_n.get(mode, 0) + 1
     for mode in ("cross", "native"):
         t = ", and the one its tag names" if moving.get(mode) else ""
-        log(f"gc: {branch}'s {mode} worlds kept: {mode_n.get(mode, 0)}{t}")
+        u = f"; {unvetted[mode]} not vetted, passed over" if unvetted.get(mode) else ""
+        log(f"gc: {branch}'s {mode} worlds kept: {mode_n.get(mode, 0)}{t}{u}")
     return roots
 
 
