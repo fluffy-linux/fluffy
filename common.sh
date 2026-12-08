@@ -501,7 +501,7 @@ mount_field() {
 # the kernel special case's twin (NOTES, the road to v1).  IMAGE is
 # mounted in a mount namespace of a subshell's own, gone with it.
 install_init() {
-    local tmp new="$1/init.new" sum_new sum_old=""
+    local tmp new="$1/init.new"
     tmp="$(mktemp -d)"
     if ! (
         call unshare "int:$(( CLONE_NEWNS ))"
@@ -515,12 +515,9 @@ install_init() {
         fatal "no bin/init from $2: $1/init left as it is"
     fi
     rmdir "$tmp"
-    read -r sum_new _ < <(sha256sum "$new")
-    if test -f "$1/init"
-    then
-        read -r sum_old _ < <(sha256sum "$1/init")
-    fi
-    if test "$sum_new" == "$sum_old"
+    # (Compared by sha256sum, coreutils', which swctl NEEDS: cmp is
+    # diffutils', which no package the system keeps needs.)
+    if test -f "$1/init" && test "$(sha256sum < "$new")" == "$(sha256sum < "$1/init")"
     then
         rm -f "$new"
         return 0
