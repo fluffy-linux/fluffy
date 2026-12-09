@@ -1,0 +1,22 @@
+#!/sw/bash/bin/bash
+# nitro's getty@: getty@TTY a getty on TTY ($1), a virtual terminal
+# (tty1, linux's terminal) or any other a serial line (ttyS0, ttyAMA0,
+# hvc0: its speed kept, a vt220 at the other end), as agetty runs on
+# each.  Its login program is unshare, which
+# runs login (for the name typed, \u) in a mount namespace of its own, a
+# copy of PID 1's: the session keeps the /sw tree it logged in on when
+# swctl switches PID 1's (NOTES), and, propagation unchanged (unshare
+# makes every mount private by default), its mounts and the system's
+# reach each other as on any system: / and below are shared (init.c).
+export PATH='/sw/*/bin'
+case "$1" in
+tty[0-9]*)
+    line=("$1" linux)
+    ;;
+*)
+    line=(--keep-baud 115200,57600,38400,9600 "$1" vt220)
+    ;;
+esac
+exec agetty --login-program /sw/util-linux/bin/unshare \
+    --login-options '--mount --propagation unchanged -- login -- \u' \
+    --noreset --noclear "${line[@]}"

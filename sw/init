@@ -10,16 +10,29 @@ VERSION=1.0
 # Kept from the start (KEEP=system): the least system boots with it.
 KEEP=system
 
+# init.c, PID 1 until it execs nitro, with nitro's search list for its
+# services (/sw/*/etc/nitro:/etc/nitro); and init's own services: SYS
+# (setup, what the system needs before any other service; reincarnate,
+# swctl's re-execution of nitro), LOG (every service's output) and
+# getty@ (a getty, its login program unshare).
 ARCHIVES=(
-    97a880324cc0ef1eba663688d5d39913bd5c6b928dbdc9e2e53141796e8d5a86 file://init.c
+    0d330031de338d5414dc356c1f4155112d27a28b8cbf2281b52d480b9a9e66b5 file://init.c
+    53ed21bd0ba8f56754cb39e19f1522bcbfd13683b91dee16390293289ab16fda file://init.nitro-setup
+    b4c6e9037040fa341179710fd370ab220d31660bdaeb26681e3750b326450c21 file://init.nitro-log
+    8c2b0d29378f495251eeb117d7abb922c76b0e171da1b615733325955757fdab file://init.nitro-getty
 )
 
-# What it runs: systemd, else the emergency shell, bash (init.c); its
-# units' gettys, agetty (util-linux), and their login, shadow's (sw-login).
+# What it runs: nitro, else the emergency shell, bash (init.c); the
+# services' scripts, bash, with coreutils and util-linux's mount; the
+# gettys, agetty (util-linux), and their login, shadow's, through
+# util-linux's unshare.  And udev, the least system's device manager,
+# whose nitro services are its own (sw/udev).
 NEEDS=(
     bash
+    coreutils
+    nitro
     shadow
-    systemd
+    udev
     util-linux
 )
 
@@ -49,50 +62,29 @@ MAKE() {
 INSTALL() {
     mkdir -p $DESTDIR/sw/init/bin
     cp -v init $DESTDIR/sw/init/bin/init
-    # init by another name: the gettys' login program (init.c, sw_login).
-    ln -sv init $DESTDIR/sw/init/bin/sw-login
 
-    # Every service in a mount namespace of its own, a copy of PID 1's
-    # taken when it starts, so that it keeps the /sw tree it found when
-    # swctl switches PID 1's (NOTES, "Applying installs to a running
-    # system"): a drop-in for all services, among the units systemd reads
-    # from /sw/*/lib/systemd/system.  Not for the units whose work is the
-    # system's mounts (their mounts would stay in their namespace):
-    # remount-fs, machine-id-commit, user-runtime-dir@ (a login's
-    # /run/user/UID), sysext and confext, nspawn@, machined, portabled and
-    # mountfsd (mounts for containers and clients), volatile-root.  Nor
-    # for the emergency and rescue shells, which repair the system's own
-    # mounts.  60- after 50-, so these win.
-    local d=$DESTDIR/sw/init/lib/systemd/system u
-    mkdir -p $d/service.d
-    printf '[Service]\nPrivateMounts=yes\n' > $d/service.d/50-fluffy-sw.conf
-    for u in systemd-remount-fs systemd-machine-id-commit user-runtime-dir@ \
-        systemd-sysext systemd-confext systemd-nspawn@ systemd-machined \
-        systemd-portabled systemd-mountfsd systemd-volatile-root \
-        emergency rescue
-    do
-        mkdir -p $d/$u.service.d
-        printf '[Service]\nPrivateMounts=no\n' > $d/$u.service.d/60-fluffy-sw.conf
-    done
+    # nitro's services, read-only here, where nitro finds them
+    # (/sw/*/etc/nitro).  SYS/reincarnate a link to a link in /run that
+    # only swctl makes (init.c, sw_reexec): absent, nitro shuts down.
+    # getty@TTY, the gettys: getty@tty1, the screen's, a directory of that
+    # name (nitro runs the template's run with tty1); SYS/setup starts one
+    # on each serial console.  A getty is stopped with a hangup, as a
+    # terminal's line dropping: login passes it on to the session's shell,
+    # which ignores TERM (nitro kills it 7 s later regardless).
+    local d=$DESTDIR/sw/init/etc/nitro
+    install -Dm0755 init.nitro-setup $d/SYS/setup
+    ln -sv /run/nitro/reincarnate $d/SYS/reincarnate
+    install -Dm0755 init.nitro-log $d/LOG/run
+    install -Dm0755 init.nitro-getty $d/getty@/run
+    echo h > $d/getty@/down-signal
+    mkdir -v $d/getty@tty1
 
-    # A login works as on any system, mounts and all, but keeps its /sw
-    # (user, 2026-12-06: "for the user we want mounts to work like they
-    # normally would.  But we want our version /sw").  systemd's own
-    # namespaces are slaves (a mount made in one reaches no other, with
-    # MountFlags=shared too: shared,slave), so the gettys run in PID 1's
-    # and their login program, sw-login, makes the login a plain copy of
-    # it (init.c, sw_login): mounts both ways, /sw its own.  Each unit's
-    # command as systemd's, with --login-program.
-    for u in getty@ container-getty@
-    do
-        mkdir -p $d/$u.service.d
-        printf '[Service]\nPrivateMounts=no\nExecStart=\nExecStart=-agetty --login-program /sw/init/bin/sw-login --noreset --noclear - ${TERM}\n' \
-            > $d/$u.service.d/60-fluffy-sw.conf
-    done
-    for u in serial-getty@ console-getty
-    do
-        mkdir -p $d/$u.service.d
-        printf '[Service]\nPrivateMounts=no\nExecStart=\nExecStart=-agetty --login-program /sw/init/bin/sw-login --noreset --noclear --keep-baud 115200,57600,38400,9600 - ${TERM}\n' \
-            > $d/$u.service.d/60-fluffy-sw.conf
-    done
+    # Fluffy's name (os-release), which agetty's greeting (\S) and other
+    # programs read when /etc has none: /sw/*/lib/os-release.
+    mkdir -p $DESTDIR/sw/init/lib
+    cat > $DESTDIR/sw/init/lib/os-release << "EOF"
+NAME="Fluffy Linux"
+ID=fluffy
+PRETTY_NAME="Fluffy Linux"
+EOF
 }

@@ -17,8 +17,20 @@
 /* The packages' tree, and where init makes it before moving it there. */
 #define SW_DIR "/sw"
 #define SW_STAGING "/run/sw.boot"
-#define SYSTEMD_PATH "/sw/systemd/lib/systemd/systemd"
-/* Where swctl leaves the next tree for PID 1 to switch to as systemd
+/* PID 1's end is nitro (static: it keeps running whatever happens to
+ * /sw), given its services' directories as a search list: every
+ * package's, then /etc's (Fluffy's nitro, glibc's GLOB_PATHS: GLOB.md
+ * 3.2).  A service in a later directory overrides one of the same name
+ * in an earlier one, the whole directory: so an /etc/nitro/NAME holding
+ * only a file "down" masks a package's NAME (nitro leaves it down).
+ * nitro looks a service up there each time it starts it, and again at
+ * a rescan: so after a switch of /sw, the new tree's. */
+#define NITRO_PATH "/sw/nitro/bin/nitro"
+#define NITRO_DIRS "/sw/*/etc/nitro:/etc/nitro"
+/* What nitro execs instead of shutting down (its SYS/reincarnate, a link
+ * to this one): swctl's link to /init when nitro is to re-execute. */
+#define NITRO_REINCARNATE "/run/nitro/reincarnate"
+/* Where swctl leaves the next tree for PID 1 to switch to as nitro
  * re-executes (sw_reexec): in a tmpfs of swctl's own, private. */
 #define SW_NEXT "/run/swctl/stage/sw"
 #ifndef MOVE_MOUNT_BENEATH
@@ -235,9 +247,10 @@ static int snapshot_requested(void)
  * boot alone: an overlay of it, its changes in a tmpfs (made on the
  * root's /sw, which is empty until the packages' tree goes on the new
  * root's), the pseudo file systems moved into it, and it made the root
- * (as switch_root does: moved onto /, then chroot).  systemd-remount-fs
- * is masked in it: /etc/fstab's options for / name the btrfs subvolume,
- * not an overlay.  Everything written is gone at the next boot; the
+ * (as switch_root does: moved onto /, then chroot).  It is read-write
+ * already, so SYS/setup leaves it be (/etc/fstab's options for / name the
+ * btrfs subvolume, not an overlay).  Everything written is gone at the
+ * next boot; the
  * snapshot is as it was.  0, or -1 (the boot goes on on the read-only
  * root). */
 #define OVERLAY_DIR "/sw"
@@ -263,9 +276,6 @@ static int overlay_root(void)
         if (mount(moved[i], target, NULL, MS_MOVE, NULL) < 0)
             fprintf(stderr, "init: %s not moved into the overlay: %s\n", moved[i], strerror(errno));
     }
-    unlink(OVERLAY_DIR "/root/etc/systemd/system/systemd-remount-fs.service");
-    if (symlink("/dev/null", OVERLAY_DIR "/root/etc/systemd/system/systemd-remount-fs.service") < 0)
-        fprintf(stderr, "init: systemd-remount-fs not masked: %s\n", strerror(errno));
     if (chdir(OVERLAY_DIR "/root") < 0 || mount(".", "/", NULL, MS_MOVE, NULL) < 0 ||
         chroot(".") < 0 || chdir("/") < 0) {
         fprintf(stderr, "init: the overlay not made the root: %s\n", strerror(errno));
@@ -275,29 +285,9 @@ static int overlay_root(void)
     return 0;
 }
 
-/* sw_login: as sw-login, agetty's --login-program (init's drop-ins for
- * the gettys): the login in a mount namespace of its own, a plain copy
- * of the getty's, PID 1's, then login, found in PATH, with agetty's
- * arguments.  Plain: the copy's shared mounts are peers of PID 1's, so
- * what the session mounts reaches the system and what the system mounts
- * reaches the session, as on any system; /sw, private in PID 1's once
- * swctl has switched it, is the session's own copy, so the session keeps
- * the tree it logged in on, a build in it never torn by a switch
- * (NOTES).  Without a namespace of its own (unshare refused), the login
- * goes on in the getty's, said so. */
-static int sw_login(char *argv[])
-{
-    if (unshare(CLONE_NEWNS) < 0)
-        fprintf(stderr, "sw-login: no mount namespace of its own: %s\n", strerror(errno));
-    argv[0] = (char *)"login";
-    execvp("login", argv);
-    fprintf(stderr, "sw-login: exec login failed: %s\n", strerror(errno));
-    return 127;
-}
-
-/* kmsg: MSG, as "init: MSG", in the kernel's log (the journal's), where
- * PID 1's stderr under systemd may reach no one; cut to the line's
- * buffer (snprintf gives the length it would have written). */
+/* kmsg: MSG, as "init: MSG", in the kernel's log (dmesg), which outlives
+ * the console's scrollback and is where swctl's tests look; cut to the
+ * line's buffer (snprintf gives the length it would have written). */
 static void kmsg(const char *msg)
 {
     char line[512];
@@ -311,17 +301,16 @@ static void kmsg(const char *msg)
         close(fd);
 }
 
-/* run_systemd: PID 1's end, systemd given ARGV (argv[0] its path); if it
- * can't run, the emergency shell (/sw/systemd/bin/init is a link to
- * SYSTEMD_PATH: no second try); if that can't either, a hang: PID 1 must
- * never end.  Its failures logged by kmsg, which reaches the console
- * too before systemd runs. */
-static _Noreturn void run_systemd(char *argv[])
+/* run_nitro: PID 1's end, nitro, given NITRO_DIRS; if it
+ * can't run, the emergency shell; if that can't either, a hang: PID 1
+ * must never end.  Its failures logged by kmsg, which reaches the
+ * console too. */
+static _Noreturn void run_nitro(void)
 {
     char msg[512];
-    argv[0] = (char *)SYSTEMD_PATH;
-    execv(SYSTEMD_PATH, argv);
-    snprintf(msg, sizeof(msg), "exec %s failed: %s; the emergency shell, %s", SYSTEMD_PATH, strerror(errno),
+    char *argv[] = { (char *)NITRO_PATH, (char *)NITRO_DIRS, NULL };
+    execv(NITRO_PATH, argv);
+    snprintf(msg, sizeof(msg), "exec %s failed: %s; the emergency shell, %s", NITRO_PATH, strerror(errno),
              EMERGENCY_SHELL);
     kmsg(msg);
     execl(EMERGENCY_SHELL, EMERGENCY_SHELL, (char *)NULL);
@@ -331,45 +320,41 @@ static _Noreturn void run_systemd(char *argv[])
         pause();
 }
 
-/* sw_reexec: PID 1, as systemd's own binary: systemd re-executing itself
- * (systemctl daemon-reexec, swctl's sw_switch), its binary's path covered
- * by /init, a bind mount swctl made over it in the old tree.  So the new
- * tree is put on /sw between the old systemd and the new, and no systemd
- * ever runs on a tree not its own: the bind mount taken away (the old
- * binary there again), the tree swctl left (SW_NEXT) put beneath /sw and
- * the old one detached, then systemd, with the arguments it gave itself
- * (its --deserialize fd among them, kept: nothing here closes a file).
- * Whatever fails, systemd is run all the same, from the tree on /sw,
- * new or old: PID 1 must never end.  swctl tells which by /sw. */
-static _Noreturn void sw_reexec(char *argv[])
+/* sw_reexec: PID 1, as nitro's SYS/reincarnate (a link to
+ * NITRO_REINCARNATE, which swctl made a link to /init): nitro, every
+ * process but PID 1 gone, executing this instead of shutting down.  The
+ * link removed (the next shutdown is one), the tree swctl left (SW_NEXT),
+ * if it left one, put beneath /sw and the old one detached, then nitro
+ * afresh, from the tree on /sw, new or old: PID 1 must never end.  swctl
+ * tells which by /sw. */
+static _Noreturn void sw_reexec(void)
 {
     char msg[512];
-    if (umount2(SYSTEMD_PATH, MNT_DETACH) < 0) {
-        snprintf(msg, sizeof(msg), "%s not uncovered: %s", SYSTEMD_PATH, strerror(errno));
-        kmsg(msg);
-    }
-    if (move_mount(AT_FDCWD, SW_NEXT, AT_FDCWD, SW_DIR, MOVE_MOUNT_BENEATH) < 0) {
-        snprintf(msg, sizeof(msg), "%s not put beneath %s, systemd re-executed on the old tree: %s",
+    struct stat st;
+    unlink(NITRO_REINCARNATE);
+    if (stat(SW_NEXT, &st) < 0) {
+        kmsg("no tree staged: nitro re-executed on /sw as it is");
+    } else if (move_mount(AT_FDCWD, SW_NEXT, AT_FDCWD, SW_DIR, MOVE_MOUNT_BENEATH) < 0) {
+        snprintf(msg, sizeof(msg), "%s not put beneath %s, nitro re-executed on the old tree: %s",
                  SW_NEXT, SW_DIR, strerror(errno));
         kmsg(msg);
     } else if (umount2(SW_DIR, MNT_DETACH) < 0) {
-        snprintf(msg, sizeof(msg), "the old tree not detached from %s, systemd re-executed on it: %s",
+        snprintf(msg, sizeof(msg), "the old tree not detached from %s, nitro re-executed on it: %s",
                  SW_DIR, strerror(errno));
         kmsg(msg);
     } else {
-        kmsg("/sw switched as systemd re-executed");
+        kmsg("/sw switched as nitro re-executed");
     }
-    run_systemd(argv);
+    run_nitro();
 }
 
 /*
- * As sw-login (by that name): sw_login.
- *
- * As PID 1 under systemd's own path (its re-execution, swctl's bind
- * mount over it): sw_reexec.
+ * As PID 1 by the name reincarnate (nitro's SYS/reincarnate, swctl's
+ * re-execution): sw_reexec.
  *
  * As PID 1, under the kernel: the pseudo file systems, the packages of
- * /etc/sw/fstab, then systemd, given init's arguments.  With
+ * /etc/sw/fstab, every mount shared, then nitro (the kernel's arguments
+ * for init are not passed on).  With
  * fluffy.snapshot on the kernel's command line, on an overlay of the
  * read-only root first (overlay_root).
  *
@@ -386,12 +371,9 @@ static _Noreturn void sw_reexec(char *argv[])
 int main(int argc, char *argv[])
 {
     const char *name = strrchr(argv[0], '/');
-    if (!strcmp(name ? name + 1 : argv[0], "sw-login"))
-        return sw_login(argv);
-
     int pid1 = getpid() == 1;
-    if (pid1 && !strcmp(argv[0], SYSTEMD_PATH))
-        sw_reexec(argv);
+    if (pid1 && !strcmp(name ? name + 1 : argv[0], "reincarnate"))
+        sw_reexec();
 
     if (!pid1) {
         if (argc < 2) {
@@ -425,13 +407,14 @@ int main(int argc, char *argv[])
     /* 2. Mount fluffy squashfs packages from /etc/sw/fstab (swctl's, or
      * bootstrap.sh's in a build root) in a tree of their own on /sw
      * (mount_fluffy_packages), the root as the kernel mounted it,
-     * read-only.  /etc/fstab is systemd's (its fstab generator and
-     * systemd-remount-fs). */
+     * read-only.  /etc/fstab's line for / is SYS/setup's, which remounts
+     * it read-write. */
     int failed = mount_fluffy_packages(FLUFFY_FSTAB);
 
-    /* 3. Prepare environment and forward arguments to systemd.  What this
-     * PATH reaches (execvp below, systemd, the emergency shell) walks its
-     * * itself: glibc's execvp, systemd's find_executable and bash. */
+    /* 3. Prepare the environment for nitro.  What this PATH reaches
+     * (execvp below; nitro's services, which inherit it; the emergency
+     * shell) walks its * itself: glibc's execvp and bash.  (nitro runs
+     * its services' scripts by path: it looks nothing up in PATH.) */
     setenv("PATH", "/sw/*/bin", 1);
     if (!pid1) {
         if (failed) {
@@ -445,7 +428,12 @@ int main(int argc, char *argv[])
         fprintf(stderr, "init: exec %s failed: %s\n", argv[1], strerror(errno));
         return 127;
     }
-    log_msg("executing systemd...");
+    /* Every mount shared (the kernel makes them private): a login's
+     * copy of PID 1's namespace (the getty's login program, unshare:
+     * sw/init's getty@) gets the system's mounts, and its own reach it. */
+    if (mount(NULL, "/", NULL, MS_REC | MS_SHARED, NULL) < 0)
+        fprintf(stderr, "init: / not made shared: %s\n", strerror(errno));
+    log_msg("executing nitro...");
     setenv("TERM", "linux", 0);
-    run_systemd(argv);
+    run_nitro();
 }

@@ -1,0 +1,20 @@
+#!/sw/bash/bin/bash
+# nitro's LOG, the logger of every service without a log link of its
+# own: each line stamped, into /run/log/nitro (RAM, as nitro keeps its
+# state), the file moved to nitro.old past about 1 MiB.  (svlogd or
+# s6-log would do this; Fluffy packages neither.)
+mkdir -p /run/log
+cd /run/log
+exec >> nitro
+n=0
+while IFS= read -r line
+do
+    printf '%(%F %T)T %s\n' -1 "$line"
+    n=$(( n + 21 + ${#line} ))
+    if test "$n" -gt 1048576
+    then
+        mv -f nitro nitro.old
+        exec >> nitro
+        n=0
+    fi
+done
