@@ -17,8 +17,9 @@
 #define FLUFFY_FSTAB "/etc/sw/fstab"
 /* The packages' tree. */
 #define SW_DIR "/sw"
-/* The package that is the kernel, its modules in it: the running
- * kernel's, from boot to shutdown (kernel_tied). */
+/* The package that is the kernel, its modules in it (kmod reads them
+ * only from /sw/linux): the running kernel's, from boot to shutdown,
+ * each generation carrying the boot's mount over (generation). */
 #define KERNEL_PKG "linux"
 /* PID 1's end is nitro (static: it keeps running whatever happens to
  * /sw), given its services' directories as a search list: every
@@ -155,17 +156,13 @@ static int loop_mount_squashfs(int file_fd, const char *image_path, const char *
 }
 
 /* A line of an fstab, as getmntent read it: its mount point (/sw/NAME,
- * checked when it is mounted: mount_line), its image, its type, what it
- * NEEDS (X-fluffy.needs, a list as the line has it, "" without one),
- * whether it is kernel-tied (kernel_tied), and its image opened (fd, or
- * -1 and errno: open_images).  A table: an fstab's lines, in its
- * order. */
+ * checked when it is mounted: mount_line), its image, its type, and its
+ * image opened (fd, or -1 and errno: open_images).  A table: an fstab's
+ * lines, in its order. */
 struct line {
     char *dir;
     char *image;
     char *type;
-    char *needs;
-    int tied;
     int fd;
     int errno_open;
 };
@@ -173,22 +170,6 @@ struct table {
     struct line *lines;
     int n;
 };
-
-/* needs_of: the line ENT's X-fluffy.needs, quoted ("a,b", as libmount
- * writes a list) or not, as a string of its own; "" without one. */
-static char *needs_of(struct mntent *ent)
-{
-    const char *key = "X-fluffy.needs=";
-    char *o = hasmntopt(ent, "X-fluffy.needs");
-    if (!o || strncmp(o, key, strlen(key)) != 0)
-        return strdup("");
-    o += strlen(key);
-    if (*o == '"') {
-        o++;
-        return strndup(o, strcspn(o, "\""));
-    }
-    return strndup(o, strcspn(o, ","));
-}
 
 /* read_table: the fstab PATH's lines into T; -1, said, if there is none
  * (or no memory for it). */
@@ -214,8 +195,6 @@ static int read_table(const char *path, struct table *t)
         l->dir = strdup(ent->mnt_dir);
         l->image = strdup(ent->mnt_fsname);
         l->type = strdup(ent->mnt_type);
-        l->needs = needs_of(ent);
-        l->tied = 0;
         l->fd = -1;
         l->errno_open = ENOENT;
     }
@@ -239,52 +218,6 @@ static const char *pkg_name(const struct line *l)
 {
     const char *slash = strrchr(l->dir, '/');
     return slash ? slash + 1 : l->dir;
-}
-
-/* find_line: T's line of the package NAME, or NULL. */
-static struct line *find_line(struct table *t, const char *name)
-{
-    for (int i = 0; i < t->n; i++)
-        if (!strcmp(pkg_name(&t->lines[i]), name))
-            return &t->lines[i];
-    return NULL;
-}
-
-/* kernel_tied: each of T's lines marked tied that is the kernel's
- * package (KERNEL_PKG) or NEEDS one that is, all the way down (each NEED
- * read as the package it is mounted as: a -passN as its final): what
- * must match the running kernel, its modules (kmod reads them only from
- * /sw/linux) and, later, what is built against them (a driver's modules
- * and their userspace).  A generation carries these over from the
- * running tree, as the boot mounted them, until the next boot
- * (generation). */
-static void kernel_tied(struct table *t)
-{
-    int changed = 1;
-    for (int i = 0; i < t->n; i++)
-        t->lines[i].tied = !strcmp(pkg_name(&t->lines[i]), KERNEL_PKG);
-    while (changed) {
-        changed = 0;
-        for (int i = 0; i < t->n; i++) {
-            struct line *l = &t->lines[i];
-            char needs[4096], *save, *need;
-            if (l->tied)
-                continue;
-            snprintf(needs, sizeof(needs), "%s", l->needs);
-            for (need = strtok_r(needs, ",", &save); need; need = strtok_r(NULL, ",", &save)) {
-                char *pass = strstr(need, "-pass");
-                struct line *dep;
-                if (pass && pass[5] && strspn(pass + 5, "0123456789") == strlen(pass + 5))
-                    *pass = '\0';
-                dep = find_line(t, need);
-                if (dep && dep->tied) {
-                    l->tied = 1;
-                    changed = 1;
-                    break;
-                }
-            }
-        }
-    }
 }
 
 /* mount_line: the line L's package, its image opened (open_images),
@@ -353,9 +286,7 @@ static void image_of(const char *dir, char *buf, size_t len)
  * then made read-only.  With CARRY (a generation's): CARRY[i], for T's
  * line i, a clone of the running tree's mount of it (open_tree), is put
  * on /sw/NAME as it is, its loop device shared with the running tree;
- * where it is -1, a kernel-tied package (kernel_tied) is not mounted
- * until the next boot (the running tree hasn't it), any other is
- * mounted from its image.  How many weren't mounted (-1: no /sw made).
+ * where it is -1, the package is mounted from its image.  How many weren't mounted (-1: no /sw made).
  * Nothing is written to the root, as PID 1 and in a chroot alike; the
  * root's /sw lies beneath, as it is. */
 static int mount_tree(struct table *t, const int *carry)
@@ -378,9 +309,6 @@ static int mount_tree(struct table *t, const int *carry)
             } else {
                 carried++;
             }
-        } else if (carry && l->tied) {
-            fprintf(stderr, "init: held until the next boot: %s, not mounted; the fstab has %s\n",
-                    l->dir, l->image);
         } else if (mount_line(SW_DIR, l) == 0) {
             mounted++;
         } else {
@@ -516,15 +444,16 @@ static void make_anchor(void)
  * generations").  In a copy of PID 1's mount namespace (joined, then
  * unshared: init is static and single-threaded, as setns needs), a new
  * tree is made by one rule, line by line of the fstab: carry over what
- * is unchanged, mount what is new, keep what is held.  A package the
+ * is unchanged, mount what is new, keep the kernel.  A package the
  * running tree has mounted from the image the fstab names is unchanged:
  * its mount is cloned (open_tree) and carried over, sharing its loop
  * device with the running tree, so that a change costs only what it
- * changes.  A kernel-tied one (kernel_tied) is carried over whatever
- * the fstab names, said where it names another image: it stays what the
- * system booted with (its image held open by its loop device) until the
- * next boot; one the running tree hasn't is not mounted until then.
- * Every other package is new, mounted from its image.  The clones
+ * changes.  linux (KERNEL_PKG) is carried over whatever the fstab
+ * names, said where it names another image: the running kernel's
+ * modules stay its own (the image held open by its loop device) until
+ * the next boot boots the new one.  Every other package is new,
+ * mounted from its image; one the fstab no longer has is not in the
+ * tree, though the processes that started on an older one keep it.  The clones
  * taken, the running tree is detached from /sw, uncovering the anchor
  * (make_anchor), and the new one mounted there (mount_tree), every
  * package or none.  Then nitroctl, from the new tree, asks nitro to
@@ -550,7 +479,6 @@ static int generation(void)
     if (read_table(FLUFFY_FSTAB, &t) < 0)
         return 1;
     open_images(&t);
-    kernel_tied(&t);
     int *carry = calloc(t.n ? (size_t)t.n : 1, sizeof(*carry));
     if (!carry || stat(SW_DIR, &sw) < 0) {
         fprintf(stderr, "init: no %s: %s\n", SW_DIR, strerror(errno));
@@ -565,7 +493,8 @@ static int generation(void)
         if (stat(dir, &st) < 0 || st.st_dev == sw.st_dev)
             continue;
         image_of(dir, was, sizeof(was));
-        if (strcmp(was, l->image) != 0 && !l->tied)
+        int kernel = !strcmp(pkg_name(l), KERNEL_PKG);
+        if (strcmp(was, l->image) != 0 && !kernel)
             continue;
         carry[i] = open_tree(AT_FDCWD, dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
         if (carry[i] < 0) {
@@ -573,8 +502,7 @@ static int generation(void)
             return 1;
         }
         if (strcmp(was, l->image) != 0)
-            fprintf(stderr, "init: held until the next boot: %s at %s; the fstab has %s\n",
-                    l->dir, was, l->image);
+            fprintf(stderr, "init: linux %s → %s at the next boot\n", was, l->image);
     }
     if (umount2(SW_DIR, MNT_DETACH) < 0 || stat(SW_DIR, &sw) < 0 || stat("/", &root) < 0) {
         fprintf(stderr, "init: the old tree not detached from %s: %s\n", SW_DIR, strerror(errno));

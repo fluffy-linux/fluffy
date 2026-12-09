@@ -12,8 +12,8 @@
 # as a new generation (nitro, PID 1, re-executed into a new mount
 # namespace with the new tree, every running service kept as it is on
 # its tree, those a change installs started and those it removes
-# stopped, logins and services after on the new tree, linux and world,
-# kernel-tied, held as booted), the images no line names deleted after
+# stopped, logins and services after on the new tree, linux kept as
+# booted), the images no line names deleted after
 # each change and copied back from the snapshot by undo, a change
 # costing what it changes (swctl add which: one loop device more, every
 # unchanged mount carried over), the system
@@ -22,8 +22,8 @@
 # whose tree won't mount rolled back to its own snapshot; a change cut
 # short (killed) put back by the next swctl, which waits for it naming
 # its PID; a read-only snapshot of / before each change, five kept;
-# swctl status naming what is behind until restarted, and what is held
-# until the next boot.  Then the image booted from the grub.cfg swctl
+# swctl status naming what is behind until restarted, and linux when
+# the next boot boots another.  Then the image booted from the grub.cfg swctl
 # wrote, grub's default the newest snapshot: its own kernel and init,
 # on an overlay of it.  Last, swctl upgrade again, to the same world, on
 # the image: every line's image kept, no other.
@@ -497,7 +497,7 @@ if test -e "$gcc_img" || ! test -f "${snaps[-1]}$gcc_img"
 then
     fail "gcc's image not deleted from /var/sw after swctl remove world, or not in ${snaps[-1]}"
 fi
-# linux, kernel-tied, carried over: the mount the system booted with
+# linux carried over: the mount the system booted with
 if test "$(dev "$sw/linux")" != "$linux_dev"
 then
     fail "PID 1's /sw/linux is not the boot's mount after swctl remove world"
@@ -535,9 +535,8 @@ then
 fi
 
 # swctl undo, to the snapshot before remove world: world back at once,
-# gcc's image copied back from the snapshot (restore_from); world itself
-# held until the next boot (it NEEDS linux: kernel-tied), the running
-# tree having none.
+# gcc's image copied back from the snapshot (restore_from); nothing
+# held until the next boot (world NEEDS linux, which is the boot's).
 live undo
 if ! test -d "$sw/gcc/bin" || ! test -f "$gcc_img"
 then
@@ -551,9 +550,9 @@ if ! login_sees /sw/gcc/bin
 then
     fail "a login after swctl undo sees no /sw/gcc/bin"
 fi
-if test "$(packages)" != "$(( before - 1 ))" || test -e "$sw/world"
+if test "$(packages)" != "$before" || ! test -e "$sw/world"
 then
-    fail "$(packages) packages after swctl undo, world mounted; $before at boot, with world"
+    fail "$(packages) packages after swctl undo, world not mounted; $before at boot, with world"
 fi
 # install = start: dbus's service, which world installs, started in the
 # new generation
@@ -565,10 +564,10 @@ if test "$(ns "$(nitroctl pidof dbus)")" != "$(ns 1)"
 then
     fail "dbus didn't start in the newest generation"
 fi
-if ! [[ "$("$swctl" status)" == *"held until the next boot: world: none, at the next boot /var/sw/world-"* ]]
+if [[ "$("$swctl" status)" == *"at the next boot"* ]]
 then
     "$swctl" status
-    fail "swctl status doesn't name world held"
+    fail "swctl status names something for the next boot after swctl undo"
 fi
 running "after swctl undo"
 # swctl undo again, to the snapshot undo took: redo, world gone again.
@@ -814,7 +813,7 @@ dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
 call mnt_fs_set_source "$fs" "string:/var/sw/held/${linux_img##*/}"
 table_save "$t" /etc/sw/fstab
 bash_dev="$(dev "$sw/bash")"
-if ! out="$(/init --generation 2>&1)" || ! [[ "$out" == *"init: held until the next boot: /sw/linux at $linux_img"* ]]
+if ! out="$(/init --generation 2>&1)" || ! [[ "$out" == *"init: linux $linux_img → /var/sw/held/${linux_img##*/} at the next boot"* ]]
 then
     printf '%s\n' "$out"
     fail "no generation with linux held"
@@ -827,7 +826,7 @@ if ! test -d "$sw/linux/lib/modules/$(uname -r)"
 then
     fail "PID 1's /sw/linux has no modules of the running kernel"
 fi
-if ! [[ "$("$swctl" status)" == *"held until the next boot: linux: $linux_img, at the next boot /var/sw/held/${linux_img##*/}"* ]]
+if ! [[ "$("$swctl" status)" == *"linux $linux_img → /var/sw/held/${linux_img##*/} at the next boot"* ]]
 then
     "$swctl" status
     fail "swctl status doesn't name linux held"

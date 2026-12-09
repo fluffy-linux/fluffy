@@ -12,7 +12,7 @@
 #   swctl recover        a change cut short put back (at boot; any
 #                        command that changes anything does it first)
 #   swctl status         the services whose processes run on an older /sw,
-#                        and what is held back until the next boot
+#                        and linux if the next boot boots another
 #
 # The system's state (FLUFFY=ROOT: a root's, not the running system's):
 #   /etc/sw/<source>.fstab.pub    the key a source's worlds are signed with
@@ -29,8 +29,8 @@
 # new generation (generation): the new /etc/sw/fstab's packages, a new
 # tree in a mount namespace of its own, which nitro moves into whole,
 # keeping its services; a running process keeps the tree it started on
-# as long as it lives, and the kernel-tied packages (linux, and what
-# needs it) are held back as the system booted with them (kernel_tied).
+# as long as it lives, and linux, the running kernel's modules, is
+# kept as the system booted with it until the next boot (linux_held).
 # Elsewhere, at the next boot.  Once a change is done, the images no line
 # names any more are deleted (clean_images).  Before a change
 # to the running system whose / is a btrfs subvolume, / is snapshotted
@@ -424,90 +424,36 @@ kmsg() {
     fi
 }
 
-# kernel_tied VAR TABLE: into the associative array VAR, TABLE's
-# kernel-tied packages, by name: linux (the kernel, its modules in it:
-# kmod reads them only from /sw/linux) and each that NEEDS one that is,
-# all the way down (fs_needs -f: a -passN as its final), as sw/init.c's
-# kernel_tied reads them.  A new generation carries these over from the
-# running one, as the system booted with them, until the next boot: a
-# change to them is held back, everything else goes live.
-kernel_tied() {
-    local -n tied_out="$1"
-    local name need changed=1
-    local -A needs=()
-    tied_line() {
-        local tgt
-        local -a n=()
-        fs_str "$1" target tgt
-        fs_needs n "$1" -f
-        needs["${tgt##*/}"]="${n[*]}"
-    }
-    table_each "$2" tied_line
-    tied_out=()
-    if test -n "${needs[linux]+set}"
-    then
-        tied_out[linux]=1
-    fi
-    while test -n "$changed"
-    do
-        changed=""
-        for name in "${!needs[@]}"
-        do
-            if test -n "${tied_out[$name]:-}"
-            then
-                continue
-            fi
-            for need in ${needs[$name]}
-            do
-                if test -n "${tied_out[$need]:-}"
-                then
-                    tied_out["$name"]=1
-                    changed=1
-                    break
-                fi
-            done
-        done
-    done
-}
-
-# held_back VAR: into the array VAR, what the running system holds back
-# until the next boot: a line "NAME: RUNNING, at the next boot NEW" per
-# kernel-tied package (kernel_tied, by /etc/sw/fstab, what will be)
-# whose image in PID 1's /sw (what is: the backing file of the loop
-# device its mount is on) is not the one /etc/sw/fstab names ("none"
-# for no image).  Nothing is stored: the running
-# generation is the record of what is mounted.
-held_back() {
+# linux_held VAR: into VAR, "linux OLD → NEW at the next boot" if the
+# image PID 1's /sw/linux is mounted from (what is: its loop device's
+# backing file) is not the one /etc/sw/fstab names (what will be), else
+# nothing.  Each generation carries the boot's /sw/linux over (sw/init.c's
+# generation), the running kernel's modules, whatever the fstab names:
+# the next boot boots that.  Nothing is stored: the running generation
+# is the record of what is mounted.
+linux_held() {
     local -n held_out="$1"
-    local t name want have dev
-    local -A tied=()
-    held_out=()
-    table_load t /etc/sw/fstab
-    kernel_tied tied "$t"
-    for name in $(printf '%s\n' "${!tied[@]}" | LC_ALL=C sort)
-    do
-        table_source want "$t" "/sw/$name"
-        have=""
-        dev="$(stat -c '%Hd:%Ld' "/proc/1/root/sw/$name" 2> /dev/null || true)"
-        if test -r "/sys/dev/block/$dev/loop/backing_file"
-        then
-            have="$(< "/sys/dev/block/$dev/loop/backing_file")"
-            have="${have% (deleted)}"
-        fi
-        if test "$have" != "$want"
-        then
-            held_out+=("$name: ${have:-none}, at the next boot ${want:-none}")
-        fi
-    done
-    dlcall mnt_free_table "$t"
+    local want have="" dev
+    held_out=""
+    fstab_source want /etc/sw/fstab /sw/linux
+    dev="$(stat -c '%Hd:%Ld' /proc/1/root/sw/linux 2> /dev/null || true)"
+    if test -r "/sys/dev/block/$dev/loop/backing_file"
+    then
+        have="$(< "/sys/dev/block/$dev/loop/backing_file")"
+        have="${have% (deleted)}"
+    fi
+    if test -n "$have" && test "$have" != "$want"
+    then
+        held_out="linux $have → ${want:-none} at the next boot"
+    fi
 }
 
 # generation: on the running system, after a change to what it mounts,
 # the change made live: /init --generation (sw/init.c's generation)
 # makes a new tree from /etc/sw/fstab in a copy of PID 1's mount
 # namespace, each package the running tree has as the fstab says, and
-# each kernel-tied one (held_back says which differ), carried over from
-# it, the rest mounted, and has nitro move into it whole,
+# linux whatever it says (linux_held says if it differs), carried over
+# from it, the rest mounted, and has nitro move into it whole,
 # keeping every service: running services keep the tree they started
 # on until they are restarted (swctl status names them), while every
 # service started from then on, and every login (the gettys' nsenter),
@@ -517,8 +463,7 @@ held_back() {
 # failed, the old generation kept, the change taking effect at the next
 # boot.
 generation() {
-    local t0="${EPOCHREALTIME/./}" line
-    local -a held=()
+    local t0="${EPOCHREALTIME/./}" held
     if ! /init --generation
     then
         change_how="not live: the running system keeps its generation; they are mounted at the next boot"
@@ -528,11 +473,11 @@ generation() {
     fi
     kmsg "a new generation, nitro in it, in $(( (${EPOCHREALTIME/./} - t0) / 1000 )) ms"
     change_how="live now, a new generation: running services keep the /sw they started on until restarted (swctl status), new services and logins get the new one"
-    held_back held
-    for line in "${held[@]}"
-    do
-        change_how+="; held until the next boot: $line"
-    done
+    linux_held held
+    if test -n "$held"
+    then
+        change_how+="; $held"
+    fi
 }
 
 # change WHAT WRITE ARG...: the change WHAT put into effect, all of it
@@ -1053,8 +998,8 @@ cmd_remove() {
 # checked when upgrade fetched it) and /init as SNAPSHOT has them, then
 # a new generation.  Only the packages go back: the rest of / (/var's
 # data) is as it is; booting the snapshot from grub is going back
-# whole.  The kernel-tied packages go back at the next boot, as any
-# change's (generation).
+# whole.  linux goes back at the next boot, as with any change
+# (generation).
 cmd_undo() {
     if test $# -gt 1
     then
@@ -1095,9 +1040,9 @@ cmd_undo() {
 # /etc/sw/fstab names deleted: what was fetched for a package since
 # removed, or for a world since upgraded from.  Safe on the running
 # system: a mounted image is held open by its loop device while any
-# generation mounts it (one a running process is still on; a kernel-tied
-# package, which each new generation carries over as it was mounted,
-# until the next boot); a snapshot of the root keeps its own /var/sw,
+# generation mounts it (one a running process is still on; linux, which
+# each new generation carries over as the boot mounted it, until the
+# next boot); a snapshot of the root keeps its own /var/sw,
 # for undo; and grub boots /etc/sw/fstab's kernel image, a snapshot's
 # from the snapshot (write_grub).  After every change done (change: the
 # user, 2026-12-09), never by hand (user, 2026-12-06: "it's not
@@ -1146,9 +1091,9 @@ clean_images() {
 # left its service) is "?".  A process is behind when its /sw is not
 # PID 1's (-ef: the same tmpfs root, through /proc/PID/root).  nitroctl
 # restart NAME puts a service on the current tree; a login on an old one
-# logs out and in again.  Then what is held back until the next boot
-# (held_back): "held until the next boot: NAME: ...".  Status 0 when
-# nothing is behind or held, 1 otherwise.
+# logs out and in again.  Then linux, if the next boot boots another
+# (linux_held): "linux OLD → NEW at the next boot".  Status 0 when
+# nothing is behind and linux is the fstab's, 1 otherwise.
 cmd_status() {
     if test $# -ne 0
     then
@@ -1158,8 +1103,8 @@ cmd_status() {
     then
         fatal "swctl: status is the running system's (no FLUFFY)"
     fi
-    local p stat sid name state svc rest line
-    local -a fields held=()
+    local p stat sid name state svc rest held
+    local -a fields
     local -A count=() service=()
     # Each service's first process, by its PID: nitroctl list's
     # "STATE NAME (pid PID) ...".
@@ -1193,10 +1138,10 @@ cmd_status() {
         name="${service[$sid]:-?}"
         count["$name"]=$(( ${count[$name]:-0} + 1 ))
     done
-    held_back held
-    if (( ${#count[@]} == 0 && ${#held[@]} == 0 ))
+    linux_held held
+    if (( ${#count[@]} == 0 )) && test -z "$held"
     then
-        log "swctl: every process runs on the current /sw, and nothing is held back"
+        log "swctl: every process runs on the current /sw, and linux is the fstab's"
         return 0
     fi
     for name in "${!count[@]}"
@@ -1208,10 +1153,10 @@ cmd_status() {
             echo "$name: ${count[$name]} processes"
         fi
     done | LC_ALL=C sort
-    for line in "${held[@]}"
-    do
-        echo "held until the next boot: $line"
-    done
+    if test -n "$held"
+    then
+        echo "$held"
+    fi
     return 1
 }
 
