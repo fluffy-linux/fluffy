@@ -86,7 +86,13 @@ jobs:
           install -m 600 /dev/null "$HOME/ghcr-token"
           printf '%s' "$GHCR_TOKEN" > "$HOME/ghcr-token"
 
+      # Its own timeout, short of the job's (350): a build that runs out
+      # of time fails this step, not the job, so the steps after it still
+      # run, the publish step among them, and the next run starts from
+      # what this one built (the cache) instead of from nothing.  The job
+      # timing out first (GitHub's limit is 360) lost every image built.
       - name: CROSS=1 swbuild build sw/world
+        timeout-minutes: 320
         run: |
           cd "$HOME/fluffy"
           time sudo env FLUFFY=/mnt/ci CROSS=1 FLUFFY_CACHE_REGISTRY=ghcr.io/fluffy-linux/sw \
