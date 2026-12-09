@@ -1,0 +1,127 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=10.5.2
+
+# Kept from the start (KEEP=system): a system reaches its worlds' registry
+# with it (swctl upgrade): its interfaces' addresses, routes and DNS
+# servers from DHCP.
+KEEP=system
+
+# Roy Marples' DHCP client, as BLFS's sysvinit edition builds it
+# ("dhcpcd-10.5.2", with privilege separation), straight from Fluffy's
+# branch (our commits on upstream's v10.5.2 tag: the resolv.conf hook
+# writes the file $resolv_conf names, and dhcpcd-run-hooks is run by
+# /sw/bash/bin/bash, Fluffy having no /bin/sh): swbuild fetches the
+# pinned commit with git.  The tag is the release, configure included.
+# Its nitro service, and the dhcpcd user and group privilege separation
+# runs as.
+ARCHIVES=(
+    af319db0458573b77918b9b85abea97426ab81cd https://github.com/fluffy-linux/dhcpcd.git#refs/heads/fluffy/v$VERSION
+    0ba9c291f98da9a2b6a60de4dab01b73fcad2e7bfd00601b572d88a59a1b28b6 file://dhcpcd.nitro-run
+    1658e412b7cdaeb5e2814470b6995356b190987fc173001ebdb99b1d36e123f7 file://dhcpcd.passwd
+    0de2aaaa8f408347a62bbbb67587fa6d297bf4b228119fe11b5e4ed8d244cd15 file://dhcpcd.group
+)
+
+# The hooks (bash, and coreutils', diffutils' cmp and sed's programs),
+# and udev's library, with which dhcpcd waits for udev to name an
+# interface before using it (its udev plugin).
+NEEDS=(
+    bash
+    coreutils
+    diffutils
+    glibc
+    sed
+    udev
+)
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils-pass1
+        gawk
+        gcc
+        glibc
+        grep
+        libgcc
+        linux-headers
+        make-pass1
+        pkgconf
+        sed
+        udev
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils
+        gawk
+        gcc
+        glibc
+        grep
+        libgcc
+        linux-headers
+        make
+        pkgconf
+        sed
+        udev
+    )
+fi
+
+source config_shell.common
+source drop.common
+
+# BLFS's configure line with privilege separation, under /sw/dhcpcd (no
+# sbin: its program in bin), the administrator's dhcpcd.conf and hooks
+# in /etc, its leases and the privilege-separated processes' chroot in
+# /var/lib/dhcpcd (the dhcpcd user's home), its state in /run/dhcpcd.
+# The hostname DHCP gives replaces fluffy, init's default when
+# /etc/hostname has none (--with-default-hostname): the hostname hook
+# sets the kernel's, writing nothing to /etc.  No NTP, timesyncd or
+# ypbind hook: configure finds none of their programs.
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/dhcpcd \
+        --sbindir=/sw/dhcpcd/bin \
+        --sysconfdir=/etc \
+        --libexecdir=/sw/dhcpcd/lib/dhcpcd \
+        --dbdir=/var/lib/dhcpcd \
+        --runstatedir=/run \
+        --privsepuser=dhcpcd \
+        --with-default-hostname=fluffy
+    # HOST_SH: the shell the build runs its generators with, /bin/sh
+    # unless given, and Fluffy has none.
+    make -j$(nproc) HOST_SH=$CONFIG_SHELL
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) HOST_SH=$CONFIG_SHELL test
+}
+
+# make install would put dhcpcd.conf in /etc and make /var/lib/dhcpcd,
+# outside the package: told otherwise for the install alone (dhcpcd
+# keeps configure's paths, built in), dhcpcd.conf goes to /sw/dhcpcd/etc
+# as the package's default (the nitro service's -f without /etc's), and
+# the database directory, made in the package, is removed again (the
+# nitro service makes /var/lib/dhcpcd, the dhcpcd user's).  The resolv.conf glibc reads when
+# /etc has none is a link to the file the hook writes, dangling (and
+# passed over) until DHCP gives servers.
+INSTALL() {
+    config_shell
+    local d=$DESTDIR/sw/dhcpcd
+    make HOST_SH=$CONFIG_SHELL SYSCONFDIR=/sw/dhcpcd/etc DBDIR=/sw/dhcpcd/db install
+    rmdir $d/db
+    ln -sv /run/dhcpcd/resolv.conf $d/etc/resolv.conf
+    install -m 644 ../dhcpcd.passwd $d/etc/passwd
+    install -m 644 ../dhcpcd.group $d/etc/group
+    install -Dm0755 ../dhcpcd.nitro-run $d/etc/nitro/dhcpcd/run
+    drop_docs $d
+}
