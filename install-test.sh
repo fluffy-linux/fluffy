@@ -6,13 +6,14 @@
 # boots; with world removed again (swctl remove world) it boots, its
 # /etc/sw/fstab what it was before world was added, vim still kept: add
 # then remove is a no-op, what the user kept before kept still.  Each
-# boot is boot-test.sh's: login: and systemd running.  These steps are
+# boot is boot-test.sh's: login: and the system running (nitro's services
+# settled, none failed).  These steps are
 # made on the image, from here, and the image booted again, taking effect
 # at the boot.  Then on the running system (boot-test.sh --guest), with
 # the world's own swctl (a package the system keeps): swctl add world
 # and swctl remove world, each
-# taking effect at once (a new /sw tree, systemd re-executed from it), the
-# system still running, and its /etc/sw/fstab what it was; a read-only
+# taking effect at once (a new /sw tree, nitro rescanning its services
+# on it), the system still running, and its /etc/sw/fstab what it was; a read-only
 # snapshot of / before each change, five kept; swctl status naming the
 # services started before a change until they restart; the snapshot's
 # own images kept; undo and redo.  Then the image booted from the
@@ -259,13 +260,15 @@ if ! kept_as "$OUT/4-before.fstab" swctl system
 then
     die "the image keeps no swctl package"
 fi
-# The guest's script (boot-test.sh --guest; itself a service, so in a
-# namespace of its own): each change takes effect at once (swctl's
-# sw_switch) in PID 1's /sw (read through /proc/1/root), and for a
-# service started after it (systemd-run), while journald, started at
-# boot, keeps the tree it found (sw/init's drop-ins); PID 1 re-executed
-# from the new tree; the system running.  Builtins, coreutils, findmnt
-# and systemd's tools alone (what the kept set has).
+# The guest's script (boot-test.sh --guest; itself a nitro service, in
+# PID 1's namespace, as every service is): each change takes effect at
+# once (swctl's sw_switch) in PID 1's /sw (read through /proc/1/root), and
+# for a service started after it (a one-shot of its own, new_sees), while
+# udevd, started at boot, runs on as it was, its program on the old tree,
+# so swctl status names it until it is restarted; nitro, PID 1, goes on
+# running (its image is the same: no re-execution), the system running.
+# Builtins, coreutils, util-linux's tools and nitroctl alone (what the
+# kept set has).
 cat > "$OUT/4-guest.sh" << "EOF"
 #!/sw/bash/bin/bash
 set -u
@@ -275,37 +278,68 @@ source /sw/swctl/bin/common.sh
 sw=/proc/1/root/sw
 fail() { echo "FAIL: $*"; exit 1; }
 packages() { local d=("$sw"/*); echo "${#d[@]}"; }
-# PID 1 on an attached tree: a detached tree's paths show relative to it.
-pid1_new() { test "$(readlink /proc/1/exe)" = "/sw/systemd/lib/systemd/systemd"; }
+# PID 1, nitro, the same process throughout: its start time (the 22nd
+# field of /proc/1/stat, after its name in parentheses), as at first.
+pid1_start() { local f; read -r -a f <<< "$(< /proc/1/stat)"; echo "${f[21]}"; }
+pid1_was="$(pid1_start)"
+pid1_same() { test "$(pid1_start)" == "$pid1_was"; }
 own_ns() { ! test "/proc/$1/ns/mnt" -ef /proc/1/ns/mnt; }
+# running WHEN: the system settled and nothing failed (boot-test.sh's
+# /etc/boot-test-settle; this script's service, boot-test-guest, not
+# waited for).
 running() {
     local s
-    s="$(systemctl is-system-running)"
-    if test "$s" != "running"
+    s="$(/etc/boot-test-settle)"
+    if test "${s%%$'\n'*}" != "running"
     then
-        fail "the system is $s $1"
+        fail "the system is ${s//$'\n'/; } $1"
     fi
 }
-# new_sees PATH: whether a service started now sees PATH.
-new_sees() { systemd-run --quiet --wait --collect /sw/bash/bin/bash -c "test -e $1"; }
-journald="$(systemctl show -p MainPID --value systemd-journald.service)"
-if ! own_ns "$journald"
-then
-    fail "journald (a service) is in PID 1's namespace"
-fi
-if own_ns "$(systemctl show -p MainPID --value serial-getty@ttyS0.service)"
+# new_sees PATH: whether a service started now sees PATH: a one-shot
+# nitro service of its own, a new one each time (/etc/nitro, cleared at
+# the end), its answer in /run.
+probes=0
+new_sees() {
+    local d r=""
+    probes=$(( probes + 1 ))
+    d="/etc/nitro/install-test-probe$probes"
+    mkdir -p "$d"
+    printf '#!/sw/bash/bin/bash\nif test -e %q\nthen\n    echo yes\nelse\n    echo no\nfi > /run/install-test-probe%s\n' "$1" "$probes" > "$d/setup"
+    chmod 755 "$d/setup"
+    nitroctl up "install-test-probe$probes"
+    for _ in $(seq 100)
+    do
+        if test -s "/run/install-test-probe$probes"
+        then
+            read -r r < "/run/install-test-probe$probes"
+            break
+        fi
+        sleep 0.1
+    done
+    test "$r" == yes
+}
+if own_ns "$(nitroctl pidof getty@ttyS0)"
 then
     fail "the getty is not in PID 1's namespace"
 fi
-# A login as the getty makes one (sw-login, its login program), from PID
-# 1's namespace, its login a stand-in found first in PATH: a shell that
-# runs what it is sent.  Its namespace its own, a plain copy: mounts both
-# ways, before and after a switch; its /sw the tree it logged in on.
+# udevd, a service started at boot: its program on the tree it found.
+udevd="$(nitroctl pidof udevd)"
+on_old_tree() { ! [[ "$(readlink "/proc/$1/exe")" == /sw/* ]]; }
+if on_old_tree "$udevd"
+then
+    fail "udevd runs $(readlink "/proc/$udevd/exe") before any switch"
+fi
+# A login as the getty makes one (unshare, its login program: sw/init's
+# getty@), from PID 1's namespace, its login a stand-in found first in
+# PATH: a shell that runs what it is sent.  Its namespace its own, a
+# plain copy: mounts both ways, before and after a switch; its /sw the
+# tree it logged in on.
 mkdir -p /run/install-test /mnt/session-1 /mnt/system-1 /mnt/session-2 /mnt/system-2
 mkfifo /run/install-test/session
 printf '#!/sw/bash/bin/bash\nexec 3<> /run/install-test/session\nwhile read -r c <&3; do eval "$c"; done\n' > /run/install-test/login
 chmod 755 /run/install-test/login
-nsenter -t 1 -m env PATH="/run/install-test:/sw/*/bin" /sw/init/bin/sw-login -- root &
+nsenter -t 1 -m env PATH="/run/install-test:/sw/*/bin" \
+    /sw/util-linux/bin/unshare --mount --propagation unchanged -- login -- root &
 session=$!
 sleep 1
 in_session() { echo "$1" > /run/install-test/session; sleep 0.5; }
@@ -350,25 +384,25 @@ if ! new_sees /sw/gcc/bin
 then
     fail "a service started after swctl add world sees no /sw/gcc/bin"
 fi
-if test -e "/proc/$journald/root/sw/gcc"
+if ! on_old_tree "$udevd"
 then
-    fail "journald, started before swctl add world, sees /sw/gcc"
+    fail "udevd, started before swctl add world, runs $(readlink "/proc/$udevd/exe"), on the new tree"
 fi
-if ! pid1_new
+if ! pid1_same
 then
-    fail "PID 1 runs $(readlink /proc/1/exe) after swctl add world"
+    fail "PID 1 is not the nitro that booted after swctl add world (its image is the same)"
 fi
 running "after swctl add world"
-# swctl status names the units behind: journald among them, until it is
-# restarted.
+# swctl status names the services behind: udevd among them, until it is
+# restarted, and PID 1.
 if behind="$("$swctl" status)"
 then
     fail "swctl status says nothing is behind after swctl add world"
 fi
 echo "swctl status after add world: ${behind//$'\n'/, }"
-if ! [[ "$behind" == *systemd-journald.service:* ]]
+if ! [[ "$behind" == *udevd:* && "$behind" == *"PID 1:"* ]]
 then
-    fail "swctl status doesn't name journald: $behind"
+    fail "swctl status doesn't name udevd and PID 1: $behind"
 fi
 # The login, from before the switch: its tree kept, and mounts both
 # ways still.
@@ -388,12 +422,24 @@ then
 fi
 in_session exit
 nsenter -t 1 -m umount /mnt/session-1 /mnt/session-2 /mnt/system-1 /mnt/system-2 2> /dev/null || true
-systemctl restart systemd-journald.service
-journald="$(systemctl show -p MainPID --value systemd-journald.service)"
-behind="$("$swctl" status)"
-if [[ "$behind" == *systemd-journald.service:* ]]
+nitroctl restart udevd
+for _ in $(seq 50)
+do
+    if test "$(nitroctl pidof udevd)" != "$udevd"
+    then
+        break
+    fi
+    sleep 0.1
+done
+udevd="$(nitroctl pidof udevd)"
+if on_old_tree "$udevd"
 then
-    fail "swctl status names journald after its restart: $behind"
+    fail "udevd, restarted, runs $(readlink "/proc/$udevd/exe"), not on the new tree"
+fi
+behind="$("$swctl" status)"
+if [[ "$behind" == *udevd:* ]]
+then
+    fail "swctl status names udevd after its restart: $behind"
 fi
 if ! "$swctl" remove world
 then
@@ -411,9 +457,9 @@ if test "$(packages)" != "$before"
 then
     fail "$(packages) packages after swctl remove world, $before before swctl add world"
 fi
-if ! pid1_new
+if ! pid1_same
 then
-    fail "PID 1 runs $(readlink /proc/1/exe) after swctl remove world"
+    fail "PID 1 is not the nitro that booted after swctl remove world"
 fi
 running "after swctl remove world"
 # A read-only snapshot of / before each change (the image's root is the
@@ -476,9 +522,9 @@ if ! source_of /etc/sw/fstab /sw/world > /dev/null
 then
     fail "/etc/sw/fstab has no world after swctl undo"
 fi
-if ! pid1_new
+if ! pid1_same
 then
-    fail "PID 1 runs $(readlink /proc/1/exe) after swctl undo"
+    fail "PID 1 is not the nitro that booted after swctl undo"
 fi
 running "after swctl undo"
 if ! "$swctl" undo
@@ -513,39 +559,42 @@ then
     fail "the oldest snapshot, ${snaps[0]}, is still there"
 fi
 running "after eight changes"
-# Each switch made by /init as systemd re-executed (sw/init.c,
-# sw_reexec), between the old systemd and the new, by the journal's
-# record of the kernel's log (init's lines, identified as init):
+# Each switch made live, under nitro, which went on running (its image
+# the same throughout), by swctl's lines in the kernel's log (dmesg):
 # add world, remove world, undo and undo again, four (adding vim, kept
-# already, switches nothing); nothing left bound over systemd's binary or
-# waiting in swctl's stage.
+# already, switches nothing); none made by re-executing nitro (init's
+# line, or swctl's for it); nothing left waiting for a re-execution
+# (nitro's SYS/reincarnate, swctl's stage).
 switched=0
 while IFS= read -r line
 do
-    if test "$line" == "/sw switched as systemd re-executed"
-    then
+    case "$line" in
+    *"swctl: /sw switched under nitro, which goes on running"*)
         switched=$(( switched + 1 ))
-    fi
-done < <(journalctl -b -t init -o cat --no-pager)
+        ;;
+    *"as nitro re-executes"*|*"init: /sw switched as nitro re-executed"*)
+        fail "a switch re-executed nitro: $line"
+        ;;
+    esac
+done < <(dmesg)
 if test "$switched" != "4"
 then
-    fail "/init switched /sw as systemd re-executed $switched times, not 4"
+    fail "swctl switched /sw under nitro $switched times, not 4"
 fi
-if mounted_in 1 /sw/systemd/lib/systemd/systemd
+if test -e /run/nitro/reincarnate || test -L /run/nitro/reincarnate
 then
-    fail "/init is still bound over systemd's binary"
+    fail "nitro's /run/nitro/reincarnate is there: a re-execution is waiting"
 fi
 if mounted_in 1 /run/swctl/stage/sw
 then
     fail "a tree is still waiting in /run/swctl/stage/sw"
 fi
 findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
-# For the next boot, from a snapshot (phase 5): this script's own unit
-# gone, grub's default the first snapshot's entry (grub.head is the
+# For the next boot, from a snapshot (phase 5): this script's own service
+# gone (and the probes, new_sees'), grub's default the first snapshot's entry (grub.head is the
 # user's), and one more change (vim again), so the newest snapshot has
-# neither this script nor its unit, and swctl writes grub.cfg with it.
-rm -f /etc/systemd/system/multi-user.target.wants/boot-test-guest.service \
-    /etc/systemd/system/boot-test-guest.service /etc/boot-test-guest /etc/boot-test-guest-run
+# neither this script nor its service, and swctl writes grub.cfg with it.
+rm -rf /etc/nitro/boot-test-guest /etc/nitro/install-test-probe* /etc/boot-test-guest
 head="$(< /etc/sw/grub.head)"
 printf '%s\n' "${head//set default=0/set default=1}" > /etc/sw/grub.head
 if ! "$swctl" add vim > /dev/null 2>&1
@@ -557,7 +606,7 @@ if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]]
 then
     fail "grub.cfg has no snapshot entry made the default"
 fi
-echo "PASS: $before packages, $added with world, $before again; PID 1 re-executed from each new tree, /sw switched by /init between the old systemd and the new; services started before keep theirs, after get the new; a read-only snapshot before each change, 5 kept; undo and redo; running"
+echo "PASS: $before packages, $added with world, $before again; /sw switched live 4 times under nitro, which went on running; services started after get the new tree, udevd from before named by swctl status until restarted; the login keeps its tree, mounts both ways; a read-only snapshot before each change, 5 kept; undo and redo; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
 on_image "$OUT/4-after.fstab"

@@ -224,10 +224,9 @@ class Steps:
         out = [{"wait": None}]
         # Twice, the same steps on two sets: world, and the packages its
         # lines keep (X-fluffy.keep, from the recipes' KEEP=system), the
-        # least a system boots with.  Both must reach login: and systemd's
-        # running state; world's also sends systemd-analyze's report
-        # (--analyze: a script that needs bash, coreutils and gzip, which
-        # the least system needn't have).  Each takes the world's lines
+        # least a system boots with.  Both must reach login: and a running
+        # state (nitro's services settled, none failed); world's also
+        # sends a report of the boot (--analyze).  Each takes the world's lines
         # (ci/step world_rows) and deploys its targets and all they NEED
         # (swbuild deploy; with no target, the kept set: the fstab's).  A
         # short limit, so that a wedged boot cannot hold an agent
@@ -237,7 +236,7 @@ class Steps:
         for label, args in boots.items():
             out.append(self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
                                  artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
-                                                 "boot-test/boot-analyze.txt", "boot-test/boot-plot.svg"]))
+                                                 "boot-test/boot-analyze.txt"]))
         native = self.plan["mode"] == "native"
         if native:
             # A world that doesn't reach its fixed point in one round fails

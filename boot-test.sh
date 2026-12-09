@@ -2,8 +2,9 @@
 # boot-test.sh: install the packages of RECIPEs (none: the packages its
 # fstab keeps) from a built Fluffy root on a fresh disk image and boot it
 # under QEMU/KVM; it passes when a getty's
-# "login:" prompt reaches the serial console and systemd says the system is
-# running (systemctl is-system-running: no unit failed).  Or a fresh image
+# "login:" prompt reaches the serial console and the system is running:
+# once nitro's services have settled (none starting or waiting to be
+# restarted), none failed (nitroctl list: no FATAL).  Or a fresh image
 # given the world TAG by swctl (--install), or an image already made
 # (--image), booted so.
 #
@@ -19,9 +20,9 @@
 #                 go (default ./boot-test)
 #   --keep        keep the image after a pass (it is always kept after a
 #                 failure)
-#   --analyze     also have the guest send systemd-analyze's report and
-#                 plot: a script that needs bash, coreutils and gzip, so
-#                 only for a set of packages that has them
+#   --analyze     also have the guest send a report of the boot: how
+#                 long it took to settle (the kernel's clock, from its
+#                 start) and nitroctl list
 #   --install TAG instead of RECIPEs from FLUFFY, what an installed system
 #                 starts as: the image bootstrapped (its trust, the
 #                 checkout's), its source pointed at the world TAG of the
@@ -32,7 +33,8 @@
 #                 finished, as root, its output on a fourth
 #                 serial port; the test fails unless it exits 0 within
 #                 GUEST_WAIT s.  It is put in the image (with --image too,
-#                 which it changes) as /etc/boot-test-guest, with its unit
+#                 which it changes) as /etc/boot-test-guest, with the nitro
+#                 service that runs it, /etc/nitro/boot-test-guest
 #
 # Environment:
 #   FLUFFY        a Fluffy root holding RECIPEs' lines, and their images
@@ -44,18 +46,16 @@
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
 #   ANALYZE_WAIT  after login:, how long to wait for the guest's state
-#                 (and systemd-analyze report) (default 60 s)
+#                 (and report) (default 60 s)
 #   GUEST_WAIT    after login:, how long to wait for --guest's script to
 #                 finish (default 300 s)
 #
 # Outputs, in OUT: serial.log (the console), state.log (the guest's
-# systemctl is-system-running, on its third serial port, with nothing but
-# systemd), report.log (with --analyze, the guest's systemd-analyze
-# report, on its second serial port), boot-analyze.txt
-# (systemd-analyze time, critical-chain and blame), boot-plot.svg
-# (systemd-analyze plot), guest.log (with --guest, its script's output
-# and status), and annotation.md with annotation-style, a Buildkite
-# annotation of them.
+# state, running or degraded and the services that failed, on its third
+# serial port), report.log (with --analyze, the guest's report, on its
+# second serial port), boot-analyze.txt (the report), guest.log (with
+# --guest, its script's output and status), and annotation.md with
+# annotation-style, a Buildkite annotation of them.
 #
 # The image is what an install would make: GPT with a BIOS boot partition
 # and a btrfs root whose subvolume @ is the Fluffy root, holding RECIPEs'
@@ -66,13 +66,13 @@
 # /init's mounts are tried before the boot.  grub.cfg is write_grub's
 # (common.sh), as on any system, the test giving only its settings
 # (boot/grub/ci.head and ci.cmdline): grub's serial terminal, and
-# console=ttyS0 for the kernel, so systemd's getty generator starts a
-# getty there.  The firmware is QEMU's own (SeaBIOS).
+# console=ttyS0 for the kernel, so init's SYS/setup starts a getty
+# there.  The firmware is QEMU's own (SeaBIOS).
 #
 # Exit status: 0 when "login:" appeared in time and the state is running; 1
 # otherwise (no login: within the timeout, QEMU exited, a kernel panic, a
-# dead /init, grub found nothing to boot, a state other than running or
-# none, or a step before the boot failed).  QEMU is killed, and
+# dead /init, grub found nothing to boot, a state other than running,
+# or a step before the boot failed).  QEMU is killed, and
 # the loop device and the mounts are released, however it ends.
 #
 # Needs: root, /dev/kvm, chroot, qemu-system-x86_64,
@@ -231,39 +231,78 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-# put_guest ROOT: --guest's script in ROOT as /etc/boot-test-guest, and a
-# unit that runs it once boot has finished (/etc/boot-test-guest-run),
-# its output and then "@@boot-test-guest-end@@ STATUS" on the fourth
-# serial port, ttyS3 (QEMU writes it to guest.log).  Type=exec, as the
-# state's.  Through a pipe and builtins alone (no cat: the least set has
-# no coreutils), not straight to the tty: systemd's tools query a
-# terminal.
-put_guest() {
-    install -m 0755 "$GUEST" "$1/etc/boot-test-guest"
-    cat > "$1/etc/boot-test-guest-run" << "EOF"
+# put_settle ROOT: ROOT's /etc/boot-test-settle, which waits until boot
+# has finished and says how it went: nitro orders nothing and has no
+# "booted" of its own, so finished means settled, every service nitro
+# knows UP, a one-shot done (ONESHOT), DOWN or FATAL, none on its way
+# (SETUP, STARTING, DELAY, RESTART) but the test's own (boot-test-*,
+# which wait for each other), for up to a minute.  Then "running" (nothing failed), "degraded" (a
+# service FATAL, its line from nitroctl list after) or "starting" (not
+# settled in time).  Bash, coreutils and nitroctl alone, which every set
+# of packages booted has (init NEEDS them).
+put_settle() {
+    cat > "$1/etc/boot-test-settle" << "EOF"
 #!/sw/bash/bin/bash
-export PATH='/sw/*/bin' TERM=dumb COLUMNS=80 LINES=24 SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat
-systemctl is-system-running --wait > /dev/null 2>&1
+export PATH='/sw/*/bin'
+for _ in $(seq 600)
+do
+    busy=() failed=()
+    while read -r state name rest
+    do
+        case "$state" in
+        SETUP|STARTING|DELAY|RESTART)
+            case "$name" in
+            boot-test-*)
+                ;;
+            *)
+                busy+=("$name")
+                ;;
+            esac
+            ;;
+        FATAL)
+            failed+=("$state $name $rest")
+            ;;
+        esac
+    done < <(nitroctl list)
+    if test "${#busy[@]}" == 0
+    then
+        break
+    fi
+    sleep 0.1
+done
+if test "${#busy[@]}" != 0
+then
+    echo starting
+elif test "${#failed[@]}" != 0
+then
+    echo degraded
+    printf '%s\n' "${failed[@]}"
+else
+    echo running
+fi
+EOF
+    chmod 755 "$1/etc/boot-test-settle"
+}
+
+# put_guest ROOT: --guest's script in ROOT as /etc/boot-test-guest, and a
+# nitro service that runs it once boot has settled, its output and then
+# "@@boot-test-guest-end@@ STATUS" on the fourth serial port, ttyS3 (QEMU
+# writes it to guest.log): /etc/nitro/boot-test-guest, a one-shot (a
+# setup, no run), so nitro runs it once and doesn't restart it.
+put_guest() {
+    put_settle "$1"
+    install -m 0755 "$GUEST" "$1/etc/boot-test-guest"
+    mkdir -p "$1/etc/nitro/boot-test-guest"
+    cat > "$1/etc/nitro/boot-test-guest/setup" << "EOF"
+#!/sw/bash/bin/bash
+export PATH='/sw/*/bin'
+/etc/boot-test-settle > /dev/null
 {
     /etc/boot-test-guest
     echo "@@boot-test-guest-end@@ $?"
-} 2>&1 | while IFS= read -r l; do printf '%s\n' "$l"; done > /dev/ttyS3
+} > /dev/ttyS3 2>&1
 EOF
-    chmod 755 "$1/etc/boot-test-guest-run"
-    mkdir -p "$1/etc/systemd/system/multi-user.target.wants"
-    cat > "$1/etc/systemd/system/boot-test-guest.service" << "EOF"
-[Unit]
-Description=boot-test: the guest script, on the fourth serial port
-After=multi-user.target
-
-[Service]
-Type=exec
-ExecStart=/etc/boot-test-guest-run
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    ln -sf ../boot-test-guest.service "$1/etc/systemd/system/multi-user.target.wants/boot-test-guest.service"
+    chmod 755 "$1/etc/nitro/boot-test-guest/setup"
 }
 
 if test -n "$IMAGE" && test -n "$GUEST"
@@ -369,73 +408,42 @@ fi
 cp "$cfg" "$OUT/grub.cfg"
 
 # The system's state once boot has finished, on a third serial port, ttyS2
-# (QEMU writes it to state.log), with nothing but systemd, which every set
-# of packages booted has: systemctl is-system-running --wait.  Type=exec,
-# so the unit is up at once and doesn't hold up the boot it waits for; its
-# exit status ignored (-), so a degraded system's unit doesn't fail too.
-# Straight to the tty: TERM, COLUMNS and LINES given and colours off, so
-# systemctl asks the terminal nothing (it would wait for answers that never
-# come).  Only in this throwaway image.
-mkdir -p "$MNT/etc/systemd/system/multi-user.target.wants"
-cat > "$MNT/etc/systemd/system/boot-test-state.service" << "EOF"
-[Unit]
-Description=boot-test: the system's state on the third serial port
-After=multi-user.target
-
-[Service]
-Type=exec
-Environment=TERM=dumb COLUMNS=80 LINES=24 SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat
-ExecStart=-/sw/systemd/bin/systemctl is-system-running --wait
-StandardOutput=file:/dev/ttyS2
-StandardError=file:/dev/ttyS2
-
-[Install]
-WantedBy=multi-user.target
+# (QEMU writes it to state.log): /etc/boot-test-settle's, from a nitro
+# one-shot of the image's own, /etc/nitro/boot-test-state.  Only in this
+# throwaway image.
+put_settle "$MNT"
+mkdir -p "$MNT/etc/nitro/boot-test-state"
+cat > "$MNT/etc/nitro/boot-test-state/setup" << "EOF"
+#!/sw/bash/bin/bash
+/etc/boot-test-settle > /dev/ttyS2 2>&1
 EOF
-ln -sf ../boot-test-state.service "$MNT/etc/systemd/system/multi-user.target.wants/boot-test-state.service"
+chmod 755 "$MNT/etc/nitro/boot-test-state/setup"
 
-# With --analyze, the boot's own measurements, from systemd-analyze, once
-# boot has finished: on a second serial port between markers, the plot (an
-# SVG timeline) gzipped and in base64.  The host stops the guest once it
-# has login:, the state and the report.  Type=exec, as above.
+# With --analyze, a report of the boot once it has settled, on the second
+# serial port, ttyS1 (QEMU writes it to report.log; the getty owns the
+# console's, ttyS0, and hangs it up when it starts), between markers: the
+# kernel's clock then (seconds since it started: how long the boot took
+# to settle) and nitroctl list (each service's state and how long it has
+# been in it).  The host stops the guest once it has login:, the state
+# and the report.
 if test "$ANALYZE" = "1"
 then
-cat > "$MNT/etc/boot-test-analyze" << "EOF"
+mkdir -p "$MNT/etc/nitro/boot-test-analyze"
+cat > "$MNT/etc/nitro/boot-test-analyze/setup" << "EOF"
 #!/sw/bash/bin/bash
-export PATH='/sw/*/bin' SYSTEMD_COLORS=0 SYSTEMD_PAGER=cat TERM=dumb
-systemctl is-system-running --wait > /dev/null 2>&1
-# On the second serial port, ttyS1 (QEMU writes it to report.log): the
-# getty owns the console's, ttyS0, and hangs it up when it starts.  Through
-# a pipe, not straight to the tty: on a terminal, systemd's tools query it
-# (cursor position, OSC context) and wait for answers that never come.
+export PATH='/sw/*/bin'
+state="$(/etc/boot-test-settle)"
+read -r up rest < /proc/uptime
 {
     echo "@@boot-test-analyze-begin@@"
-    echo "state: $(systemctl is-system-running)"
-    systemd-analyze time
+    echo "state: ${state%%$'\n'*}"
+    echo "settled: ${up}s after the kernel started"
     echo
-    systemd-analyze critical-chain
-    echo
-    systemd-analyze blame | head -n 40
+    nitroctl list
     echo "@@boot-test-analyze-end@@"
-    echo "@@boot-test-plot-begin@@"
-    systemd-analyze plot | gzip -9 | base64
-    echo "@@boot-test-plot-end@@"
-} 2>&1 | cat > /dev/ttyS1
+} > /dev/ttyS1 2>&1
 EOF
-chmod 755 "$MNT/etc/boot-test-analyze"
-cat > "$MNT/etc/systemd/system/boot-test-analyze.service" << "EOF"
-[Unit]
-Description=boot-test: systemd-analyze on the serial console
-After=multi-user.target
-
-[Service]
-Type=exec
-ExecStart=/etc/boot-test-analyze
-
-[Install]
-WantedBy=multi-user.target
-EOF
-ln -sf ../boot-test-analyze.service "$MNT/etc/systemd/system/multi-user.target.wants/boot-test-analyze.service"
+chmod 755 "$MNT/etc/nitro/boot-test-analyze/setup"
 fi
 
 if test -n "$GUEST"
@@ -495,7 +503,7 @@ do
 done
 elapsed="$(awk -v a="$start" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1f", b - a }')"
 # After login:, wait for the guest's state (and, with --analyze, its
-# systemd-analyze report), up to ANALYZE_WAIT seconds, but not past QEMU's
+# report), up to ANALYZE_WAIT seconds, but not past QEMU's
 # hard limit; then, with --guest, for its script, up to GUEST_WAIT
 # seconds; then stop QEMU.
 if test "$result" = "pass" && test -n "$QEMU_PID"
@@ -508,7 +516,7 @@ then
             then
                 break
             fi
-            if grep -aq '@@boot-test-plot-end@@' "$REPORT" 2>/dev/null
+            if grep -aq '@@boot-test-analyze-end@@' "$REPORT" 2>/dev/null
             then
                 break
             fi
@@ -546,8 +554,9 @@ fi
 clean_log() {
     sed 's/\x1b\[[0-9;?!]*[A-Za-z]//g; s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\)//g; s/\x1bP[^\x1b]*\x1b\\//g; s/\x1b[78]//g; s/\r//g' "$LOG" 2>/dev/null
 }
-# The guest's state: running, or what it was instead (degraded: a unit
-# failed), or none.  login: alone isn't a pass.
+# The guest's state: running, or what it was instead (degraded: a
+# service failed; starting: never settled), or none.  login: alone isn't
+# a pass.
 state="$(tr -d '\r' < "$STATE" 2>/dev/null | grep -aoE '^[a-z]+' | head -n 1 || true)"
 if test "$result" = "pass" && test "$state" != "running"
 then
@@ -563,23 +572,18 @@ then
         result=guest
     fi
 fi
-# systemd-analyze's report and plot, when the guest sent them.
-analyze="$OUT/boot-analyze.txt" plot="$OUT/boot-plot.svg"
-rm -f "$analyze" "$plot"
+# The guest's report, when it sent one.
+analyze="$OUT/boot-analyze.txt"
+rm -f "$analyze"
 tr -d '\r' < "$REPORT" 2>/dev/null | sed -n '/@@boot-test-analyze-begin@@/,/@@boot-test-analyze-end@@/{//!p}' > "$analyze"
 if ! test -s "$analyze"
 then
     rm -f "$analyze"
 fi
-tr -d '\r' < "$REPORT" 2>/dev/null | sed -n '/@@boot-test-plot-begin@@/,/@@boot-test-plot-end@@/{//!p}' | base64 -d 2>/dev/null | gunzip > "$plot" 2>/dev/null || true
-if ! test -s "$plot"
-then
-    rm -f "$plot"
-fi
 
 # The log's tail, without the report's blocks.
 echo "----- the last $SERIAL_TAIL lines of $LOG"
-clean_log | sed '/@@boot-test-analyze-begin@@/,/@@boot-test-plot-end@@/d' | tail -n "$SERIAL_TAIL"
+clean_log | tail -n "$SERIAL_TAIL"
 echo
 echo "-----"
 if test -f "$analyze"
@@ -588,7 +592,7 @@ then
     echo "-----"
 elif test "$ANALYZE" = "1"
 then
-    echo "boot-test: no systemd-analyze report from the guest (the test judges by login: and the state)"
+    echo "boot-test: no report from the guest (the test judges by login: and the state)"
 fi
 echo "state: ${state:-none}"
 if test -n "$GUEST"
@@ -598,14 +602,15 @@ then
     echo "-----"
     echo "guest script: ${guest_status:+status }${guest_status:-did not finish}"
 fi
-# The units that failed, as the console said.
-failed_units() {
-    clean_log | sed -n 's/.*\[FAILED\] Failed to start \(.*\)\.$/\1/p' | sort -u
+# The services that failed: the state's lines after its first, as
+# nitroctl list gave them ("FATAL NAME ...": the name).
+failed_services() {
+    tr -d '\r' < "$STATE" 2>/dev/null | sed -n 's/^FATAL \([^ ]*\).*/\1/p' | sort -u
 }
 
 # A Buildkite annotation (annotation.md, its style in annotation-style),
-# which the pipeline's step posts: the result, systemd-analyze's times, the
-# plot from the step's artifacts, and the critical chain.
+# which the pipeline's step posts: the result, the report's state and
+# settling time, and its services.
 write_annotation() {
     local style="$1" title="$2"
     {
@@ -617,27 +622,22 @@ write_annotation() {
             sed -n '/^state:/,/^$/p' "$analyze" | sed '/^$/d'
             echo '```'
         fi
-        if test -f "$plot"
-        then
-            echo
-            echo '<img src="artifact://boot-test/boot-plot.svg" alt="systemd-analyze plot of the boot">'
-        fi
         if test -f "$analyze"
         then
             echo
-            echo '<details><summary>Critical chain and slowest units</summary>'
+            echo '<details><summary>Services (nitroctl list)</summary>'
             echo
             echo '```'
             sed '1,/^$/d' "$analyze"
             echo '```'
             echo '</details>'
         fi
-        if test "$result" = "state" && test -n "$(failed_units)"
+        if test "$result" = "state" && test -n "$(failed_services)"
         then
             echo
             echo 'Failed to start:'
             echo
-            failed_units | sed 's/^/- /'
+            failed_services | sed 's/^/- /'
         fi
         if test "$style" = "error"
         then
@@ -645,7 +645,7 @@ write_annotation() {
             echo '<details><summary>The serial console'"'"'s last lines</summary>'
             echo
             echo '```'
-            clean_log | sed '/@@boot-test-analyze-begin@@/,/@@boot-test-plot-end@@/d' | tail -n "$SERIAL_TAIL"
+            clean_log | tail -n "$SERIAL_TAIL"
             echo '```'
             echo '</details>'
         fi
@@ -662,7 +662,7 @@ case "$result" in
         fi
         ;;
     state)
-        failed_units | sed 's/^/boot-test: failed to start: /' >&2
+        failed_services | sed 's/^/boot-test: failed to start: /' >&2
         echo "boot-test: FAIL: login: after ${elapsed}s, but the system is ${state:-in no state it told} (not running)" >&2
         write_annotation error "FAIL, \`login:\` after ${elapsed} s, but ${state:-no state}, not running"
         exit 1
