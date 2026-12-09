@@ -1,0 +1,27 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0
+
+# kernel, a meta-package with no files, never installed: its NEEDS draw
+# the line around the kernel unit (the user: "We wouldn't install it
+# ever, we would just use its NEEDS metadata to determine where to draw
+# the line").  Anything kernel NEEDS, directly, changes only at boot: a
+# new generation carries the running tree's mount of each over (sw/init.c,
+# kernel_unit), so the running kernel and what is tied to it stay
+# together; anything outside it goes live.  Only kernel's own NEEDS
+# count, never theirs: a driver's libraries NEED glibc, which must not
+# wait for a boot.  world NEEDS kernel, so its line is in every world
+# (swctl reads it from /var/sw/fstab, where swctl install never mounts
+# it).  Today the kernel unit is linux alone, its modules in it (kmod
+# reads them only from /sw/linux); later, a driver's modules and the
+# userspace tied to them.
+NEEDS=(
+    linux
+)
+
+BUILD_NEEDS=("${NEEDS[@]}")

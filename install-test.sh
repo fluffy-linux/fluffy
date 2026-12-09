@@ -12,19 +12,19 @@
 # as a new generation (nitro, PID 1, re-executed into a new mount
 # namespace with the new tree, every running service kept as it is on
 # its tree, those a change installs started and those it removes
-# stopped, logins and services after on the new tree, linux kept as
-# booted), the images no line names deleted after
-# each change and copied back from the snapshot by undo, a change
-# costing what it changes (swctl add which: one loop device more, every
-# unchanged mount carried over), the system
-# still running, and its /etc/sw/fstab at the end what it was before
+# stopped, logins and services after on the new tree, the kernel unit
+# (what kernel NEEDS: linux) kept as booted), the images no line names
+# deleted after each change and copied back from the snapshot by undo,
+# a change costing what it changes (swctl add which: one loop device
+# more, every unchanged mount carried over), the system still running,
+# and its /etc/sw/fstab at the end what it was before
 # world was added, vim still kept: add then remove is a no-op; a change
 # whose tree won't mount rolled back to its own snapshot; a change cut
 # short (killed) put back by the next swctl, which waits for it naming
 # its PID; a read-only snapshot of / before each change, five kept;
-# swctl status naming what is behind until restarted, and linux when
-# the next boot boots another.  Then the image booted from the grub.cfg swctl
-# wrote, grub's default the newest snapshot: its own kernel and init,
+# swctl status naming what is behind until restarted, and the kernel
+# unit's packages the next boot changes; a world with no kernel line,
+# no generation.  Then the image booted from the grub.cfg swctl wrote, grub's default the newest snapshot: its own kernel and init,
 # on an overlay of it.  Last, swctl upgrade again, to the same world, on
 # the image: every line's image kept, no other.
 #
@@ -245,6 +245,13 @@ on_image "$OUT/2-add-world.fstab" add world
 if ! kept_as "$OUT/2-add-world.fstab" world user
 then
     die "world isn't kept after swctl add world"
+fi
+# kernel, which world NEEDS, never installed: its NEEDS draw the line
+# around the kernel unit, and that is all it is for.
+fstab_source kernel_src "$OUT/2-add-world.fstab" /sw/kernel
+if test -n "$kernel_src"
+then
+    die "swctl add world installed kernel ($kernel_src), which is never installed"
 fi
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/2-add-world"
 
@@ -535,8 +542,8 @@ then
 fi
 
 # swctl undo, to the snapshot before remove world: world back at once,
-# gcc's image copied back from the snapshot (restore_from); nothing
-# held until the next boot (world NEEDS linux, which is the boot's).
+# gcc's image copied back from the snapshot (restore_from), kernel not
+# mounted (never installed: world NEEDS it for its line alone).
 live undo
 if ! test -d "$sw/gcc/bin" || ! test -f "$gcc_img"
 then
@@ -550,9 +557,9 @@ if ! login_sees /sw/gcc/bin
 then
     fail "a login after swctl undo sees no /sw/gcc/bin"
 fi
-if test "$(packages)" != "$before" || ! test -e "$sw/world"
+if test "$(packages)" != "$before" || ! test -e "$sw/world" || test -e "$sw/kernel"
 then
-    fail "$(packages) packages after swctl undo, world not mounted; $before at boot, with world"
+    fail "$(packages) packages after swctl undo, world not mounted or kernel mounted; $before at boot, with world"
 fi
 # install = start: dbus's service, which world installs, started in the
 # new generation
@@ -798,12 +805,12 @@ then
 fi
 running "after ten changes"
 
-# The kernel held back: /etc/sw/fstab's /sw/linux made another path to
-# the same image (a link in /var/sw/held: what runs is not what the fstab
-# names, as after an upgrade with a new kernel), and a generation made
-# from it (init --generation, as swctl does): linux carried over, the
-# boot's mount, with the rest (unchanged: carried over too); swctl
-# status names it held.  Then put back.
+# The kernel unit held back: /etc/sw/fstab's /sw/linux (kernel NEEDS
+# it) made another path to the same image (a link in /var/sw/held: what
+# runs is not what the fstab names, as after an upgrade with a new
+# kernel), and a generation made from it (init --generation, as swctl
+# does): linux carried over, the boot's mount, with the rest (unchanged:
+# carried over too); swctl status names it held.  Then put back.
 cp /etc/sw/fstab /run/install-test-fstab
 linux_img="$(source_of /etc/sw/fstab /sw/linux)"
 mkdir -p /var/sw/held
@@ -813,7 +820,7 @@ dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
 call mnt_fs_set_source "$fs" "string:/var/sw/held/${linux_img##*/}"
 table_save "$t" /etc/sw/fstab
 bash_dev="$(dev "$sw/bash")"
-if ! out="$(/init --generation 2>&1)" || ! [[ "$out" == *"init: linux $linux_img → /var/sw/held/${linux_img##*/} at the next boot"* ]]
+if ! out="$(/init --generation 2>&1)" || ! [[ "$out" == *"init: kernel unit: linux $linux_img → /var/sw/held/${linux_img##*/} at the next boot"* ]]
 then
     printf '%s\n' "$out"
     fail "no generation with linux held"
@@ -826,7 +833,7 @@ if ! test -d "$sw/linux/lib/modules/$(uname -r)"
 then
     fail "PID 1's /sw/linux has no modules of the running kernel"
 fi
-if ! [[ "$("$swctl" status)" == *"linux $linux_img → /var/sw/held/${linux_img##*/} at the next boot"* ]]
+if ! [[ "$("$swctl" status)" == *"kernel unit: linux $linux_img → /var/sw/held/${linux_img##*/} at the next boot"* ]]
 then
     "$swctl" status
     fail "swctl status doesn't name linux held"
@@ -834,6 +841,22 @@ fi
 cp /run/install-test-fstab /etc/sw/fstab
 rm -r /var/sw/held
 running "after linux held"
+# A world with no kernel line (one from before kernel): no line to draw,
+# so no generation, said; PID 1 where it was.  Then put back.
+cp /var/sw/fstab /run/install-test-world
+table_load t /var/sw/fstab
+dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/kernel int:0
+call mnt_table_remove_fs "$t" "$fs"
+table_save "$t" /var/sw/fstab
+was="$(ns 1)"
+if out="$(/init --generation 2>&1)" || ! [[ "$out" == *"has no line of /sw/kernel"*"no new generation"* ]] ||
+    test "$(ns 1)" != "$was"
+then
+    printf '%s\n' "$out"
+    fail "a generation from a world with no kernel line wasn't refused"
+fi
+cp /run/install-test-world /var/sw/fstab
+running "after a world with no kernel line"
 kill "$outside" "$session"
 
 # Each change made live, by swctl's lines in the kernel's log (dmesg):
@@ -871,7 +894,7 @@ if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]]
 then
     fail "grub.cfg has no snapshot entry made the default"
 fi
-echo "PASS: $before packages with world, $removed without; 6 generations live, unchanged mounts carried over (one loop device for which), PID 1 the same nitro re-executed into each, every running service kept as it was on its tree, services and logins after on the new one, dbus stopped without world and started with it; images deleted after each change, copied back by undo; a refused change rolled back to its own snapshot; a change cut short put back by the next swctl; linux held as booted; a read-only snapshot before each change, 5 kept; undo and redo; running"
+echo "PASS: $before packages with world, $removed without; 6 generations live, unchanged mounts carried over (one loop device for which), PID 1 the same nitro re-executed into each, every running service kept as it was on its tree, services and logins after on the new one, dbus stopped without world and started with it; images deleted after each change, copied back by undo; a refused change rolled back to its own snapshot; a change cut short put back by the next swctl; the kernel unit (linux) held as booted, kernel never installed, a world without it refused a generation; a read-only snapshot before each change, 5 kept; undo and redo; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/3-live" --guest "$OUT/3-guest.sh"
 on_image "$OUT/3-after.fstab"

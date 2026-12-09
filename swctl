@@ -12,7 +12,8 @@
 #   swctl recover        a change cut short put back (at boot; any
 #                        command that changes anything does it first)
 #   swctl status         the services whose processes run on an older /sw,
-#                        and linux if the next boot boots another
+#                        and the kernel unit's packages the next boot
+#                        changes
 #
 # The system's state (FLUFFY=ROOT: a root's, not the running system's):
 #   /etc/sw/<source>.fstab.pub    the key a source's worlds are signed with
@@ -29,8 +30,10 @@
 # new generation (generation): the new /etc/sw/fstab's packages, a new
 # tree in a mount namespace of its own, which nitro moves into whole,
 # keeping its services; a running process keeps the tree it started on
-# as long as it lives, and linux, the running kernel's modules, is
-# kept as the system booted with it until the next boot (linux_held).
+# as long as it lives.  The kernel's NEEDS draw the line (kernel_held):
+# anything kernel NEEDS (linux, the running kernel's modules) changes
+# only at boot, kept as the system booted with it; anything outside it
+# goes live.
 # Elsewhere, at the next boot.  Once a change is done, the images no line
 # names any more are deleted (clean_images).  Before a change
 # to the running system whose / is a btrfs subvolume, / is snapshotted
@@ -232,7 +235,13 @@ kept_read() {
 # installed from the world read: those it keeps (keep=system), the USER
 # ones (keep=user, beside system on one the world keeps), and all they
 # NEED, recursively; fatal on a NEED the world has no line of.  VAR[NAME]
-# is system, user, system,user or needed.
+# is system, user, system,user or needed.  Never kernel, the
+# meta-package whose NEEDS draw the line around the kernel unit
+# (kernel_held; sw/init.c's kernel_unit): its line in the world is all
+# it is for (the user: "We wouldn't install it ever, we would just use
+# its NEEDS metadata to determine where to draw the line"), so it is
+# refused by name and passed over where world NEEDS it; what it NEEDS is
+# installed as any NEED is.
 install_set() {
     local -n __is="$1"
     local name
@@ -254,6 +263,10 @@ install_set() {
         then
             fatal "swctl: the world has no package $name"
         fi
+        if test "$name" == kernel
+        then
+            fatal "swctl: kernel is never installed: its NEEDS are the kernel unit, which changes only at boot"
+        fi
         if test -z "${__is[$name]:-}"
         then
             __is["$name"]=user
@@ -272,7 +285,7 @@ install_set() {
     needs_closure all lines "$world_table" -f "${roots[@]}"
     for name in "${all[@]}"
     do
-        if test -z "${__is[$name]:-}"
+        if test -z "${__is[$name]:-}" && test "$name" != kernel
         then
             __is["$name"]=needed
         fi
@@ -424,27 +437,57 @@ kmsg() {
     fi
 }
 
-# linux_held VAR: into VAR, "linux OLD → NEW at the next boot" if the
-# image PID 1's /sw/linux is mounted from (what is: its loop device's
-# backing file) is not the one /etc/sw/fstab names (what will be), else
-# nothing.  Each generation carries the boot's /sw/linux over (sw/init.c's
-# generation), the running kernel's modules, whatever the fstab names:
-# the next boot boots that.  Nothing is stored: the running generation
-# is the record of what is mounted.
-linux_held() {
+# kernel_held VAR: into VAR, what the running system keeps until the
+# next boot: "kernel unit: NAME OLD → NEW, ... at the next boot", each
+# package of the kernel unit that /etc/sw/fstab has (what will be) whose
+# image in PID 1's /sw (what is: its mount's loop device's backing file;
+# none if it hasn't it) is not the fstab's; else nothing.  The kernel
+# unit is what the kernel meta-package NEEDS, directly, as the world
+# installed has its line (/var/sw/fstab: every package's, installed or
+# not; kernel itself never is): the user's line, anything kernel NEEDS
+# changes only at boot, anything outside it goes live.  Each generation
+# carries the running tree's mounts of them over (sw/init.c's
+# generation).  Nothing is stored: the running generation is the record
+# of what is mounted.  Without a kernel line in the world, said: no
+# generation can be made (init refuses).
+kernel_held() {
     local -n held_out="$1"
-    local want have="" dev
+    local world fs name want have dev line
+    local -a members=() differ=()
     held_out=""
-    fstab_source want /etc/sw/fstab /sw/linux
-    dev="$(stat -c '%Hd:%Ld' /proc/1/root/sw/linux 2> /dev/null || true)"
-    if test -r "/sys/dev/block/$dev/loop/backing_file"
+    table_load world /var/sw/fstab
+    dlcall -r pointer -n fs mnt_table_find_target "$world" string:/sw/kernel int:0
+    if test "$fs" == "$NULL"
     then
-        have="$(< "/sys/dev/block/$dev/loop/backing_file")"
-        have="${have% (deleted)}"
+        dlcall mnt_free_table "$world"
+        log "swctl: the world installed (/var/sw/fstab) has no line of kernel: no kernel unit, no generation"
+        return 0
     fi
-    if test -n "$have" && test "$have" != "$want"
+    fs_needs members "$fs" -f
+    dlcall mnt_free_table "$world"
+    for name in "${members[@]}"
+    do
+        fstab_source want /etc/sw/fstab "/sw/$name"
+        if test -z "$want"
+        then
+            continue
+        fi
+        have=""
+        dev="$(stat -c '%Hd:%Ld' "/proc/1/root/sw/$name" 2> /dev/null || true)"
+        if test -r "/sys/dev/block/$dev/loop/backing_file"
+        then
+            have="$(< "/sys/dev/block/$dev/loop/backing_file")"
+            have="${have% (deleted)}"
+        fi
+        if test "$have" != "$want"
+        then
+            differ+=("$name ${have:-none} → $want")
+        fi
+    done
+    if (( ${#differ[@]} > 0 ))
     then
-        held_out="linux $have → ${want:-none} at the next boot"
+        printf -v line '%s, ' "${differ[@]}"
+        held_out="kernel unit: ${line%, } at the next boot"
     fi
 }
 
@@ -452,8 +495,9 @@ linux_held() {
 # the change made live: /init --generation (sw/init.c's generation)
 # makes a new tree from /etc/sw/fstab in a copy of PID 1's mount
 # namespace, each package the running tree has as the fstab says, and
-# linux whatever it says (linux_held says if it differs), carried over
-# from it, the rest mounted, and has nitro move into it whole,
+# the kernel unit's whatever it says (kernel_held says which differ),
+# carried over from it, the rest mounted, and has nitro move into it
+# whole,
 # keeping every service: running services keep the tree they started
 # on until they are restarted (swctl status names them), while every
 # service started from then on, and every login (the gettys' nsenter),
@@ -473,7 +517,7 @@ generation() {
     fi
     kmsg "a new generation, nitro in it, in $(( (${EPOCHREALTIME/./} - t0) / 1000 )) ms"
     change_how="live now, a new generation: running services keep the /sw they started on until restarted (swctl status), new services and logins get the new one"
-    linux_held held
+    kernel_held held
     if test -n "$held"
     then
         change_how+="; $held"
@@ -998,7 +1042,7 @@ cmd_remove() {
 # checked when upgrade fetched it) and /init as SNAPSHOT has them, then
 # a new generation.  Only the packages go back: the rest of / (/var's
 # data) is as it is; booting the snapshot from grub is going back
-# whole.  linux goes back at the next boot, as with any change
+# whole.  The kernel unit goes back at the next boot, as with any change
 # (generation).
 cmd_undo() {
     if test $# -gt 1
@@ -1040,9 +1084,9 @@ cmd_undo() {
 # /etc/sw/fstab names deleted: what was fetched for a package since
 # removed, or for a world since upgraded from.  Safe on the running
 # system: a mounted image is held open by its loop device while any
-# generation mounts it (one a running process is still on; linux, which
-# each new generation carries over as the boot mounted it, until the
-# next boot); a snapshot of the root keeps its own /var/sw,
+# generation mounts it (one a running process is still on; the kernel
+# unit's, which each new generation carries over as the boot mounted
+# them, until the next boot); a snapshot of the root keeps its own /var/sw,
 # for undo; and grub boots /etc/sw/fstab's kernel image, a snapshot's
 # from the snapshot (write_grub).  After every change done (change: the
 # user, 2026-12-09), never by hand (user, 2026-12-06: "it's not
@@ -1091,9 +1135,10 @@ clean_images() {
 # left its service) is "?".  A process is behind when its /sw is not
 # PID 1's (-ef: the same tmpfs root, through /proc/PID/root).  nitroctl
 # restart NAME puts a service on the current tree; a login on an old one
-# logs out and in again.  Then linux, if the next boot boots another
-# (linux_held): "linux OLD → NEW at the next boot".  Status 0 when
-# nothing is behind and linux is the fstab's, 1 otherwise.
+# logs out and in again.  Then the kernel unit's packages the next boot
+# changes (kernel_held): "kernel unit: NAME OLD → NEW at the next boot".
+# Status 0 when nothing is behind and the kernel unit is the fstab's, 1
+# otherwise.
 cmd_status() {
     if test $# -ne 0
     then
@@ -1138,10 +1183,10 @@ cmd_status() {
         name="${service[$sid]:-?}"
         count["$name"]=$(( ${count[$name]:-0} + 1 ))
     done
-    linux_held held
+    kernel_held held
     if (( ${#count[@]} == 0 )) && test -z "$held"
     then
-        log "swctl: every process runs on the current /sw, and linux is the fstab's"
+        log "swctl: every process runs on the current /sw, and the kernel unit is the fstab's"
         return 0
     fi
     for name in "${!count[@]}"
