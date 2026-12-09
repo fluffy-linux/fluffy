@@ -14,7 +14,9 @@
 # its tree, those a change installs started and those it removes
 # stopped, logins and services after on the new tree, linux and world,
 # kernel-tied, held as booted), the images no line names deleted after
-# each change and copied back from the snapshot by undo, the system
+# each change and copied back from the snapshot by undo, a change
+# costing what it changes (swctl add which: one loop device more, every
+# unchanged mount carried over), the system
 # still running, and its /etc/sw/fstab at the end what it was before
 # world was added, vim still kept: add then remove is a no-op; a change
 # whose tree won't mount rolled back to its own snapshot; a change cut
@@ -731,6 +733,51 @@ if { true > "${snaps[0]}/etc/sw/written"; } 2> /dev/null
 then
     fail "${snaps[0]} is writable"
 fi
+# A change costs what it changes: swctl add which (which NEEDS glibc
+# alone, installed) makes a generation with one loop device more, every
+# other package's mount carried over from the running tree (the same
+# loop device, shared); swctl remove which, the generation that had it
+# left by every process, frees that one again.  (which's image put back
+# in /var/sw from the snapshot before remove world, as a download would
+# have left it: the guest has no network.)
+# loops: how many loop devices are in use (have a backing file).
+loops() {
+    local f n=0
+    for f in /sys/block/loop*/loop/backing_file
+    do
+        if test -e "$f"
+        then
+            n=$(( n + 1 ))
+        fi
+    done
+    echo "$n"
+}
+which_img="$(source_of "${snaps[0]}/etc/sw/fstab" /sw/which)"
+cp --reflink=auto "${snaps[0]}$which_img" "$which_img"
+loops_before="$(loops)"
+glibc_dev="$(dev "$sw/glibc")"
+live add which
+if ! test -x "$sw/which/bin/which" || test "$(loops)" != "$(( loops_before + 1 ))" ||
+    test "$(dev "$sw/glibc")" != "$glibc_dev"
+then
+    fail "swctl add which: $(loops) loop devices, $loops_before before; glibc's mount carried over: $(dev "$sw/glibc"), was $glibc_dev"
+fi
+live remove which
+for _ in $(seq 50)
+do
+    if test "$(loops)" == "$loops_before"
+    then
+        break
+    fi
+    sleep 0.1
+done
+if test -e "$sw/which" || test "$(loops)" != "$loops_before"
+then
+    fail "swctl remove which: $(loops) loop devices, $loops_before before swctl add which"
+fi
+echo "loop devices: $loops_before, $(( loops_before + 1 )) with which, $(loops) without"
+running "after swctl add which and remove which"
+
 # Five snapshots kept: more changes (vim, kept already, added again) make
 # more, the oldest deleted; none of them mounts anything new, so none
 # makes a generation.
@@ -744,20 +791,20 @@ done
 kept=(/.snapshots/*.swctl-*)
 if test "${#kept[@]}" != "5"
 then
-    fail "${#kept[@]} snapshots after eight changes, not 5: ${kept[*]}"
+    fail "${#kept[@]} snapshots after ten changes, not 5: ${kept[*]}"
 fi
 if test -e "${snaps[0]}"
 then
     fail "the oldest snapshot, ${snaps[0]}, is still there"
 fi
-running "after eight changes"
+running "after ten changes"
 
 # The kernel held back: /etc/sw/fstab's /sw/linux made another path to
 # the same image (a link in /var/sw/held: what runs is not what the fstab
 # names, as after an upgrade with a new kernel), and a generation made
 # from it (init --generation, as swctl does): linux carried over, the
-# boot's mount, every other package mounted anew; swctl status names it
-# held.  Then put back.
+# boot's mount, with the rest (unchanged: carried over too); swctl
+# status names it held.  Then put back.
 cp /etc/sw/fstab /run/install-test-fstab
 linux_img="$(source_of /etc/sw/fstab /sw/linux)"
 mkdir -p /var/sw/held
@@ -772,9 +819,9 @@ then
     printf '%s\n' "$out"
     fail "no generation with linux held"
 fi
-if test "$(dev "$sw/linux")" != "$linux_dev" || test "$(dev "$sw/bash")" == "$bash_dev"
+if test "$(dev "$sw/linux")" != "$linux_dev" || test "$(dev "$sw/bash")" != "$bash_dev"
 then
-    fail "the generation didn't carry linux over and mount the rest anew"
+    fail "the generation didn't carry linux and bash over"
 fi
 if ! test -d "$sw/linux/lib/modules/$(uname -r)"
 then
@@ -791,9 +838,9 @@ running "after linux held"
 kill "$outside" "$session"
 
 # Each change made live, by swctl's lines in the kernel's log (dmesg):
-# remove world, undo, undo again, and the put back of the change cut
-# short, four (adding vim, kept already, mounts nothing new; the refused
-# undo none).
+# remove world, undo, undo again, the put back of the change cut short,
+# add which and remove which, six (adding vim, kept already, mounts
+# nothing new; the refused undo none).
 gens=0
 while IFS= read -r line
 do
@@ -803,9 +850,9 @@ do
         ;;
     esac
 done < <(dmesg)
-if test "$gens" != "4"
+if test "$gens" != "6"
 then
-    fail "swctl made $gens generations, not 4"
+    fail "swctl made $gens generations, not 6"
 fi
 findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
 # For the next boot, from a snapshot (phase 4): this script's own service
@@ -825,7 +872,7 @@ if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]]
 then
     fail "grub.cfg has no snapshot entry made the default"
 fi
-echo "PASS: $before packages with world, $removed without; 4 generations live, PID 1 the same nitro re-executed into each, every running service kept as it was on its tree, services and logins after on the new one, dbus stopped without world and started with it; images deleted after each change, copied back by undo; a refused change rolled back to its own snapshot; a change cut short put back by the next swctl; linux held as booted; a read-only snapshot before each change, 5 kept; undo and redo; running"
+echo "PASS: $before packages with world, $removed without; 6 generations live, unchanged mounts carried over (one loop device for which), PID 1 the same nitro re-executed into each, every running service kept as it was on its tree, services and logins after on the new one, dbus stopped without world and started with it; images deleted after each change, copied back by undo; a refused change rolled back to its own snapshot; a change cut short put back by the next swctl; linux held as booted; a read-only snapshot before each change, 5 kept; undo and redo; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/3-live" --guest "$OUT/3-guest.sh"
 on_image "$OUT/3-after.fstab"

@@ -350,17 +350,18 @@ static void image_of(const char *dir, char *buf, size_t len)
 /* mount_tree: /sw, a tmpfs of its own on whatever is there (in a
  * generation, the anchor: generation), holding the packages of the
  * fstab T, each line's on /sw/NAME, each named when it isn't mounted,
- * then made read-only.  With HELD (a generation's), the kernel-tied
- * packages (kernel_tied) are not mounted from T: HELD[i], for T's line
- * i, is a clone of the running tree's mount of it (open_tree), put on
- * /sw/NAME as it is, or -1 for one the running tree hasn't (not mounted
- * until the next boot).  How many weren't mounted (-1: no /sw made).
+ * then made read-only.  With CARRY (a generation's): CARRY[i], for T's
+ * line i, a clone of the running tree's mount of it (open_tree), is put
+ * on /sw/NAME as it is, its loop device shared with the running tree;
+ * where it is -1, a kernel-tied package (kernel_tied) is not mounted
+ * until the next boot (the running tree hasn't it), any other is
+ * mounted from its image.  How many weren't mounted (-1: no /sw made).
  * Nothing is written to the root, as PID 1 and in a chroot alike; the
  * root's /sw lies beneath, as it is. */
-static int mount_tree(struct table *t, const int *held)
+static int mount_tree(struct table *t, const int *carry)
 {
     const unsigned long tree_flags = MS_NODEV | MS_NOSUID | MS_NOEXEC;
-    int count = 0, failed = 0;
+    int mounted = 0, carried = 0, failed = 0;
     if (mount("tmpfs", SW_DIR, "tmpfs", tree_flags, "mode=0755") < 0) {
         fprintf(stderr, "init: no tmpfs on %s: %s\n", SW_DIR, strerror(errno));
         return -1;
@@ -368,32 +369,32 @@ static int mount_tree(struct table *t, const int *held)
     for (int i = 0; i < t->n; i++) {
         struct line *l = &t->lines[i];
         char target[4096];
-        if (!held || !l->tied) {
-            if (mount_line(SW_DIR, l) == 0)
-                count++;
-            else
+        if (carry && carry[i] >= 0) {
+            snprintf(target, sizeof(target), "%s/%s", SW_DIR, pkg_name(l));
+            if ((mkdir(target, 0755) < 0 && errno != EEXIST) ||
+                move_mount(carry[i], "", AT_FDCWD, target, MOVE_MOUNT_F_EMPTY_PATH) < 0) {
+                fprintf(stderr, "init: %s not carried over: %s\n", l->dir, strerror(errno));
                 failed++;
-            continue;
-        }
-        if (held[i] < 0) {
+            } else {
+                carried++;
+            }
+        } else if (carry && l->tied) {
             fprintf(stderr, "init: held until the next boot: %s, not mounted; the fstab has %s\n",
                     l->dir, l->image);
-            continue;
-        }
-        snprintf(target, sizeof(target), "%s/%s", SW_DIR, pkg_name(l));
-        if ((mkdir(target, 0755) < 0 && errno != EEXIST) ||
-            move_mount(held[i], "", AT_FDCWD, target, MOVE_MOUNT_F_EMPTY_PATH) < 0) {
-            fprintf(stderr, "init: %s not carried over: %s\n", l->dir, strerror(errno));
+        } else if (mount_line(SW_DIR, l) == 0) {
+            mounted++;
+        } else {
             failed++;
-            continue;
         }
-        count++;
     }
     if (mount(NULL, SW_DIR, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | tree_flags, NULL) < 0) {
         fprintf(stderr, "init: %s not made read-only: %s\n", SW_DIR, strerror(errno));
         return -1;
     }
-    fprintf(stderr, "init: mounted %d fluffy squashfs packages\n", count);
+    if (carry)
+        fprintf(stderr, "init: mounted %d fluffy squashfs packages, carried %d over\n", mounted, carried);
+    else
+        fprintf(stderr, "init: mounted %d fluffy squashfs packages\n", mounted);
     return failed;
 }
 
@@ -513,22 +514,28 @@ static void make_anchor(void)
  * system: a new generation, nitro moved into it whole, keeping every
  * service (NOTES, "Applying installs to a running system:
  * generations").  In a copy of PID 1's mount namespace (joined, then
- * unshared: init is static and single-threaded, as setns needs), the
- * running tree's mounts of the kernel-tied packages (kernel_tied, by
- * the fstab) cloned, each said where the fstab names another image; the tree detached from /sw, uncovering the anchor
- * (make_anchor); and a new tree mounted there (mount_tree): the fstab's
- * packages, but the kernel-tied ones carried over as they were, so
- * that they stay what the system booted with (each image held open by
- * its loop device) until the next boot; every one or none.  Then
- * nitroctl, from the new tree, asks nitro to re-execute as the new
- * tree's nitro in this namespace, both named by paths through this
- * process (/proc/PID/...: it stays this process when it execs
- * nitroctl), and waits for nitro's answer.  nitro, in the namespace it
- * leaves, opens both first, then enters it and execs at once; each
- * running service stays in the namespace it started in, on its tree,
- * until it is restarted.  If anything fails before nitro has moved,
- * this namespace ends with this process, its mounts and their loop
- * devices with it: nothing has changed. */
+ * unshared: init is static and single-threaded, as setns needs), a new
+ * tree is made by one rule, line by line of the fstab: carry over what
+ * is unchanged, mount what is new, keep what is held.  A package the
+ * running tree has mounted from the image the fstab names is unchanged:
+ * its mount is cloned (open_tree) and carried over, sharing its loop
+ * device with the running tree, so that a change costs only what it
+ * changes.  A kernel-tied one (kernel_tied) is carried over whatever
+ * the fstab names, said where it names another image: it stays what the
+ * system booted with (its image held open by its loop device) until the
+ * next boot; one the running tree hasn't is not mounted until then.
+ * Every other package is new, mounted from its image.  The clones
+ * taken, the running tree is detached from /sw, uncovering the anchor
+ * (make_anchor), and the new one mounted there (mount_tree), every
+ * package or none.  Then nitroctl, from the new tree, asks nitro to
+ * re-execute as the new tree's nitro in this namespace, both named by
+ * paths through this process (/proc/PID/...: it stays this process when
+ * it execs nitroctl), and waits for nitro's answer.  nitro, in the
+ * namespace it leaves, opens both first, then enters it and execs at
+ * once; each running service stays in the namespace it started in, on
+ * its tree, until it is restarted.  If anything fails before nitro has
+ * moved, this namespace ends with this process, its mounts with it (the
+ * loop devices of those that were new too): nothing has changed. */
 static int generation(void)
 {
     struct table t;
@@ -544,27 +551,30 @@ static int generation(void)
         return 1;
     open_images(&t);
     kernel_tied(&t);
-    int *held = calloc(t.n ? (size_t)t.n : 1, sizeof(*held));
-    if (!held || stat(SW_DIR, &sw) < 0) {
+    int *carry = calloc(t.n ? (size_t)t.n : 1, sizeof(*carry));
+    if (!carry || stat(SW_DIR, &sw) < 0) {
         fprintf(stderr, "init: no %s: %s\n", SW_DIR, strerror(errno));
         return 1;
     }
     for (int i = 0; i < t.n; i++) {
-        held[i] = -1;
-        if (!t.lines[i].tied)
-            continue;
-        snprintf(dir, sizeof(dir), "%s/%s", SW_DIR, pkg_name(&t.lines[i]));
+        struct line *l = &t.lines[i];
+        carry[i] = -1;
+        /* What the running tree has on /sw/NAME: a package's mount (a
+         * device of its own), and its image; or nothing. */
+        snprintf(dir, sizeof(dir), "%s/%s", SW_DIR, pkg_name(l));
         if (stat(dir, &st) < 0 || st.st_dev == sw.st_dev)
             continue;
-        held[i] = open_tree(AT_FDCWD, dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
-        if (held[i] < 0) {
+        image_of(dir, was, sizeof(was));
+        if (strcmp(was, l->image) != 0 && !l->tied)
+            continue;
+        carry[i] = open_tree(AT_FDCWD, dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
+        if (carry[i] < 0) {
             fprintf(stderr, "init: %s not cloned: %s\n", dir, strerror(errno));
             return 1;
         }
-        image_of(dir, was, sizeof(was));
-        if (strcmp(was, t.lines[i].image) != 0)
+        if (strcmp(was, l->image) != 0)
             fprintf(stderr, "init: held until the next boot: %s at %s; the fstab has %s\n",
-                    t.lines[i].dir, was, t.lines[i].image);
+                    l->dir, was, l->image);
     }
     if (umount2(SW_DIR, MNT_DETACH) < 0 || stat(SW_DIR, &sw) < 0 || stat("/", &root) < 0) {
         fprintf(stderr, "init: the old tree not detached from %s: %s\n", SW_DIR, strerror(errno));
@@ -575,7 +585,7 @@ static int generation(void)
                 SW_DIR);
         return 1;
     }
-    int failed = mount_tree(&t, held);
+    int failed = mount_tree(&t, carry);
     if (failed) {
         if (failed > 0)
             fprintf(stderr, "init: %d packages not mounted: no new generation\n", failed);
