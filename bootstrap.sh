@@ -31,8 +31,8 @@ mkdir -pv "$FLUFFY/var/log"
 # Mount points for the virtual kernel file systems, as LFS makes them
 # ("Preparing Virtual Kernel File Systems").  The root has to bring them:
 # the kernel mounts it read-only, its devtmpfs automount needs /dev, and
-# /init mounts devtmpfs, proc, sysfs and /run on it as it is (systemd
-# remounts it read-write later), so it cannot make them itself.
+# /init mounts devtmpfs, proc, sysfs and /run on it as it is (init's
+# SYS/setup remounts it read-write later), so it cannot make them itself.
 mkdir -pv "$FLUFFY"/{dev,proc,sys,run}
 
 if test ! -f "$FLUFFY/etc/machine-id"
@@ -40,23 +40,9 @@ then
     tr -d '-' < /proc/sys/kernel/random/uuid > "$FLUFFY/etc/machine-id"
 fi
 
-if ! compgen -G "$FLUFFY/etc/systemd/network/*.network" >/dev/null
-then
-    mkdir -pv "$FLUFFY/etc/systemd/network"
-    cat << "NET_EOF" > "$FLUFFY/etc/systemd/network/10-eth-dhcp.network"
-[Match]
-Name=en* eth*
-
-[Network]
-DHCP=yes
-
-[DHCPv4]
-UseDomains=true
-NET_EOF
-fi
-
 # /etc/fstab: the root's own line, the file system FLUFFY shows (root_of:
-# btrfs, its subvolume), for systemd to remount it read-write.  A root on
+# btrfs, its subvolume), for init's SYS/setup to remount it read-write
+# (mount -o remount,rw / takes the line's options).  A root on
 # another file system (a build root on a CI runner's disk) never boots,
 # and gets none.
 declare -A r=()
