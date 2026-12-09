@@ -35,7 +35,7 @@ NEEDS=(
     libxcrypt
     ncurses
     readline
-    systemd
+    udev
     zlib
 )
 
@@ -64,8 +64,8 @@ then
         pkgconf
         readline
         sed
-        systemd
         tar
+        udev
         xz
         zlib
     )
@@ -93,8 +93,8 @@ else
         pkgconf
         readline
         sed
-        systemd
         tar
+        udev
         xz
         zlib
     )
@@ -109,6 +109,15 @@ source libtool.common
 # The autotools are built beside the source, not in it as usual: autogen.sh
 # lists every C file in the tree for xgettext (po/update-potfiles), the
 # autotools' own included.
+#
+# Without systemd, as LFS's sysvinit edition builds it: libsystemd gave
+# uuidd socket activation, logger and lslogins the journal, agetty's
+# issue file, wall and write logind's sessions, and mount and findmnt
+# --verify their hints about systemd's units; the build also installed
+# uuidd's and fstrim's units, tmpfiles.d and sysusers.d entries.
+# Fluffy's supervisor is not systemd.  With udev (libudev, found as in
+# LFS, but named: configure would otherwise go without it silently),
+# for lsblk's and findmnt's device properties.
 MAKE() {
     config_shell
     local tools="$PWD/../autotools"
@@ -137,10 +146,9 @@ MAKE() {
         --disable-makeinstall-chown \
         --disable-makeinstall-setuid \
         --without-python \
-        --with-systemd \
-        --with-systemdsystemunitdir=/sw/util-linux/lib/systemd/system \
-        --with-tmpfilesdir=/sw/util-linux/lib/tmpfiles.d \
-        --with-sysusersdir=/sw/util-linux/lib/sysusers.d \
+        --without-systemd \
+        --without-systemdsystemunitdir \
+        --with-udev \
         --without-tinfo \
         --disable-asciidoc \
         --disable-poman \
@@ -162,12 +170,6 @@ CHECK() {
 INSTALL() {
     config_shell
     make usrsbin_execdir=/sw/util-linux/bin install
-    # uuidd's sysusers.d entry goes: Fluffy's users are passwd and group
-    # fragments (util-linux.passwd and .group, below), and systemd is
-    # built -Dsysusers=false.  Unless configure is given a directory for
-    # it, it takes systemd.pc's, systemd's own: so it is given the
-    # package's, and the entry deleted there.
-    rm -rf $DESTDIR/sw/util-linux/lib/sysusers.d
 
     mkdir -pv $DESTDIR/sw/util-linux/etc
     install -m 644 ../util-linux.passwd $DESTDIR/sw/util-linux/etc/passwd
@@ -177,13 +179,6 @@ INSTALL() {
 Kernel \r on \m (\l)
 
 EOF
-
-    SYSUNITDIR=$DESTDIR/sw/util-linux/lib/systemd/system
-    mkdir -pv $SYSUNITDIR/sockets.target.wants
-    ln -sfv ../uuidd.socket $SYSUNITDIR/sockets.target.wants/uuidd.socket
-
-    mkdir -pv $SYSUNITDIR/timers.target.wants
-    ln -sfv ../fstrim.timer $SYSUNITDIR/timers.target.wants/fstrim.timer
     drop_docs $DESTDIR/sw/util-linux
     drop_la $DESTDIR/sw/util-linux
 }
