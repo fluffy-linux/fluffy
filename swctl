@@ -10,6 +10,8 @@
 #                        no longer installed
 #   swctl undo [SNAP]    the packages as they were at a snapshot (the
 #                        newest: the last change undone)
+#   swctl recover        a change cut short put back (at boot; any
+#                        command that changes anything does it first)
 #   swctl status         the services whose processes run on an older /sw,
 #                        and what is held back until the next boot
 #
@@ -376,23 +378,41 @@ installed_world() {
 # lock: this swctl the only one changing the root: an exclusive lock
 # (flock) on the root's /var/sw/swctl.lock, held until swctl exits,
 # waited for, said so, while another swctl holds it.  Taken by every
-# command that changes anything (upgrade, add, remove, undo),
+# command that changes anything (upgrade, add, remove, undo, recover),
 # before it reads what it changes: two at once could each write an
-# /etc/sw/fstab from the same old one, one's change lost, or switch /sw
-# and snapshot / in each other's midst.
+# /etc/sw/fstab from the same old one, one's change lost, or make a
+# generation and snapshot / in each other's midst.  The lock file holds
+# the PID of the swctl that has it, for the wait's message alone: flock
+# decides.  Once it has the lock, what a swctl cut short left is cleared
+# up: files it was writing (/var/sw's *.new, from downloads and undo's
+# copies, and *.put, put_file's), never trusted, removed; and a change
+# it had begun, which its journal names, put back (recover_change).
 LOCK_EX=2 # flock: exclusive
 LOCK_NB=4 # flock: not waiting
 lock() {
-    local fd r
+    local fd r f holder
     mkdir -p "$root/var/sw"
     exec {fd}>> "$root/var/sw/swctl.lock"
     dlcall -n r -r int flock "int:$fd" "int:$(( LOCK_EX | LOCK_NB ))"
-    if test "$r" == "int:0"
+    if test "$r" != "int:0"
     then
-        return 0
+        holder="$(< "$root/var/sw/swctl.lock")"
+        log "swctl: waiting for swctl PID ${holder:-?} to finish ($root/var/sw/swctl.lock)"
+        call flock "int:$fd" "int:$LOCK_EX"
     fi
-    log "swctl: waiting for another swctl to finish ($root/var/sw/swctl.lock)"
-    call flock "int:$fd" "int:$LOCK_EX"
+    printf '%s\n' "$$" > "$root/var/sw/swctl.lock"
+    for f in "$root"/var/sw/*.new "$root"/var/sw/*.put
+    do
+        if test -e "$f"
+        then
+            rm -f -- "$f"
+            log "swctl: $f, left by a swctl cut short, removed"
+        fi
+    done
+    if test -f "$root$change_journal"
+    then
+        recover_change
+    fi
 }
 
 # kmsg MESSAGE: MESSAGE, "swctl: " first, in the kernel's log as well as
@@ -565,6 +585,7 @@ apply_change() {
     fi
     sync_root
     change_armed=""
+    journal_clear
     snapshots_prune
     if test -z "$mounts_changed"
     then
@@ -604,6 +625,7 @@ rollback() {
     if test -z "$change_snap"
     then
         log "swctl: failed, with no snapshot to put back: $root/ may be part changed"
+        journal_clear
         return 0
     fi
     log "swctl: failed: putting back what $change_snap has"
@@ -626,6 +648,7 @@ rollback() {
     done
     sync_root
     btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_DESTROY" "${change_snap##*/}"
+    journal_clear
     log "swctl: put back; $change_snap deleted"
 }
 
@@ -695,23 +718,88 @@ btrfs_ioctl() {
     exec {d}<&-
 }
 
+# The change journal, the root's /var/sw/change: written and made
+# durable before a change's snapshot is taken (snapshot_take), naming
+# the command ("swctl WHAT") and the snapshot (its path; none on a root
+# that gets none), and removed, durably, once the change is durable
+# (apply_change) or put back (rollback).  A swctl that finds it when it
+# takes the lock knows a change was cut short (killed, a power cut) and
+# puts back what its snapshot has (recover_change): a change is done
+# whole or rolled back, never finished later (the user: rollback
+# always, never roll-forward).
+change_journal=/var/sw/change
+journal_write() {
+    printf 'swctl %s\n%s\n' "$1" "$2" > "$root$change_journal.put"
+    mv -f "$root$change_journal.put" "$root$change_journal"
+    sync_root
+}
+journal_clear() {
+    rm -f "$root$change_journal"
+    sync_root
+}
+
+# recover_change: the change the journal names, cut short, put back:
+# on the running system, its snapshot's state (rollback, which deletes
+# the snapshot and the journal), then, if that changed what
+# /etc/sw/fstab mounts, a new generation (generation), so that what
+# runs is what will be; the journal alone removed if the snapshot isn't
+# there (the change was cut short before it was taken: nothing was
+# changed) or none was to be taken (a root's: what was changed can only
+# be said).
+recover_change() {
+    local what snap t old new
+    {
+        read -r what
+        read -r snap
+    } < "$root$change_journal"
+    log "swctl: $what did not finish"
+    if test -z "$snap"
+    then
+        log "swctl: no snapshot of it to put back: $root/ may be part changed"
+        journal_clear
+        return 0
+    fi
+    if ! test -d "$snap"
+    then
+        log "swctl: it was cut short before its snapshot, $snap: nothing to put back"
+        journal_clear
+        return 0
+    fi
+    table_load t /etc/sw/fstab
+    table_mounts old "$t"
+    dlcall mnt_free_table "$t"
+    change_snap="$snap"
+    rollback
+    table_load t /etc/sw/fstab
+    table_mounts new "$t"
+    dlcall mnt_free_table "$t"
+    if test "$new" != "$old"
+    then
+        generation
+        log "swctl: what it put back is $change_how"
+    fi
+}
+
 # snapshot_take WHAT: on the running system (no FLUFFY) whose / is a
 # btrfs subvolume (its root's inode 256), / snapshotted read-only before
 # swctl WHAT changes it, whole, /etc and /var/sw with it (NOTES,
 # "Rollback is holistic"), as change_snap (snapshot_name).  /.snapshots
 # is made, a subvolume, the first time (so a snapshot of / leaves it
 # out); fatal if it is something else.
-# Elsewhere, nothing (change_snap empty).
+# Elsewhere, nothing (change_snap empty).  Either way the journal first
+# (journal_write).
 snapshot_take() {
     local snap src
     change_snap=""
     if test -n "$root"
     then
+        journal_write "$1" ""
         return 0
     fi
     if test "$(stat -f -c %T /)" != "btrfs" || test "$(stat -c %i /)" != "256"
     then
         log "swctl: no snapshot: / is no btrfs subvolume"
+        journal_write "$1" ""
         return 0
     fi
     if ! test -e "$snapshots"
@@ -723,6 +811,7 @@ snapshot_take() {
         fatal "swctl: $snapshots is no btrfs subvolume: no snapshot taken, nothing changed"
     fi
     snapshot_name snap "" "$1"
+    journal_write "$1" "$snapshots/$snap"
     exec {src}< /
     btrfs_ioctl "$snapshots" "$BTRFS_IOC_SNAP_CREATE_V2" "$snap" "$src" "$BTRFS_SUBVOL_RDONLY"
     exec {src}<&-
@@ -1098,9 +1187,20 @@ cmd_status() {
     return 1
 }
 
+# swctl recover: a change cut short put back (recover_change), as any
+# swctl does when it takes the lock: at boot, from SYS/setup (sw/init),
+# before anything relies on what is installed.
+cmd_recover() {
+    if test $# -ne 0
+    then
+        fatal "Usage: $0 recover"
+    fi
+    lock
+}
+
 if test $# -lt 1
 then
-    fatal "Usage: $0 upgrade|add|remove|undo|status ..."
+    fatal "Usage: $0 upgrade|add|remove|undo|recover|status ..."
 fi
 if ! declare -F "cmd_${1//-/_}" > /dev/null
 then

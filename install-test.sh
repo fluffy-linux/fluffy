@@ -17,11 +17,12 @@
 # a change installs started and those it removes stopped, logins and
 # services after on the new tree, linux carried over), the system still
 # running, and its /etc/sw/fstab what it was; a change whose tree won't
-# mount refused and rolled back; a read-only snapshot of / before each
-# change, five kept; swctl status naming what is behind until restarted,
-# and what is held until the next boot; the snapshot's own images kept;
-# undo and redo.  Then the image booted from the
-# grub.cfg swctl wrote, grub's default the newest snapshot: its own
+# mount refused and rolled back; a change cut short (killed) put back by
+# the next swctl, which waits for it naming its PID; a read-only
+# snapshot of / before each change, five kept; swctl status naming what
+# is behind until restarted, and what is held until the next boot; the
+# snapshot's own images kept; undo and redo.  Then the image booted
+# from the grub.cfg swctl wrote, grub's default the newest snapshot: its own
 # kernel and init, on an overlay of it.  Last, swctl upgrade again, to
 # the same world, on the image: the images no line names (world's)
 # deleted, every line's kept.
@@ -648,6 +649,102 @@ then
     fail "dbus still runs after swctl undo again"
 fi
 running "after swctl undo again"
+# A change cut short is put back by the next swctl.  swctl add world
+# stopped in its midst, its fstab written, its snapshot and journal
+# there: held in write_grub, at its cat of /etc/sw/grub.tail, a link
+# made to /proc/kmsg for this (a regular file, as write_grub asks, whose
+# reader waits for the kernel's next message: forever), swctl started in
+# a session of its own so that it and its cat are killed together; then
+# a second swctl started (add vim), which waits for the lock, naming the
+# first's PID; then the link removed and the first killed, cat and all.
+# The second, taking the lock, removes the files a swctl cut short
+# leaves (*.new, *.put, two put there for this) and puts back what the
+# journal's snapshot has: /etc/sw/fstab as before, no world, the
+# snapshot and journal gone, and a generation, what runs being what is
+# installed again.
+snaps_before=(/.snapshots/*.swctl-*)
+ln -s /proc/kmsg /etc/sw/grub.tail
+true > /var/sw/install-test.new
+true > /var/sw/install-test.put
+setsid "$swctl" add world > /run/install-test-cut.log 2>&1 &
+cut=$!
+# held: whether the first swctl's cat (its process group's) is running.
+held() {
+    local p stat
+    local -a f
+    for p in /proc/[0-9]*
+    do
+        if { stat="$(< "$p/stat")"; } 2> /dev/null && [[ "$stat" == *" (cat) "* ]]
+        then
+            read -r -a f <<< "${stat##*) }"
+            if test "${f[2]}" == "$cut"
+            then
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+for _ in $(seq 300)
+do
+    if held
+    then
+        break
+    fi
+    sleep 0.1
+done
+if ! held || ! test -f /var/sw/change || ! source_of /etc/sw/fstab /sw/world > /dev/null
+then
+    cat /run/install-test-cut.log
+    fail "swctl add world wasn't held in its midst, its fstab written and its journal there"
+fi
+if test "$(< /var/sw/swctl.lock)" != "$cut"
+then
+    fail "the lock names $(< /var/sw/swctl.lock), not swctl add world's PID $cut"
+fi
+"$swctl" add vim > /run/install-test-next.log 2>&1 &
+next=$!
+for _ in $(seq 100)
+do
+    if [[ "$(< /run/install-test-next.log)" == *"waiting for swctl PID $cut"* ]]
+    then
+        break
+    fi
+    sleep 0.1
+done
+rm /etc/sw/grub.tail
+kill -KILL -- -"$cut"
+wait "$cut"
+if ! wait "$next"
+then
+    cat /run/install-test-next.log
+    fail "the swctl after the one cut short failed"
+fi
+cat /run/install-test-next.log
+next_log="$(< /run/install-test-next.log)"
+if ! [[ "$next_log" == *"waiting for swctl PID $cut"* && "$next_log" == *"swctl add did not finish"* ]]
+then
+    fail "the next swctl didn't wait for PID $cut, or didn't find its change cut short"
+fi
+if source_of /etc/sw/fstab /sw/world > /dev/null || test -e /var/sw/change
+then
+    fail "the change cut short wasn't put back"
+fi
+if test -e /var/sw/install-test.new || test -e /var/sw/install-test.put
+then
+    fail "the files a swctl cut short leaves weren't removed"
+fi
+snaps_after=(/.snapshots/*.swctl-*)
+if test "${#snaps_after[@]}" != "$(( ${#snaps_before[@]} + 1 ))"
+then
+    fail "${#snaps_after[@]} snapshots after the change cut short and add vim, ${#snaps_before[@]} before"
+fi
+if test -e "$sw/gcc"
+then
+    fail "PID 1 sees /sw/gcc after the change cut short was put back"
+fi
+running "after a change cut short"
+
 # Five snapshots kept: more changes (vim, kept already, added again) make
 # more, the oldest deleted; none of them mounts anything new, so none
 # makes a generation.
@@ -661,13 +758,13 @@ done
 kept=(/.snapshots/*.swctl-*)
 if test "${#kept[@]}" != "5"
 then
-    fail "${#kept[@]} snapshots after eight changes, not 5: ${kept[*]}"
+    fail "${#kept[@]} snapshots after nine changes, not 5: ${kept[*]}"
 fi
 if test -e "${snaps[0]}"
 then
     fail "the oldest snapshot, ${snaps[0]}, is still there"
 fi
-running "after eight changes"
+running "after nine changes"
 
 # The kernel held back: /etc/sw/fstab's /sw/linux made another path to
 # the same image (a link in /var/sw/held: what runs is not what the fstab
@@ -707,8 +804,9 @@ running "after linux held"
 kill "$outside" "$session"
 
 # Each change made live, by swctl's lines in the kernel's log (dmesg):
-# add world, remove world, undo and undo again, four (adding vim, kept
-# already, mounts nothing new; the refused add none).
+# add world, remove world, undo and undo again, and the put back of the
+# change cut short, five (adding vim, kept already, mounts nothing new;
+# the refused add none).
 gens=0
 while IFS= read -r line
 do
@@ -718,9 +816,9 @@ do
         ;;
     esac
 done < <(dmesg)
-if test "$gens" != "4"
+if test "$gens" != "5"
 then
-    fail "swctl made $gens generations, not 4"
+    fail "swctl made $gens generations, not 5"
 fi
 findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
 # For the next boot, from a snapshot (phase 5): this script's own service
@@ -739,7 +837,7 @@ if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]]
 then
     fail "grub.cfg has no snapshot entry made the default"
 fi
-echo "PASS: $before packages, $added with world, $before again; 4 generations live, PID 1 the same nitro re-executed into each, every running service kept as it was on its tree, services and logins after on the new one, dbus started with world and stopped without it; a refused change kept the generation; linux held as booted; a read-only snapshot before each change, 5 kept; undo and redo; running"
+echo "PASS: $before packages, $added with world, $before again; 5 generations live, PID 1 the same nitro re-executed into each, every running service kept as it was on its tree, services and logins after on the new one, dbus started with world and stopped without it; a refused change kept the generation; a change cut short put back by the next swctl; linux held as booted; a read-only snapshot before each change, 5 kept; undo and redo; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
 on_image "$OUT/4-after.fstab"
