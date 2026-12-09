@@ -104,6 +104,23 @@ jobs:
           fi
           df -h / /mnt || df -h /
 
+      # A failed CHECK leaves what its tests wrote in work/test-results
+      # (the upper layer of CHECK's overlay): for each DejaGnu .log there
+      # with FAIL, ERROR or UNRESOLVED results, the 12 lines before each
+      # one (the command run and what the test found), at most 600 lines.
+      - name: Failing tests' own logs
+        if: failure()
+        run: |
+          r="$HOME/fluffy/work/test-results"
+          sudo test -d "$r" || { echo "no test results kept"; exit 0; }
+          sudo find "$r" -name '*.log' -size -200M -print0 |
+              sudo xargs -0 -r grep -l -E '^(FAIL|ERROR|UNRESOLVED): ' |
+              while read -r f
+              do
+                  echo "=== $f"
+                  sudo grep -B12 -E '^(FAIL|ERROR|UNRESOLVED): ' "$f"
+              done | head -600
+
       # Whatever the build step did: every image in the root's fstab that
       # the cache has under neither its vetted tag nor .built, published as
       # .built, through ci/cache.py's Cache.push; one it has must be there
