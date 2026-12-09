@@ -16,6 +16,7 @@ checkout="$here"
 shopt -u sourcepath
 
 CLONE_NEWNET=0x40000000 # unshare: a network namespace of our own
+MS_MOVE=0x00002000 # mount: a mount moved to another place, whole
 
 # bring_up_lo's: a socket(AF_INET, SOCK_DGRAM) to ioctl SIOCGIFFLAGS and
 # SIOCSIFFLAGS on, with a struct ifreq (IFREQ_SIZE bytes, its flags a
@@ -708,7 +709,9 @@ mount_chroot_resolv() {
 
 # root_mounts: FLUFFY's root made ready to chroot into: its API file
 # systems, /dev/shm, its own /etc and resolv.conf, and the checkout at its
-# own path.  root_enter: /sw bound in, chroot, and to the root's /.
+# own path.  root_enter: the build tool's tree (mount_pkgs: init's, on
+# /sw) moved onto the root's /sw, mount by mount, chroot, and to the
+# root's /.
 root_mounts() {
     mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$checkout"}
     call mount string:/dev "string:$FLUFFY/dev" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
@@ -724,7 +727,19 @@ root_mounts() {
     call mount "string:$checkout" "string:$FLUFFY$checkout" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
 }
 root_enter() {
-    call mount string:/sw "string:$FLUFFY/sw" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
+    # Onto the root's own /sw, where its images and the build's state
+    # (/sw/.build) are, which the root's swbuild needs beside its tools:
+    # init's tree, a tmpfs on /sw, holds its packages alone.
+    local d
+    for d in /sw/*
+    do
+        if ! test -d "$d"
+        then
+            continue
+        fi
+        make_dirs "$FLUFFY$d"
+        call mount "string:$d" "string:$FLUFFY$d" "$NULL" "ulong:$(( MS_MOVE ))" "$NULL"
+    done
     call chroot "string:$FLUFFY"
     call chdir string:/
 }
@@ -803,10 +818,27 @@ fstab_register() {
     fi
 }
 
-# mount_pkgs PKG...: PKGs and all they NEED, by their lines, each mounted
-# read-only at its line's mount point.  Natively, by the lines of the
+# mount_pkgs PKG...: PKGs and all they NEED, by their lines, mounted by
+# init (sw/init.c's mode as no PID 1) in this process's mount namespace,
+# which the caller has made its own: /sw a tree of exactly those
+# packages, read-only, whatever /sw held beneath out of sight (a store's
+# bind detached, a root's /sw covered).  Natively, by the lines of the
 # build's inputs (native_inputs), one per mount point, each NEED read as
 # its mount point's (a cross image's -pass1 NEEDS are finals' there).
+#
+# swbuild chooses the lines, init mounts them: the one mounting code, the
+# boot's.  init reads /etc/sw/fstab and nothing else, so the lines are
+# that, in this namespace alone: an overlay on /etc whose upper layer,
+# holding sw/fstab, is a tmpfs on /run, both taken away once init has
+# read it; nothing is written to the root or the host, and what is left
+# goes with the namespace.  Which init: natively, the root's own /init
+# (FLUFFY's, from outside the root); in a cross build, which starts before
+# any Fluffy init exists, the checkout's sw/init.c built with the host's
+# cc (build_init), which a build in the root reaches through the checkout
+# bound there.  It runs true, by its path here (a host-built init's
+# execvp knows no /sw/*/bin): the host's, or in a root the build tool's,
+# /sw/coreutils/bin/true, which every recipe built there names among its
+# BUILD_NEEDS.
 mount_pkgs() {
     local -a order=()
     local -A lines=()
@@ -871,6 +903,16 @@ mount_pkgs() {
         fi
     done
 
+    local out line init="${FLUFFY:-}/init" true_bin
+    if test -v CROSS
+    then
+        init="$checkout/work/init"
+    fi
+    if ! true_bin="$(type -P true)"
+    then
+        fatal "no true to run init with"
+    fi
+    table_new out
     for name in "${order[@]}"
     do
         fs="${lines[$name]}"
@@ -880,12 +922,29 @@ mount_pkgs() {
             continue
         fi
         fs_str "$fs" source src
-        # X-mount.mkdir makes $tgt: no external mkdir, which a phase whose
-        # /sw holds only its BUILD_NEEDS may not have.
-        mount_squashfs "$src" "$tgt" ro,X-mount.mkdir
-        log "mounted $src on $tgt"
+        table_add line "$out" "$fs"
+        log "mounting $src on $tgt"
     done
     dlcall mnt_free_table "$t"
+    call mount string:tmpfs string:/run string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
+    make_dirs /run/etc/sw
+    make_dirs /run/work
+    call mnt_table_replace_file "$out" string:/run/etc/sw/fstab
+    dlcall mnt_free_table "$out"
+    call mount string:overlay string:/etc string:overlay ulong:0 string:lowerdir=/etc,upperdir=/run/etc,workdir=/run/work
+    if ! "$init" "$true_bin"
+    then
+        fatal "$init did not mount the packages (above)"
+    fi
+    call umount2 string:/etc int:0
+    call umount2 string:/run int:0
+    # The store's /sw/.build still in sight: no tree here, an init that
+    # mounted in a namespace of its own, gone with it (one from before
+    # its command mode left that to its caller).
+    if test -e /sw/.build
+    then
+        fatal "$init mounted no tree here (an init that makes a mount namespace of its own)"
+    fi
 }
 
 # report_phase_err PHASE: run_phase's ERR trap, on build_single_pkg's pkg,
@@ -947,32 +1006,8 @@ run_phase() {
     trap - ERR
 }
 
-# clear_sw: every package under /sw unmounted but /sw/.build, deepest
-# first, lazily (swbuild's own bash, ctypes.sh and libffi stay mapped), so
-# that a phase sees only its BUILD_NEEDS.  Nothing after it may run an
-# external command the phase's BUILD_NEEDS might not provide.
-clear_sw() {
-    local t i
-    local -a mps=()
-    sw_mount() {
-        local tgt
-        fs_str "$1" target tgt
-        case "$tgt" in
-            /sw/.build|/sw/.build/*) ;;
-            /sw/*) mps+=("$tgt") ;;
-        esac
-    }
-    # (The mount table by libmount, as swctl's sw_is_tree reads PID 1's.)
-    call -n t -r pointer mnt_new_table_from_file string:/proc/self/mountinfo
-    table_each "$t" sw_mount
-    dlcall mnt_free_table "$t"
-    for (( i = ${#mps[@]} - 1; i >= 0; i-- ))
-    do
-        call umount2 "string:${mps[i]}" "int:$MNT_DETACH"
-    done
-}
-
-# make_dirs DIR: mkdir -p through the C library, for after clear_sw.
+# make_dirs DIR: mkdir -p through the C library, for a /sw that may hold
+# no mkdir (init's tree of a phase's BUILD_NEEDS).
 make_dirs() {
     local path="" part
     local -a parts
@@ -989,26 +1024,30 @@ make_dirs() {
 
 # A phase runs in a sandbox of its own, entered in steps:
 #
-# sandbox_tools TOOL...: root again, in new network and mount namespaces,
-# lo up, / private, and an empty /sw with exactly TOOLs mounted (no
-# build tool, SWBUILD: the host's bash at /sw/bash/bin/bash).  Empty, because what
-# it would inherit can't be recognised (a loop device's backing file reads
-# as seen through a mount this namespace can't see), and mounting an image
-# again where it is mounted fails with EBUSY.
-sandbox_tools() {
+# sandbox_ns: root again, in new network and mount namespaces, lo up, /
+# private: the sandbox's own, its mounts gone with it.
+sandbox_ns() {
     as_root
     call unshare "int:$(( CLONE_NEWNET | CLONE_NEWNS ))"
     bring_up_lo
     call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
-    clear_sw
-    if test -z "$SWBUILD"
+}
+
+# sandbox_tools TOOL...: in a sandbox (sandbox_ns), /sw exactly TOOLs
+# (mount_pkgs: init's tree), writable until phase_mounts has made its
+# mount points (/sw/.build); with no build tool (SWBUILD), the host's
+# bash at /sw/bash/bin/bash, which the host's tools' scripts name, unless
+# TOOLs have a bash of their own there (bash-pass1).
+sandbox_tools() {
+    sandbox_ns
+    mount_pkgs "$@"
+    call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT ))" "$NULL"
+    if test -z "$SWBUILD" && ! test -d /sw/bash
     then
         mkdir -p /sw/bash/bin
         touch /sw/bash/bin/bash
         call mount string:/bin/bash string:/sw/bash/bin/bash "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     fi
-    mount_pkgs "$@"
-    call mount string:/sw string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
 
 # sandbox_root DIR: / read-only (entered again, so the mounts below are in
@@ -1143,11 +1182,16 @@ lockdown_exec() (
     "$@"
 )
 
-# squashfs_exec STEP: STEP, as root, with the build tool's tools (SWBUILD
-# and all it NEEDS), /sw writable.
+# squashfs_exec STEP: STEP, as root, in a sandbox (sandbox_ns), with /sw
+# as it is, writable, where STEP writes (the image, the deferred tree):
+# its images, the build's state and the build tool's tree (SWBUILD and
+# all it NEEDS, build_in_root's), or no tree (the host's tools).
 squashfs_exec() (
     local wd="$PWD"
-    sandbox_tools ${SWBUILD:+"$SWBUILD"}
+    sandbox_ns
+    # /sw a mount of its own, left writable when sandbox_root makes /
+    # read-only.
+    call mount string:/sw string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     sandbox_root "$wd"
     call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT ))" "$NULL"
     sandbox_env
@@ -1232,8 +1276,10 @@ build_in_root() (
     # So FLUFFY, maybe a plain directory, is bound onto itself first.
     call mount "string:$FLUFFY" "string:$FLUFFY" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     root_mounts
-    # In a subshell: mount_pkgs fails by fatal, whose exit would
-    # otherwise end this one with its message still in the log.
+    # The build tool's tree, init's, on the host's /sw (setup's bind of
+    # FLUFFY's, which it detaches), for root_enter.  In a subshell:
+    # mount_pkgs fails by fatal, whose exit would otherwise end this one
+    # with its message still in the log; its mounts are this namespace's.
     if ! ( mount_pkgs "$SWBUILD" ) > "$phase_log" 2>&1
     then
         cat "$phase_log" >&2 || true
@@ -1886,8 +1932,24 @@ lower_priority() {
     fi
 }
 
+# build_init: in a cross build, the init that mounts its packages
+# (mount_pkgs): the checkout's sw/init.c, static, built with the host's
+# cc as work/init, as the build user.  Built at every build's start, from
+# the source beside this swbuild: no Fluffy init exists yet, a package
+# of it would be one more step before the first, and an init the host
+# keeps could be another version than the swbuild that runs it.
+build_init() (
+    call setgroups ulong:0 "$NULL"
+    call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
+    call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" "uint32:$SUDO_UID"
+    mkdir -p "$checkout/work"
+    cc -static -O2 -o "$checkout/work/init.new" "$checkout/sw/init.c"
+    mv -f "$checkout/work/init.new" "$checkout/work/init"
+)
+
 # build_start RECIPE...: build's, check's and fetch's start: fatal unless
-# sudo's caller is unprivileged; low priority; the plan.
+# sudo's caller is unprivileged; low priority; in a cross build, its init
+# (build_init); the plan.
 build_start() {
     if test -z "${SUDO_UID:-}" || test -z "${SUDO_GID:-}"
     then
@@ -1899,6 +1961,10 @@ build_start() {
     fi
     lower_priority
     bk_section PREPARE
+    if test -v CROSS
+    then
+        build_init
+    fi
     plan_pkgs "$@"
 }
 
