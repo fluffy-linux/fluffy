@@ -62,20 +62,20 @@
 #
 # The image is what an install would make: GPT with a BIOS boot partition
 # and a btrfs root whose subvolume @ is the Fluffy root, holding RECIPEs'
-# images (swbuild deploy); bootstrap.sh prepares the rest (/etc/fstab, /init,
-# /boot/grub/grub.cfg...), and Fluffy's grub is installed by the image's
-# own /init, which mounts the image's packages as at boot, in a mount
-# namespace of their own (unshare -m: init mounts in its caller's), and
-# runs grub-install there (sw/init.c), so /init's mounts are tried before
-# the boot.  grub.cfg is write_grub's
+# images (swbuild deploy); bootstrap.sh prepares the rest (/etc/fstab,
+# /swmount, /boot/grub/grub.cfg...), and Fluffy's grub is installed by
+# the image's own /swmount, which mounts the image's packages as at boot,
+# in a mount namespace of their own (unshare -m: swmount mounts in its
+# caller's), and runs grub-install there (sw/swmount.c), so /swmount's
+# mounts are tried before the boot.  grub.cfg is write_grub's
 # (common.sh), as on any system, the test giving only its settings
 # (boot/grub/ci.head and ci.cmdline): grub's serial terminal, and
-# console=ttyS0 for the kernel, so init's SYS/setup starts a getty
+# console=ttyS0 for the kernel, so core-services' SYS/setup starts a getty
 # there.  The firmware is QEMU's own (SeaBIOS).
 #
 # Exit status: 0 when "login:" appeared in time and the state is running; 1
 # otherwise (no login: within the timeout, QEMU exited, a kernel panic, a
-# dead /init, grub found nothing to boot, a state other than running,
+# dead /swmount, grub found nothing to boot, a state other than running,
 # or a step before the boot failed).  QEMU is killed, and
 # the loop device and the mounts are released, however it ends.
 #
@@ -245,7 +245,7 @@ trap 'exit 143' TERM HUP
 # answer (nitroctl list fails), nothing is settled.  Then "running" (nothing failed), "degraded" (a
 # service FATAL, its line from nitroctl list after) or "starting" (not
 # settled in time).  Bash, coreutils and nitroctl alone, which every set
-# of packages booted has (init NEEDS them).
+# of packages booted has (core-services NEEDS them).
 put_settle() {
     cat > "$1/etc/boot-test-settle" << "EOF"
 #!/sw/bash/bin/bash
@@ -366,11 +366,11 @@ cp "$REPO/boot/grub/ci.cmdline" "$MNT/etc/sw/cmdline"
 # image's /etc/swbuild/fstab, from FLUFFY's (swbuild deploy: only what
 # their lines name, no earlier build's image FLUFFY/sw may hold), the
 # recipes' paths the caller's; then bootstrap.sh makes the rest of the
-# root: its /etc/sw/fstab from those lines, /init, grub.cfg.
+# root: its /etc/sw/fstab from those lines, /swmount, grub.cfg.
 # Or, --install: what an installed system starts as: bootstrapped (its
 # trust), its one source pointed at the world TAG of the same registry,
 # and swctl upgrade (the world's kept packages and all they need, into
-# /var/sw and /etc/sw/fstab; /init and grub.cfg from them).
+# /var/sw and /etc/sw/fstab; /swmount and grub.cfg from them).
 if test -n "$INSTALL"
 then
     if ! (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1
@@ -397,8 +397,13 @@ else
     fi
 fi
 say "installing Fluffy's grub on $LOOP"
-if ! unshare -m chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP" \
-    > "$OUT/grub-install.log" 2>&1
+# In a mount namespace of its own: the host's /dev (swmount's loop
+# devices, grub-install's $LOOP), /proc and /sys in the image's root,
+# where swmount mounts none (a system's own are core-services'), then
+# its packages, by its /swmount, and grub-install run there.
+if ! unshare -m bash -c 'mount --rbind /dev "$1/dev" && mount -t proc proc "$1/proc" &&
+    mount -t sysfs sysfs "$1/sys" && exec chroot "$1" /swmount "${@:2}"' \
+    bash "$MNT" grub-install --target=i386-pc --boot-directory=/boot "$LOOP" > "$OUT/grub-install.log" 2>&1
 then
     cat "$OUT/grub-install.log" >&2
     die "grub-install failed"
@@ -489,7 +494,7 @@ do
     if grep -aq 'login:' "$LOG" 2>/dev/null
     then
         result=pass
-    elif grep -aqE 'Kernel panic|init: FATAL: emergency shell failed|Failed to boot both default and fallback' "$LOG" 2>/dev/null
+    elif grep -aqE 'Kernel panic|swmount: exec /sw/bash/bin/bash failed|Failed to boot both default and fallback' "$LOG" 2>/dev/null
     then
         # Dead ends that never reach a getty: fail now, not at the timeout.
         result=stuck

@@ -1,6 +1,6 @@
 # common.sh: the bash swbuild, swctl, bootstrap.sh and the tests source:
 # logging, calls through ctypes.sh, sha256s, fstabs through libmount and
-# the NEEDS walk on them (dfs, needs_closure), mounting images, /init, and
+# the NEEDS walk on them (dfs, needs_closure), mounting images, /swmount, and
 # the registry.  Each tool's package carries its own copy, beside the tool
 # (see NOTES, "swctl and swbuild as packages"); in the checkout, the tools
 # and scripts source this one.  For scripts under set -euo pipefail.  It
@@ -494,37 +494,40 @@ mount_field() {
     __mf="$(findmnt -f -d backward -n -o "$3" --target "$2" 2> /dev/null)" || __mf=""
 }
 
-# install_init ROOT IMAGE: ROOT's /init made IMAGE's bin/init, at once (a
-# rename), when it differs: swctl's after a change, bootstrap.sh's on a
-# root it prepares.  init runs from the root itself, before anything is
-# mounted, so a new init image takes effect at boot only through /init:
-# the kernel special case's twin (NOTES, the road to v1).  IMAGE is
-# mounted in a mount namespace of a subshell's own, gone with it.
-install_init() {
-    local tmp new="$1/init.new"
+# install_swmount ROOT IMAGE: ROOT's /swmount, the boot's PID 1 (grub's
+# init=/swmount), made IMAGE's bin/swmount, at once (a rename), when it
+# differs: swctl's after a change, bootstrap.sh's on a root it prepares.
+# swmount runs from the root itself, before anything is mounted, so a new
+# swmount image takes effect at boot only through /swmount.  IMAGE is
+# mounted in a mount namespace of a subshell's own, gone with it.  The
+# /init of the time before swmount, if the root still has one, goes: no
+# entry boots it.
+install_swmount() {
+    local tmp new="$1/swmount.new"
     tmp="$(mktemp -d)"
     if ! (
         call unshare "int:$(( CLONE_NEWNS ))"
         call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
         mount_squashfs "$2" "$tmp" ro
-        cp "$tmp/bin/init" "$new"
+        cp "$tmp/bin/swmount" "$new"
     )
     then
         rmdir "$tmp"
         rm -f "$new"
-        fatal "no bin/init from $2: $1/init left as it is"
+        fatal "no bin/swmount from $2: $1/swmount left as it is"
     fi
     rmdir "$tmp"
+    rm -f "$1/init"
     # (Compared by sha256sum, coreutils', which swctl NEEDS: cmp is
     # diffutils', which no package the system keeps needs.)
-    if test -f "$1/init" && test "$(sha256sum < "$new")" == "$(sha256sum < "$1/init")"
+    if test -f "$1/swmount" && test "$(sha256sum < "$new")" == "$(sha256sum < "$1/swmount")"
     then
         rm -f "$new"
         return 0
     fi
     chmod 0755 "$new"
-    mv -f "$new" "$1/init"
-    log "$1/init replaced by ${2##*/}'s bin/init"
+    mv -f "$new" "$1/swmount"
+    log "$1/swmount replaced by ${2##*/}'s bin/swmount"
 }
 
 # A package's image is /sw/PKG-VERSION.SHA256.squashfs, its sha256 in its
@@ -715,15 +718,15 @@ snapshot_title() {
 
 # grub_entry TITLE IMAGE PARTUUID SUBVOL OPTIONS: a menu entry booting the
 # kernel in IMAGE (its path from the file system's top) with / the
-# partition PARTUUID's subvolume SUBVOL (none: its top), init=/init, and
-# OPTIONS.
+# partition PARTUUID's subvolume SUBVOL (none: its top), init=/swmount
+# (the root's: install_swmount), and OPTIONS.
 grub_entry() {
     local pkg ver
     if ! image_parts "$2" pkg ver
     then
         fatal "grub: $2 is no image named by its sha256"
     fi
-    printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s%s init=/init ro%s\n}\n\n' \
+    printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s%s init=/swmount ro%s\n}\n\n' \
         "$1" "$2" "$ver" "$3" "${4:+ rootflags=subvol=$4}" "${5:+ $5}"
 }
 
@@ -736,10 +739,12 @@ grub_entry() {
 # its UUID; the first entry the root's subvolume with the kernel of
 # /etc/sw/fstab's /sw/linux line, then one per snapshot of swctl's,
 # newest first, each its own kernel from its own /var/sw and its own
-# subvolume, with fluffy.snapshot (init boots it over a tmpfs: it is
-# read-only); grub_tail.  The root partition by its PARTUUID (the kernel
-# boots with no initramfs, so no root=UUID=); a root without one (not
-# GPT), or without a /sw/linux line, keeps the grub.cfg it has, said so.
+# subvolume, with fluffy_snapshot=1 (swmount boots it over a tmpfs: it is
+# read-only; the kernel hands an argument it doesn't know, a name=value
+# with no dot, to init in its environment); grub_tail.  The root
+# partition by its PARTUUID (the kernel boots with no initramfs, so no
+# root=UUID=); a root without one (not GPT), or without a /sw/linux line,
+# keeps the grub.cfg it has, said so.
 write_grub() {
     local root="$1" top linux cfg="$1/boot/grub/grub.cfg" opts="" snap s src what pkg name more
     local -a snaps=()
@@ -803,7 +808,7 @@ write_grub() {
             fi
             snapshot_title what "$snap"
             grub_entry "Fluffy Linux, as $what" "$top${snapshots}/$snap$src" "${r[partuuid]}" \
-                "${r[subvol]}${snapshots}/$snap" "${opts:+$opts }fluffy.snapshot"
+                "${r[subvol]}${snapshots}/$snap" "${opts:+$opts }fluffy_snapshot=1"
         done
         if test -f "$root$grub_tail"
         then

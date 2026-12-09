@@ -26,8 +26,8 @@
 # the running kernel's modules stay the boot's, at /run/kernel/modules,
 # where modprobe finds them, and swctl status names the next boot's
 # linux.  Then the image booted from the grub.cfg swctl wrote, grub's
-# default the newest snapshot: its own kernel and init, on an overlay of
-# it.  Last, swctl upgrade again, to the same world, on the image: every
+# default the newest snapshot: its own kernel and swmount, on an overlay
+# of it.  Last, swctl upgrade again, to the same world, on the image: every
 # line's image kept, no other.
 #
 #
@@ -97,7 +97,7 @@ trap give_back EXIT
 
 # on_image [--own] [--to TAG] FILE [ARG...]: swctl ARGs run on the
 # image's root (which writes its grub.cfg, by the boot test's settings,
-# and its /init): this checkout's swctl, or with --own the image's own
+# and its /swmount): this checkout's swctl, or with --own the image's own
 # (its /sw/swctl line's image, mounted: what the installed system runs);
 # with --to, its one source (/etc/sw/*.fstab.image) pointed first at the
 # world TAG of the same registry.  Then the root's /etc/sw/fstab written
@@ -261,7 +261,7 @@ fi
 # The guest's script (boot-test.sh --guest; itself a nitro one-shot, which
 # a new generation keeps running in the namespace it started in, as every
 # service): each change takes effect at once as a new generation
-# (swctl's generation, sw/init.c's): nitro, PID 1, the same process,
+# (swctl's generation): nitro, PID 1, the same process,
 # re-executed in a new mount namespace that has the new tree, its
 # services kept as they are, each on the tree it started on, while a
 # service started after (a one-shot of its own, new_sees, or one the
@@ -403,10 +403,23 @@ new_sees() {
     test "$r" == yes
 }
 # login_sees PATH: whether a login made now sees PATH: the getty's login
-# program, nsenter into PID 1's mount namespace (sw/init's getty@), from
+# program, nsenter into PID 1's mount namespace (core-services' getty@), from
 # this script's (an old generation's).
 login_sees() {
     /sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- /sw/bash/bin/bash -c "test -e $1"
+}
+# generation: a new generation from /etc/sw/fstab as it is now, made as
+# swctl's is (swctl's generation, which this script reaches no other way:
+# swctl makes one only after a change of its own), by util-linux's tools:
+# PID 1's namespace entered (nsenter), a copy of it made, its mounts'
+# propagation as it is (unshare --propagation unchanged), the root's
+# /swmount replacing the copied tree there, and nitroctl, from the new
+# tree, having nitro move into that copy, named through the shell that
+# execs it ($$).
+generation() {
+    /sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- \
+        /sw/util-linux/bin/unshare -m --propagation unchanged -- /sw/bash/bin/bash -c \
+        '/swmount && exec /sw/nitro/bin/nitroctl -t 60 Reexec "/proc/$$/root/sw/nitro/bin/nitro" "/proc/$$/ns/mnt"'
 }
 # live CHANGE...: swctl CHANGE run, its output saved; fails unless it
 # succeeded as a new generation: PID 1 the same process, in a namespace
@@ -484,7 +497,7 @@ declare -A boot=()
 services boot
 linux_dev="$(dev "$sw/linux")"
 # The running kernel's modules: the boot's /sw/linux's, bound at
-# /run/kernel/modules (sw/init.c's bind_modules), where modprobe finds
+# /run/kernel/modules (core-services' SYS/setup), where modprobe finds
 # them.
 if test "$(dev /run/kernel/modules)" != "$linux_dev" || ! modprobe_finds
 then
@@ -623,7 +636,7 @@ running "after swctl undo again"
 # A change whose tree won't mount is refused, the old generation kept:
 # vim's image spoiled (its first 4 KiB, the squashfs superblock; its
 # sha256 xattr kept, as swctl trusts it), swctl undo (to world) fails at
-# its check (/init true), is rolled back to its own snapshot
+# its check (/swmount, as at boot), is rolled back to its own snapshot
 # (restore_from), PID 1 where it was; then the image mended.
 vim_img="$(source_of /etc/sw/fstab /sw/vim)"
 cp /etc/sw/fstab /run/install-test-fstab
@@ -839,8 +852,8 @@ running "after ten changes"
 # linux changes like any package, but the kernel that runs is the one
 # booted: /etc/sw/fstab's /sw/linux made another path to the same image
 # (a link in /var/sw/next: what boots next is not what runs, as after an
-# upgrade with a new kernel), and a generation made from it (init
-# --generation, as swctl does): /sw/linux mounted anew, from the fstab's
+# upgrade with a new kernel), and a generation made from it (generation,
+# as swctl's): /sw/linux mounted anew, from the fstab's
 # image, the rest (unchanged) carried over; /run/kernel/modules still
 # the boot's, where the new generation's modprobe finds the running
 # kernel's modules; swctl status naming the next boot's linux.  Then put
@@ -855,7 +868,7 @@ dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
 call mnt_fs_set_source "$fs" "string:$next_img"
 table_save "$t" /etc/sw/fstab
 bash_dev="$(dev "$sw/bash")"
-if ! /init --generation
+if ! generation
 then
     fail "no generation with a new linux"
 fi
@@ -877,7 +890,7 @@ then
 fi
 echo "swctl status with a new linux: $next"
 cp /run/install-test-fstab /etc/sw/fstab
-if ! /init --generation
+if ! generation
 then
     fail "no generation with linux put back"
 fi
@@ -908,6 +921,24 @@ then
     fail "swctl made $gens generations, not 6"
 fi
 findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
+# PID 1's mounts, after six generations as at boot (core-services'
+# SYS/setup): every one shared but /sw, the anchor and the tree on it,
+# private, so that a tree mounted in a copy reaches no other namespace.
+while read -r target prop
+do
+    case "$target" in
+    /sw|/sw/*)
+        want=private
+        ;;
+    *)
+        want=shared
+        ;;
+    esac
+    if test "$prop" != "$want"
+    then
+        fail "PID 1's $target is $prop, not $want"
+    fi
+done < <(findmnt --task 1 -rn -o TARGET,PROPAGATION)
 # For the next boot, from a snapshot (phase 4): this script's own service
 # gone (and the probes, new_sees'), grub's default the first snapshot's
 # entry (grub.head is the user's), and one more change (vim again), so
@@ -921,7 +952,7 @@ then
     fail "the last swctl add vim failed"
 fi
 cfg="$(< /boot/grub/grub.cfg)"
-if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]]
+if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy_snapshot=1* ]]
 then
     fail "grub.cfg has no snapshot entry made the default"
 fi
@@ -943,9 +974,9 @@ fi
 
 say "4: boot the newest snapshot from the grub.cfg swctl wrote"
 # grub's default its first snapshot entry (phase 3's last step): the
-# snapshot's own kernel, root and init, which makes / an overlay of it.
+# snapshot's own kernel, root and swmount, which makes / an overlay of it.
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-snapshot"
-if ! grep -aq '^init: booting a snapshot' "$OUT/4-snapshot/serial.log"
+if ! grep -aq '^swmount: booting a snapshot' "$OUT/4-snapshot/serial.log"
 then
     die "the boot from grub's default entry was not a snapshot's on an overlay (4-snapshot/serial.log)"
 fi

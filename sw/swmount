@@ -1,0 +1,47 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0
+
+# swmount.c: the one program that mounts a /sw tree, from the root's
+# /etc/sw/fstab, by one rule: what is unchanged carried over, what is
+# new mounted.  PID 1 at boot (grub's init=/swmount: the root's /swmount,
+# this image's bin/swmount as swctl and bootstrap.sh install it) until it
+# execs nitro; swctl's check of a change and each new generation; a
+# build's packages, in swbuild's sandbox.  Static: it runs in any root
+# and any namespace, before any /sw is mounted.
+ARCHIVES=(
+    8ccff9089588993b122544da293594c45f7af6054bf3983b98f5df0235980775 file://swmount.c
+)
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        binutils
+        coreutils-pass1
+        gcc
+        glibc
+        linux-headers
+    )
+else
+    BUILD_NEEDS=(
+        binutils
+        coreutils
+        gcc
+        glibc
+        linux-headers
+    )
+fi
+
+MAKE() {
+    gcc -static -O2 -Wall -Wextra -Werror swmount.c -o swmount
+}
+
+INSTALL() {
+    mkdir -p $DESTDIR/sw/swmount/bin
+    cp -v swmount $DESTDIR/sw/swmount/bin/swmount
+}

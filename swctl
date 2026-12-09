@@ -30,9 +30,9 @@
 # tree in a mount namespace of its own, which nitro moves into whole,
 # keeping its services; a running process keeps the tree it started on
 # as long as it lives.  linux is no exception, but the kernel that runs
-# is the one booted: its modules stay at /run/kernel/modules, where init
-# put them, and a new linux's kernel and modules take effect at the next
-# boot (linux_next).
+# is the one booted: its modules stay at /run/kernel/modules, where
+# core-services' SYS/setup put them, and a new linux's kernel and modules
+# take effect at the next boot (linux_next).
 # Elsewhere, at the next boot.  Once a change is done, the images no line
 # names any more are deleted (clean_images).  Before a change
 # to the running system whose / is a btrfs subvolume, / is snapshotted
@@ -428,11 +428,11 @@ kmsg() {
 
 # linux_next VAR: into VAR, "linux OLD → NEW at the next boot" if the
 # image the running kernel was booted with (the one behind
-# /run/kernel/modules, which init bound from the boot's /sw/linux: its
+# /run/kernel/modules, which SYS/setup bound from the boot's /sw/linux: its
 # loop device's backing file) is not the one /etc/sw/fstab's /sw/linux
 # names (what grub.cfg boots next), else nothing.  linux changes like any
 # package, a new generation mounting the new /sw/linux, but the kernel
-# that runs stays the one booted, its modules where init put them: the
+# that runs stays the one booted, its modules where SYS/setup put them: the
 # new kernel and its modules take effect at the next boot.  Nothing is
 # stored: the running system is the record.
 linux_next() {
@@ -453,21 +453,46 @@ linux_next() {
 }
 
 # generation: on the running system, after a change to what it mounts,
-# the change made live: /init --generation (sw/init.c's generation)
-# makes a new tree from /etc/sw/fstab in a copy of PID 1's mount
-# namespace, each package the running tree has as the fstab says carried
-# over from it, the rest mounted, and has nitro move into it whole,
-# keeping every service: running services keep the tree they started
-# on until they are restarted (swctl status names them), while every
-# service started from then on, and every login (the gettys' nsenter),
-# gets the new one.  This swctl, and the session it runs in, keep
-# theirs.  Said in the kernel's log too (kmsg), where the install test
-# counts them.  change_how says how it went, and what the next boot
+# the change made live: a new tree from /etc/sw/fstab in a copy of PID
+# 1's mount namespace, each package the running tree has as the fstab
+# says carried over from it, the rest mounted, and nitro moved into it
+# whole, keeping every service: running services keep the tree they
+# started on until they are restarted (swctl status names them), while
+# every service started from then on, and every login (the gettys'
+# nsenter), gets the new one.  This swctl, and the session it runs in,
+# keep theirs.  Said in the kernel's log too (kmsg), where the install
+# test counts them.  change_how says how it went, and what the next boot
 # changes (linux_next); change_rc is 1 if it failed, the old generation
 # kept, the change taking effect at the next boot.
+#
+# In a subshell, a process of its own (a fork: its own fs_struct and one
+# thread, as setns needs): PID 1's namespace joined, a copy of it made
+# (unshare), which the subshell alone is in; the root's /swmount, the
+# next boot's, which init_check has just run on this fstab, replaces the
+# copied tree there (swmount.c's rule: carry over what is unchanged,
+# mount what is new; /sw's anchor, private, beneath).  Then nitroctl,
+# from the new tree, asks nitro to re-execute as the new tree's nitro in
+# this namespace, both named by paths through this process
+# (/proc/$BASHPID/...: it stays this process when it execs nitroctl), and
+# waits for nitro's answer, at most 60 s.  nitro, in the namespace it
+# leaves, opens both first, then enters it and execs at once; each
+# running service stays in the namespace it started in, on its tree,
+# until it is restarted.  If anything fails before nitro has moved, the
+# copy ends with the subshell, its mounts with it (the loop devices of
+# those that were new too): nothing has changed.
 generation() {
     local t0="${EPOCHREALTIME/./}" next
-    if ! /init --generation
+    if ! (
+        exec {ns}< /proc/1/ns/mnt
+        call setns "int:$ns" "int:$(( CLONE_NEWNS ))"
+        exec {ns}<&-
+        call unshare "int:$(( CLONE_NEWNS ))"
+        if ! /swmount
+        then
+            exit 1
+        fi
+        exec /sw/nitro/bin/nitroctl -t 60 Reexec "/proc/$BASHPID/root/sw/nitro/bin/nitro" "/proc/$BASHPID/ns/mnt"
+    )
     then
         change_how="not live: the running system keeps its generation; they are mounted at the next boot"
         change_rc=1
@@ -489,7 +514,7 @@ generation() {
 # which write the root's new /etc/sw/fstab and what goes with it
 # (install_write's, or undo's restore_from), grub.cfg written anew
 # (write_grub), on the running system the new /etc/sw/fstab tried by
-# the new /init if what it mounts changed (init_check), all made
+# the new /swmount if what it mounts changed (init_check), all made
 # durable (sync_root).  Any failure from the snapshot on puts the
 # system back as the snapshot has it and deletes the snapshot (rollback,
 # on exit).  Once the change is durable, its journal removed, the old
@@ -497,8 +522,8 @@ generation() {
 # deleted (clean_images), and on the running system, if what is mounted
 # changed, a new generation (generation): the last step, the change
 # made whatever it does.  change_how says when it takes effect, for the
-# commands' last words.  The root's /sw is made, where init puts its
-# tree (sw/init.c).
+# commands' last words.  The root's /sw is made, where swmount puts its
+# tree (sw/swmount.c).
 change_snap="" change_armed="" change_how="" change_rc=0
 change() {
     local t old="" new=""
@@ -538,10 +563,10 @@ change() {
 
 # install_write TABLE [WORLD]: install's writing (change): the root's
 # /etc/sw/fstab replaced by TABLE's lines (a rename), WORLD (and
-# WORLD.sig) installed as /var/sw/fstab, and /init made TABLE's init
-# image's (install_init).
+# WORLD.sig) installed as /var/sw/fstab, and /swmount made TABLE's
+# swmount image's (install_swmount).
 install_write() {
-    local init_src
+    local swmount_src
     if test -n "${2:-}"
     then
         # (The world as signed, its bytes.)
@@ -549,10 +574,10 @@ install_write() {
         put_file "$2" "$root/var/sw/fstab"
     fi
     table_save "$1" "$root/etc/sw/fstab"
-    table_source init_src "$1" /sw/init
-    if test -n "$init_src"
+    table_source swmount_src "$1" /sw/swmount
+    if test -n "$swmount_src"
     then
-        install_init "$root" "$root$init_src"
+        install_swmount "$root" "$root$swmount_src"
     fi
 }
 
@@ -563,7 +588,7 @@ install_write() {
 # (after a change whose old images were deleted since; none after a
 # failed change, whose images are deleted only once it is done), then
 # its /etc/sw/fstab (by libmount), the world it installed from
-# (/var/sw/fstab and .sig) and /init (their bytes), each removed where
+# (/var/sw/fstab and .sig) and /swmount (their bytes), each removed where
 # SNAP has none.  grub.cfg is not copied: its caller writes it anew
 # (write_grub), so that it names the snapshots there are then.  Both
 # rollback (a failed change, to its own snapshot) and undo (to the one
@@ -606,7 +631,7 @@ restore_from() {
     else
         rm -f /etc/sw/fstab
     fi
-    for f in /var/sw/fstab /var/sw/fstab.sig /init
+    for f in /var/sw/fstab /var/sw/fstab.sig /swmount
     do
         if test -f "$snap$f"
         then
@@ -618,17 +643,21 @@ restore_from() {
 }
 
 # init_check: the running system's new /etc/sw/fstab mounted by the new
-# /init, the next boot's (init true: init's mode as no PID 1, sw/init.c),
-# so that swctl and init can never disagree on what mounts; fatal,
-# init's lines said, if any package won't.  init mounts in its caller's
-# mount namespace: under util-linux's unshare -m, a private copy of
-# swctl's, which goes, the tree with it, as init true ends.
+# /swmount, the next boot's PID 1 (sw/swmount.c), as the boot mounts it,
+# so that swctl and the boot can never disagree on what mounts; fatal,
+# swmount's lines said, if any package won't.  swmount mounts in its
+# caller's mount namespace: under util-linux's unshare -m, a private copy
+# of swctl's, which goes, the tree with it, as swmount ends.  The running
+# tree is detached there first (umount -l /sw): swmount would carry over
+# what it has mounted from the image a line names, which the boot mounts
+# from the image, so a spoiled image the running system still has
+# mounted would pass.
 init_check() {
     local out
-    if ! out="$(unshare -m /init true 2>&1)"
+    if ! out="$(unshare -m bash -c 'umount -l /sw && exec /swmount' 2>&1)"
     then
         printf '%s\n' "$out" >&2
-        fatal "swctl: the new /etc/sw/fstab doesn't mount (unshare -m /init true)"
+        fatal "swctl: the new /etc/sw/fstab doesn't mount (/swmount, as at boot)"
     fi
 }
 
@@ -683,7 +712,7 @@ on_exit() {
 trap on_exit EXIT
 
 # sync_root: the root's file system's writes (the new /etc/sw/fstab,
-# /var/sw's images, /init, grub.cfg) on disk now (syncfs), not at its
+# /var/sw's images, /swmount, grub.cfg) on disk now (syncfs), not at its
 # next commit: a machine that stops right after swctl (btrfs commits
 # every 30 s) would boot what was before, its grub.cfg too.
 sync_root() {
@@ -999,7 +1028,7 @@ cmd_remove() {
 # its writing restore_from SNAPSHOT, as a failed change's rollback is:
 # a snapshot taken first, so undo again is redo, then the images,
 # /etc/sw/fstab, the world it installed from (/var/sw/fstab, as it is:
-# checked when upgrade fetched it) and /init as SNAPSHOT has them, then
+# checked when upgrade fetched it) and /swmount as SNAPSHOT has them, then
 # a new generation.  Only the packages go back: the rest of / (/var's
 # data) is as it is; booting the snapshot from grub is going back
 # whole.  The running kernel goes back at the next boot, as with any
@@ -1045,7 +1074,7 @@ cmd_undo() {
 # removed, or for a world since upgraded from.  Safe on the running
 # system: a mounted image is held open by its loop device while any
 # generation mounts it (one a running process is still on) and, the
-# boot's linux, while init's bind of its modules at /run/kernel/modules
+# boot's linux, while SYS/setup's bind of its modules at /run/kernel/modules
 # lasts, until the next boot; a snapshot of the root keeps its own
 # /var/sw, for undo; and grub boots /etc/sw/fstab's kernel image, a
 # snapshot's from the snapshot (write_grub).  After every change done (change: the
@@ -1165,7 +1194,7 @@ cmd_status() {
 }
 
 # swctl recover: a change cut short put back (recover_change), as any
-# swctl does when it takes the lock: at boot, from SYS/setup (sw/init),
+# swctl does when it takes the lock: at boot, from SYS/setup (sw/core-services),
 # before anything relies on what is installed.
 cmd_recover() {
     if test $# -ne 0

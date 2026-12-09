@@ -31,8 +31,9 @@ mkdir -pv "$FLUFFY/var/log"
 # Mount points for the virtual kernel file systems, as LFS makes them
 # ("Preparing Virtual Kernel File Systems").  The root has to bring them:
 # the kernel mounts it read-only, its devtmpfs automount needs /dev, and
-# /init mounts devtmpfs, proc, sysfs and /run on it as it is (init's
-# SYS/setup remounts it read-write later), so it cannot make them itself.
+# nitro (/run) and core-services' SYS/setup (/proc, /sys) mount on it as
+# it is (SYS/setup remounts it read-write after), so it cannot make them
+# itself.
 mkdir -pv "$FLUFFY"/{dev,proc,sys,run}
 
 if test ! -f "$FLUFFY/etc/machine-id"
@@ -41,7 +42,7 @@ then
 fi
 
 # /etc/fstab: the root's own line, the file system FLUFFY shows (root_of:
-# btrfs, its subvolume), for init's SYS/setup to remount it read-write
+# btrfs, its subvolume), for core-services' SYS/setup to remount it read-write
 # (mount -o remount,rw / takes the line's options).  A root on
 # another file system (a build root on a CI runner's disk) never boots,
 # and gets none.
@@ -142,17 +143,18 @@ then
     cp -v "$DIR"/etc/sw/*.fstab.pub "$DIR"/etc/sw/*.fstab.image "$FLUFFY/etc/sw/"
 fi
 
-# /init: bin/init of the image the system mounts at /sw/init (an earlier
-# build's init image may be beside it), installed only when it differs
-# (CI runs this before every step that uses the root).
-init_img=""
+# /swmount, the boot's PID 1: bin/swmount of the image the system mounts
+# at /sw/swmount (an earlier build's swmount image may be beside it),
+# installed only when it differs (CI runs this before every step that
+# uses the root).
+swmount_img=""
 if test -f "$FLUFFY/etc/sw/fstab"
 then
-    fstab_source init_img "$FLUFFY/etc/sw/fstab" /sw/init
+    fstab_source swmount_img "$FLUFFY/etc/sw/fstab" /sw/swmount
 fi
-if test -n "$init_img" && test -f "$FLUFFY$init_img"
+if test -n "$swmount_img" && test -f "$FLUFFY$swmount_img"
 then
-    install_init "$FLUFFY" "$FLUFFY$init_img"
+    install_swmount "$FLUFFY" "$FLUFFY$swmount_img"
 fi
 
 if test ! -f "$FLUFFY/etc/shadow"
@@ -165,8 +167,10 @@ fi
 # root is locked until a person sets its password; bootstrap never asks
 # (a terminal on stdin does not mean a person is there: Buildkite runs
 # commands in a pseudo-terminal), it only says how.  Run through the
-# root's own /init, which mounts its packages (sw/init.c), under unshare:
-# init mounts in its caller's mount namespace, which would be the host's.
+# root's own /swmount, which mounts its packages (sw/swmount.c), under
+# unshare: swmount mounts in its caller's mount namespace, which would be
+# the host's; the host's /dev bound there first (swmount's loop devices,
+# passwd's terminal), as swmount mounts none.
 if ! grep -q '^root:' "$FLUFFY/etc/shadow"
 then
     echo "root:!:20000:0:99999:7:::" >> "$FLUFFY/etc/shadow"
@@ -174,7 +178,7 @@ fi
 if ! test -v BUILDKITE &&
     ! awk -F: '$1 == "root" && $2 != "" && $2 != "!" && $2 != "*" { found=1 } END { exit !found }' "$FLUFFY/etc/shadow"
 then
-    echo "bootstrap: root has no password; once shadow is built, set one with: sudo unshare -m chroot $FLUFFY /init passwd root" >&2
+    echo "bootstrap: root has no password; once shadow is built, set one with: sudo unshare -m sh -c 'mount --rbind /dev $FLUFFY/dev && chroot $FLUFFY /swmount passwd root'" >&2
 fi
 
 # /boot/grub/grub.cfg: write_grub's (common.sh), as swctl writes it after

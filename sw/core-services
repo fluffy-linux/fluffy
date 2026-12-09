@@ -1,0 +1,62 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0
+
+# Kept from the start (KEEP=system): the least system boots with it.
+KEEP=system
+
+# nitro's own services, what every Fluffy system runs: SYS/setup (once a
+# boot, before any other service: what the system needs before it), LOG
+# (every service's output) and getty@ (a getty, its login program
+# nsenter).
+ARCHIVES=(
+    8ed1bd45e165150cdbc2ff43ac10c3dbe97ec48ea5d0b6baf7ddf7917e9a3874 file://core-services.nitro-setup
+    b4c6e9037040fa341179710fd370ab220d31660bdaeb26681e3750b326450c21 file://core-services.nitro-log
+    77de52a5fa4aaee29c862ab8cfe7ca7bdf65b30fda50442dabff6bcf29f880b4 file://core-services.nitro-getty
+)
+
+# What they run: bash, their scripts' shell, with coreutils; SYS/setup
+# util-linux's mount, iproute2's ip (the loopback interface), nitro's
+# nitroctl and swctl (a change cut short put back, at boot); the gettys
+# agetty and nsenter (util-linux), and login (shadow).
+NEEDS=(
+    bash
+    coreutils
+    iproute2
+    nitro
+    shadow
+    swctl
+    util-linux
+)
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        coreutils-pass1
+    )
+else
+    BUILD_NEEDS=(
+        coreutils
+    )
+fi
+
+# Read-only here, where nitro finds them (/sw/*/etc/nitro).  getty@TTY,
+# the gettys, each login in PID 1's mount namespace, so that it starts
+# on the newest generation: getty@tty1, the screen's, a directory of that
+# name (nitro runs the template's run with tty1); SYS/setup starts one on
+# each serial console.  A getty is stopped with a hangup, as a terminal's
+# line dropping: login passes it on to the session's shell, which
+# ignores TERM (nitro kills it 7 s later regardless).
+INSTALL() {
+    local d=$DESTDIR/sw/core-services/etc/nitro
+    install -Dm0755 core-services.nitro-setup $d/SYS/setup
+    install -Dm0755 core-services.nitro-log $d/LOG/run
+    install -Dm0755 core-services.nitro-getty $d/getty@/run
+    echo h > $d/getty@/down-signal
+    mkdir -v $d/getty@tty1
+}
