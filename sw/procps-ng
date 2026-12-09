@@ -25,7 +25,6 @@ NEEDS=(
     glibc
     libgcc
     ncurses
-    systemd
 )
 
 if test -v CROSS
@@ -50,7 +49,6 @@ then
         patch
         pkgconf
         sed
-        systemd
         tar
         xz
     )
@@ -75,7 +73,6 @@ else
         patch
         pkgconf
         sed
-        systemd
         tar
         xz
     )
@@ -87,6 +84,11 @@ source config_shell.common
 source drop.common
 source libtool.common
 
+# Without systemd, as LFS's sysvinit edition builds it (not
+# --with-systemd): libsystemd only gave ps its systemd fields (unit,
+# slice, session, seat and the like, from logind and the cgroup tree),
+# and w its sessions from logind rather than utmp.  Fluffy's supervisor
+# is not systemd.
 MAKE() {
     config_shell
     autoconf_build
@@ -100,8 +102,7 @@ MAKE() {
         --docdir=/sw/procps-ng/share/doc/procps-ng-$VERSION \
         --disable-static \
         --disable-kill \
-        --enable-watch8bit \
-        --with-systemd
+        --enable-watch8bit
     make -j$(nproc)
 }
 
