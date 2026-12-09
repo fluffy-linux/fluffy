@@ -1,0 +1,15 @@
+#!/sw/bash/bin/bash
+# nitro's udev-coldplug, a one-shot (a setup and no run): the devices the
+# kernel found before udevd ran, announced again so that udevd applies
+# its rules to them (their nodes' groups and modes, their modules), as
+# LFS's udev bootscript does: subsystems first, then devices, then until
+# udevd has handled every event.  nitro starts every service at once, so
+# this waits first until udevd answers.
+export PATH='/sw/*/bin'
+until udevadm control --ping 2> /dev/null
+do
+    sleep 0.1
+done
+udevadm trigger --type=subsystems --action=add
+udevadm trigger --type=devices --action=add
+udevadm settle

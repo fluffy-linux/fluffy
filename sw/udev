@@ -7,6 +7,11 @@ fi
 
 VERSION=261.2
 
+# Kept from the start (KEEP=system): the least system's device nodes get
+# their groups and modes from its rules, and its modules are loaded for
+# the devices found (as systemd's udevd did when systemd was kept).
+KEEP=system
+
 # Udev alone (udevd, udevadm, libudev, the hardware database, the rules
 # and their helpers), built from systemd's source as Linux From Scratch's
 # sysvinit edition builds it ("Udev from Systemd", chapter 8): Fluffy's
@@ -19,6 +24,8 @@ VERSION=261.2
 ARCHIVES=(
     ac4f1d73c4bbc3de57109529d61d6f650ceba88e https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
     060b7bb710021c239fd03775d5b508417aa21c377aff254641d643ca1bd20e81 file://udev.group
+    4d8aaf23d62bc8e7ee47ad86b31a4adbb09d6b47fac8c904d4dabeedbb70cd73 file://udev.nitro-udevd
+    e8401f244238e2feaf355ed1a216755e897ae3454fd13bade0bf80c93e034263 file://udev.nitro-coldplug
 )
 
 # udev NEEDS util-linux (libblkid, for its blkid builtin) and util-linux
@@ -222,5 +229,12 @@ INSTALL() {
     # The groups of LFS's /etc/group that device nodes are given (udev's
     # rules name most), with the IDs the systemd package gave them.
     install -m 644 ../../udev.group $d/etc/group
+
+    # nitro's services, where it finds every package's (/sw/*/etc/nitro):
+    # udevd, and udev-coldplug, which waits for it, then has it handle
+    # the devices the kernel found before it ran.  An /etc/nitro/udevd of
+    # the administrator's overrides the package's.
+    install -Dm0755 ../../udev.nitro-udevd $d/etc/nitro/udevd/run
+    install -Dm0755 ../../udev.nitro-coldplug $d/etc/nitro/udev-coldplug/setup
     drop_docs $d
 }
