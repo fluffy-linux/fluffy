@@ -1,0 +1,72 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.9
+
+# Kept from the start (KEEP=system): the least system boots with it,
+# PID 1's supervisor (init execs it).
+KEEP=system
+
+# Leah Neukirchen's nitro, built straight from Fluffy's branch (our
+# commit on upstream's v0.9 tag: the service directory may be a search
+# list, /sw/*/etc/nitro:/etc/nitro, walked by glibc's glob with
+# GLOB_PATHS, GLOB.md 3.2, so nitro finds every package's services
+# itself and a rescan sees the /sw it has now): swbuild fetches the
+# pinned commit with git.
+ARCHIVES=(
+    832716532652e1bde36fa9d99429b487a50075e2 https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
+)
+
+# Static, so nothing: PID 1 keeps running whatever happens to /sw, which
+# swctl switches under it.
+NEEDS=()
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils-pass1
+        gcc
+        glibc
+        libgcc
+        linux-headers
+        make-pass1
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils
+        gcc
+        glibc
+        libgcc
+        linux-headers
+        make
+    )
+fi
+
+# Upstream's Makefile, static: its "make tiny" without the size flags.
+MAKE() {
+    make -j$(nproc) CC=gcc LDFLAGS=-static
+}
+
+# No CHECK: nitro's test suite (t/*.rb, make check) is Ruby, which the
+# world doesn't have.  (Our commit's suite, upstream's 46 tests and its
+# own t/1700-search-list.rb, passed with this build's static nitro on a
+# host's Ruby.)
+
+# nitro and nitroctl; nitroctl also as halt, poweroff and reboot, which
+# it acts on by the name it is run as.
+INSTALL() {
+    local b
+    install -Dm0755 -t $DESTDIR/sw/nitro/bin nitro nitroctl
+    for b in halt poweroff reboot
+    do
+        ln -sv nitroctl $DESTDIR/sw/nitro/bin/$b
+    done
+}
