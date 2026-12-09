@@ -324,11 +324,10 @@ static int *carry_over(struct table *t)
  * boot's: as PID 1, /sw is the root's directory); where /sw is no mount
  * once the old tree is off it (at boot, a chroot's /sw, a sandbox's), one
  * is made.  Private, so that the tree mounted on it reaches no other
- * namespace even where the rest is shared (core-services' SYS/setup makes
- * every other mount shared, and a copy of PID 1's namespace, a
- * generation's, copies them so): a tree mounted on the root's /sw
- * directory itself would be on a shared mount, and reach every
- * namespace.  It also hides the root's own /sw, where a build root keeps
+ * namespace even where the rest is shared (as PID 1, swmount makes every
+ * mount shared first: main; a copy of PID 1's namespace, a generation's,
+ * copies them so): a tree mounted on the root's /sw directory itself
+ * would be on a shared mount, and reach every namespace.  It also hides the root's own /sw, where a build root keeps
  * its images (opened before).  The clones; NULL, said, if not. */
 static int *replace_tree(struct table *t)
 {
@@ -496,10 +495,11 @@ static _Noreturn void run_nitro(void)
  * with fluffy_snapshot in its environment, on an overlay of the
  * read-only root first (overlay_root); the boot's tree, the same way;
  * then nitro, even if a package isn't mounted (the boot goes on without
- * it).  nitro takes the console and mounts /run; its first service,
- * core-services' SYS/setup, the rest (/proc, /sys, /dev/pts, /dev/shm),
- * the booted kernel's modules at /run/kernel/modules, and every mount
- * shared but /sw.  (The kernel's arguments for init are not passed on.)
+ * it), every mount shared but /sw's.  nitro takes the console and
+ * mounts /run; its first service, core-services' SYS/setup, the rest
+ * (/proc, /sys, /dev/pts, /dev/shm) and the booted kernel's modules at
+ * /run/kernel/modules.  (The kernel's arguments for init are not passed
+ * on.)
  */
 int main(int argc, char *argv[])
 {
@@ -509,6 +509,16 @@ int main(int argc, char *argv[])
 
     if (pid1 && getenv(SNAPSHOT_ENV))
         overlay_root();
+
+    /* As PID 1, every mount there is shared (the kernel makes them
+     * private), so that a copy of PID 1's namespace (a generation's, or a
+     * login's) gets the system's mounts and its own reach it; then the
+     * anchor, private, and the tree on it go on /sw (replace_tree), so
+     * /sw is private by construction, while the mounts made later under
+     * a shared parent (nitro's /run, SYS/setup's) come out shared.  Off
+     * PID 1 nothing changes: the caller's namespace stays the caller's. */
+    if (pid1 && mount(NULL, "/", NULL, MS_REC | MS_SHARED, NULL) < 0)
+        fprintf(stderr, "swmount: / not made shared: %s\n", strerror(errno));
 
     /* The fstab's images opened first (open_images): the anchor covers
      * the root's /sw, where a build root keeps them. */
