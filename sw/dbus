@@ -20,7 +20,6 @@ ARCHIVES=(
 NEEDS=(
     expat
     glibc
-    systemd
 )
 
 if test -v CROSS
@@ -44,7 +43,6 @@ then
         pkgconf
         python
         sed
-        systemd
         tar
         xz
     )
@@ -68,7 +66,6 @@ else
         pkgconf
         python
         sed
-        systemd
         tar
         xz
     )
@@ -77,6 +74,13 @@ fi
 source config_shell.common
 source drop.common
 
+# Without systemd (-Dsystemd=disabled): Fluffy's supervisor is not
+# systemd.  libsystemd gave dbus-daemon socket activation, readiness
+# notification, the journal for the output of the services it starts,
+# and its at_console policy from logind's seats; the build also installed
+# its systemd units and activated services through systemd where they
+# name a SystemdService=.  dbus-daemon now starts every activated
+# service itself (traditional activation, on as before).
 MAKE() {
     config_shell
     mkdir -p build
@@ -90,8 +94,7 @@ MAKE() {
         -Dvendor_pkg_prefix=/sw \
         -Dsystem_socket=/run/dbus/system_bus_socket \
         -Dsystem_pid_file=/run/dbus/pid \
-        -Dsystemd_system_unitdir=/sw/dbus/lib/systemd/system \
-        -Dsystemd_user_unitdir=/sw/dbus/lib/systemd/user
+        -Dsystemd=disabled
 
     ninja
 }
