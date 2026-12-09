@@ -318,9 +318,15 @@ new_sees() {
     done
     test "$r" == yes
 }
+# The getty and udevd follow the live /sw: in PID 1's namespace (their
+# run scripts' nsenter).
 if own_ns "$(nitroctl pidof getty@ttyS0)"
 then
     fail "the getty is not in PID 1's namespace"
+fi
+if own_ns "$(nitroctl pidof udevd)"
+then
+    fail "udevd is not in PID 1's namespace"
 fi
 # udevd, a service started at boot: its program on the tree it found.
 udevd="$(nitroctl pidof udevd)"

@@ -4,4 +4,13 @@
 # programs are found in PATH.
 export PATH='/sw/*/bin'
 export SYSTEMD_LOG_TARGET=kmsg
-exec udevd
+# udevd follows the live /sw: it runs in PID 1's mount namespace, not in
+# the copy nitro starts a service in (which keeps the /sw tree it started
+# on), so that after swctl switches /sw it applies the new tree's rules
+# by itself.  Before each batch of device events, at most every 3 s,
+# udevd looks whether any rules file in its directories (/etc/udev/rules.d,
+# /run's, and every package's /sw/*/etc and /sw/*/lib/udev/rules.d) was
+# added, removed or changed, and reads them all again if so: no restart,
+# no reload command.
+# Its own program stays the one it started with (swctl status names it).
+exec nsenter --mount=/proc/1/ns/mnt -- udevd

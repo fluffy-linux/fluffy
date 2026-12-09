@@ -24,11 +24,12 @@ KEEP=system
 ARCHIVES=(
     ac4f1d73c4bbc3de57109529d61d6f650ceba88e https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
     060b7bb710021c239fd03775d5b508417aa21c377aff254641d643ca1bd20e81 file://udev.group
-    4d8aaf23d62bc8e7ee47ad86b31a4adbb09d6b47fac8c904d4dabeedbb70cd73 file://udev.nitro-udevd
+    6e6cf3a8946f4efc8486f44efe798fa2a77d2f2ab16e40e6a6aff32576c41a9b file://udev.nitro-udevd
     e8401f244238e2feaf355ed1a216755e897ae3454fd13bade0bf80c93e034263 file://udev.nitro-coldplug
 )
 
-# udev NEEDS util-linux (libblkid, for its blkid builtin) and util-linux
+# udev NEEDS util-linux (libblkid, for its blkid builtin; nsenter, for
+# udevd's service, which joins PID 1's mount namespace) and util-linux
 # NEEDS udev (libudev, for lsblk and findmnt): in a cross build, udev
 # NEEDS (and builds with) util-linux-pass1, so the two don't loop;
 # natively, the final util-linux, as a native build mounts the last
@@ -231,8 +232,9 @@ INSTALL() {
     install -m 644 ../../udev.group $d/etc/group
 
     # nitro's services, where it finds every package's (/sw/*/etc/nitro):
-    # udevd, and udev-coldplug, which waits for it, then has it handle
-    # the devices the kernel found before it ran.  An /etc/nitro/udevd of
+    # udevd, in PID 1's mount namespace so that it follows the live /sw
+    # and its rules, and udev-coldplug, which waits for it, then has it
+    # handle the devices the kernel found before it ran.  An /etc/nitro/udevd of
     # the administrator's overrides the package's.
     install -Dm0755 ../../udev.nitro-udevd $d/etc/nitro/udevd/run
     install -Dm0755 ../../udev.nitro-coldplug $d/etc/nitro/udev-coldplug/setup
