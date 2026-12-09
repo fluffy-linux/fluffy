@@ -11,16 +11,13 @@ VERSION=261.2
 # and their helpers), built from systemd's source as Linux From Scratch's
 # sysvinit edition builds it ("Udev from Systemd", chapter 8): Fluffy's
 # service supervisor is not systemd.  Built straight from Fluffy's
-# branch, as systemd was (our commits on upstream's v261.2 tag: every
-# package's rules, hardware database and configuration are found under
-# /sw).
-#
-# TEMPORARY: the branch whose commits make LFS's two remaining edits is
-# not on GitHub yet, so this pins fluffy/v261.2 and MAKE makes the edits
-# with LFS's seds; the next commit pins fluffy/v$VERSION-udev and drops
-# them.
+# branch of systemd, fluffy/v261.2 (our commits on upstream's v261.2 tag:
+# every package's rules, hardware database and configuration are found
+# under /sw, LFS's edit of the render and sgx groups, and LFS's two edits
+# for udev alone: the rule that runs systemd-sysctl commented out,
+# network link files read from udev/network).
 ARCHIVES=(
-    5ade91f24c999d231b6225858d76fc63487e457e https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
+    ac4f1d73c4bbc3de57109529d61d6f650ceba88e https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
     060b7bb710021c239fd03775d5b508417aa21c377aff254641d643ca1bd20e81 file://udev.group
 )
 
@@ -123,15 +120,6 @@ udev_helpers() {
 
 MAKE() {
     config_shell
-
-    # TEMPORARY, until fluffy/v$VERSION-udev is pinned: LFS's edits to
-    # drop the rule that runs systemd-sysctl, which udev alone doesn't
-    # have, and to read network link files from udev/network.  (Its
-    # third, the render and sgx groups, is already on fluffy/v$VERSION.)
-    sed -i '/systemd-sysctl/s/^/#/' rules.d/99-systemd.rules.in
-    sed -e '/NETWORK_DIRS/s/systemd/udev/' \
-        -i src/libsystemd/sd-network/network-util.h
-
     mkdir -p build
     cd build
 
