@@ -17,11 +17,6 @@
 #define FLUFFY_FSTAB "/etc/sw/fstab"
 /* The packages' tree. */
 #define SW_DIR "/sw"
-/* The world installed (swctl's: every package's line, installed or not)
- * and its kernel meta-package's mount point: kernel is never installed,
- * its NEEDS draw the line around the kernel unit (kernel_unit). */
-#define WORLD_FSTAB "/var/sw/fstab"
-#define KERNEL_DIR "/sw/kernel"
 /* PID 1's end is nitro (static: it keeps running whatever happens to
  * /sw), given its services' directories as a search list: every
  * package's, then /etc's (Fluffy's nitro, glibc's GLOB_PATHS: GLOB.md
@@ -162,40 +157,20 @@ static int loop_mount_squashfs(int file_fd, const char *image_path, const char *
 }
 
 /* A line of an fstab, as getmntent read it: its mount point (/sw/NAME,
- * checked when it is mounted: mount_line), its image, its type, what it
- * NEEDS (X-fluffy.needs, a list as the line has it, "" without one), its
- * image opened (fd, or -1 and errno: open_images), and whether it is in
- * the kernel unit (kernel_unit).  A table: an fstab's lines, in its
- * order. */
+ * checked when it is mounted: mount_line), its image, its type, and its
+ * image opened (fd, or -1 and errno: open_images).  A table: an fstab's
+ * lines, in its order. */
 struct line {
     char *dir;
     char *image;
     char *type;
-    char *needs;
     int fd;
     int errno_open;
-    int kernel;
 };
 struct table {
     struct line *lines;
     int n;
 };
-
-/* needs_of: the line ENT's X-fluffy.needs, quoted ("a,b", as libmount
- * writes a list) or not, as a string of its own; "" without one. */
-static char *needs_of(struct mntent *ent)
-{
-    const char *key = "X-fluffy.needs=";
-    char *o = hasmntopt(ent, "X-fluffy.needs");
-    if (!o || strncmp(o, key, strlen(key)) != 0)
-        return strdup("");
-    o += strlen(key);
-    if (*o == '"') {
-        o++;
-        return strndup(o, strcspn(o, "\""));
-    }
-    return strndup(o, strcspn(o, ","));
-}
 
 /* read_table: the fstab PATH's lines into T; -1, said, if there is none
  * (or no memory for it). */
@@ -221,10 +196,8 @@ static int read_table(const char *path, struct table *t)
         l->dir = strdup(ent->mnt_dir);
         l->image = strdup(ent->mnt_fsname);
         l->type = strdup(ent->mnt_type);
-        l->needs = needs_of(ent);
         l->fd = -1;
         l->errno_open = ENOENT;
-        l->kernel = 0;
     }
     endmntent(fp);
     return 0;
@@ -246,42 +219,6 @@ static const char *pkg_name(const struct line *l)
 {
     const char *slash = strrchr(l->dir, '/');
     return slash ? slash + 1 : l->dir;
-}
-
-/* kernel_unit: each of T's lines marked that is in the kernel unit: a
- * package the kernel meta-package NEEDS, directly (each NEED read as the
- * package it is mounted as: a -passN as its final), as the world
- * installed (WORLD_FSTAB) has its line.  The user's line: anything
- * kernel NEEDS changes only at boot (linux, its modules, which kmod reads
- * only from /sw/linux; later a driver's modules and the libraries tied
- * to them), anything outside it goes live; what those NEED (glibc) is
- * outside it.  -1, said, without a world or a kernel line in it (a world
- * from before kernel): no line to draw. */
-static int kernel_unit(struct table *t)
-{
-    struct table world;
-    struct line *k = NULL;
-    char needs[4096], *save, *need;
-    if (read_table(WORLD_FSTAB, &world) < 0)
-        return -1;
-    for (int i = 0; i < world.n && !k; i++)
-        if (!strcmp(world.lines[i].dir, KERNEL_DIR))
-            k = &world.lines[i];
-    if (!k) {
-        fprintf(stderr, "init: the world installed (%s) has no line of %s, whose NEEDS are the kernel unit\n",
-                WORLD_FSTAB, KERNEL_DIR);
-        return -1;
-    }
-    snprintf(needs, sizeof(needs), "%s", k->needs);
-    for (need = strtok_r(needs, ",", &save); need; need = strtok_r(NULL, ",", &save)) {
-        char *pass = strstr(need, "-pass");
-        if (pass && pass[5] && strspn(pass + 5, "0123456789") == strlen(pass + 5))
-            *pass = '\0';
-        for (int i = 0; i < t->n; i++)
-            if (!strcmp(pkg_name(&t->lines[i]), need))
-                t->lines[i].kernel = 1;
-    }
-    return 0;
 }
 
 /* mount_line: the line L's package, its image opened (open_images),
@@ -350,9 +287,8 @@ static void image_of(const char *dir, char *buf, size_t len)
  * then made read-only.  With CARRY (a generation's): CARRY[i], for T's
  * line i, a clone of the running tree's mount of it (open_tree), is put
  * on /sw/NAME as it is, its loop device shared with the running tree;
- * where it is -1, a package of the kernel unit (kernel_unit) is not
- * mounted until the next boot (the running tree hasn't it), any other
- * is mounted from its image.  How many weren't mounted (-1: no /sw made).
+ * where it is -1, the package is mounted from its image.  How many
+ * weren't mounted (-1: no /sw made).
  * Nothing is written to the root, as PID 1 and in a chroot alike; the
  * root's /sw lies beneath, as it is. */
 static int mount_tree(struct table *t, const int *carry)
@@ -375,9 +311,6 @@ static int mount_tree(struct table *t, const int *carry)
             } else {
                 carried++;
             }
-        } else if (carry && l->kernel) {
-            fprintf(stderr, "init: kernel unit: %s, which the running tree hasn't, mounted at the next boot\n",
-                    l->dir);
         } else if (mount_line(SW_DIR, l) == 0) {
             mounted++;
         } else {
@@ -532,22 +465,17 @@ static void bind_modules(void)
  * generations").  In a copy of PID 1's mount namespace (joined, then
  * unshared: init is static and single-threaded, as setns needs), a new
  * tree is made by one rule, line by line of the fstab: carry over what
- * is unchanged, mount what is new, keep the kernel unit.  A package the
- * running tree has mounted from the image the fstab names is unchanged:
- * its mount is cloned (open_tree) and carried over, sharing its loop
- * device with the running tree, so that a change costs only what it
- * changes.  A package of the kernel unit (kernel_unit: what kernel
- * NEEDS) is carried over whatever the fstab names, said where it names
- * another image: it changes only at boot (the running kernel's modules
- * stay its own, the image held open by its loop device); one the running
- * tree hasn't is not mounted until then.  Every other package is new,
- * mounted from its image; one the fstab no longer has is not in the
- * tree, though the processes that started on an older one keep it.
- * Without a kernel line in the world installed, no line can be drawn:
- * no new generation, the change taking effect at the next boot.  The
- * clones taken, the running tree is detached from /sw, uncovering the
- * anchor (make_anchor), and the new one mounted there (mount_tree),
- * every package or none.  Then nitroctl, from the new tree, asks nitro to
+ * is unchanged, mount what is new.  A package the running tree has
+ * mounted from the image the fstab names is unchanged: its mount is
+ * cloned (open_tree) and carried over, sharing its loop device with the
+ * running tree, so that a change costs only what it changes.  Every
+ * other package is new, mounted from its image; one the fstab no longer
+ * has is not in the tree, though the processes that started on an older
+ * one keep it.  linux is no exception: a new /sw/linux is the next
+ * boot's kernel, while the running kernel's modules stay where the boot
+ * put them (bind_modules).  The clones taken, the running tree is
+ * detached from /sw, uncovering the anchor (make_anchor), and the new one
+ * mounted there (mount_tree), every package or none.  Then nitroctl, from the new tree, asks nitro to
  * re-execute as the new tree's nitro in this namespace, both named by
  * paths through this process (/proc/PID/...: it stays this process when
  * it execs nitroctl), and waits for nitro's answer.  nitro, in the
@@ -570,10 +498,6 @@ static int generation(void)
     if (read_table(FLUFFY_FSTAB, &t) < 0)
         return 1;
     open_images(&t);
-    if (kernel_unit(&t) < 0) {
-        fprintf(stderr, "init: no new generation: the change takes effect at the next boot\n");
-        return 1;
-    }
     int *carry = calloc(t.n ? (size_t)t.n : 1, sizeof(*carry));
     if (!carry || stat(SW_DIR, &sw) < 0) {
         fprintf(stderr, "init: no %s: %s\n", SW_DIR, strerror(errno));
@@ -588,15 +512,13 @@ static int generation(void)
         if (stat(dir, &st) < 0 || st.st_dev == sw.st_dev)
             continue;
         image_of(dir, was, sizeof(was));
-        if (strcmp(was, l->image) != 0 && !l->kernel)
+        if (strcmp(was, l->image) != 0)
             continue;
         carry[i] = open_tree(AT_FDCWD, dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
         if (carry[i] < 0) {
             fprintf(stderr, "init: %s not cloned: %s\n", dir, strerror(errno));
             return 1;
         }
-        if (strcmp(was, l->image) != 0)
-            fprintf(stderr, "init: kernel unit: %s %s → %s at the next boot\n", pkg_name(l), was, l->image);
     }
     if (umount2(SW_DIR, MNT_DETACH) < 0 || stat(SW_DIR, &sw) < 0 || stat("/", &root) < 0) {
         fprintf(stderr, "init: the old tree not detached from %s: %s\n", SW_DIR, strerror(errno));
