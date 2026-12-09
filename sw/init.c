@@ -9,14 +9,17 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/sysmacros.h>
 #include <sys/ioctl.h>
 #include <sched.h>
 #include <linux/loop.h>
 
 #define FLUFFY_FSTAB "/etc/sw/fstab"
-/* The packages' tree, and where init makes it before moving it there. */
+/* The packages' tree. */
 #define SW_DIR "/sw"
-#define SW_STAGING "/run/sw.boot"
+/* The package that is the kernel, its modules in it: the running
+ * kernel's, from boot to shutdown (kernel_tied). */
+#define KERNEL_PKG "linux"
 /* PID 1's end is nitro (static: it keeps running whatever happens to
  * /sw), given its services' directories as a search list: every
  * package's, then /etc's (Fluffy's nitro, glibc's GLOB_PATHS: GLOB.md
@@ -24,18 +27,15 @@
  * in an earlier one, the whole directory: so an /etc/nitro/NAME holding
  * only a file "down" masks a package's NAME (nitro leaves it down).
  * nitro looks a service up there each time it starts it, and again at
- * a rescan: so after a switch of /sw, the new tree's. */
+ * a rescan: so after nitro moves into a new generation (generation),
+ * the new tree's. */
 #define NITRO_PATH "/sw/nitro/bin/nitro"
 #define NITRO_DIRS "/sw/*/etc/nitro:/etc/nitro"
-/* What nitro execs instead of shutting down (its SYS/reincarnate, a link
- * to this one): swctl's link to /init when nitro is to re-execute. */
-#define NITRO_REINCARNATE "/run/nitro/reincarnate"
-/* Where swctl leaves the next tree for PID 1 to switch to as nitro
- * re-executes (sw_reexec): in a tmpfs of swctl's own, private. */
-#define SW_NEXT "/run/swctl/stage/sw"
-#ifndef MOVE_MOUNT_BENEATH
-#define MOVE_MOUNT_BENEATH 0x00000200
-#endif
+/* nitro's control program, which asks nitro to move into a new
+ * generation (generation). */
+#define NITROCTL_PATH "/sw/nitro/bin/nitroctl"
+/* How long nitroctl waits for the new nitro's answer, in seconds. */
+#define REEXEC_TIMEOUT "60"
 #define EMERGENCY_SHELL "/sw/bash/bin/bash"
 
 static void log_msg(const char *msg)
@@ -128,14 +128,11 @@ static int attach_loop(int file_fd, const char *image_path, char *loop_dev, size
     return -1;
 }
 
-static int loop_mount_squashfs(const char *image_path, const char *target_dir)
+/* loop_mount_squashfs: the image FILE_FD (opened from IMAGE_PATH, which
+ * names it) mounted on TARGET_DIR, read-only, through a loop device of
+ * its own; FILE_FD closed.  -1, said, if not. */
+static int loop_mount_squashfs(int file_fd, const char *image_path, const char *target_dir)
 {
-    int file_fd = open(image_path, O_RDONLY | O_CLOEXEC);
-    if (file_fd < 0) {
-        fprintf(stderr, "init: open %s failed: %s\n", image_path, strerror(errno));
-        return -1;
-    }
-
     char loop_dev[64];
     int loop_fd = attach_loop(file_fd, image_path, loop_dev, sizeof(loop_dev));
     if (loop_fd < 0) {
@@ -157,68 +154,245 @@ static int loop_mount_squashfs(const char *image_path, const char *target_dir)
     return 0;
 }
 
-/* mount_fluffy_packages: /sw, a tmpfs of its own holding the packages of
- * the fstab, each line's on /sw/NAME, each named when it isn't mounted;
- * how many weren't (-1: no fstab, or no /sw made).  The tree is made
- * aside (SW_STAGING), its mount points its own, made read-only, then
- * moved onto the root's /sw whole: the boot's generation, which swctl
- * can replace whole on a running system (NOTES, "Applying installs to a
- * running system").  Nothing is written to the root, as PID 1 and in a
- * chroot alike; the root's /sw lies beneath, as it is. */
-static int mount_fluffy_packages(const char *fluffy_fstab_path)
+/* A line of an fstab, as getmntent read it: its mount point (/sw/NAME,
+ * checked when it is mounted: mount_line), its image, its type, what it
+ * NEEDS (X-fluffy.needs, a list as the line has it, "" without one),
+ * whether it is kernel-tied (kernel_tied), and its image opened (fd, or
+ * -1 and errno: open_images).  A table: an fstab's lines, in its
+ * order. */
+struct line {
+    char *dir;
+    char *image;
+    char *type;
+    char *needs;
+    int tied;
+    int fd;
+    int errno_open;
+};
+struct table {
+    struct line *lines;
+    int n;
+};
+
+/* needs_of: the line ENT's X-fluffy.needs, quoted ("a,b", as libmount
+ * writes a list) or not, as a string of its own; "" without one. */
+static char *needs_of(struct mntent *ent)
 {
-    FILE *fp = setmntent(fluffy_fstab_path, "r");
-    if (!fp) {
-        fprintf(stderr, "init: error: %s not found\n", fluffy_fstab_path);
-        return -1;
+    const char *key = "X-fluffy.needs=";
+    char *o = hasmntopt(ent, "X-fluffy.needs");
+    if (!o || strncmp(o, key, strlen(key)) != 0)
+        return strdup("");
+    o += strlen(key);
+    if (*o == '"') {
+        o++;
+        return strndup(o, strcspn(o, "\""));
     }
+    return strndup(o, strcspn(o, ","));
+}
 
-    const unsigned long tree_flags = MS_NODEV | MS_NOSUID | MS_NOEXEC;
-    if (mkdir(SW_STAGING, 0755) < 0 ||
-        mount("tmpfs", SW_STAGING, "tmpfs", tree_flags, "mode=0755") < 0) {
-        fprintf(stderr, "init: no tmpfs on %s: %s\n", SW_STAGING, strerror(errno));
-        endmntent(fp);
-        return -1;
-    }
-
+/* read_table: the fstab PATH's lines into T; -1, said, if there is none
+ * (or no memory for it). */
+static int read_table(const char *path, struct table *t)
+{
+    FILE *fp = setmntent(path, "r");
     struct mntent *ent;
-    int count = 0, failed = 0;
+    t->lines = NULL;
+    t->n = 0;
+    if (!fp) {
+        fprintf(stderr, "init: error: %s not found\n", path);
+        return -1;
+    }
     while ((ent = getmntent(fp)) != NULL) {
-        /* NAME: one component, not . or .. */
-        const char *name = ent->mnt_dir + strlen(SW_DIR "/");
-        char target[4096];
-        if (strncmp(ent->mnt_dir, SW_DIR "/", strlen(SW_DIR "/")) != 0 || !*name ||
-            strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
-            fprintf(stderr, "init: not mounted: %s on %s, which is no %s/NAME\n",
-                    ent->mnt_fsname, ent->mnt_dir, SW_DIR);
-            failed++;
-            continue;
+        struct line *more = realloc(t->lines, (t->n + 1) * sizeof(*more));
+        if (!more) {
+            fprintf(stderr, "init: no memory for %s\n", path);
+            endmntent(fp);
+            return -1;
         }
-        /* A package's line, as libmount wrote it: a squashfs.  (getmntent
-         * skips no line: one it can't use fails here, by name.) */
-        if (strcmp(ent->mnt_type, "squashfs") != 0) {
-            fprintf(stderr, "init: not mounted: %s on %s, of type '%s', not squashfs\n",
-                    ent->mnt_fsname, ent->mnt_dir, ent->mnt_type);
-            failed++;
-            continue;
-        }
-        snprintf(target, sizeof(target), "%s/%s", SW_STAGING, name);
-        if ((mkdir(target, 0755) == 0 || errno == EEXIST) &&
-            loop_mount_squashfs(ent->mnt_fsname, target) == 0) {
-            count++;
-        } else {
-            fprintf(stderr, "init: not mounted: %s on %s\n", ent->mnt_fsname, ent->mnt_dir);
-            failed++;
-        }
+        t->lines = more;
+        struct line *l = &t->lines[t->n++];
+        l->dir = strdup(ent->mnt_dir);
+        l->image = strdup(ent->mnt_fsname);
+        l->type = strdup(ent->mnt_type);
+        l->needs = needs_of(ent);
+        l->tied = 0;
+        l->fd = -1;
+        l->errno_open = ENOENT;
     }
     endmntent(fp);
+    return 0;
+}
 
-    if (mount(NULL, SW_STAGING, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | tree_flags, NULL) < 0 ||
-        mount(SW_STAGING, SW_DIR, NULL, MS_MOVE, NULL) < 0) {
-        fprintf(stderr, "init: %s not made from %s: %s\n", SW_DIR, SW_STAGING, strerror(errno));
+/* open_images: each of T's images opened, before anything covers /sw:
+ * a root that swbuild deploy made (a boot test's, a build root) keeps
+ * its images in its own /sw, which the anchor and the tree hide. */
+static void open_images(struct table *t)
+{
+    for (int i = 0; i < t->n; i++) {
+        t->lines[i].fd = open(t->lines[i].image, O_RDONLY | O_CLOEXEC);
+        t->lines[i].errno_open = errno;
+    }
+}
+
+/* pkg_name: the package a line mounts, its mount point's last part. */
+static const char *pkg_name(const struct line *l)
+{
+    const char *slash = strrchr(l->dir, '/');
+    return slash ? slash + 1 : l->dir;
+}
+
+/* find_line: T's line of the package NAME, or NULL. */
+static struct line *find_line(struct table *t, const char *name)
+{
+    for (int i = 0; i < t->n; i++)
+        if (!strcmp(pkg_name(&t->lines[i]), name))
+            return &t->lines[i];
+    return NULL;
+}
+
+/* kernel_tied: each of T's lines marked tied that is the kernel's
+ * package (KERNEL_PKG) or NEEDS one that is, all the way down (each NEED
+ * read as the package it is mounted as: a -passN as its final): what
+ * must match the running kernel, its modules (kmod reads them only from
+ * /sw/linux) and, later, what is built against them (a driver's modules
+ * and their userspace).  A generation carries these over from the
+ * running tree, as the boot mounted them, until the next boot
+ * (generation). */
+static void kernel_tied(struct table *t)
+{
+    int changed = 1;
+    for (int i = 0; i < t->n; i++)
+        t->lines[i].tied = !strcmp(pkg_name(&t->lines[i]), KERNEL_PKG);
+    while (changed) {
+        changed = 0;
+        for (int i = 0; i < t->n; i++) {
+            struct line *l = &t->lines[i];
+            char needs[4096], *save, *need;
+            if (l->tied)
+                continue;
+            snprintf(needs, sizeof(needs), "%s", l->needs);
+            for (need = strtok_r(needs, ",", &save); need; need = strtok_r(NULL, ",", &save)) {
+                char *pass = strstr(need, "-pass");
+                struct line *dep;
+                if (pass && pass[5] && strspn(pass + 5, "0123456789") == strlen(pass + 5))
+                    *pass = '\0';
+                dep = find_line(t, need);
+                if (dep && dep->tied) {
+                    l->tied = 1;
+                    changed = 1;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/* mount_line: the line L's package, its image opened (open_images),
+ * mounted on TREE/NAME; -1, said, if it isn't. */
+static int mount_line(const char *tree, const struct line *l)
+{
+    /* NAME: one component, not . or .. */
+    const char *name = l->dir + strlen(SW_DIR "/");
+    char target[4096];
+    if (strncmp(l->dir, SW_DIR "/", strlen(SW_DIR "/")) != 0 || !*name ||
+        strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
+        fprintf(stderr, "init: not mounted: %s on %s, which is no %s/NAME\n",
+                l->image, l->dir, SW_DIR);
         return -1;
     }
-    rmdir(SW_STAGING);
+    /* A package's line, as libmount wrote it: a squashfs.  (getmntent
+     * skips no line: one it can't use fails here, by name.) */
+    if (strcmp(l->type, "squashfs") != 0) {
+        fprintf(stderr, "init: not mounted: %s on %s, of type '%s', not squashfs\n",
+                l->image, l->dir, l->type);
+        return -1;
+    }
+    if (l->fd < 0) {
+        fprintf(stderr, "init: open %s failed: %s\n", l->image, strerror(l->errno_open));
+        fprintf(stderr, "init: not mounted: %s on %s\n", l->image, l->dir);
+        return -1;
+    }
+    snprintf(target, sizeof(target), "%s/%s", tree, name);
+    if ((mkdir(target, 0755) == 0 || errno == EEXIST) &&
+        loop_mount_squashfs(l->fd, l->image, target) == 0)
+        return 0;
+    fprintf(stderr, "init: not mounted: %s on %s\n", l->image, l->dir);
+    return -1;
+}
+
+/* image_of: into BUF, the image the package mounted on DIR is from (its
+ * loop device's backing file, as sysfs names it, less the " (deleted)"
+ * it gets once an upgrade has deleted the file); "" if none is. */
+static void image_of(const char *dir, char *buf, size_t len)
+{
+    char path[128];
+    struct stat st;
+    ssize_t n = -1;
+    int fd = -1;
+    if (stat(dir, &st) == 0) {
+        snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/loop/backing_file",
+                 major(st.st_dev), minor(st.st_dev));
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+    }
+    if (fd >= 0) {
+        n = read(fd, buf, len - 1);
+        close(fd);
+    }
+    if (n < 0)
+        n = 0;
+    while (n > 0 && buf[n - 1] == '\n')
+        n--;
+    buf[n] = '\0';
+    if (n > 10 && !strcmp(buf + n - 10, " (deleted)"))
+        buf[n - 10] = '\0';
+}
+
+/* mount_tree: /sw, a tmpfs of its own on whatever is there (in a
+ * generation, the anchor: generation), holding the packages of the
+ * fstab T, each line's on /sw/NAME, each named when it isn't mounted,
+ * then made read-only.  With HELD (a generation's), the kernel-tied
+ * packages (kernel_tied) are not mounted from T: HELD[i], for T's line
+ * i, is a clone of the running tree's mount of it (open_tree), put on
+ * /sw/NAME as it is, or -1 for one the running tree hasn't (not mounted
+ * until the next boot).  How many weren't mounted (-1: no /sw made).
+ * Nothing is written to the root, as PID 1 and in a chroot alike; the
+ * root's /sw lies beneath, as it is. */
+static int mount_tree(struct table *t, const int *held)
+{
+    const unsigned long tree_flags = MS_NODEV | MS_NOSUID | MS_NOEXEC;
+    int count = 0, failed = 0;
+    if (mount("tmpfs", SW_DIR, "tmpfs", tree_flags, "mode=0755") < 0) {
+        fprintf(stderr, "init: no tmpfs on %s: %s\n", SW_DIR, strerror(errno));
+        return -1;
+    }
+    for (int i = 0; i < t->n; i++) {
+        struct line *l = &t->lines[i];
+        char target[4096];
+        if (!held || !l->tied) {
+            if (mount_line(SW_DIR, l) == 0)
+                count++;
+            else
+                failed++;
+            continue;
+        }
+        if (held[i] < 0) {
+            fprintf(stderr, "init: held until the next boot: %s, not mounted; the fstab has %s\n",
+                    l->dir, l->image);
+            continue;
+        }
+        snprintf(target, sizeof(target), "%s/%s", SW_DIR, pkg_name(l));
+        if ((mkdir(target, 0755) < 0 && errno != EEXIST) ||
+            move_mount(held[i], "", AT_FDCWD, target, MOVE_MOUNT_F_EMPTY_PATH) < 0) {
+            fprintf(stderr, "init: %s not carried over: %s\n", l->dir, strerror(errno));
+            failed++;
+            continue;
+        }
+        count++;
+    }
+    if (mount(NULL, SW_DIR, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | tree_flags, NULL) < 0) {
+        fprintf(stderr, "init: %s not made read-only: %s\n", SW_DIR, strerror(errno));
+        return -1;
+    }
     fprintf(stderr, "init: mounted %d fluffy squashfs packages\n", count);
     return failed;
 }
@@ -320,64 +494,131 @@ static _Noreturn void run_nitro(void)
         pause();
 }
 
-/* sw_reexec: PID 1, as nitro's SYS/reincarnate (a link to
- * NITRO_REINCARNATE, which swctl made a link to /init): nitro, every
- * process but PID 1 gone, executing this instead of shutting down.  The
- * link removed (the next shutdown is one), the tree swctl left (SW_NEXT),
- * if it left one, put beneath /sw and the old one detached, then nitro
- * afresh, from the tree on /sw, new or old: PID 1 must never end.  swctl
- * tells which by /sw. */
-static _Noreturn void sw_reexec(void)
+/* make_anchor: as PID 1, once every mount is shared, an empty tmpfs on
+ * /sw, read-only and private, for the boot's tree to go on: the anchor.
+ * A generation's copy of it is private too, so the tree mounted on it
+ * there reaches no other namespace (a mount on a shared one would reach
+ * them all), while every other mount stays shared both ways; a mount
+ * on the root's /sw directory itself would be on the shared root.
+ * (generation) */
+static void make_anchor(void)
 {
-    char msg[512];
-    struct stat st;
-    unlink(NITRO_REINCARNATE);
-    if (stat(SW_NEXT, &st) < 0) {
-        kmsg("no tree staged: nitro re-executed on /sw as it is");
-    } else if (move_mount(AT_FDCWD, SW_NEXT, AT_FDCWD, SW_DIR, MOVE_MOUNT_BENEATH) < 0) {
-        snprintf(msg, sizeof(msg), "%s not put beneath %s, nitro re-executed on the old tree: %s",
-                 SW_NEXT, SW_DIR, strerror(errno));
-        kmsg(msg);
-    } else if (umount2(SW_DIR, MNT_DETACH) < 0) {
-        snprintf(msg, sizeof(msg), "the old tree not detached from %s, nitro re-executed on it: %s",
-                 SW_DIR, strerror(errno));
-        kmsg(msg);
-    } else {
-        kmsg("/sw switched as nitro re-executed");
+    if (mount("sw-anchor", SW_DIR, "tmpfs", MS_RDONLY | MS_NODEV | MS_NOSUID | MS_NOEXEC,
+              "mode=0755,size=4k") < 0 ||
+        mount(NULL, SW_DIR, NULL, MS_PRIVATE, NULL) < 0)
+        fprintf(stderr, "init: no private anchor on %s: %s\n", SW_DIR, strerror(errno));
+}
+
+/* generation: "init --generation", swctl's last step on the running
+ * system: a new generation, nitro moved into it whole, keeping every
+ * service (NOTES, "Applying installs to a running system:
+ * generations").  In a copy of PID 1's mount namespace (joined, then
+ * unshared: init is static and single-threaded, as setns needs), the
+ * running tree's mounts of the kernel-tied packages (kernel_tied, by
+ * the fstab) cloned, each said where the fstab names another image; the tree detached from /sw, uncovering the anchor
+ * (make_anchor); and a new tree mounted there (mount_tree): the fstab's
+ * packages, but the kernel-tied ones carried over as they were, so
+ * that they stay what the system booted with (each image held open by
+ * its loop device) until the next boot; every one or none.  Then
+ * nitroctl, from the new tree, asks nitro to re-execute as the new
+ * tree's nitro in this namespace, both named by paths through this
+ * process (/proc/PID/...: it stays this process when it execs
+ * nitroctl), and waits for nitro's answer.  nitro, in the namespace it
+ * leaves, opens both first, then enters it and execs at once; each
+ * running service stays in the namespace it started in, on its tree,
+ * until it is restarted.  If anything fails before nitro has moved,
+ * this namespace ends with this process, its mounts and their loop
+ * devices with it: nothing has changed. */
+static int generation(void)
+{
+    struct table t;
+    struct stat sw, root, st;
+    char bin[64], ns[64], dir[4096], was[4096];
+    int fd = open("/proc/1/ns/mnt", O_RDONLY | O_CLOEXEC);
+    if (fd < 0 || setns(fd, CLONE_NEWNS) < 0 || unshare(CLONE_NEWNS) < 0) {
+        fprintf(stderr, "init: no copy of PID 1's mount namespace: %s\n", strerror(errno));
+        return 1;
     }
-    run_nitro();
+    close(fd);
+    if (read_table(FLUFFY_FSTAB, &t) < 0)
+        return 1;
+    open_images(&t);
+    kernel_tied(&t);
+    int *held = calloc(t.n ? (size_t)t.n : 1, sizeof(*held));
+    if (!held || stat(SW_DIR, &sw) < 0) {
+        fprintf(stderr, "init: no %s: %s\n", SW_DIR, strerror(errno));
+        return 1;
+    }
+    for (int i = 0; i < t.n; i++) {
+        held[i] = -1;
+        if (!t.lines[i].tied)
+            continue;
+        snprintf(dir, sizeof(dir), "%s/%s", SW_DIR, pkg_name(&t.lines[i]));
+        if (stat(dir, &st) < 0 || st.st_dev == sw.st_dev)
+            continue;
+        held[i] = open_tree(AT_FDCWD, dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
+        if (held[i] < 0) {
+            fprintf(stderr, "init: %s not cloned: %s\n", dir, strerror(errno));
+            return 1;
+        }
+        image_of(dir, was, sizeof(was));
+        if (strcmp(was, t.lines[i].image) != 0)
+            fprintf(stderr, "init: held until the next boot: %s at %s; the fstab has %s\n",
+                    t.lines[i].dir, was, t.lines[i].image);
+    }
+    if (umount2(SW_DIR, MNT_DETACH) < 0 || stat(SW_DIR, &sw) < 0 || stat("/", &root) < 0) {
+        fprintf(stderr, "init: the old tree not detached from %s: %s\n", SW_DIR, strerror(errno));
+        return 1;
+    }
+    if (sw.st_dev == root.st_dev) {
+        fprintf(stderr, "init: no anchor beneath PID 1's %s (an init from before generations booted): no new generation\n",
+                SW_DIR);
+        return 1;
+    }
+    int failed = mount_tree(&t, held);
+    if (failed) {
+        if (failed > 0)
+            fprintf(stderr, "init: %d packages not mounted: no new generation\n", failed);
+        return 1;
+    }
+    snprintf(bin, sizeof(bin), "/proc/%d/root%s", (int)getpid(), NITRO_PATH);
+    snprintf(ns, sizeof(ns), "/proc/%d/ns/mnt", (int)getpid());
+    execl(NITROCTL_PATH, NITROCTL_PATH, "-t", REEXEC_TIMEOUT, "Reexec", bin, ns, (char *)NULL);
+    fprintf(stderr, "init: exec %s failed: %s\n", NITROCTL_PATH, strerror(errno));
+    return 1;
 }
 
 /*
- * As PID 1 by the name reincarnate (nitro's SYS/reincarnate, swctl's
- * re-execution): sw_reexec.
- *
- * As PID 1, under the kernel: the pseudo file systems, the packages of
- * /etc/sw/fstab, every mount shared, then nitro (the kernel's arguments
- * for init are not passed on).  With
+ * As PID 1, under the kernel: the pseudo file systems, every mount
+ * shared, the anchor on /sw (make_anchor), the packages of
+ * /etc/sw/fstab on it, the boot's generation, then nitro (the kernel's arguments for init are not passed on).  With
  * fluffy.snapshot on the kernel's command line, on an overlay of the
  * read-only root first (overlay_root).
+ *
+ * "init --generation", on the running system: a new generation
+ * (generation).
  *
  * Anywhere else, "init COMMAND [ARG...]" (in a root, say through chroot,
  * whose / is a mount of its own): the same in a mount namespace of its
  * own, with / private, so none of it reaches any other, and then COMMAND,
  * found in PATH.  Not the console: COMMAND keeps the caller's stdin,
- * stdout and stderr.  A package that
- * isn't mounted is fatal there (named, and COMMAND not run), where as PID
- * 1 the boot goes on without it.  Every mount goes when the namespace
- * does, its last process gone, and with them the packages' loop devices
- * (LO_FLAGS_AUTOCLEAR).
+ * stdout and stderr.  A package that isn't mounted is fatal there
+ * (named, and COMMAND not run), where as PID 1 the boot goes on without
+ * it: so "/init true" checks an fstab before the next boot uses it
+ * (swctl).  Every mount goes when the namespace does, its last process
+ * gone, and with them the packages' loop devices (LO_FLAGS_AUTOCLEAR).
  */
 int main(int argc, char *argv[])
 {
-    const char *name = strrchr(argv[0], '/');
     int pid1 = getpid() == 1;
-    if (pid1 && !strcmp(name ? name + 1 : argv[0], "reincarnate"))
-        sw_reexec();
+    struct table t;
+
+    if (!pid1 && argc == 2 && !strcmp(argv[1], "--generation"))
+        return generation();
 
     if (!pid1) {
         if (argc < 2) {
-            fprintf(stderr, "usage: init COMMAND [ARG...] (when not PID 1)\n");
+            fprintf(stderr, "usage: init COMMAND [ARG...] | init --generation (when not PID 1)\n");
             return 2;
         }
         if (unshare(CLONE_NEWNS) < 0 || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) < 0) {
@@ -404,14 +645,31 @@ int main(int argc, char *argv[])
     if (pid1 && snapshot_requested())
         overlay_root();
 
-    /* 2. Mount fluffy squashfs packages from /etc/sw/fstab (swctl's, or
-     * bootstrap.sh's in a build root) in a tree of their own on /sw
-     * (mount_fluffy_packages), the root as the kernel mounted it,
-     * read-only.  /etc/fstab's line for / is SYS/setup's, which remounts
-     * it read-write. */
-    int failed = mount_fluffy_packages(FLUFFY_FSTAB);
+    /* 2. As PID 1, every mount shared (the kernel makes them private): a
+     * copy of PID 1's namespace (a generation's, or a login's) gets the
+     * system's mounts, and its own reach it; but /sw's anchor private,
+     * the tree on it too (make_anchor).  The fstab's images opened first
+     * (open_images): the anchor covers the root's /sw. */
+    int failed = -1;
+    if (read_table(FLUFFY_FSTAB, &t) == 0) {
+        open_images(&t);
+        failed = 0;
+    }
+    if (pid1) {
+        if (mount(NULL, "/", NULL, MS_REC | MS_SHARED, NULL) < 0)
+            fprintf(stderr, "init: / not made shared: %s\n", strerror(errno));
+        make_anchor();
+    }
 
-    /* 3. Prepare the environment for nitro.  What this PATH reaches
+    /* 3. Mount fluffy squashfs packages from /etc/sw/fstab (swctl's, or
+     * bootstrap.sh's in a build root) in a tree of their own on /sw
+     * (mount_tree), the root as the kernel mounted it, read-only.
+     * /etc/fstab's line for / is SYS/setup's, which remounts it
+     * read-write. */
+    if (failed == 0)
+        failed = mount_tree(&t, NULL);
+
+    /* 4. Prepare the environment for nitro.  What this PATH reaches
      * (execvp below; nitro's services, which inherit it; the emergency
      * shell) walks its * itself: glibc's execvp and bash.  (nitro runs
      * its services' scripts by path: it looks nothing up in PATH.) */
@@ -428,11 +686,6 @@ int main(int argc, char *argv[])
         fprintf(stderr, "init: exec %s failed: %s\n", argv[1], strerror(errno));
         return 127;
     }
-    /* Every mount shared (the kernel makes them private): a login's
-     * copy of PID 1's namespace (the getty's login program, unshare:
-     * sw/init's getty@) gets the system's mounts, and its own reach it. */
-    if (mount(NULL, "/", NULL, MS_REC | MS_SHARED, NULL) < 0)
-        fprintf(stderr, "init: / not made shared: %s\n", strerror(errno));
     log_msg("executing nitro...");
     setenv("TERM", "linux", 0);
     run_nitro();

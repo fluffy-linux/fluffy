@@ -2,12 +2,14 @@
 # nitro's getty@: getty@TTY a getty on TTY ($1), a virtual terminal
 # (tty1, linux's terminal) or any other a serial line (ttyS0, ttyAMA0,
 # hvc0: its speed kept, a vt220 at the other end), as agetty runs on
-# each.  Its login program is unshare, which
-# runs login (for the name typed, \u) in a mount namespace of its own, a
-# copy of PID 1's: the session keeps the /sw tree it logged in on when
-# swctl switches PID 1's (NOTES), and, propagation unchanged (unshare
-# makes every mount private by default), its mounts and the system's
-# reach each other as on any system: / and below are shared (init.c).
+# each.  agetty runs where nitro started it, on that generation's /sw,
+# until it is restarted; its login program is nsenter, which enters PID
+# 1's mount namespace, nitro's, the newest generation (NOTES, "Applying
+# installs to a running system: generations"), and runs login there
+# (for the name typed, \u), from PATH: so each login starts on the
+# newest /sw, whole (a generation's tree never changes), and keeps it
+# until it logs out.  Every other mount is shared both ways with the
+# system's (init.c).
 export PATH='/sw/*/bin'
 case "$1" in
 tty[0-9]*)
@@ -17,10 +19,6 @@ tty[0-9]*)
     line=(--keep-baud 115200,57600,38400,9600 "$1" vt220)
     ;;
 esac
-# The getty follows the live /sw: it runs in PID 1's mount namespace, not
-# in the copy nitro starts a service in (which keeps the /sw tree it
-# started on), so that each login is a copy of PID 1's as it is at login,
-# on the current tree, even when the getty started before a switch.
-exec nsenter --mount=/proc/1/ns/mnt -- agetty --login-program /sw/util-linux/bin/unshare \
-    --login-options '--mount --propagation unchanged -- login -- \u' \
+exec agetty --login-program /sw/util-linux/bin/nsenter \
+    --login-options '--mount=/proc/1/ns/mnt -- login -- \u' \
     --noreset --noclear "${line[@]}"

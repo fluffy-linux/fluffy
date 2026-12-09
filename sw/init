@@ -11,22 +11,22 @@ VERSION=1.0
 KEEP=system
 
 # init.c, PID 1 until it execs nitro, with nitro's search list for its
-# services (/sw/*/etc/nitro:/etc/nitro); and init's own services: SYS
-# (setup, what the system needs before any other service; reincarnate,
-# swctl's re-execution of nitro), LOG (every service's output) and
-# getty@ (a getty, its login program unshare).
+# services (/sw/*/etc/nitro:/etc/nitro), and later each new generation
+# (init --generation, swctl's); and init's own services: SYS/setup (what
+# the system needs before any other service), LOG (every service's
+# output) and getty@ (a getty, its login program nsenter).
 ARCHIVES=(
-    0d330031de338d5414dc356c1f4155112d27a28b8cbf2281b52d480b9a9e66b5 file://init.c
-    dbb81d3681cf542889a3685105306312abf6b75a280d4e61460609c51ce1201f file://init.nitro-setup
+    08b2bcd2b478e9854015c8c67c54ffe16832569f084325a15c0bbd86f65a7f3c file://init.c
+    eba6acdafa3e02070576c9f3b151f2c315f0a1c133e2ce04904e318f8638a745 file://init.nitro-setup
     b4c6e9037040fa341179710fd370ab220d31660bdaeb26681e3750b326450c21 file://init.nitro-log
-    9afbade3fc2eed5c73abbfc1e42f05ad155e48424ec69044843252ea1308b72a file://init.nitro-getty
+    39edfcc4cf492d61ed031e22c9fad8f6137843c42308989ff6ae6eb87e89c458 file://init.nitro-getty
 )
 
-# What it runs: nitro, else the emergency shell, bash (init.c); the
-# services' scripts, bash, with coreutils, util-linux's mount and
-# iproute2's ip (the loopback interface); the
-# gettys, agetty (util-linux) in PID 1's mount namespace (util-linux's
-# nsenter), and their login, shadow's, through util-linux's unshare.
+# What it runs: nitro, else the emergency shell, bash (init.c), and
+# nitroctl for a new generation; the services' scripts, bash, with
+# coreutils, util-linux's mount and iproute2's ip (the loopback
+# interface); the gettys, agetty (util-linux), and their login, shadow's,
+# in PID 1's mount namespace through util-linux's nsenter.
 # And udev, the least system's device manager, whose nitro services are
 # its own (sw/udev).
 NEEDS=(
@@ -67,18 +67,15 @@ INSTALL() {
     cp -v init $DESTDIR/sw/init/bin/init
 
     # nitro's services, read-only here, where nitro finds them
-    # (/sw/*/etc/nitro).  SYS/reincarnate a link to a link in /run that
-    # only swctl makes (init.c, sw_reexec): absent, nitro shuts down.
-    # getty@TTY, the gettys, in PID 1's mount namespace, so that each
-    # login starts on the live /sw: getty@tty1, the screen's, a directory
-    # of that name (nitro runs the template's run with tty1); SYS/setup
-    # starts one on each serial console.  A getty is stopped with a
-    # hangup, as a terminal's line dropping: login passes it on to the
-    # session's shell, which ignores TERM (nitro kills it 7 s later
-    # regardless).
+    # (/sw/*/etc/nitro).  getty@TTY, the gettys, each login in PID 1's
+    # mount namespace, so that it starts on the newest generation:
+    # getty@tty1, the screen's, a directory of that name (nitro runs the
+    # template's run with tty1); SYS/setup starts one on each serial
+    # console.  A getty is stopped with a hangup, as a terminal's line
+    # dropping: login passes it on to the session's shell, which ignores
+    # TERM (nitro kills it 7 s later regardless).
     local d=$DESTDIR/sw/init/etc/nitro
     install -Dm0755 init.nitro-setup $d/SYS/setup
-    ln -sv /run/nitro/reincarnate $d/SYS/reincarnate
     install -Dm0755 init.nitro-log $d/LOG/run
     install -Dm0755 init.nitro-getty $d/getty@/run
     echo h > $d/getty@/down-signal

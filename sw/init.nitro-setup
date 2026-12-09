@@ -1,6 +1,7 @@
 #!/sw/bash/bin/bash
-# nitro's SYS/setup: run before any other service (and again when swctl
-# has nitro re-executed), with what a login needs before a getty starts.
+# nitro's SYS/setup: run once a boot, before any other service, with
+# what a login needs before a getty starts.  (A new generation keeps
+# nitro's services as they are: this doesn't run again.)
 export PATH='/sw/*/bin'
 
 # / read-write, with /etc/fstab's options for it, unless it is so already:
@@ -20,11 +21,8 @@ case ",$root_opts," in
     ;;
 esac
 
-# /tmp a tmpfs, once (this runs again when nitro re-executes).
-if ! mountpoint -q /tmp
-then
-    mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
-fi
+# /tmp a tmpfs.
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
 
 # The links a devtmpfs lacks that programs expect in /dev.
 ln -sfn /proc/self/fd /dev/fd

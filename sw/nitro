@@ -11,22 +11,23 @@ VERSION=0.9
 # PID 1's supervisor (init execs it).
 KEEP=system
 
-# Leah Neukirchen's nitro, built straight from Fluffy's branch (our two
+# Leah Neukirchen's nitro, built straight from Fluffy's branch (our
 # commits on upstream's v0.9 tag: the service directory may be a search
 # list, /sw/*/etc/nitro:/etc/nitro, walked by glibc's glob with
 # GLOB_PATHS, GLOB.md 3.2, so nitro finds every package's services
-# itself and a rescan sees the /sw it has now; and each service starts
-# in a mount namespace of its own, a copy of nitro's with propagation
-# unchanged, so a running service keeps the /sw tree it started on, which
-# is private in PID 1's namespace, until it is restarted, while every
-# other mount is shared both ways): swbuild fetches the pinned commit
-# with git.
+# itself and a rescan sees the /sw it has now; and nitroctl Reexec
+# PROGRAM NAMESPACE, nitro re-executing as PROGRAM in the mount
+# namespace NAMESPACE, keeping every service as it is, then rescanning,
+# which is how nitro moves into a new generation, init --generation's:
+# NOTES, "Applying installs to a running system: generations".  A
+# commit that started each service in a mount namespace of its own is
+# reverted, services in nitro's namespace as upstream's): swbuild
+# fetches the pinned commit with git.
 ARCHIVES=(
-    e1d493498230288af94e374c3e0334bcb6e9f324 https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
+    5adf1b90b2fee192ae2e93a1f8fd75e2d54c1fff https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
 )
 
-# Static, so nothing: PID 1 keeps running whatever happens to /sw, which
-# swctl switches under it.
+# Static, so nothing: PID 1 runs it whatever its /sw holds.
 NEEDS=()
 
 if test -v CROSS
@@ -61,9 +62,9 @@ MAKE() {
 
 # No CHECK: nitro's test suite (t/*.rb, make check) is Ruby, which the
 # world doesn't have.  (Our commits' suite, upstream's 46 tests and their
-# own t/1700-search-list.rb and t/1800-mount-namespace.rb, passed with
-# this build's static nitro on a host's Ruby, as root, the namespaces'
-# test needing it, and as a user.)
+# own t/1700-search-list.rb and t/1900 to 1902, re-executing, passed with
+# this build's static nitro on a host's Ruby, as root, 1902's namespace
+# needing it, and as a user.)
 
 # nitro and nitroctl; nitroctl also as halt, poweroff and reboot, which
 # it acts on by the name it is run as.

@@ -240,7 +240,8 @@ trap 'exit 143' TERM HUP
 # "booted" of its own, so finished means settled, every service nitro
 # knows UP, a one-shot done (ONESHOT), DOWN or FATAL, none on its way
 # (SETUP, STARTING, DELAY, RESTART) but the test's own (boot-test-*,
-# which wait for each other), for up to a minute.  Then "running" (nothing failed), "degraded" (a
+# which wait for each other), for up to a minute; while nitro doesn't
+# answer (nitroctl list fails), nothing is settled.  Then "running" (nothing failed), "degraded" (a
 # service FATAL, its line from nitroctl list after) or "starting" (not
 # settled in time).  Bash, coreutils and nitroctl alone, which every set
 # of packages booted has (init NEEDS them).
@@ -250,7 +251,13 @@ put_settle() {
 export PATH='/sw/*/bin'
 for _ in $(seq 600)
 do
-    busy=() failed=()
+    busy=(nitro) failed=()
+    if ! list="$(nitroctl list)"
+    then
+        sleep 0.1
+        continue
+    fi
+    busy=()
     while read -r state name rest
     do
         case "$state" in
@@ -267,7 +274,7 @@ do
             failed+=("$state $name $rest")
             ;;
         esac
-    done < <(nitroctl list)
+    done <<< "$list"
     if test "${#busy[@]}" == 0
     then
         break
