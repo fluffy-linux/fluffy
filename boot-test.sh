@@ -35,6 +35,9 @@
 #                 GUEST_WAIT s.  It is put in the image (with --image too,
 #                 which it changes) as /etc/boot-test-guest, with the nitro
 #                 service that runs it, /etc/nitro/boot-test-guest
+#   --net         a network card on QEMU's user-mode network (its DHCP
+#                 server gives 10.0.2.15, its DNS 10.0.2.3, the host's
+#                 network behind them); without it, the guest has none
 #
 # Environment:
 #   FLUFFY        a Fluffy root holding RECIPEs' lines, and their images
@@ -81,7 +84,7 @@ set -euo pipefail
 # (Parsed again after the re-exec into a mount namespace, below.)
 args=("$@")
 RECIPES=()
-TIMEOUT=180 OUT="$PWD/boot-test" KEEP=0 ANALYZE=0 INSTALL="" IMAGE="" GUEST=""
+TIMEOUT=180 OUT="$PWD/boot-test" KEEP=0 ANALYZE=0 INSTALL="" IMAGE="" GUEST="" NET=none
 
 die() { echo "boot-test: $*" >&2; exit 1; }
 say() { echo "boot-test: $*" >&2; }
@@ -99,6 +102,7 @@ do
         --install) INSTALL="${2:?}"; shift 2 ;;
         --image) IMAGE="${2:?}"; shift 2 ;;
         --guest) GUEST="${2:?}"; shift 2 ;;
+        --net) NET=user,model=virtio-net-pci; shift ;;
         -h|--help) usage ;;
         -*) echo "boot-test: unknown argument: $1" >&2; usage ;;
         *) RECIPES+=("$1"); shift ;;
@@ -466,7 +470,7 @@ start="$(date +%s.%N)"
 timeout --kill-after=5 "$TIMEOUT" \
     qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp "$SMP" -m "$MEM" \
     -drive "file=$IMG,format=raw,if=virtio" \
-    -nic none -no-reboot \
+    -nic "$NET" -no-reboot \
     -nographic -monitor none -serial "file:$LOG" -serial "file:$REPORT" -serial "file:$STATE" -serial "file:$GUEST_LOG" \
     < /dev/null > "$OUT/qemu.log" 2>&1 &
 QEMU_PID=$!
