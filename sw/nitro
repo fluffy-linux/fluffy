@@ -11,14 +11,18 @@ VERSION=0.9
 # PID 1's supervisor (init execs it).
 KEEP=system
 
-# Leah Neukirchen's nitro, built straight from Fluffy's branch (our
-# commit on upstream's v0.9 tag: the service directory may be a search
+# Leah Neukirchen's nitro, built straight from Fluffy's branch (our two
+# commits on upstream's v0.9 tag: the service directory may be a search
 # list, /sw/*/etc/nitro:/etc/nitro, walked by glibc's glob with
 # GLOB_PATHS, GLOB.md 3.2, so nitro finds every package's services
-# itself and a rescan sees the /sw it has now): swbuild fetches the
-# pinned commit with git.
+# itself and a rescan sees the /sw it has now; and each service starts
+# in a mount namespace of its own, a copy of nitro's with propagation
+# unchanged, so a running service keeps the /sw tree it started on, which
+# is private in PID 1's namespace, until it is restarted, while every
+# other mount is shared both ways): swbuild fetches the pinned commit
+# with git.
 ARCHIVES=(
-    832716532652e1bde36fa9d99429b487a50075e2 https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
+    e1d493498230288af94e374c3e0334bcb6e9f324 https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
 )
 
 # Static, so nothing: PID 1 keeps running whatever happens to /sw, which
@@ -56,9 +60,10 @@ MAKE() {
 }
 
 # No CHECK: nitro's test suite (t/*.rb, make check) is Ruby, which the
-# world doesn't have.  (Our commit's suite, upstream's 46 tests and its
-# own t/1700-search-list.rb, passed with this build's static nitro on a
-# host's Ruby.)
+# world doesn't have.  (Our commits' suite, upstream's 46 tests and their
+# own t/1700-search-list.rb and t/1800-mount-namespace.rb, passed with
+# this build's static nitro on a host's Ruby, as root, the namespaces'
+# test needing it, and as a user.)
 
 # nitro and nitroctl; nitroctl also as halt, poweroff and reboot, which
 # it acts on by the name it is run as.

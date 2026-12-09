@@ -260,13 +260,15 @@ if ! kept_as "$OUT/4-before.fstab" swctl system
 then
     die "the image keeps no swctl package"
 fi
-# The guest's script (boot-test.sh --guest; itself a nitro service, in
-# PID 1's namespace, as every service is): each change takes effect at
-# once (swctl's sw_switch) in PID 1's /sw (read through /proc/1/root), and
-# for a service started after it (a one-shot of its own, new_sees), while
-# udevd, started at boot, runs on as it was, its program on the old tree,
-# so swctl status names it until it is restarted; nitro, PID 1, goes on
-# running (its image is the same: no re-execution), the system running.
+# The guest's script (boot-test.sh --guest; itself a nitro service, in a
+# mount namespace of its own, as every service is that doesn't follow
+# PID 1's): each change takes effect at once (swctl's sw_switch) in PID
+# 1's /sw (read through /proc/1/root), and for a service started after it
+# (a one-shot of its own, new_sees), while LOG, started at boot, keeps
+# the tree it started on (pinned), and udevd, started at boot in PID 1's
+# namespace, runs on with its program on the old tree, so swctl status
+# names both until they are restarted; nitro, PID 1, goes on running (its
+# image is the same: no re-execution), the system running.
 # Builtins, coreutils, util-linux's tools and nitroctl alone (what the
 # kept set has).
 cat > "$OUT/4-guest.sh" << "EOF"
@@ -327,6 +329,12 @@ fi
 if own_ns "$(nitroctl pidof udevd)"
 then
     fail "udevd is not in PID 1's namespace"
+fi
+# LOG, a service like any other: in a namespace of its own.
+log_pid="$(nitroctl pidof LOG)"
+if ! own_ns "$log_pid"
+then
+    fail "LOG is in PID 1's namespace"
 fi
 # udevd, a service started at boot: its program on the tree it found.
 udevd="$(nitroctl pidof udevd)"
@@ -394,21 +402,25 @@ if ! on_old_tree "$udevd"
 then
     fail "udevd, started before swctl add world, runs $(readlink "/proc/$udevd/exe"), on the new tree"
 fi
+if test -e "/proc/$log_pid/root/sw/gcc"
+then
+    fail "LOG, started before swctl add world, sees /sw/gcc: not kept on its tree"
+fi
 if ! pid1_same
 then
     fail "PID 1 is not the nitro that booted after swctl add world (its image is the same)"
 fi
 running "after swctl add world"
-# swctl status names the services behind: udevd among them, until it is
-# restarted, and PID 1.
+# swctl status names the services behind: udevd and LOG among them,
+# until they are restarted, and PID 1.
 if behind="$("$swctl" status)"
 then
     fail "swctl status says nothing is behind after swctl add world"
 fi
 echo "swctl status after add world: ${behind//$'\n'/, }"
-if ! [[ "$behind" == *udevd:* && "$behind" == *"PID 1:"* ]]
+if ! [[ "$behind" == *udevd:* && "$behind" == *LOG:* && "$behind" == *"PID 1:"* ]]
 then
-    fail "swctl status doesn't name udevd and PID 1: $behind"
+    fail "swctl status doesn't name udevd, LOG and PID 1: $behind"
 fi
 # The login, from before the switch: its tree kept, and mounts both
 # ways still.
@@ -612,7 +624,7 @@ if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy.snapshot* ]]
 then
     fail "grub.cfg has no snapshot entry made the default"
 fi
-echo "PASS: $before packages, $added with world, $before again; /sw switched live 4 times under nitro, which went on running; services started after get the new tree, udevd from before named by swctl status until restarted; the login keeps its tree, mounts both ways; a read-only snapshot before each change, 5 kept; undo and redo; running"
+echo "PASS: $before packages, $added with world, $before again; /sw switched live 4 times under nitro, which went on running; services started after get the new tree, LOG from before kept on its tree and with udevd named by swctl status until restarted; the login keeps its tree, mounts both ways; a read-only snapshot before each change, 5 kept; undo and redo; running"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-live" --guest "$OUT/4-guest.sh"
 on_image "$OUT/4-after.fstab"
