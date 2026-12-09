@@ -1,0 +1,238 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=261.2
+
+# Udev alone (udevd, udevadm, libudev, the hardware database, the rules
+# and their helpers), built from systemd's source as Linux From Scratch's
+# sysvinit edition builds it ("Udev from Systemd", chapter 8): Fluffy's
+# service supervisor is not systemd.  Built straight from Fluffy's
+# branch, as systemd was (our commits on upstream's v261.2 tag: every
+# package's rules, hardware database and configuration are found under
+# /sw).
+#
+# TEMPORARY: the branch whose commits make LFS's two remaining edits is
+# not on GitHub yet, so this pins fluffy/v261.2 and MAKE makes the edits
+# with LFS's seds; the next commit pins fluffy/v$VERSION-udev and drops
+# them.
+ARCHIVES=(
+    5ade91f24c999d231b6225858d76fc63487e457e https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
+    060b7bb710021c239fd03775d5b508417aa21c377aff254641d643ca1bd20e81 file://udev.group
+)
+
+# udev NEEDS util-linux (libblkid, for its blkid builtin) and util-linux
+# NEEDS udev (libudev, for lsblk and findmnt): in a cross build, udev
+# NEEDS (and builds with) util-linux-pass1, so the two don't loop;
+# natively, the final util-linux, as a native build mounts the last
+# worlds' images (NOTES, "Native builds and dependency cycles").
+if test -v CROSS
+then
+    NEEDS=(
+        acl
+        glibc
+        kmod
+        libcap
+        libxcrypt
+        openssl
+        util-linux-pass1
+    )
+else
+    NEEDS=(
+        acl
+        glibc
+        kmod
+        libcap
+        libxcrypt
+        openssl
+        util-linux
+    )
+fi
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        acl
+        bash
+        binutils
+        coreutils
+        diffutils
+        findutils
+        gawk
+        gcc
+        glibc
+        gperf
+        grep
+        jinja2
+        kmod
+        libcap
+        libgcc
+        libxcrypt
+        linux-headers
+        markupsafe
+        meson
+        ninja
+        openssl
+        pkgconf
+        python
+        sed
+        util-linux-pass1
+    )
+else
+    BUILD_NEEDS=(
+        acl
+        bash
+        binutils
+        coreutils
+        diffutils
+        findutils
+        gawk
+        gcc
+        glibc
+        gperf
+        grep
+        jinja2
+        kmod
+        libcap
+        libgcc
+        libxcrypt
+        linux-headers
+        markupsafe
+        meson
+        ninja
+        openssl
+        pkgconf
+        python
+        sed
+        util-linux
+    )
+fi
+
+source config_shell.common
+source drop.common
+
+# udev's helper programs, as LFS lists them: the programs
+# src/udev/meson.build names, but udevadm.  Run in the build directory.
+udev_helpers() {
+    grep "'name' :" ../src/udev/meson.build | \
+        awk '{print $3}' | tr -d ",'" | grep -v 'udevadm'
+}
+
+MAKE() {
+    config_shell
+
+    # TEMPORARY, until fluffy/v$VERSION-udev is pinned: LFS's edits to
+    # drop the rule that runs systemd-sysctl, which udev alone doesn't
+    # have, and to read network link files from udev/network.  (Its
+    # third, the render and sgx groups, is already on fluffy/v$VERSION.)
+    sed -i '/systemd-sysctl/s/^/#/' rules.d/99-systemd.rules.in
+    sed -e '/NETWORK_DIRS/s/systemd/udev/' \
+        -i src/libsystemd/sd-network/network-util.h
+
+    mkdir -p build
+    cd build
+
+    # LFS's options, and Fluffy's from the systemd package that reach
+    # udev's programs: the PATH they run programs with (user-path), every
+    # package's rules, hardware database and configuration under /sw
+    # (vendor-pkg-prefix), and the nobody group's name.  The rest of the
+    # systemd package's (paths of programs, the kernel modules' directory
+    # and so on) are for programs udev doesn't build.  The libraries
+    # udevadm loads (dlopen) are named, as the systemd package names them:
+    # acl, blkid, kmod and libmount for its builtins, and libcrypto and
+    # libcrypt for code it shares with systemd.
+    meson setup .. \
+        --prefix=/sw/udev \
+        --buildtype=release \
+        -Dmode=release \
+        -Ddev-kvm-mode=0660 \
+        -Dlink-udev-shared=false \
+        -Dlogind=false \
+        -Dvconsole=false \
+        -Dacl=enabled \
+        -Dblkid=enabled \
+        -Dkmod=enabled \
+        -Dlibcrypt=enabled \
+        -Dlibmount=enabled \
+        -Dopenssl=enabled \
+        -Dman=disabled \
+        -Dnobody-group=nogroup \
+        -Dsplit-bin=false \
+        -Duser-path=/sw/*/bin \
+        -Dvendor-pkg-prefix=/sw
+
+    # Only udev's own programs, as LFS builds them: udevadm (udevd is
+    # udevadm by another name), systemd-hwdb, the rules and hardware
+    # database files made from templates, libudev (its meson alias, for
+    # LFS's realpath of libudev.so) and udev's helpers.
+    ninja udevadm systemd-hwdb \
+        $(ninja -n | grep -Eo '(src/(lib)?udev|rules.d|hwdb.d)/[^ ]*') \
+        libudev \
+        $(udev_helpers)
+}
+
+# The unit tests of udev's own code, and of Fluffy's commits that udev
+# relies on to find every package's files (conf-files, conf-parser,
+# glob-util, path-util).  Built here: MAKE builds udev's programs only.
+CHECK() {
+    config_shell
+    local tests=(
+        test-fido-id-desc
+        test-link
+        test-udev-builtin
+        test-udev-device-thread
+        test-udev-format
+        test-udev-manager
+        test-udev-node
+        test-udev-rules
+        test-udev-spawn
+        test-udev-util
+        test-libudev
+        test-libudev-sym
+        test-conf-files
+        test-conf-parser
+        test-glob-util
+        test-path-util
+    )
+    ninja -C build "${tests[@]}"
+    meson test -C build --no-rebuild --print-errorlogs "${tests[@]}"
+}
+
+# LFS's install list, under /sw/udev: udevd beside udevadm in bin (Fluffy
+# has no sbin), the hardware database built into the image (LFS makes
+# /etc/udev/hwdb.bin; /etc is the administrator's), and udev.conf as the
+# package's default (read before /etc's).  Not LFS's: no README files
+# (no documentation), no empty /etc/udev directories, and not LFS's
+# udev-lfs rules, which serve its bootscripts.
+INSTALL() {
+    config_shell
+    cd build
+    local d=$DESTDIR/sw/udev
+
+    install -vdm755 $d/{bin,include,etc/udev} \
+        $d/lib/{pkgconfig,udev/{hwdb.d,rules.d,network}} $d/share/pkgconfig
+    install -vm755 udevadm                         $d/bin/
+    install -vm755 systemd-hwdb                    $d/bin/udev-hwdb
+    ln      -svfn  udevadm                         $d/bin/udevd
+    cp      -av    libudev.so{,*[0-9]}             $d/lib/
+    install -vm644 ../src/libudev/libudev.h        $d/include/
+    install -vm644 src/libudev/*.pc                $d/lib/pkgconfig/
+    install -vm644 src/udev/*.pc                   $d/share/pkgconfig/
+    install -vm644 ../src/udev/udev.conf           $d/etc/udev/
+    install -vm644 rules.d/*                       $d/lib/udev/rules.d/
+    install -vm644 $(find ../rules.d/*.rules \
+                          -not -name '*power-switch*') $d/lib/udev/rules.d/
+    install -vm644 hwdb.d/* ../hwdb.d/*.hwdb       $d/lib/udev/hwdb.d/
+    install -vm755 $(udev_helpers)                 $d/lib/udev/
+    install -vm644 ../network/99-default.link      $d/lib/udev/network/
+
+    ./systemd-hwdb --usr --root=$DESTDIR update
+
+    # The groups of LFS's /etc/group that device nodes are given (udev's
+    # rules name most), with the IDs the systemd package gave them.
+    install -m 644 ../../udev.group $d/etc/group
+    drop_docs $d
+}
