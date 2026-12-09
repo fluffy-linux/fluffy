@@ -398,6 +398,10 @@ if ! new_sees /sw/gcc/bin
 then
     fail "a service started after swctl add world sees no /sw/gcc/bin"
 fi
+if test "$(nitroctl pidof udevd)" != "$udevd"
+then
+    fail "udevd was restarted by swctl add world (it follows the new tree by itself)"
+fi
 if ! on_old_tree "$udevd"
 then
     fail "udevd, started before swctl add world, runs $(readlink "/proc/$udevd/exe"), on the new tree"

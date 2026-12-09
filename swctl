@@ -473,16 +473,23 @@ sw_is_tree() {
 # goes on running through a switch: then nitroctl rescan has it look its
 # services up again (/sw/*/etc/nitro:/etc/nitro), starting those the new
 # tree adds, stopping those it lost, and running each from the new tree
-# when it next starts it; and udevadm control --reload has udevd read the
-# new tree's rules.  Unless the new tree's nitro is another image than
-# the one PID 1 runs (nitro_changed): then nitro is re-executed on it,
-# every process restarted: the tree left in swctl's own private tmpfs
-# (sw_stage, SW_NEXT), /init linked as nitro's SYS/reincarnate (through
-# /run/nitro/reincarnate, which sw/init's SYS/reincarnate links to), and
-# once this swctl has said what it did, nitroctl Reboot (on_exit): nitro
-# stops every service, kills every process, this swctl's too, and execs
-# /init instead of rebooting, which puts the tree beneath /sw, detaches
-# the old and starts nitro afresh (sw/init.c, sw_reexec).  Each switch is
+# when it next starts it.  That is all: nitro starts each service in a
+# copy of PID 1's mount namespace, so a running service keeps the tree it
+# started on until it is restarted (swctl status names it), and the few
+# that must see the live tree follow PID 1's by themselves (their run
+# scripts' nsenter): udevd, which reads the new tree's rules before its
+# next device event, and the gettys, whose next login starts on it.
+# Nothing is restarted or reloaded here.  Unless the new tree's nitro is
+# another image than the one PID 1 runs (nitro_changed): then nitro is
+# re-executed on it, every process restarted (each service in a fresh
+# copy of the new tree, the followers in PID 1's namespace again): the
+# tree left in swctl's own private tmpfs (sw_stage, SW_NEXT), /init
+# linked as nitro's SYS/reincarnate (through /run/nitro/reincarnate,
+# which sw/init's SYS/reincarnate links to), and once this swctl has
+# said what it did, nitroctl Reboot (on_exit): nitro stops every
+# service, kills every process, this swctl's too, and execs /init
+# instead of rebooting, which puts the tree beneath /sw, detaches the
+# old and starts nitro afresh (sw/init.c, sw_reexec).  Each switch is
 # said in the kernel's log too, swctl's lines or init's, where the
 # install test counts them.
 # Where the next tree waits for PID 1 (sw/init.c's SW_NEXT), in a tmpfs
@@ -587,10 +594,6 @@ sw_switch() {
         return 0
     fi
     nitroctl rescan
-    if ! udevadm control --reload
-    then
-        log "swctl: udevd didn't reload its rules (is it running?)"
-    fi
     kmsg "/sw switched under nitro, which goes on running, in $(( (${EPOCHREALTIME/./} - t0) / 1000 )) ms"
 }
 
@@ -1112,9 +1115,11 @@ clean_images() {
 # an old one logs out and in again; PID 1, nitro itself, is put on it by
 # a re-execution (swctl does that when nitro's image changes).  Behind
 # is a process whose /sw is not PID 1's (-ef: the same tmpfs root,
-# through /proc/PID/root: a login, in a namespace of its own), or whose
-# program is on a tree switched away since (its path, /proc/PID/exe,
-# outside /sw: a detached tree's paths show relative to it); one in no
+# through /proc/PID/root: a service or a login, each in a namespace of
+# its own, on the tree it started on), or whose program is on a tree
+# switched away since (its path, /proc/PID/exe, outside /sw: a detached
+# tree's paths show relative to it; a service that follows PID 1's
+# namespace, udevd or a getty, started before the switch); one in no
 # service is "?", and PID 1 "PID 1".  Status 0 when none is behind, 1
 # when some are.
 cmd_status() {
