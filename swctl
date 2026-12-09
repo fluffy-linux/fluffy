@@ -618,16 +618,17 @@ restore_from() {
 }
 
 # init_check: the running system's new /etc/sw/fstab mounted by the new
-# /init, the next boot's, in a mount namespace of its own that goes as
-# it ends (/init true: init's mode as no PID 1, sw/init.c), so that
-# swctl and init can never disagree on what mounts; fatal, init's lines
-# said, if any package won't.
+# /init, the next boot's (init true: init's mode as no PID 1, sw/init.c),
+# so that swctl and init can never disagree on what mounts; fatal,
+# init's lines said, if any package won't.  init mounts in its caller's
+# mount namespace: under util-linux's unshare -m, a private copy of
+# swctl's, which goes, the tree with it, as init true ends.
 init_check() {
     local out
-    if ! out="$(/init true 2>&1)"
+    if ! out="$(unshare -m /init true 2>&1)"
     then
         printf '%s\n' "$out" >&2
-        fatal "swctl: the new /etc/sw/fstab doesn't mount (/init true)"
+        fatal "swctl: the new /etc/sw/fstab doesn't mount (unshare -m /init true)"
     fi
 }
 

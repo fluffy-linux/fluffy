@@ -57,9 +57,25 @@ static void setup_console(void)
     }
 }
 
+/* is_mount: whether PATH is the root of a mount, as statx says
+ * (STATX_ATTR_MOUNT_ROOT, Linux 5.8, as LOOP_CONFIGURE). */
+static int is_mount(const char *path)
+{
+    struct statx stx;
+    return statx(AT_FDCWD, path, 0, STATX_BASIC_STATS, &stx) == 0 &&
+           (stx.stx_attributes & STATX_ATTR_MOUNT_ROOT);
+}
+
 static void mount_pseudo(const char *source, const char *target, const char *fstype,
                          unsigned long flags, const char *data)
 {
+    /* Off PID 1, in the caller's namespace (main), a target that is a mount
+     * already is the caller's and stays as it is: init fills in only what
+     * a bare root lacks (a chroot's empty /dev), and never covers what the
+     * caller set up (swbuild's sandbox, its root's /run) or a running
+     * system's own (swctl's check). */
+    if (getpid() != 1 && is_mount(target))
+        return;
     /* One level below a directory there is: /dev, /proc, /sys and /run are
      * the root's (bootstrap.sh), /dev/pts and /dev/shm in the devtmpfs. */
     mkdir(target, 0755);
@@ -281,13 +297,79 @@ static void image_of(const char *dir, char *buf, size_t len)
         buf[n - 10] = '\0';
 }
 
+/* carry_over: for each of T's lines, the running tree's mount of it,
+ * cloned (open_tree), where /sw/NAME is a package's mount (a device of
+ * its own) from the image the line names: a clone shares the running
+ * tree's loop device, so a new tree costs only what it changes.
+ * -1 where there is none (a package mounted from its image by
+ * mount_tree).  The clones, T's lines' in order; NULL, said, if not. */
+static int *carry_over(struct table *t)
+{
+    struct stat sw, st;
+    char dir[4096], was[4096];
+    int *carry = calloc(t->n ? (size_t)t->n : 1, sizeof(*carry));
+    if (!carry || stat(SW_DIR, &sw) < 0) {
+        fprintf(stderr, "init: no %s: %s\n", SW_DIR, strerror(errno));
+        return NULL;
+    }
+    for (int i = 0; i < t->n; i++) {
+        struct line *l = &t->lines[i];
+        carry[i] = -1;
+        /* What the running tree has on /sw/NAME: a package's mount (a
+         * device of its own), and its image; or nothing. */
+        snprintf(dir, sizeof(dir), "%s/%s", SW_DIR, pkg_name(l));
+        if (stat(dir, &st) < 0 || st.st_dev == sw.st_dev)
+            continue;
+        image_of(dir, was, sizeof(was));
+        if (strcmp(was, l->image) != 0)
+            continue;
+        carry[i] = open_tree(AT_FDCWD, dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
+        if (carry[i] < 0) {
+            fprintf(stderr, "init: %s not cloned: %s\n", dir, strerror(errno));
+            return NULL;
+        }
+    }
+    return carry;
+}
+
+/* replace_tree: off PID 1 (main), the tree on /sw to be replaced by the
+ * fstab T's, by the rule a generation's follows: what is unchanged
+ * carried over (carry_over), what is new mounted from its image
+ * (mount_tree).  The clones taken, a mount on /sw (a running system's
+ * tree, a sandbox's bind of swbuild's store) is detached, so that it
+ * is not left pinned beneath the new tree, which goes on whatever that
+ * uncovers (a running system's anchor: make_anchor); a root's plain /sw
+ * directory (a chroot's, its images in it) is left as it is, beneath.
+ * The images were opened before (open_images), while a sandbox's bind
+ * still shows them; one the detached tree hid (a root that keeps its
+ * images in its own /sw, a tree mounted on it) is opened again from what
+ * the detach uncovered.  The clones; NULL, said, if not. */
+static int *replace_tree(struct table *t)
+{
+    int *carry = carry_over(t);
+    if (!carry || !is_mount(SW_DIR))
+        return carry;
+    if (umount2(SW_DIR, MNT_DETACH) < 0) {
+        fprintf(stderr, "init: the tree on %s not detached: %s\n", SW_DIR, strerror(errno));
+        return NULL;
+    }
+    for (int i = 0; i < t->n; i++) {
+        struct line *l = &t->lines[i];
+        if (l->fd < 0 && carry[i] < 0) {
+            l->fd = open(l->image, O_RDONLY | O_CLOEXEC);
+            l->errno_open = errno;
+        }
+    }
+    return carry;
+}
+
 /* mount_tree: /sw, a tmpfs of its own on whatever is there (in a
  * generation, the anchor: generation), holding the packages of the
  * fstab T, each line's on /sw/NAME, each named when it isn't mounted,
- * then made read-only.  With CARRY (a generation's): CARRY[i], for T's
- * line i, a clone of the running tree's mount of it (open_tree), is put
- * on /sw/NAME as it is, its loop device shared with the running tree;
- * where it is -1, the package is mounted from its image.  How many
+ * then made read-only.  With CARRY (carry_over's, off PID 1): CARRY[i],
+ * for T's line i, a clone of the running tree's mount of it (open_tree),
+ * is put on /sw/NAME as it is, its loop device shared with the running
+ * tree; where it is -1, the package is mounted from its image.  How many
  * weren't mounted (-1: no /sw made).
  * Nothing is written to the root, as PID 1 and in a chroot alike; the
  * root's /sw lies beneath, as it is. */
@@ -487,8 +569,8 @@ static void bind_modules(void)
 static int generation(void)
 {
     struct table t;
-    struct stat sw, root, st;
-    char bin[64], ns[64], dir[4096], was[4096];
+    struct stat sw, root;
+    char bin[64], ns[64];
     int fd = open("/proc/1/ns/mnt", O_RDONLY | O_CLOEXEC);
     if (fd < 0 || setns(fd, CLONE_NEWNS) < 0 || unshare(CLONE_NEWNS) < 0) {
         fprintf(stderr, "init: no copy of PID 1's mount namespace: %s\n", strerror(errno));
@@ -498,28 +580,9 @@ static int generation(void)
     if (read_table(FLUFFY_FSTAB, &t) < 0)
         return 1;
     open_images(&t);
-    int *carry = calloc(t.n ? (size_t)t.n : 1, sizeof(*carry));
-    if (!carry || stat(SW_DIR, &sw) < 0) {
-        fprintf(stderr, "init: no %s: %s\n", SW_DIR, strerror(errno));
+    int *carry = carry_over(&t);
+    if (!carry)
         return 1;
-    }
-    for (int i = 0; i < t.n; i++) {
-        struct line *l = &t.lines[i];
-        carry[i] = -1;
-        /* What the running tree has on /sw/NAME: a package's mount (a
-         * device of its own), and its image; or nothing. */
-        snprintf(dir, sizeof(dir), "%s/%s", SW_DIR, pkg_name(l));
-        if (stat(dir, &st) < 0 || st.st_dev == sw.st_dev)
-            continue;
-        image_of(dir, was, sizeof(was));
-        if (strcmp(was, l->image) != 0)
-            continue;
-        carry[i] = open_tree(AT_FDCWD, dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
-        if (carry[i] < 0) {
-            fprintf(stderr, "init: %s not cloned: %s\n", dir, strerror(errno));
-            return 1;
-        }
-    }
     if (umount2(SW_DIR, MNT_DETACH) < 0 || stat(SW_DIR, &sw) < 0 || stat("/", &root) < 0) {
         fprintf(stderr, "init: the old tree not detached from %s: %s\n", SW_DIR, strerror(errno));
         return 1;
@@ -554,15 +617,22 @@ static int generation(void)
  * "init --generation", on the running system: a new generation
  * (generation).
  *
- * Anywhere else, "init COMMAND [ARG...]" (in a root, say through chroot,
- * whose / is a mount of its own): the same in a mount namespace of its
- * own, with / private, so none of it reaches any other, and then COMMAND,
- * found in PATH.  Not the console: COMMAND keeps the caller's stdin,
- * stdout and stderr.  A package that isn't mounted is fatal there
- * (named, and COMMAND not run), where as PID 1 the boot goes on without
- * it: so "/init true" checks an fstab before the next boot uses it
- * (swctl).  Every mount goes when the namespace does, its last process
- * gone, and with them the packages' loop devices (LO_FLAGS_AUTOCLEAR).
+ * Anywhere else, "init COMMAND [ARG...]" (on a running system, or in a
+ * root, say through chroot): whatever tree is on /sw replaced by
+ * /etc/sw/fstab's (replace_tree), the pseudo file systems the root lacks
+ * mounted (mount_pseudo), and then COMMAND, found in PATH.  In the
+ * caller's mount namespace, as it is: init makes none and changes no
+ * mount's propagation, since only the caller knows what it needs.  swctl
+ * and bootstrap.sh run it under "unshare -m" (a private copy of theirs,
+ * gone with COMMAND); swbuild's sandbox has made its own already, and
+ * keeps the tree init leaves there once init has ended ("init true").
+ * Not the console: COMMAND keeps the caller's stdin, stdout and stderr.
+ * A package that isn't mounted is fatal there (named, and COMMAND not
+ * run, the rest left mounted for the caller's namespace to take away),
+ * where as PID 1 the boot goes on without it: so "unshare -m /init true"
+ * checks an fstab before the next boot uses it (swctl).  Every mount goes
+ * when the namespace does, its last process gone, and with them the
+ * packages' loop devices (LO_FLAGS_AUTOCLEAR).
  */
 int main(int argc, char *argv[])
 {
@@ -572,16 +642,9 @@ int main(int argc, char *argv[])
     if (!pid1 && argc == 2 && !strcmp(argv[1], "--generation"))
         return generation();
 
-    if (!pid1) {
-        if (argc < 2) {
-            fprintf(stderr, "usage: init COMMAND [ARG...] | init --generation (when not PID 1)\n");
-            return 2;
-        }
-        if (unshare(CLONE_NEWNS) < 0 || mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) < 0) {
-            fprintf(stderr, "init: no mount namespace of its own with / private (is / a mount?): %s\n",
-                    strerror(errno));
-            return 1;
-        }
+    if (!pid1 && argc < 2) {
+        fprintf(stderr, "usage: init COMMAND [ARG...] | init --generation (when not PID 1)\n");
+        return 2;
     }
 
     log_msg("starting fluffy init...");
@@ -621,9 +684,12 @@ int main(int argc, char *argv[])
      * bootstrap.sh's in a build root) in a tree of their own on /sw
      * (mount_tree), the root as the kernel mounted it, read-only.
      * /etc/fstab's line for / is SYS/setup's, which remounts it
-     * read-write. */
+     * read-write.  Off PID 1, in place of the tree there (replace_tree). */
+    int *carry = NULL;
+    if (failed == 0 && !pid1 && !(carry = replace_tree(&t)))
+        failed = -1;
     if (failed == 0)
-        failed = mount_tree(&t, NULL);
+        failed = mount_tree(&t, carry);
 
     /* 3b. As PID 1, the booted kernel's modules at /run/kernel/modules for
      * the life of the boot (bind_modules).  Not in a root (init COMMAND):
@@ -643,7 +709,7 @@ int main(int argc, char *argv[])
             if (failed > 0)
                 fprintf(stderr, "init: %d packages not mounted: not running %s\n", failed, argv[1]);
             else
-                fprintf(stderr, "init: no packages: not running %s\n", argv[1]);
+                fprintf(stderr, "init: no tree: not running %s\n", argv[1]);
             return 1;
         }
         execvp(argv[1], argv + 1);

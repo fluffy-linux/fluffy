@@ -166,7 +166,7 @@ fi
 # (a terminal on stdin does not mean a person is there: Buildkite runs
 # commands in a pseudo-terminal), it only says how.  Run through the
 # root's own /init, which mounts its packages (sw/init.c), under unshare:
-# an /init older than its own mount namespace would mount in the host's.
+# init mounts in its caller's mount namespace, which would be the host's.
 if ! grep -q '^root:' "$FLUFFY/etc/shadow"
 then
     echo "root:!:20000:0:99999:7:::" >> "$FLUFFY/etc/shadow"

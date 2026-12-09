@@ -65,8 +65,9 @@
 # images (swbuild deploy); bootstrap.sh prepares the rest (/etc/fstab, /init,
 # /boot/grub/grub.cfg...), and Fluffy's grub is installed by the image's
 # own /init, which mounts the image's packages as at boot, in a mount
-# namespace of its own, and runs grub-install there (sw/init.c), so
-# /init's mounts are tried before the boot.  grub.cfg is write_grub's
+# namespace of their own (unshare -m: init mounts in its caller's), and
+# runs grub-install there (sw/init.c), so /init's mounts are tried before
+# the boot.  grub.cfg is write_grub's
 # (common.sh), as on any system, the test giving only its settings
 # (boot/grub/ci.head and ci.cmdline): grub's serial terminal, and
 # console=ttyS0 for the kernel, so init's SYS/setup starts a getty
@@ -396,7 +397,7 @@ else
     fi
 fi
 say "installing Fluffy's grub on $LOOP"
-if ! chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP" \
+if ! unshare -m chroot "$MNT" /init grub-install --target=i386-pc --boot-directory=/boot "$LOOP" \
     > "$OUT/grub-install.log" 2>&1
 then
     cat "$OUT/grub-install.log" >&2
