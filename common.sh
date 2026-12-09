@@ -997,13 +997,12 @@ reg_get() {
         -w '%{size_download}\n' | awk '{ b += $1 } END { print b + 0 }')" || true
     log "registry: ${#want[@]} images, $(( ${bytes:-0} >> 20 )) MiB, in $(( (${EPOCHREALTIME/./} - start) / 1000 )) ms"
     local sum
+    local -a good=()
     while read -r sum file
     do
         if test "$sum" == "${want[$file]:-}"
         then
-            sha256_keep "$file" "$sum"
-            mv -f "$file" "${file%.new}"
-            unset 'want[$file]'
+            good+=("$file")
         fi
     done < <(for file in "${!want[@]}"
         do
@@ -1012,6 +1011,19 @@ reg_get() {
                 printf '%s\0' "$file"
             fi
         done | xargs -0 -r -n 1 -P "$(nproc)" sha256sum)
+    # On disk (syncfs) before each is trusted, its sum in its xattr and
+    # its name its own: a power cut must not leave a short image marked
+    # as checked.
+    if (( ${#good[@]} > 0 ))
+    then
+        sync -f -- "${good[@]}"
+    fi
+    for file in "${good[@]}"
+    do
+        sha256_keep "$file" "${want[$file]}"
+        mv -f "$file" "${file%.new}"
+        unset 'want[$file]'
+    done
     local -a bad=("${!want[@]}")
     if (( ${#bad[@]} > 0 ))
     then
