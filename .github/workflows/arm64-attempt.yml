@@ -106,8 +106,9 @@ jobs:
 
       # Whatever the build step did: every image in the root's fstab that
       # the cache has under neither its vetted tag nor .built, published as
-      # .built, through ci/cache.py's Cache.push (a tag already there as
-      # another image is fatal: tags never move).
+      # .built, through ci/cache.py's Cache.push; one it has must be there
+      # as this very image (ci/cache.py's found): a tag never moves, and
+      # arm64's builds are checked to reproduce.
       - name: Publish the images built, as .built
         if: always()
         run: |
@@ -119,9 +120,14 @@ jobs:
           import cache
           from fluffyci import fstab, registry
           c = cache.Cache("ghcr.io/fluffy-linux/sw", sys.argv[1])
+          same = 0
           for name, l in sorted(fstab.by_package(cache.FSTAB).items()):
-              if any(c.digest(registry.recipe_tag(l["recipe"], k)) for k in (None, "built")):
+              # found: the tag there must name this very image (fatal
+              # otherwise): a rebuild of a cached recipe checks it reproduced.
+              if any(cache.found(c, l, registry.recipe_tag(l["recipe"], k)) for k in (None, "built")):
+                  same += 1
                   continue
               c.push(cache.ROOT + l["source"], registry.recipe_tag(l["recipe"], "built"),
                      "application/vnd.fluffy.image.v1", l["image"])
+          print(f"{same} images were in the cache already, each the image this run has")
           EOF
