@@ -39,6 +39,11 @@
 /* How long nitroctl waits for the new nitro's answer, in seconds. */
 #define REEXEC_TIMEOUT "60"
 #define EMERGENCY_SHELL "/sw/bash/bin/bash"
+/* The booted kernel's modules, in the boot's linux package, and where
+ * they are for the life of the boot (bind_modules): kmod's module
+ * directory (sw/kmod's moduledir). */
+#define BOOT_MODULES "/sw/linux/lib/modules"
+#define MODULES_DIR "/run/kernel/modules"
 
 static void log_msg(const char *msg)
 {
@@ -502,6 +507,25 @@ static void make_anchor(void)
         fprintf(stderr, "init: no private anchor on %s: %s\n", SW_DIR, strerror(errno));
 }
 
+/* bind_modules: as PID 1, once the boot's tree is on /sw, its
+ * /sw/linux/lib/modules bound read-only at MODULES_DIR, where modprobe
+ * and udev's kmod builtin look (sw/kmod's moduledir): modprobe must load
+ * modules built for the running kernel, whatever /sw holds now.  linux
+ * changes like any package: a new generation mounts a new /sw/linux,
+ * whose kernel boots next (grub.cfg) and whose modules come into use only
+ * then.  /run is shared, so every namespace and every generation sees
+ * this one mount; and the bind is a mount of its own of the boot's linux
+ * image, so it keeps that image's squashfs (and its loop device and
+ * file) alive after the trees that had it are gone. */
+static void bind_modules(void)
+{
+    mkdir("/run/kernel", 0755);
+    mkdir(MODULES_DIR, 0755);
+    if (mount(BOOT_MODULES, MODULES_DIR, NULL, MS_BIND, NULL) < 0 ||
+        mount(NULL, MODULES_DIR, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY, NULL) < 0)
+        fprintf(stderr, "init: %s not bound at %s: %s\n", BOOT_MODULES, MODULES_DIR, strerror(errno));
+}
+
 /* generation: "init --generation", swctl's last step on the running
  * system: a new generation, nitro moved into it whole, keeping every
  * service (NOTES, "Applying installs to a running system:
@@ -599,7 +623,8 @@ static int generation(void)
 /*
  * As PID 1, under the kernel: the pseudo file systems, every mount
  * shared, the anchor on /sw (make_anchor), the packages of
- * /etc/sw/fstab on it, the boot's generation, then nitro (the kernel's
+ * /etc/sw/fstab on it, the boot's generation, the booted kernel's
+ * modules at /run/kernel/modules (bind_modules), then nitro (the kernel's
  * arguments for init are not passed on).  With fluffy.snapshot on the
  * kernel's command line, on an overlay of the read-only root first
  * (overlay_root).
@@ -677,6 +702,14 @@ int main(int argc, char *argv[])
      * read-write. */
     if (failed == 0)
         failed = mount_tree(&t, NULL);
+
+    /* 3b. As PID 1, the booted kernel's modules at /run/kernel/modules for
+     * the life of the boot (bind_modules).  Not in a root (init COMMAND):
+     * nothing run there loads a module (a build, grub-install, swctl's
+     * check), and its /sw/linux, if it has one, is not the running
+     * kernel's. */
+    if (pid1)
+        bind_modules();
 
     /* 4. Prepare the environment for nitro.  What this PATH reaches
      * (execvp below; nitro's services, which inherit it; the emergency

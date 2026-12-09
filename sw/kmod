@@ -82,13 +82,19 @@ MAKE() {
     config_shell
     mkdir -p build
     cd build
+    # The modules modprobe, depmod and udev's kmod builtin read
+    # (moduledir): the booted kernel's, which init binds at
+    # /run/kernel/modules for the life of the boot (sw/init.c,
+    # bind_modules), whatever /sw/linux holds now (a new linux's are for
+    # the next boot).  linux's build names its own (its depmod.sh: -b
+    # INSTALL_MOD_PATH -m /lib/modules).
     CFLAGS="-DVENDOR_PKG_PREFIX=\\\"/sw\\\" ${CFLAGS:-}" \
     meson setup --prefix=/sw/kmod \
         --buildtype=release \
         --sysconfdir=/etc \
         --sbindir=/sw/kmod/bin \
         --libdir=/sw/kmod/lib \
-        -Dmoduledir=/sw/linux/lib/modules \
+        -Dmoduledir=/run/kernel/modules \
         -Dmanpages=false \
         -Dbuild-tests=true \
         ..

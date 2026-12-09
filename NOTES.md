@@ -336,7 +336,7 @@ How to read this section (corrected 2026-12-07, review round 24's B7): it is the
 10. **Boot Architecture: GRUB Direct-Mount, Kernel Squashfs & Static `/init`**
     - **Kernel & Modules in `/sw/linux`**:
       - The Linux kernel and its loadable kernel modules are packaged together in `/sw/linux-<version>.squashfs` and mounted at `/sw/linux`.
-      - Modules live in `/sw/linux/lib/modules/<kernel-version>/`.
+      - Modules live in `/sw/linux/lib/modules/<kernel-version>/`; init binds the booted `/sw/linux`'s at `/run/kernel/modules`, read-only, for the life of the boot, and kmod looks there (its moduledir, since 2026-12-09: see "Applying installs to a running system: generations").
     - **GRUB Squashfs & Btrfs Native Direct-Mount**:
       - GRUB natively includes filesystem drivers for both Btrfs and Squashfs (`insmod btrfs`, `insmod squash4`).
       - GRUB mounts the Btrfs root filesystem, locates the active kernel squashfs (`/sw/linux-*.squashfs`), and mounts/reads the squashfs image directly on the fly.
@@ -350,7 +350,7 @@ How to read this section (corrected 2026-12-07, review round 24's B7): it is the
         *Superseded 2026-12-09: `/init` execs nitro (see "PID 1 is nitro: systemd gone").*
     - **Zero-Hack PID 1 Startup**:
       - `systemd` starts with all dynamic libraries (`/sw/*/lib`), unit files (`/sw/*/lib/systemd/system`), and binaries (`/sw/*/bin`) already mounted and available in `/proc/1/ns/mnt`.
-      - Kernel modules load directly from `/sw/linux/lib/modules/<version>`.
+      - Kernel modules load from `/run/kernel/modules/<version>`, the booted `/sw/linux`'s (since 2026-12-09; `/sw/linux/lib/modules/<version>` before).
       - Zero package hooks run during boot; the system starts immediately with full consistency.
 
 11. **Network Independence, `curl` & TLS Trust Store (`ca-certificates`, `openssl`, `curl`)**
