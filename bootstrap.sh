@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Usage: sudo FLUFFY=ROOT ./bootstrap.sh: the Fluffy root ROOT made
-# ready, doing only what is not done yet.  FLUFFY has no default: unset,
-# swbuild and ci/ mean the running system's own /sw, not some root.
+# ready, doing only what is not done yet.  FLUFFY has no default:
+# bootstrap.sh never works on the running system.
 
 DIR="$(dirname "$(realpath "$0")")"
 # (Its fstabs read and written by libmount: common.sh.)
@@ -20,7 +20,7 @@ then
     mount "$FLUFFY"
 fi
 
-mkdir -pv "$FLUFFY/sw/.build"
+mkdir -pv "$FLUFFY/sw" "$FLUFFY/var/sw"
 mkdir -pv "$FLUFFY/etc"
 mkdir -pv "$FLUFFY/root"
 chmod 0750 "$FLUFFY/root"
@@ -42,80 +42,9 @@ fi
 
 # No /etc/fstab: the kernel mounts / read-write, by grub's root= and
 # rootflags= (write_grub), and swmount mounts the packages from
-# /etc/sw/fstab.
-
-# The lines the system mounts (system_fstab ROOT): the build's fstab
-# without -passN builds, -passN dropped from the rest, and over them
-# /etc/swbuild/fstab's, swbuild deploy's, one line per mount point: a
-# deployed line takes its mount point's place, or comes after the rest
-# (NOTES, "swbuild deploy").  Removing /etc/swbuild/fstab and running this
-# again undoes a deploy.  A build root's alone: in a root swctl installs
-# (no build fstab, no deployed lines), /etc/sw/fstab is swctl's, and this
-# leaves it alone (NOTES, "The installer").  Interim, as is ci/gc.py's
-# reading of rows.
-system_fstab() {
-    local t sys_t tgt fs
-    local -a dep_order=()
-    local -A dep_fs=() dep_done=()
-    # (No -passN build's line: fs_is_pass; each as a system mounts it:
-    # table_add_system.)
-    deployed_line() {
-        if fs_is_pass "$1"
-        then
-            return 0
-        fi
-        fs_str "$1" target tgt
-        dep_fs["$tgt"]="$1"
-        dep_order+=("$tgt")
-    }
-    build_line() {
-        local fs
-        if fs_is_pass "$1"
-        then
-            return 0
-        fi
-        fs_str "$1" target tgt
-        if test -n "${dep_fs[$tgt]:-}"
-        then
-            table_add_system fs "$sys_t" "${dep_fs[$tgt]}"
-            dep_done["$tgt"]=1
-        else
-            table_add_system fs "$sys_t" "$1"
-        fi
-    }
-    table_new sys_t
-    # (Either fstab may be missing: no deploy, or nothing built here.)
-    if test -f "$1/etc/swbuild/fstab"
-    then
-        table_load t "$1/etc/swbuild/fstab"
-    else
-        table_new t
-    fi
-    table_each "$t" deployed_line
-    local t2
-    if test -f "$1/sw/.build/fstab"
-    then
-        table_load t2 "$1/sw/.build/fstab"
-    else
-        table_new t2
-    fi
-    table_each "$t2" build_line
-    for tgt in "${dep_order[@]}"
-    do
-        if test -z "${dep_done[$tgt]:-}"
-        then
-            table_add_system fs "$sys_t" "${dep_fs[$tgt]}"
-        fi
-    done
-    table_save "$sys_t" "$1/etc/sw/fstab"
-    dlcall mnt_free_table "$t"
-    dlcall mnt_free_table "$t2"
-    dlcall mnt_free_table "$sys_t"
-}
-if test -f "$FLUFFY/sw/.build/fstab" || test -f "$FLUFFY/etc/swbuild/fstab"
-then
-    system_fstab "$FLUFFY"
-fi
+# /etc/sw/fstab.  A new root's /etc/sw/fstab and the images in /var/sw
+# are swctl's (an install) or swbuild deploy's (the boot test's image);
+# a build root has none.
 
 # Trust, the user's choice: the sources whose worlds swctl installs, each
 # its key (/etc/sw/<source>.fstab.pub) and where its newest world is
@@ -128,16 +57,14 @@ then
     cp -v "$DIR"/etc/sw/*.fstab.pub "$DIR"/etc/sw/*.fstab.image "$FLUFFY/etc/sw/"
 fi
 
-# /swmount, the boot's PID 1: bin/swmount of the image the system mounts
-# at /sw/swmount (an earlier build's swmount image may be beside it),
-# installed only when it differs (CI runs this before every step that
-# uses the root).
+# /swmount, grub's init: the bin/swmount of the image /etc/sw/fstab
+# mounts at /sw/swmount (common.sh's install_swmount), when they differ.
 swmount_img=""
 if test -f "$FLUFFY/etc/sw/fstab"
 then
     fstab_source swmount_img "$FLUFFY/etc/sw/fstab" /sw/swmount
 fi
-if test -n "$swmount_img" && test -f "$FLUFFY$swmount_img"
+if test -n "$swmount_img"
 then
     install_swmount "$FLUFFY" "$FLUFFY$swmount_img"
 fi
@@ -160,10 +87,10 @@ if ! grep -q '^root:' "$FLUFFY/etc/shadow"
 then
     echo "root:!:20000:0:99999:7:::" >> "$FLUFFY/etc/shadow"
 fi
-if ! test -v BUILDKITE &&
+if ! test -v BUILDKITE && test -x "$FLUFFY/swmount" &&
     ! awk -F: '$1 == "root" && $2 != "" && $2 != "!" && $2 != "*" { found=1 } END { exit !found }' "$FLUFFY/etc/shadow"
 then
-    echo "bootstrap: root has no password; once shadow is built, set one with: sudo unshare -m sh -c 'mount --rbind /dev $FLUFFY/dev && chroot $FLUFFY /swmount passwd root'" >&2
+    echo "bootstrap: root has no password; set one with: sudo unshare -m sh -c 'mount --rbind /dev $FLUFFY/dev && chroot $FLUFFY /swmount passwd root'" >&2
 fi
 
 # /boot/grub/grub.cfg: write_grub's (common.sh), as swctl writes it after

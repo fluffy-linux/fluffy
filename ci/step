@@ -2,7 +2,7 @@
 # ci/step KIND ARG...: one step of CI's pipeline (ci/pipeline.py), run by
 # the agent.  Past the plan step, it gets the rows the step takes from the
 # build's meta-data into a directory of its own, bootstraps the agent's
-# root and writes the rows as the root's fstab (/sw/.build/fstab) when the
+# root and writes the rows as swbuild's fstab (its store's: work/sw/fstab) when the
 # step uses the root (not promote), runs the step as root, and stores what
 # the step leaves for the steps after it.  Rows are fstab lines: each
 # package's own line is the build's meta-data fstab:<pkg> (about 250
@@ -31,7 +31,7 @@
 #   build RECIPE        ci/cache.py build RECIPE, with the rows of what
 #                       its build waits for (its plan: rows.py --of): its
 #                       image, cached by now (early cutoff) or built; its
-#                       own line, from the root's fstab then, stored as
+#                       own line, from swbuild's fstab then, stored as
 #                       fstab:PKG.  A verify build's stores nothing
 #   check RECIPE [PIECE]
 #                       ci/cache.py check RECIPE [PIECE], with PKG's row
@@ -61,7 +61,7 @@
 #   converge-build RECIPE
 #                       natively, round 2 of one package: ci/cache.py
 #                       converge RECIPE, with round 1's world as the
-#                       root's fstab and as --native-1: every mount round
+#                       store's fstab and as --native-1: every mount round
 #                       1's image, and RECIPE's image must be round 1's
 #   install-test        natively, install-test.sh of this build's world,
 #                       once promoted (held: world.<commit>): swctl's
@@ -156,7 +156,7 @@ if test "${FLUFFY_VERIFY:-}" == "1"
 then
     verify=1
 fi
-fstab="${FLUFFY:-}/sw/.build/fstab"
+fstab="$PWD/work/sw/fstab"
 build="${BUILDKITE_BUILD_NUMBER:?ci/step runs in a Buildkite job, which has a BUILDKITE_BUILD_NUMBER}"
 if ! [[ "$build" =~ ^[0-9]+$ ]]
 then
@@ -205,8 +205,8 @@ took() {
 
 # enter_build: the agent's state made this build's, at its first step of
 # the build that uses its root (build, check, checked, converge-build):
-# other builds' state removed, and the root's
-# memo of tags found (/sw/.build/cache-seen, which ci/cache.py and swbuild
+# other builds' state removed, and the store's
+# memo of tags found (work/sw/cache-seen, which ci/cache.py and swbuild
 # keep), as root, since the memo serves one build: between builds, gc may
 # delete a tag it names.
 enter_build() {
@@ -216,7 +216,7 @@ enter_build() {
     fi
     mkdir -p "$state"
     find "$state" -mindepth 1 -maxdepth 1 ! -name "$build" -exec rm -rf -- {} +
-    sudo rm -f -- "${FLUFFY:-}/sw/.build/cache-seen"
+    sudo rm -f -- work/sw/cache-seen
     mkdir "$here"
 }
 
@@ -273,7 +273,7 @@ plan_kept() {
                 targets+=("$t")
             fi
         done < "$targets_file"
-        if ! ./swbuild plan "${wargs[@]}" "${targets[@]}" > "$plan_file.$$"
+        if ! bash ./swbuild plan "${wargs[@]}" "${targets[@]}" > "$plan_file.$$"
         then
             echo "ci/step: swbuild plan of ${targets[*]} failed: no plan kept" >&2
             exit 1
@@ -340,10 +340,12 @@ needs() {
     mapfile -t pkgs < <(python3 -I ci/rows.py --of "$plan_file" "$@")
 }
 
-# as_fstab: the rows the step takes as its root's fstab, replaced whole
-# (ci/rows.py, as root): sorted and each once, so that the step's rows out
-# (the fstab, with its line) are the same whatever order the rows came in.
+# as_fstab: the rows the step takes as swbuild's fstab, its store's
+# (work/sw, made if missing), replaced whole (ci/rows.py, as root): sorted
+# and each once, so that the step's rows out (the fstab, with its line)
+# are the same whatever order the rows came in.
 as_fstab() {
+    sudo mkdir -p work/sw
     sudo python3 -I ci/rows.py "$fstab" "$tmp/in"
 }
 
@@ -524,7 +526,7 @@ plan)
             world_args
         fi
     fi
-    ./swbuild plan "${wargs[@]}" "$@" > "$tmp/plan"
+    bash ./swbuild plan "${wargs[@]}" "$@" > "$tmp/plan"
     # Natively, a plan that takes any mount from the cross world (the
     # branch's first native world, with no native-1; or a package whose
     # native-1 line no longer has its recipe's NEEDS) is seeded first: its
@@ -574,7 +576,7 @@ plan)
     # Every package resolved from nothing: each cached one's row set, the
     # rest the affected cone (to build, or waiting for what is).
     : > "$tmp/resolved"
-    ./swbuild resolve --fstab "$tmp/resolved" "${wargs[@]}" "$@" > "$tmp/states"
+    bash ./swbuild resolve --fstab "$tmp/resolved" "${wargs[@]}" "$@" > "$tmp/states"
     took resolve
     cached=() built=() cone=() vetted=0
     while read -r pkg state _
@@ -674,7 +676,7 @@ build)
         echo "ci/step: $spent"
         exit 0
     fi
-    # Its row: its own line, from the root's fstab; kept, as fetch_rows
+    # Its row: its own line, from the store's fstab; kept, as fetch_rows
     # keeps the rows it fetches.
     mkdir "$tmp/own"
     python3 -I ci/rows.py --split "$fstab" "$tmp/own" "${recipe##*/}"
@@ -731,7 +733,7 @@ converge)
     cp "$tmp/in" "$tmp/round-1.fstab"
     cp "$tmp/in" "$tmp/round-2.fstab"
     wargs=(--native-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
-    ./swbuild resolve --fstab "$tmp/round-2.fstab" "${wargs[@]}" "$@" > "$tmp/states"
+    bash ./swbuild resolve --fstab "$tmp/round-2.fstab" "${wargs[@]}" "$@" > "$tmp/states"
     took resolve
     converges=() cached=() same=0
     while read -r pkg state _
@@ -789,7 +791,7 @@ boot-test)
         shift
     fi
     # The world's rows (world_rows: every line, as promote takes them)
-    # are the root's fstab: boot-test.sh's swbuild deploy takes the
+    # are the store's fstab: boot-test.sh's swbuild deploy takes the
     # targets (none: the packages the world's lines keep) and all they
     # NEED by its lines, as a system mounts them (the -passN builds left
     # out), fetches the images not here, all at once, as swctl add

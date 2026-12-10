@@ -526,15 +526,17 @@ install_swmount() {
     log "$1/swmount replaced by ${2##*/}'s bin/swmount"
 }
 
-# A package's image is /sw/PKG-VERSION.SHA256.squashfs, its sha256 in its
-# name (the user: "squashfs's contain their sha256sum in the filename":
-# two builds of a version never share a file, and no line carries the
-# sum apart from its file), made by image_path VAR PKG VERSION SHA256;
-# mounted at /sw/NAME, NAME being PKG less any -passN (mount_name VAR
-# PKG): a pass's image stands in for the package it comes before.  /var/sw
-# keeps them by the same name (swctl).
+# A package's image is /var/sw/PKG-VERSION.SHA256.squashfs, its sha256
+# in its name (the user: "squashfs's contain their sha256sum in the
+# filename": two builds of a version never share a file, and no line
+# carries the sum apart from its file), made by image_path VAR PKG
+# VERSION SHA256; mounted at /sw/NAME, NAME being PKG less any -passN
+# (mount_name VAR PKG): a pass's image stands in for the package it
+# comes before.  Images are in /var/sw everywhere: a system's (swctl's)
+# and swbuild's store, which swbuild binds there.  /sw is only ever the
+# mounted tree.
 image_path() {
-    printf -v "$1" '/sw/%s-%s.%s.squashfs' "$2" "$3" "$4"
+    printf -v "$1" '/var/sw/%s-%s.%s.squashfs' "$2" "$3" "$4"
 }
 mount_name() {
     printf -v "$1" '%s' "${2%-pass+([0-9])}"
@@ -542,7 +544,7 @@ mount_name() {
 
 # image_parts IMAGE PKGVAR VERVAR [SUMVAR]: IMAGE's package, version and
 # sha256, image_path's inverse, in any directory: PKG-VERSION.SHA256.squashfs,
-# VERSION after the last - (/sw/PKG-2x-1.0.<sum>.squashfs is PKG-2x's); 1
+# VERSION after the last - (PKG-2x-1.0.<sum>.squashfs is PKG-2x's); 1
 # if IMAGE is not so named.  image_sum VAR IMAGE: into VAR, its sha256 alone.
 image_parts() {
     local -n __ip_pkg="$2" __ip_ver="$3"
@@ -580,7 +582,7 @@ fs_sum() {
 }
 
 # fs_is_pass FS: whether the line FS is a -passN build's, its image
-# /sw/PKG-passN-VERSION.SHA256.squashfs: a stage of the bootstrap, which no
+# PKG-passN-VERSION.SHA256.squashfs: a stage of the bootstrap, which no
 # system mounts.
 fs_is_pass() {
     local src pkg ver

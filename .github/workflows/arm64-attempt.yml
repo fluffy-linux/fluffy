@@ -51,9 +51,6 @@ jobs:
               autoconf automake autopoint bison build-essential bzip2 ca-certificates curl \
               flex gawk gettext git gnupg gperf gzip help2man libdw-dev libelf-dev libffi-dev libltdl-dev libtool m4 patch \
               perl pkg-config python3 signify-openbsd squashfs-tools texinfo xz-utils zlib1g-dev
-          sudo install -d -m 755 /sw/bash/bin
-          sudo ln -sfn /usr/bin/bash /sw/bash/bin/bash
-          sudo ln -sfn bash /sw/bash/bin/sh
           # ctypes.sh at the commit sw/ctypes-sh pins (infra's provision/versions
           # has the one before its char-signedness fix).
           git init -q /tmp/ctypes.sh
@@ -96,15 +93,16 @@ jobs:
         run: |
           cd "$HOME/fluffy"
           time sudo env FLUFFY=/mnt/ci CROSS=1 FLUFFY_CACHE_REGISTRY=ghcr.io/fluffy-linux/sw \
-              ./swbuild build --resolve-unvetted sw/world
+              bash ./swbuild build --resolve-unvetted sw/world
 
       - name: How far it got
         if: always()
         run: |
-          if test -f /mnt/ci/sw/.build/fstab
+          f="$HOME/fluffy/work/sw/fstab"
+          if test -f "$f"
           then
-              echo "$(wc -l < /mnt/ci/sw/.build/fstab) packages built or fetched:"
-              sed -E 's|^/sw/([^ ]+)\.squashfs .*|\1|' /mnt/ci/sw/.build/fstab
+              echo "$(wc -l < "$f") packages built or fetched:"
+              sed -E 's|^/var/sw/([^ ]+)\.squashfs .*|\1|' "$f"
           else
               echo "nothing built"
           fi
@@ -127,7 +125,7 @@ jobs:
                   sudo grep -B12 -E '^(FAIL|ERROR|UNRESOLVED): ' "$f"
               done | head -600
 
-      # Whatever the build step did: every image in the root's fstab that
+      # Whatever the build step did: every image in the store's fstab that
       # the cache has under neither its vetted tag nor .built, published as
       # .built, through ci/cache.py's Cache.push; one it has must be there
       # as this very image (ci/cache.py's found): a tag never moves, and
@@ -136,8 +134,8 @@ jobs:
         if: always()
         run: |
           cd "$HOME/fluffy"
-          test -f /mnt/ci/sw/.build/fstab || exit 0
-          FLUFFY=/mnt/ci python3 -I - "$HOME/ghcr-token" << 'EOF'
+          test -f work/sw/fstab || exit 0
+          python3 -I - "$HOME/ghcr-token" << 'EOF'
           import os, sys
           sys.path.insert(0, "ci")
           import cache
@@ -150,7 +148,7 @@ jobs:
               if any(cache.found(c, l, registry.recipe_tag(l["recipe"], k)) for k in (None, "built")):
                   same += 1
                   continue
-              c.push(cache.ROOT + l["source"], registry.recipe_tag(l["recipe"], "built"),
+              c.push(cache.image_file(l), registry.recipe_tag(l["recipe"], "built"),
                      "application/vnd.fluffy.image.v1", l["image"])
           print(f"{same} images were in the cache already, each the image this run has")
           EOF

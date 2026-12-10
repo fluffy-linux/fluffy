@@ -7,7 +7,7 @@
 # user, which has passwordless sudo.
 #
 # The host is set up by the infra repository's provision/provision.sh (the
-# host tools, /sw/bash, ctypes.sh, ORAS, the Buildkite agent package), at
+# host tools, ctypes.sh, ORAS, the Buildkite agent package), at
 # the versions in provision/versions.  Then the pipeline's root /mnt/ci (a
 # bind mount of itself, on the runner's larger /mnt disk) and the build
 # directory.

@@ -16,7 +16,6 @@ checkout="$here"
 shopt -u sourcepath
 
 CLONE_NEWNET=0x40000000 # unshare: a network namespace of our own
-MS_MOVE=0x00002000 # mount: a mount moved to another place, whole
 
 # bring_up_lo's: a socket(AF_INET, SOCK_DGRAM) to ioctl SIOCGIFFLAGS and
 # SIOCSIFFLAGS on, with a struct ifreq (IFREQ_SIZE bytes, its flags a
@@ -175,38 +174,127 @@ then
     fatal "no arguments provided"
 fi
 
+# cover DIR NEW...: DIR seen, in swbuild's mount namespace alone, with
+# each NEW directory in it, the host's disk untouched (the user: swbuild
+# never makes anything on the host's /), unless DIR has every NEW: a
+# tmpfs mounted on DIR, and DIR's own entries bound back onto it from
+# beneath it, through the working directory, which stays the covered DIR
+# (a mount on a directory doesn't move what is open in it): a directory
+# or file bound, recursively, its mounts with it, and a link made again;
+# then each NEW made, empty.  / is entered again (chroot "/..": a mount
+# on / leaves the process in the root it covered).  Each entry bound
+# that is the covered file system's own, not a mount of its own (/usr,
+# not /proc), is kept in cover_binds, which sandbox_root makes read-only
+# as the root it is from was.  (Not an overlay of DIR: an overlay shows
+# none of the mounts beneath it, a checkout's file system among them.)
+cover_binds=()
+cover() {
+    local dir="$1" name missing="" i dev
+    local -a names=() kinds=() own=()
+    for name in "${@:2}"
+    do
+        if ! test -e "${dir%/}/$name"
+        then
+            missing=1
+        fi
+    done
+    if test -z "$missing"
+    then
+        return 0
+    fi
+    # What is there, read first, with the host's tools: once / is
+    # covered, nothing but bash and its calls runs until its entries are
+    # back.  Each entry's kind: a link's target, dir or file; and whether
+    # it is the covered file system's own (its device the directory's).
+    cd "$dir"
+    shopt -s dotglob nullglob
+    names=(*)
+    shopt -u dotglob nullglob
+    dev="$(stat -c %d .)"
+    for i in "${!names[@]}"
+    do
+        own[i]=""
+        if test -L "${names[i]}"
+        then
+            kinds[i]="link:$(readlink -- "${names[i]}")"
+            continue
+        elif test -d "${names[i]}"
+        then
+            kinds[i]=dir
+        else
+            kinds[i]=file
+        fi
+        if test "$(stat -c %d -- "${names[i]}")" == "$dev"
+        then
+            own[i]=1
+        fi
+    done
+    call mount string:tmpfs "string:$dir" string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
+    if test "$dir" == /
+    then
+        call chroot string:/..
+    fi
+    for i in "${!names[@]}"
+    do
+        name="${dir%/}/${names[i]}"
+        case "${kinds[i]}" in
+            link:*)
+                call symlink "string:${kinds[i]#link:}" "string:$name"
+                continue
+                ;;
+            dir) make_dirs "$name" ;;
+            file) true > "$name" ;;
+        esac
+        call mount "string:${names[i]}" "string:$name" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
+        if test -n "${own[i]}"
+        then
+            cover_binds+=("$name")
+        fi
+    done
+    for name in "${@:2}"
+    do
+        make_dirs "${dir%/}/$name"
+    done
+}
+
 # setup COMMAND: what every command but plan and resolve needs: uid 0,
-# FLUFFY's /sw at /sw (made if missing) in a mount namespace of swbuild's
-# own.  Not deploy's /sw: it reads FLUFFY's fstab and images by their
-# paths, and writes into TARGET/sw, which the bind would hide when TARGET
-# is /.
+# and a mount namespace of swbuild's own, where the store is /var/sw:
+# the images swbuild builds or fetches, and their lines (FSTAB), kept in
+# the checkout's work/sw (store) and bound there, so that a line's path,
+# /var/sw/NAME, is its image's on the host side and in a root alike.
+# What the namespace needs that the host may not have is made there by
+# cover: /sw, where phases mount their trees, with the host's bash
+# (host_bash); /work, where a phase sees its sources; and /var/sw.  All of it goes with the namespace, when swbuild exits.
+# build-one runs in build_in_root's namespace, its store bound there
+# already: it has nothing to set up.
 setup() {
+    local here="$PWD"
     if (( EUID != 0 ))
     then
         fatal "must be run as root"
     fi
-    if test "$1" == "deploy"
+    if test "$1" == "build-one"
     then
-        FSTAB="${FLUFFY:-}$FSTAB"
+        return 0
     fi
-    if test -n "${FLUFFY:-}" && test "$1" != "deploy"
-    then
-        mkdir -p /sw
-        call unshare "int:$(( CLONE_NEWNS ))"
-        call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
-        call mount "string:$FLUFFY/sw" string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
-    fi
-    # (A fresh tree's fstab, empty: every command but deploy reads it.)
-    if test "$1" != "deploy"
-    then
-        mkdir -p "${FSTAB%/*}"
-        touch "$FSTAB"
-    fi
+    call unshare "int:$(( CLONE_NEWNS ))"
+    call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+    cover / sw work
+    host_bash
+    cover /var sw
+    mkdir -p "$store"
+    call mount "string:$store" string:/var/sw "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
+    cd "$here"
+    # (A fresh store's fstab, empty: every command reads it.)
+    touch "$FSTAB"
 }
 
-FSTAB=/sw/.build/fstab
-# A deferred build's tree after MAKE (build --defer-check), for check.
-tree_file=/sw/.build/tree.squashfs
+# The store, as the host has it (setup binds it at /var/sw), and in it
+# the build's lines (FSTAB) and a deferred build's tree after MAKE
+# (build --defer-check), for check.
+store="$checkout/work/sw"
+FSTAB=/var/sw/fstab
+tree_file=/var/sw/tree.squashfs
 # ARCHIVES: entries of CHECKSUM URL [DIRECTORY]; a checksum (40 or 64 hex
 # digits) starts each, so an entry ends at the next one.  The first entry
 # is the source itself and takes no DIRECTORY.
@@ -708,12 +796,12 @@ mount_chroot_resolv() {
 }
 
 # root_mounts: FLUFFY's root made ready to chroot into: its API file
-# systems, /dev/shm, its own /etc and resolv.conf, and the checkout at its
-# own path.  root_enter: the build tool's tree (mount_pkgs: swmount's,
-# on /sw) moved onto the root's /sw, mount by mount, chroot, and to the
+# systems, /dev/shm, its own /etc and resolv.conf, the checkout at its
+# own path, and the store over its /var/sw (setup's: the lines' paths
+# hold in the root as outside it).  root_enter: chroot, and to the
 # root's /.
 root_mounts() {
-    mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,var/tmp,"$checkout"}
+    mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,sw,var/tmp,var/sw,"$checkout"}
     call mount string:/dev "string:$FLUFFY/dev" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     call mount string:/dev/pts "string:$FLUFFY/dev/pts" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     call mount string:proc "string:$FLUFFY/proc" string:proc ulong:0 "$NULL"
@@ -725,21 +813,9 @@ root_mounts() {
     mount_chroot_etc
     mount_chroot_resolv
     call mount "string:$checkout" "string:$FLUFFY$checkout" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+    call mount string:/var/sw "string:$FLUFFY/var/sw" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
 root_enter() {
-    # Onto the root's own /sw, where its images and the build's state
-    # (/sw/.build) are, which the root's swbuild needs beside its tools:
-    # swmount's tree, a tmpfs on /sw, holds its packages alone.
-    local d
-    for d in /sw/*
-    do
-        if ! test -d "$d"
-        then
-            continue
-        fi
-        make_dirs "$FLUFFY$d"
-        call mount "string:$d" "string:$FLUFFY$d" "$NULL" "ulong:$(( MS_MOVE ))" "$NULL"
-    done
     call chroot "string:$FLUFFY"
     call chdir string:/
 }
@@ -821,22 +897,17 @@ fstab_register() {
 # mount_pkgs PKG...: PKGs and all they NEED, by their lines, mounted by
 # swmount (sw/swmount.c) in this process's mount namespace, which the
 # caller has made its own: /sw a tree of exactly those packages,
-# read-only, whatever /sw held beneath out of sight (a store's bind
+# read-only, whatever /sw held beneath out of sight (a tree before it
 # detached, a root's /sw covered).  Natively, by the lines of the build's
 # inputs (native_inputs), one per mount point, each NEED read as its
 # mount point's (a cross image's -pass1 NEEDS are finals' there).
 #
-# swbuild chooses the lines, swmount mounts them: the one mounting code,
-# the boot's.  swmount reads /etc/sw/fstab and nothing else, so the lines
-# are that, in this namespace alone: an overlay on /etc whose upper
-# layer, holding sw/fstab, is a tmpfs on /run, both taken away once
-# swmount has read it; nothing is written to the root or the host, and
-# what is left goes with the namespace.  Which swmount: natively, the
-# root's own /swmount (FLUFFY's, from outside the root); in a cross
-# build, which starts before any Fluffy swmount exists, the checkout's
-# sw/swmount.c built with the host's cc (build_swmount), which a build in
-# the root reaches through the checkout bound there.  Run with no
-# command: it mounts the tree and ends.
+# swbuild chooses the lines and swmount (swmount_bin) mounts them, with
+# the boot's own mounting code.  swmount reads /etc/sw/fstab and nothing
+# else, so the lines become that file in this namespace alone: an
+# overlay on /etc whose upper layer is a tmpfs on /run, both taken away
+# once swmount has mounted the tree.  Nothing is written to the root or
+# the host.
 mount_pkgs() {
     local -a order=()
     local -A lines=()
@@ -845,7 +916,7 @@ mount_pkgs() {
     then
         table_load t "$FSTAB"
     else
-        table_load t /sw/.build/inputs
+        table_load t /var/sw/inputs
     fi
 
     # (needs_closure: natively as a system mounts them, -f, a -passN NEED
@@ -901,11 +972,7 @@ mount_pkgs() {
         fi
     done
 
-    local out line swmount="${FLUFFY:-}/swmount"
-    if test -v CROSS
-    then
-        swmount="$checkout/work/swmount"
-    fi
+    local out line
     table_new out
     for name in "${order[@]}"
     do
@@ -926,13 +993,17 @@ mount_pkgs() {
     call mnt_table_replace_file "$out" string:/run/etc/sw/fstab
     dlcall mnt_free_table "$out"
     call mount string:overlay string:/etc string:overlay ulong:0 string:lowerdir=/etc,upperdir=/run/etc,workdir=/run/work
-    if ! "$swmount"
+    if ! "$swmount_bin"
     then
-        fatal "$swmount did not mount the packages (above)"
+        fatal "$swmount_bin did not mount the packages (above)"
     fi
     call umount2 string:/etc int:0
     call umount2 string:/run int:0
 }
+
+# swmount_bin: the swmount mount_pkgs runs, the checkout's, which
+# build_swmount compiles with the host's cc.
+swmount_bin="$checkout/work/swmount"
 
 # report_phase_err PHASE: run_phase's ERR trap, on build_single_pkg's pkg,
 # work_dir and phase_log.
@@ -1023,28 +1094,47 @@ sandbox_ns() {
 # sandbox_tools TOOL...: in a sandbox (sandbox_ns), /sw exactly TOOLs
 # (mount_pkgs: swmount's tree), writable until phase_mounts has made its
 # mount points (/sw/.build); with no build tool (SWBUILD), the host's
-# bash at /sw/bash/bin/bash, which the host's tools' scripts name, unless
-# TOOLs have a bash of their own there (bash-pass1).
+# bash there too (host_bash), as the tree replaced setup's /sw.
 sandbox_tools() {
     sandbox_ns
     mount_pkgs "$@"
     call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT ))" "$NULL"
-    if test -z "$SWBUILD" && ! test -d /sw/bash
+    if test -z "$SWBUILD"
     then
-        mkdir -p /sw/bash/bin
-        touch /sw/bash/bin/bash
-        call mount string:/bin/bash string:/sw/bash/bin/bash "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+        host_bash
     fi
 }
 
+# host_bash: the host's bash as /sw/bash/bin/bash, and sh beside it, by
+# links, unless /sw has a bash of its own (a Fluffy host's, bash-pass1's).
+# The host tools' scripts name /sw/bash/bin/bash.  The one place swbuild
+# provides it: in setup's /sw, and again in a host-tools phase's tree.
+host_bash() {
+    if test -e /sw/bash
+    then
+        return 0
+    fi
+    make_dirs /sw/bash/bin
+    call symlink "string:$BASH" string:/sw/bash/bin/bash
+    call symlink string:bash string:/sw/bash/bin/sh
+}
+
 # sandbox_root DIR: / read-only (entered again, so the mounts below are in
-# place), DIR the working directory, /tmp, /var/tmp and /dev/shm tmpfs.
+# place), and with it what setup's cover bound back from the root's own
+# file system (cover_binds), DIR the working directory, /tmp, /var/tmp
+# and /dev/shm tmpfs.  The store, /var/sw, a mount of its own, stays
+# writable for squashfs_exec, as root: a phase's build user can't write
+# it.
 sandbox_root() {
     local d
     call mount string:/ string:/ "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     call chroot string:/..
     call chdir "string:$1"
     call mount string:none string:/ "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
+    for d in "${cover_binds[@]}"
+    do
+        call mount string:none "string:$d" "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
+    done
     call mount string:tmpfs string:/tmp string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=1777
     for d in /var/tmp /dev/shm
     do
@@ -1169,18 +1259,14 @@ lockdown_exec() (
     "$@"
 )
 
-# squashfs_exec STEP: STEP, as root, in a sandbox (sandbox_ns), with /sw
-# as it is, writable, where STEP writes (the image, the deferred tree):
-# its images, the build's state and the build tool's tree (SWBUILD and
-# all it NEEDS, build_in_root's), or no tree (the host's tools).
+# squashfs_exec STEP: STEP, as root, in a sandbox (sandbox_ns), with the
+# store, /var/sw, writable, where STEP writes (the image, the deferred
+# tree), and /sw as it is: the build tool's tree (SWBUILD and all it
+# NEEDS, build_in_root's), or none (the host's tools).
 squashfs_exec() (
     local wd="$PWD"
     sandbox_ns
-    # /sw a mount of its own, left writable when sandbox_root makes /
-    # read-only.
-    call mount string:/sw string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     sandbox_root "$wd"
-    call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT ))" "$NULL"
     sandbox_env
     "$1"
 )
@@ -1263,18 +1349,18 @@ build_in_root() (
     # So FLUFFY, maybe a plain directory, is bound onto itself first.
     call mount "string:$FLUFFY" "string:$FLUFFY" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     root_mounts
-    # The build tool's tree, swmount's, on the host's /sw (setup's bind of
-    # FLUFFY's, which it detaches), for root_enter.  In a subshell:
-    # mount_pkgs fails by fatal, whose exit would otherwise end this one
-    # with its message still in the log; its mounts are this namespace's.
-    if ! ( mount_pkgs "$SWBUILD" ) > "$phase_log" 2>&1
+    root_enter
+    # The build tool's tree, swmount's, on the root's /sw, by the root's
+    # lines (its /var/sw: the store).  In a subshell: mount_pkgs fails by
+    # fatal, whose exit would otherwise end this one; its mounts are this
+    # namespace's.  What it says kept, and said only if it fails: the
+    # root has none of the host's tools, and no tree yet.
+    local out
+    if ! out="$( ( mount_pkgs "$SWBUILD" ) 2>&1 )"
     then
-        cat "$phase_log" >&2 || true
-        rm -f "$phase_log"
+        printf '%s\n' "$out" >&2
         fatal "chroot mount setup ($pkg) failed"
     fi
-    rm -f "$phase_log"
-    root_enter
 
     unset FLUFFY
     export PATH='/sw/*/bin'
@@ -1452,7 +1538,7 @@ build_single_pkg() {
         parse_archives "$pkg" "$VERSION"
         src_dir="$work_dir/src${arc_into[0]:+/${arc_into[0]}}"
         # (The image, until its sha256 names it: package_image.)
-        squashfs_new="/sw/$pkg-$VERSION.squashfs.new"
+        squashfs_new="/var/sw/$pkg-$VERSION.squashfs.new"
 
         # On the host's tools (no build tool, SWBUILD), only into a root.
         if test -z "$SWBUILD" && test -z "${FLUFFY:-}"
@@ -1849,18 +1935,18 @@ cache_unvetted=""
 registry_use "${FLUFFY_CACHE_REGISTRY:-/}" "${FLUFFY_CACHE_TOKEN_FILE:-}"
 
 # cache_seen TAG DIGEST: in a CI build step, a tag found added to
-# ci/cache.py's memo of tags found (/sw/.build/cache-seen), which then
+# ci/cache.py's memo of tags found (/var/sw/cache-seen), which then
 # doesn't ask again.
 cache_seen() {
     if test "$ci_mode" != "defer"
     then
         return 0
     fi
-    if ! test -e /sw/.build/cache-seen
+    if ! test -e /var/sw/cache-seen
     then
-        install -m 0644 /dev/null /sw/.build/cache-seen
+        install -m 0644 /dev/null /var/sw/cache-seen
     fi
-    printf '%s %s\n' "$1" "$2" >> /sw/.build/cache-seen
+    printf '%s %s\n' "$1" "$2" >> /var/sw/cache-seen
 }
 
 # pkg_image VAR PKG: into VAR, PKG's image (image_path), by its version
@@ -1919,13 +2005,11 @@ lower_priority() {
     fi
 }
 
-# build_swmount: in a cross build, the swmount that mounts its packages
-# (mount_pkgs): the checkout's sw/swmount.c, static, built with the
-# host's cc as work/swmount, as the build user, as the swmount recipe
-# builds it (-Wall -Wextra -Werror).  Built at every build's
-# start, from the source beside this swbuild: no Fluffy swmount exists
-# yet, a package of it would be one more step before the first, and one
-# the host keeps could be another version than the swbuild that runs it.
+# build_swmount: the checkout's sw/swmount.c compiled with the host's cc
+# as work/swmount, static, as the build user, with the swmount recipe's
+# warnings: swmount_bin, for cross and native builds alike (a cross
+# build starts before any Fluffy swmount exists).  Built at every
+# build's start, so it is always this checkout's.
 build_swmount() (
     call setgroups ulong:0 "$NULL"
     call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
@@ -1936,8 +2020,8 @@ build_swmount() (
 )
 
 # build_start RECIPE...: build's, check's and fetch's start: fatal unless
-# sudo's caller is unprivileged; low priority; in a cross build, its
-# swmount (build_swmount); the plan.
+# sudo's caller is unprivileged; low priority; its swmount
+# (build_swmount); the plan.
 build_start() {
     if test -z "${SUDO_UID:-}" || test -z "${SUDO_GID:-}"
     then
@@ -1949,10 +2033,7 @@ build_start() {
     fi
     lower_priority
     bk_section PREPARE
-    if test -v CROSS
-    then
-        build_swmount
-    fi
+    build_swmount
     plan_pkgs "$@"
 }
 
@@ -2138,11 +2219,12 @@ input_line() {
     then
         fatal "native: /sw/${__il[name]}'s line names no image by its sha256: ${__il_l[src]}"
     fi
-    __il[fs]="${__il_l[fs]}" __il[src]="${__il_l[src]}" __il[img]="${__il_l[img]}"
+    # (In the store, by its name, whatever directory a world's line gives.)
+    __il[fs]="${__il_l[fs]}" __il[src]="/var/sw/${__il_l[src]##*/}" __il[img]="${__il_l[img]}"
 }
 
 # native_inputs PKG: the lines PKG's build mounts (input_line), as
-# /sw/.build/inputs, which its mount_pkgs read; each image here, fetched
+# /var/sw/inputs, which its mount_pkgs read; each image here, fetched
 # if not.
 native_inputs() {
     local m t built line
@@ -2159,12 +2241,13 @@ native_inputs() {
             fatal "native: ${input[src]}, /sw/${input[name]}'s image (${mount_from[$m]#*:}), is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
         fi
         get+=("${input[src]}" "${input[img]}")
-        # The line as it is, mounted at /sw/NAME.
+        # The line as it is, its image the store's, mounted at /sw/NAME.
         table_add line "$t" "${input[fs]}"
+        call mnt_fs_set_source "$line" "string:${input[src]}"
         call mnt_fs_set_target "$line" "string:/sw/${input[name]}"
     done
     reg_get "${get[@]}"
-    table_save "$t" /sw/.build/inputs
+    table_save "$t" /var/sw/inputs
     dlcall mnt_free_table "$t"
     dlcall mnt_free_table "$built"
 }
@@ -2820,36 +2903,33 @@ cmd_resolve() {
     dlcall mnt_free_table "$t"
 }
 
-# swbuild deploy TARGET [RECIPE...]: the images a system mounts for
-# RECIPEs' packages (without RECIPEs, the packages the fstab keeps:
-# system_set) and all they NEED, from FLUFFY's lines and images (the running
-# system's without FLUFFY; an image not there fetched into it first, by
-# its line's image checksum, when a cache, FLUFFY_CACHE_REGISTRY, is set:
-# CI's boot test), copied into TARGET/sw (one there with the line's
-# sha256 kept; never over another image), and their lines as
-# TARGET/etc/swbuild/fstab, replaced whole, in the fstab's order.  No
-# -passN build: a NEED of one is the final image the system mounts at its
-# mount point, and one without that final is fatal.  bootstrap.sh merges TARGET/etc/swbuild/fstab over
-# the system's lines (NOTES, "swbuild deploy").
+# swbuild deploy TARGET [RECIPE...]: a new root TARGET given the packages
+# a system of RECIPEs mounts (without RECIPEs, the packages the store's
+# fstab keeps: system_set) and all they NEED, from the store's lines and
+# images.  An image the store lacks is fetched first by its sha256, when
+# a cache is set (FLUFFY_CACHE_REGISTRY: CI's boot test).  Each image is
+# copied into TARGET/var/sw (aside, checked, renamed; one there already
+# is kept), and their lines, as a system mounts them, become
+# TARGET/etc/sw/fstab (written aside, then renamed), each naming its image
+# in /var/sw.  No -passN build: a NEED of one is the final the system
+# mounts there.  bootstrap.sh then makes the rest of the root, /swmount
+# and grub.cfg among it.  Not into /: in swbuild's namespace that is a
+# view of the host's, and a running system changes by swctl.
 cmd_deploy() {
     if test $# -lt 1
     then
         fatal "Usage: $0 deploy <target> [recipe...]"
     fi
-    local target="$1" name src img t fstab
+    local target="$1" name src img t fstab dst
     local -a sys_set=() get=()
     local -A deployed=() lines=() file=() sum=()
     shift
-    if ! test -d "$target"
+    if ! test -d "$target" || test "$target" -ef /
     then
-        fatal "deploy: no directory $target"
+        fatal "deploy: no directory $target, or it is /"
     fi
     table_load fstab "$FSTAB"
     system_set sys_set lines "$fstab" "$@"
-    # Each image under its own name, its sha256 in it: another build of
-    # its VERSION TARGET has is another file, which stays, so removing the
-    # deploy undoes it.
-    mkdir -p "$target/sw" "$target/etc/swbuild"
     for name in "${sys_set[@]}"
     do
         fs_str "${lines[$name]}" source src
@@ -2858,41 +2938,47 @@ cmd_deploy() {
             fatal "deploy: $name's line names no image by its sha256: $src"
         fi
         file["$name"]="$src" sum["$name"]="$img"
-        if ! check_sha256 "${FLUFFY:-}$src" "$img"
+        if ! check_sha256 "$src" "$img"
         then
             if ! cache_enabled
             then
-                fatal "deploy: ${FLUFFY:-}$src, the image $name's line names, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+                fatal "deploy: $src, the image $name's line names, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
             fi
-            get+=("${FLUFFY:-}$src" "$img")
+            get+=("$src" "$img")
         fi
     done
     reg_get "${get[@]}"
+    mkdir -p "$target/var/sw" "$target/etc/sw"
     for name in "${sys_set[@]}"
     do
-        src="${file[$name]}" img="${sum[$name]}"
-        if ! check_sha256 "$target$src" "$img"
+        src="${file[$name]}" img="${sum[$name]}" dst="$target/var/sw/${file[$name]##*/}"
+        if ! check_sha256 "$dst" "$img"
         then
-            cp --reflink=auto -- "${FLUFFY:-}$src" "$target$src.new"
-            sha256_keep "$target$src.new" "$img"
-            mv -f -- "$target$src.new" "$target$src"
+            cp --reflink=auto -- "$src" "$dst.new"
+            sha256_keep "$dst.new" "$img"
+            mv -f -- "$dst.new" "$dst"
         fi
         deployed["${lines[$name]}"]=1
     done
-    # Their lines, in the fstab's order, as a system mounts them.
     table_new t
     deploy_line() {
-        local fs
+        local fs src
         if test -z "${deployed[$1]:-}"
         then
             return 0
         fi
         table_add_system fs "$t" "$1"
+        fs_str "$1" source src
+        call mnt_fs_set_source "$fs" "string:/var/sw/${src##*/}"
     }
     table_each "$fstab" deploy_line
-    table_save "$t" "$target/etc/swbuild/fstab"
+    call mnt_table_set_intro_comment "$t" "string:# generated by swctl - do not edit
+"
+    table_save "$t" "$target/etc/sw/fstab.new"
     dlcall mnt_free_table "$t"
-    log "deploy: ${#sys_set[@]} images in $target/sw, their lines in $target/etc/swbuild/fstab; FLUFFY=$target ./bootstrap.sh merges them"
+    sync -f -- "$target/etc/sw/fstab.new"
+    mv -f -- "$target/etc/sw/fstab.new" "$target/etc/sw/fstab"
+    log "deploy: ${#sys_set[@]} packages in $target/var/sw and $target/etc/sw/fstab; FLUFFY=$target ./bootstrap.sh makes the rest"
 }
 
 if ! declare -F "cmd_${1//-/_}" > /dev/null

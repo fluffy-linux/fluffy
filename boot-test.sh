@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # boot-test.sh: install the packages of RECIPEs (none: the packages its
-# fstab keeps) from a built Fluffy root on a fresh disk image and boot it
+# fstab keeps) from the checkout's store (swbuild's work/sw, its images
+# and their lines) on a fresh disk image and boot it
 # under QEMU/KVM; it passes when a getty's
 # "login:" prompt reaches the serial console and the system is running:
 # once nitro's services have settled (none starting or waiting to be
@@ -8,7 +9,7 @@
 # given the world TAG by swctl (--install), or an image already made
 # (--image), booted so.
 #
-# Usage: sudo FLUFFY=/mnt/ci ./boot-test.sh [options] [RECIPE...]
+# Usage: sudo ./boot-test.sh [options] [RECIPE...]
 #        sudo ./boot-test.sh [options] --install TAG
 #        sudo ./boot-test.sh [options] --image FILE
 #
@@ -23,7 +24,7 @@
 #   --analyze     also have the guest send a report of the boot: how
 #                 long it took to settle (the kernel's clock, from its
 #                 start) and nitroctl list
-#   --install TAG instead of RECIPEs from FLUFFY, what an installed system
+#   --install TAG instead of RECIPEs from the store, what an installed system
 #                 starts as: the image bootstrapped (its trust, the
 #                 checkout's), its source pointed at the world TAG of the
 #                 same registry, and swctl upgrade run on it
@@ -40,11 +41,9 @@
 #                 network behind them); without it, the guest has none
 #
 # Environment:
-#   FLUFFY        a Fluffy root holding RECIPEs' lines, and their images
-#                 (RECIPEs alone)
 #   FLUFFY_CACHE_REGISTRY
-#                 the cache swbuild deploy fetches the images FLUFFY lacks
-#                 from (CI's: its build root has only the lines)
+#                 the cache swbuild deploy fetches the images the store
+#                 lacks from (CI's: its store has only the lines)
 #   SIZE          the image's size (default 5G)
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
@@ -61,9 +60,10 @@
 # annotation-style, a Buildkite annotation of them.
 #
 # The image is what an install would make: GPT with a BIOS boot partition
-# and a btrfs root whose subvolume @ is the Fluffy root, holding RECIPEs'
-# images (swbuild deploy); bootstrap.sh prepares the rest (/etc/fstab,
-# /swmount, /boot/grub/grub.cfg...), and Fluffy's grub is installed by
+# and a btrfs root whose subvolume @ is the Fluffy root: RECIPEs'
+# images in /var/sw and their lines as /etc/sw/fstab (swbuild deploy);
+# bootstrap.sh prepares the rest (/swmount, /boot/grub/grub.cfg...),
+# and Fluffy's grub is installed by
 # the image's own /swmount, which mounts the image's packages as at boot,
 # in a mount namespace of their own (unshare -m: swmount mounts in its
 # caller's), and runs grub-install there (sw/swmount.c), so /swmount's
@@ -109,7 +109,7 @@ do
         *) RECIPES+=("$1"); shift ;;
     esac
 done
-# From FLUFFY (RECIPEs, or none: the kept set), unless --install or --image.
+# From the store (RECIPEs, or none: the kept set), unless --install or --image.
 case "${#RECIPES[@]}:${INSTALL:+i}:${IMAGE:+m}" in
     *::|0:i:|0::m) ;;
     *) usage ;;
@@ -141,10 +141,6 @@ then
     BOOT_TEST_UNSHARED=1 exec unshare -m --propagation private "$0" "${args[@]}"
 fi
 
-if test -n "$DEPLOY"
-then
-    FLUFFY="$(realpath "${FLUFFY:?set FLUFFY to the built Fluffy root}")"
-fi
 REPO="$(dirname "$(realpath "$0")")"
 # (common.sh: attach_image, source_point.)
 source "$REPO/common.sh"
@@ -162,9 +158,9 @@ if ! test -x "$REPO/bootstrap.sh"
 then
     die "$REPO has no bootstrap.sh"
 fi
-if test -n "$DEPLOY" && ! test -s "$FLUFFY/sw/.build/fstab"
+if test -n "$DEPLOY" && ! test -s "$REPO/work/sw/fstab"
 then
-    die "$FLUFFY has no built world ($FLUFFY/sw/.build/fstab)"
+    die "the checkout's store has no built world ($REPO/work/sw/fstab)"
 fi
 if ! test -c /dev/kvm
 then
@@ -362,15 +358,14 @@ mkdir -p "$MNT/etc/sw"
 cp "$REPO/boot/grub/ci.head" "$MNT/etc/sw/grub.head"
 cp "$REPO/boot/grub/ci.cmdline" "$MNT/etc/sw/cmdline"
 : > "$MNT/etc/sw/grub.entries"
-# The images a running system of RECIPEs mounts, and their lines as the
-# image's /etc/swbuild/fstab, from FLUFFY's (swbuild deploy: only what
-# their lines name, no earlier build's image FLUFFY/sw may hold), the
-# recipes' paths the caller's; then bootstrap.sh makes the rest of the
-# root: its /etc/sw/fstab from those lines, /swmount, grub.cfg.
-# Or, --install: what an installed system starts as: bootstrapped (its
+# The images a running system of RECIPEs mounts, in /var/sw, and their
+# lines as /etc/sw/fstab, from the store's (swbuild deploy: only what
+# their lines name), the recipes' paths the caller's; then bootstrap.sh
+# makes the rest of the root: /swmount, grub.cfg.  Or,
+# --install: what an installed system starts as: bootstrapped (its
 # trust), its one source pointed at the world TAG of the same registry,
-# and swctl upgrade (the world's kept packages and all they need, into
-# /var/sw and /etc/sw/fstab; /swmount and grub.cfg from them).
+# and swctl upgrade (the world's kept packages and all they need: its
+# /etc/sw/fstab, /var/sw, /swmount and grub.cfg).
 if test -n "$INSTALL"
 then
     if ! (cd "$REPO" && FLUFFY="$MNT" ./bootstrap.sh) > "$OUT/bootstrap.log" 2>&1
@@ -385,7 +380,7 @@ then
         die "swctl upgrade failed on the image"
     fi
 else
-    if ! FLUFFY="$FLUFFY" "$REPO/swbuild" deploy "$MNT" "${RECIPES[@]}" > "$OUT/deploy.log" 2>&1
+    if ! bash "$REPO/swbuild" deploy "$MNT" "${RECIPES[@]}" > "$OUT/deploy.log" 2>&1
     then
         cat "$OUT/deploy.log" >&2
         die "swbuild deploy failed on the image"
@@ -420,7 +415,7 @@ cfg="$MNT/boot/grub/grub.cfg"
 if ! test -f "$cfg"
 then
     cat "$OUT/bootstrap-grub.log" >&2
-    die "no grub.cfg was written on the image (the image mounts no /sw/linux)"
+    die "no grub.cfg was written on the image"
 fi
 cp "$cfg" "$OUT/grub.cfg"
 

@@ -76,8 +76,8 @@ round-2 image is cached (its line in ROUND-2, swbuild resolve's) checked
 against its line in ROUND-1, round 1's world: the same image, converged;
 another, NOT CONVERGED, fatal once all are checked.
 
-Tags found are remembered for the build in /sw/.build/cache-seen of the
-root (FLUFFY), one line "TAG DIGEST" each, swbuild's too (the build step's
+Tags found are remembered for the build in the store's cache-seen
+(work/sw), one line "TAG DIGEST" each, swbuild's too (the build step's
 target found in the cache is not asked for again): while a vetted or
 .built tag is there it names the same image, and every image fetched is
 checked against its digest anyway.  ci/step removes the memo at the
@@ -111,12 +111,21 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import REPO, fstab, plan, registry  # noqa: E402
 
-ROOT = os.environ.get("FLUFFY", "")
-TREE = f"{ROOT}/sw/.build/tree.squashfs"
-FSTAB = f"{ROOT}/sw/.build/fstab"
-SEEN = f"{ROOT}/sw/.build/cache-seen"
+# swbuild's store, the checkout's work/sw (its /var/sw, where its lines
+# say the images are): the images, by name, the build's lines, the
+# deferred build's tree and the memo of tags found.
+STORE = os.path.join(REPO, "work", "sw")
+TREE = os.path.join(STORE, "tree.squashfs")
+FSTAB = os.path.join(STORE, "fstab")
+SEEN = os.path.join(STORE, "cache-seen")
 LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")
 VERIFY = os.environ.get("FLUFFY_VERIFY") == "1"
+
+
+def image_file(l):
+    """The store's file of the line l's image: by its name, which carries
+    its sha256: every line names its image in /var/sw, the store's."""
+    return os.path.join(STORE, os.path.basename(l["source"]))
 
 
 class Cache(registry.Registry):
@@ -178,7 +187,7 @@ class Cache(registry.Registry):
 def swbuild(*args):
     """The checkout's swbuild ARGS, run in the working directory, against
     which its recipe paths are given; its failure, cache.py's."""
-    r = subprocess.run([os.path.join(REPO, "swbuild"), *args])
+    r = subprocess.run(["bash", os.path.join(REPO, "swbuild"), *args])
     if r.returncode:
         sys.exit(r.returncode)
 
@@ -232,7 +241,7 @@ def build(cache, worlds, recipe, round_1=None):
         # image is: it is kept, whatever its digest (a retried step's, say).
         if os.path.exists(TREE):
             cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", None)
-        cache.push(ROOT + l["source"], built, "application/vnd.fluffy.image.v1", l["image"])
+        cache.push(image_file(l), built, "application/vnd.fluffy.image.v1", l["image"])
     if os.path.exists(TREE):
         os.remove(TREE)
     if round_1:
@@ -250,7 +259,7 @@ def keep(l, d):
     the step's artifact; its path."""
     kept = os.path.join(d, os.path.basename(l["source"]))
     os.makedirs(d, exist_ok=True)
-    shutil.copyfile(ROOT + l["source"], kept)
+    shutil.copyfile(image_file(l), kept)
     uid, gid = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
     if uid and gid:
         for f in (d, kept):

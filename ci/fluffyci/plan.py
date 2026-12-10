@@ -24,7 +24,7 @@ def load(targets, worlds=()):
     recipe's path (TARGETs, recipe files' paths: the plan's targets are
     their packages' names; natively, WORLDS: --native-1 FSTAB --cross
     FSTAB, the build's pinned worlds)."""
-    r = subprocess.run([os.path.join(REPO, "swbuild"), "plan", *worlds, *targets], stdout=subprocess.PIPE, text=True)
+    r = subprocess.run(["bash", os.path.join(REPO, "swbuild"), "plan", *worlds, *targets], stdout=subprocess.PIPE, text=True)
     if r.returncode:
         sys.exit(r.returncode)
     return parse(r.stdout)
