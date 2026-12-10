@@ -11,20 +11,20 @@ VERSION=0.9
 # PID 1's supervisor (swmount, PID 1 at boot, execs it).
 KEEP=system
 
-# Leah Neukirchen's nitro, built straight from Fluffy's branch (our
-# commits on upstream's v0.9 tag: the service directory may be a search
-# list, /sw/*/etc/nitro:/etc/nitro, walked by glibc's glob with
-# GLOB_PATHS, GLOB.md 3.2, so nitro finds every package's services
-# itself and a rescan sees the /sw it has now; and nitroctl Reexec
-# PROGRAM NAMESPACE, nitro re-executing as PROGRAM in the mount
-# namespace NAMESPACE, keeping every service as it is, then rescanning,
-# which is how nitro moves into a new generation, swctl's: NOTES,
-# "Applying installs to a running system: generations"; a PROGRAM that
-# can't take over nitro's state goes back to the one that re-executed,
-# in its namespace, so a change of the state's format never stops PID 1.
-# A commit that started each service in a mount namespace of its own is
-# reverted, services in nitro's namespace as upstream's): swbuild
-# fetches the pinned commit with git.
+# Leah Neukirchen's nitro, built from Fluffy's branch, our commits on
+# upstream's v0.9 tag; swbuild fetches the pinned commit with git.  The
+# commits:
+# - the service directory may be a search list, /sw/*/etc/nitro:/etc/nitro,
+#   walked by glibc's glob with GLOB_PATHS (GLOB.md 3.2);
+# - nitroctl Reexec PROGRAM NAMESPACE re-executes nitro as PROGRAM in the
+#   mount namespace NAMESPACE, keeping every service, which is how nitro
+#   moves into a new generation (NOTES, "Applying installs to a running
+#   system: generations");
+# - a PROGRAM that can't take over nitro's state goes back to the one
+#   that re-executed, so a state format change never stops PID 1;
+# - nitro keeps each service's directory open from its start, so a
+#   service whose package is gone still stops with its own down-signal
+#   and finish.
 ARCHIVES=(
     16ff7ea25af1c9c124d3d1ddccc4498e094bd88b https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
 )
@@ -63,10 +63,9 @@ MAKE() {
 }
 
 # No CHECK: nitro's test suite (t/*.rb, make check) is Ruby, which the
-# world doesn't have.  (Our commits' suite, upstream's 46 tests and their
-# own t/1700-search-list.rb and t/1900 to 1902, re-executing, passed with
-# this build's static nitro on a host's Ruby, as root, 1902's namespace
-# needing it, and as a user.)
+# world doesn't have.  The suite, upstream's 46 tests and our commits'
+# t/1700 and t/1900 to 1904, passes with a static nitro on a host's Ruby,
+# as a user and as root, which the namespace tests need.
 
 # nitro and nitroctl; nitroctl also as halt, poweroff and reboot, which
 # it acts on by the name it is run as.
