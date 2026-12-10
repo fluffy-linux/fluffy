@@ -1,0 +1,147 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=261.2
+
+# Kept from the start (KEEP=system): the system's log, every service's
+# output (nitro connects it to journald's stream socket) and syslog(3)'s
+# (/dev/log), from the boot on.
+KEEP=system
+
+# systemd's journal alone: systemd-journald, journalctl and systemd-cat,
+# built straight from Fluffy's branch of systemd, fluffy/v261.2, as
+# sw/udev builds udev from it (Fluffy's service supervisor is nitro, not
+# systemd).  The branch's commits it relies on: journald.conf read from
+# every package's etc (/sw/*/etc/systemd/journald.conf), /etc's last.
+ARCHIVES=(
+    ac4f1d73c4bbc3de57109529d61d6f650ceba88e https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
+    2b3122b19b2b95ed98195effe6fda453e9d54d85fc9ebf5612fa5d89c298ad21 file://journald.conf
+    a688af63ae439ce19261b74b42e8f42eb199ab145f5e470b9b86f5bb2edbdf7f file://journald.nitro-journald
+)
+
+# What the programs load: libsystemd-shared links glibc alone and loads
+# the rest by dlopen when it needs them: zstd, which journald compresses
+# the journal's files with, and acl, with which it lets each user read
+# their own journal.
+NEEDS=(
+    acl
+    glibc
+    zstd
+)
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        acl
+        bash
+        binutils
+        coreutils
+        diffutils
+        findutils
+        gawk
+        gcc
+        glibc
+        gperf
+        grep
+        jinja2
+        kmod
+        libcap
+        libgcc
+        libxcrypt
+        linux-headers
+        markupsafe
+        meson
+        ninja
+        openssl
+        pkgconf
+        python
+        sed
+        util-linux-pass1
+        zstd
+    )
+else
+    BUILD_NEEDS=(
+        acl
+        bash
+        binutils
+        coreutils
+        diffutils
+        findutils
+        gawk
+        gcc
+        glibc
+        gperf
+        grep
+        jinja2
+        kmod
+        libcap
+        libgcc
+        libxcrypt
+        linux-headers
+        markupsafe
+        meson
+        ninja
+        openssl
+        pkgconf
+        python
+        sed
+        util-linux
+        zstd
+    )
+fi
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    mkdir -p build
+    cd build
+
+    # sw/udev's options (the libraries libsystemd-shared loads named the
+    # same way), but zstd for the journal's compression and neither lz4
+    # nor xz, which journald only reads; journalctl linked to
+    # libsystemd-shared as journald and systemd-cat must be.
+    meson setup .. \
+        --prefix=/sw/journald \
+        --buildtype=release \
+        -Dmode=release \
+        -Dlogind=false \
+        -Dvconsole=false \
+        -Dacl=enabled \
+        -Dblkid=enabled \
+        -Dkmod=enabled \
+        -Dlibcrypt=enabled \
+        -Dlibmount=enabled \
+        -Dopenssl=enabled \
+        -Dzstd=enabled \
+        -Dlz4=disabled \
+        -Dxz=disabled \
+        -Dlink-journalctl-shared=true \
+        -Dman=disabled \
+        -Dnobody-group=nogroup \
+        -Dsplit-bin=false \
+        -Duser-path=/sw/*/bin \
+        -Dvendor-pkg-prefix=/sw
+
+    ninja systemd-journald journalctl systemd-cat
+}
+
+# journald's programs in bin (Fluffy has no libexec), libsystemd-shared,
+# which they link, in lib, where ld.so looks (/sw/*/lib); the package's
+# journald.conf, read before /etc's; and nitro's service.
+INSTALL() {
+    config_shell
+    cd build
+    local d=$DESTDIR/sw/journald
+    install -vdm755 $d/{bin,lib,etc/systemd}
+    install -vm755 systemd-journald journalctl systemd-cat $d/bin/
+    install -vm755 src/shared/libsystemd-shared-${VERSION%%.*}.so $d/lib/
+    install -vm644 ../../journald.conf $d/etc/systemd/journald.conf
+    install -Dm0755 ../../journald.nitro-journald $d/etc/nitro/journald/run
+    drop_docs $d
+}

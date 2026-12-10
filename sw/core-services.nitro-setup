@@ -13,6 +13,10 @@ export PATH='/sw/*/bin'
 # bare, the pseudo-terminals (group tty, 5) and the shared memory.
 mount -n -t proc -o nosuid,nodev,noexec proc /proc
 mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+# The cgroup tree (version 2), which nitro doesn't use: journald reads its
+# processes' cgroups (/proc/PID/cgroup, which has no "0::" line until
+# cgroup2 is first mounted) and won't start without them.
+mount -t cgroup2 -o nosuid,nodev,noexec cgroup2 /sys/fs/cgroup
 mkdir -p /dev/pts /dev/shm
 mount -t devpts -o nosuid,noexec,mode=0620,gid=5 devpts /dev/pts
 mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm
@@ -25,6 +29,8 @@ ln -sfn /proc/self/fd /dev/fd
 ln -sfn /proc/self/fd/0 /dev/stdin
 ln -sfn /proc/self/fd/1 /dev/stdout
 ln -sfn /proc/self/fd/2 /dev/stderr
+# syslog(3)'s socket: journald's, which it binds when it starts.
+ln -sfn /run/systemd/journal/dev-log /dev/log
 
 # The hostname: /etc/hostname's, else fluffy.
 host=fluffy
@@ -42,9 +48,27 @@ ip link set lo up
 # utmp, which login writes the session to, there and empty at each boot.
 true > /run/utmp
 
-# LOG first: a service nitro starts before LOG runs writes to the
-# console for good (nitro wires LOG's pipe at a service's start).
-nitroctl up LOG
+# The machine's ID, made once if there is none (bootstrap.sh makes it at
+# install): the journal's files are kept under it (/var/log/journal/ID),
+# and dbus reads it.
+if ! test -s /etc/machine-id
+then
+    tr -d '-' < /proc/sys/kernel/random/uuid > /etc/machine-id
+fi
+
+# journald first, and until its stream socket is there (at most 5 s): a
+# service is connected to journald when nitro starts it, and one started
+# without it writes to the console until it is restarted.  journald is
+# told nothing of readiness, so its socket is waited for.
+nitroctl up journald
+for i in {1..500}
+do
+    if test -S /run/systemd/journal/stdout
+    then
+        break
+    fi
+    sleep 0.01
+done
 
 # A getty on each serial console the kernel was given (console=ttyS0 and
 # the like: /sys/class/tty/console/active), as on every virtual machine

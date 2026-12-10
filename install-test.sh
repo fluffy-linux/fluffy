@@ -714,15 +714,15 @@ fi
 whole
 running "after swctl remove world"
 # swctl status names what needs a restart: the services started at boot
-# and the processes outside nitro (?).
+# (journald, udevd, the getty) and the processes outside nitro (?).
 if behind="$("$swctl" status)"
 then
     fail "swctl status says nothing needs a restart after swctl remove world"
 fi
 echo "swctl status after remove world: ${behind//$'\n'/, }"
-if ! [[ "$behind" == *"udevd: "*" (needs restart)"* && "$behind" == *"LOG: "* && "$behind" == *"?: "* ]]
+if ! [[ "$behind" == *"udevd: "*" (needs restart)"* && "$behind" == *"journald: "* && "$behind" == *"?: "* ]]
 then
-    fail "swctl status doesn't name udevd, LOG and ? as needing a restart: $behind"
+    fail "swctl status doesn't name udevd, journald and ? as needing a restart: $behind"
 fi
 udevd="$(nitroctl pidof udevd)"
 nitroctl restart udevd

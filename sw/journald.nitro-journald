@@ -1,0 +1,17 @@
+#!/sw/bash/bin/bash
+# nitro's journald: systemd-journald, in the foreground (nitro supervises
+# it).  It binds its own sockets in /run/systemd/journal (stdout, the
+# services' streams; socket, the native protocol; dev-log, syslog's),
+# reads the kernel's (/dev/kmsg) and logs its own messages there, as
+# under systemd (on the console otherwise, its stderr when nitro starts
+# it: a tty), where it takes them back.
+# /dev/log, syslog(3)'s socket, links to dev-log (core-services'
+# SYS/setup makes the link at each boot).  "flushed" tells it /var is
+# writable (/ is read-write from the boot, grub's rw), so it writes
+# /var/log/journal from its start, not /run/log/journal until
+# journalctl --flush, which systemd runs once /var is mounted.
+export PATH='/sw/*/bin'
+export SYSTEMD_LOG_TARGET=kmsg
+mkdir -p /run/systemd/journal
+true > /run/systemd/journal/flushed
+exec systemd-journald
