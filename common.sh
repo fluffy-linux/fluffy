@@ -888,9 +888,16 @@ reg_curl() {
 }
 
 # reg_manifest TAG VAR: into VAR, the tag's manifest; 0 found, 1 not
-# there, 2 on failure.
+# there, 2 on failure.  A tag naming an OCI image index (a world joined
+# for every architecture CI builds, as a multi-architecture container
+# image is: ci/promote.py --join) gives the manifest of this machine's
+# architecture's world, the one its entry's platform names (linux/amd64
+# for HOSTTYPE x86_64, linux/arm64 for aarch64), fetched by its digest;
+# 1 when the index names none.  The index is read entry by entry, each a
+# JSON object of objects (its platform) within its array; the world
+# chosen is signed (swctl checks it), the index isn't.
 reg_manifest() {
-    local out code
+    local out code rest entry platform digest=""
     local -n __manifest_out="$2"
     if ! reg_auth
     then
@@ -898,14 +905,51 @@ reg_manifest() {
         return 2
     fi
     out="$(reg_curl "" -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
-        -H "Accept: application/vnd.oci.image.manifest.v1+json" "$reg_v2/manifests/$1")" || out=$'\n000'
+        -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" \
+        "$reg_v2/manifests/$1")" || out=$'\n000'
     code="${out##*$'\n'}"
     case "$code" in
         200) ;;
         404) return 1 ;;
         *) log "registry: GET manifest $1: HTTP $code"; return 2 ;;
     esac
-    __manifest_out="${out%$'\n'*}"
+    out="${out%$'\n'*}"
+    if ! [[ "$out" =~ \"mediaType\"[[:space:]]*:[[:space:]]*\"application/vnd\.oci\.image\.index\.v1\+json\" ]]
+    then
+        __manifest_out="$out"
+        return 0
+    fi
+    # (By its digest, the manifest is one: an index naming an index isn't
+    # a world's.)
+    if [[ "$1" == sha256:* ]]
+    then
+        log "registry: $1 is an index, not a world's manifest"
+        return 2
+    fi
+    case "$HOSTTYPE" in
+        x86_64) platform=amd64 ;;
+        aarch64) platform=arm64 ;;
+        *) log "registry: no world is built for $HOSTTYPE"; return 1 ;;
+    esac
+    rest="${out#*\"manifests\"*\[}"
+    while [[ "$rest" =~ ^[[:space:],]*(\{([^{}]|\{[^{}]*\})*\}) ]]
+    do
+        entry="${BASH_REMATCH[1]}"
+        rest="${rest#*"$entry"}"
+        if [[ "$entry" =~ \"architecture\"[[:space:]]*:[[:space:]]*\"$platform\" ]] &&
+            [[ "$entry" =~ \"os\"[[:space:]]*:[[:space:]]*\"linux\" ]] &&
+            [[ "$entry" =~ \"digest\"[[:space:]]*:[[:space:]]*\"(sha256:[0-9a-f]{64})\" ]]
+        then
+            digest="${BASH_REMATCH[1]}"
+            break
+        fi
+    done
+    if test -z "$digest"
+    then
+        log "registry: $1 names no world of linux/$platform"
+        return 1
+    fi
+    reg_manifest "$digest" "$2"
 }
 
 # reg_image_digests VAR DIR TAG...: into the associative array VAR, by
