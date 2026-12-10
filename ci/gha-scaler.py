@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""ci/gha-scaler.py: start GitHub-hosted runners for the gha, gha-promote and
-mirror queues' jobs.
+"""ci/gha-scaler.py: start GitHub-hosted runners for the gha, gha-arm64,
+gha-promote, gha-arm64-promote and mirror queues' jobs.
 
 Run by .github/workflows/buildkite-agent.yml's scaler job, one per branch
 (its concurrency group), on a push and every 15 minutes.  Every 30 s it reads
-each queue (gha; gha-promote, for promote steps; mirror, for the mirror
-sync) from Buildkite's agent metrics and starts agent runs of the same
-workflow (workflow_dispatch, its input queue naming the queue) while jobs
-wait beyond the idle agents and the agent runs whose agent hasn't connected
-yet (a run takes about 2 minutes to set its runner up), keeping at most MAX
-agent runs in flight for gha, one for gha-promote and MIRROR_MAX for mirror
-(its sync is mostly network-bound, and each agent takes jobs back to back).
+each queue (gha and gha-arm64, x86_64's and aarch64's builds; gha-promote
+and gha-arm64-promote, their promote steps; mirror, for the mirror sync)
+from Buildkite's agent metrics and starts agent runs of the same workflow
+(workflow_dispatch, its input queue naming the queue, which picks the
+runner: ubuntu-24.04-arm for the -arm64 queues) while jobs wait beyond the
+idle agents and the agent runs whose agent hasn't connected yet (a run
+takes about 2 minutes to set its runner up), keeping at most MAX agent
+runs in flight for each build queue, one for each promote queue and
+MIRROR_MAX for mirror (its sync is mostly network-bound, and each agent
+takes jobs back to back).
 A run is the queue's by its name, "agent <queue>" (the workflow's
 run-name).  Being the only one deciding, the
 cap is exact.  It exits after QUIET seconds with no job waiting or running
@@ -58,7 +61,7 @@ def call(url, auth, method="GET", body=None):
     return json.loads(r.stdout) if r.stdout.strip() else {}
 
 
-QUEUES = {"gha": MAX, "gha-promote": 1, "mirror": MIRROR_MAX}
+QUEUES = {"gha": MAX, "gha-arm64": MAX, "gha-promote": 1, "gha-arm64-promote": 1, "mirror": MIRROR_MAX}
 
 
 def queue_of(run):

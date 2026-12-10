@@ -1,21 +1,26 @@
 # Buildkite agents on GitHub-hosted runners, for Fluffy's own CI (the gha
-# queue).  GitHub's terms allow GitHub-hosted runners for "the production,
+# queue, and gha-arm64 for aarch64's half of a build).  GitHub's terms allow GitHub-hosted runners for "the production,
 # testing, deployment, or publication of the software project" of the
 # repository: this builds, tests and publishes Fluffy, and nothing else.
 #
 # Four jobs:
 # - scaler, on a push and every 15 minutes (for a retried job or a build
 #   started in Buildkite), one per branch (its concurrency group): it
-#   starts agent runs of this workflow while gha (or gha-promote, or
-#   mirror) has jobs waiting, at most 8 at once for gha, and ends when the
-#   queues have been quiet for 5 minutes (ci/gha-scaler.py).  The only job
-#   that may start workflows.
+#   starts agent runs of this workflow while gha or gha-arm64 (or a
+#   promote queue, or mirror) has jobs waiting, at most 8 at once for
+#   each build queue, and ends when the queues have been quiet for 5
+#   minutes (ci/gha-scaler.py).  The only job that may start workflows.
+#   (Schedules run on the default branch alone: another branch's scaler
+#   starts on its pushes.)
 # - agent, on workflow_dispatch (what the scaler starts): a runner set up
-#   from the infra repository's provision/, taking gha's jobs back to back until 15 idle
-#   minutes (ci/gha-agent.sh).
-# - promote-agent, on workflow_dispatch for the gha-promote queue: the
-#   same, for one promote step, the only job given the world manifests'
-#   signing key (the secret FLUFFY_WORLD_SIGNING_KEY); it runs no build.
+#   from the infra repository's provision/, taking its queue's jobs back
+#   to back until 15 idle minutes (ci/gha-agent.sh): gha's on an x86_64
+#   runner, gha-arm64's on an aarch64 one (ubuntu-24.04-arm), each
+#   architecture's half of a build on its own.
+# - promote-agent, on workflow_dispatch for gha-promote or
+#   gha-arm64-promote (on its architecture's runner): the same, for one
+#   promote step, the only job given the world manifests' signing key
+#   (the secret FLUFFY_WORLD_SIGNING_KEY); it runs no build.
 # - mirror-agent, on workflow_dispatch for the mirror queue: the mirror
 #   sync's agent (mirror/), the only job given the mirror GitHub App's
 #   key (MIRROR_APP_ID, MIRROR_APP_PRIVATE_KEY and, optionally,
@@ -28,13 +33,13 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('agent {0}', in
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "arm64-attempt-0"]
   workflow_dispatch:
     inputs:
       queue:
         description: "The Buildkite queue the agent serves"
         type: choice
-        options: [gha, gha-promote, mirror]
+        options: [gha, gha-arm64, gha-promote, gha-arm64-promote, mirror]
         default: gha
   schedule:
     - cron: "*/15 * * * *"
@@ -63,8 +68,8 @@ jobs:
           python3 -I /tmp/gha-scaler.py
 
   agent:
-    if: github.event_name == 'workflow_dispatch' && inputs.queue != 'gha-promote' && inputs.queue != 'mirror'
-    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch' && (inputs.queue == 'gha' || inputs.queue == 'gha-arm64')
+    runs-on: ${{ inputs.queue == 'gha-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 350
     permissions:
       contents: read
@@ -74,14 +79,15 @@ jobs:
         env:
           BUILDKITE_AGENT_TOKEN: ${{ secrets.BUILDKITE_AGENT_TOKEN }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AGENT_QUEUE: ${{ inputs.queue }}
         run: |
           curl -fsSL -o /tmp/gha-agent.sh \
             "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/ci/gha-agent.sh"
           bash /tmp/gha-agent.sh
 
   promote-agent:
-    if: github.event_name == 'workflow_dispatch' && inputs.queue == 'gha-promote'
-    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch' && (inputs.queue == 'gha-promote' || inputs.queue == 'gha-arm64-promote')
+    runs-on: ${{ inputs.queue == 'gha-arm64-promote' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -91,7 +97,7 @@ jobs:
         env:
           BUILDKITE_AGENT_TOKEN: ${{ secrets.BUILDKITE_AGENT_TOKEN }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          AGENT_QUEUE: gha-promote
+          AGENT_QUEUE: ${{ inputs.queue }}
           FLUFFY_WORLD_SIGNING_KEY: ${{ secrets.FLUFFY_WORLD_SIGNING_KEY }}
         run: |
           curl -fsSL -o /tmp/gha-agent.sh \

@@ -1,26 +1,31 @@
 #!/usr/bin/env bash
 # ci/gha-agent.sh: make a GitHub-hosted runner a Fluffy CI agent for one
-# queue (AGENT_QUEUE: gha, gha-promote or mirror), and run its jobs until
-# it has been idle: 15 minutes on gha, up to 10 for gha-promote's one job,
-# 2 on mirror.  The workflow's scaler job (ci/gha-scaler.py) starts these
+# queue (AGENT_QUEUE: gha, gha-arm64, gha-promote, gha-arm64-promote or
+# mirror), and run its jobs until it has been idle: 15 minutes on gha and
+# gha-arm64, up to 10 for a promote queue's one job, 2 on mirror.  The
+# -arm64 queues are aarch64's (ubuntu-24.04-arm runners), the others
+# x86_64's: a build's architecture is its runner's (swbuild's recipe
+# checksums name it), so an agent refuses a queue of the other.  The workflow's scaler job (ci/gha-scaler.py) starts these
 # runs.  Called by .github/workflows/buildkite-agent.yml, as the runner's
 # user, which has passwordless sudo.
 #
 # The host is set up by the infra repository's provision/provision.sh (the
 # host tools, ctypes.sh, ORAS, the Buildkite agent package), at
-# the versions in provision/versions.  Then the pipeline's root /mnt/ci (a
+# the versions in provision/versions, for either architecture (ORAS's
+# build is the machine's).  Then the pipeline's root /mnt/ci (a
 # bind mount of itself, on the runner's larger /mnt disk) and the build
 # directory.
 #
 # Environment (from the workflow):
 #   BUILDKITE_AGENT_TOKEN   the cluster's agent token (an Actions secret)
-#   GHCR_TOKEN              gha and gha-promote: the job's GITHUB_TOKEN
+#   GHCR_TOKEN              build and promote queues: the job's GITHUB_TOKEN
 #                           (packages: write), for the binary cache
 #   INFRA_REF               the infra commit to provision from (default main)
-#   AGENT_QUEUE             the queue to take jobs from: gha (the default);
-#                           gha-promote, CI's promote steps alone; or mirror,
-#                           the mirror sync's (mirror/)
-#   FLUFFY_WORLD_SIGNING_KEY  gha-promote only: the signify secret key the
+#   AGENT_QUEUE             the queue to take jobs from: gha (the default)
+#                           or gha-arm64; gha-promote or gha-arm64-promote,
+#                           CI's promote steps alone; or mirror, the mirror
+#                           sync's (mirror/)
+#   FLUFFY_WORLD_SIGNING_KEY  promote queues only: the signify secret key the
 #                           world manifests are signed with (an Actions
 #                           secret given to the workflow's promote-agent
 #                           job alone)
@@ -32,8 +37,8 @@
 #   GITHUB_REPOSITORY, GITHUB_SHA  (set by Actions) where the mirror's
 #                           token helper and hooks come from
 #
-# A gha-promote agent takes one job and exits: the signing key is never on
-# a runner that runs anything but a promote step, and no build runs there.
+# A promote agent takes one job and exits: the signing key is never on a
+# runner that runs anything but a promote step, and no build runs there.
 #
 # A mirror agent runs as a user of its own, fluffy-mirror, without sudo
 # (the runner's user has it, and could read any file), and takes the
@@ -55,12 +60,12 @@ refuse() {
     fi
 }
 case "$AGENT_QUEUE" in
-    gha)
+    gha|gha-arm64)
         : "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
         refuse FLUFFY_WORLD_SIGNING_KEY
         refuse MIRROR_APP_PRIVATE_KEY
         ;;
-    gha-promote)
+    gha-promote|gha-arm64-promote)
         : "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
         : "${FLUFFY_WORLD_SIGNING_KEY:?the signify secret key of the world manifests}"
         refuse MIRROR_APP_PRIVATE_KEY
@@ -73,10 +78,19 @@ case "$AGENT_QUEUE" in
         refuse FLUFFY_WORLD_SIGNING_KEY
         ;;
     *)
-        echo "AGENT_QUEUE: gha, gha-promote or mirror, not $AGENT_QUEUE" >&2
+        echo "AGENT_QUEUE: gha, gha-arm64, gha-promote, gha-arm64-promote or mirror, not $AGENT_QUEUE" >&2
         exit 1
         ;;
 esac
+case "$AGENT_QUEUE" in
+    gha-arm64*) arch=aarch64 ;;
+    *) arch=x86_64 ;;
+esac
+if test "$(uname -m)" != "$arch"
+then
+    echo "$AGENT_QUEUE's agents are $arch's, and this runner is $(uname -m)" >&2
+    exit 1
+fi
 
 echo "--- disk"
 # The runner image's preinstalled SDKs stay: removing them took 2.5
@@ -173,14 +187,18 @@ then
             --disconnect-after-idle-timeout 120
 fi
 
-echo "--- kvm"
-# GitHub's Linux runners have /dev/kvm; let the agent's user open it, as
-# GitHub's documentation does.
-echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
-    | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
-sudo udevadm control --reload-rules
-sudo udevadm trigger --name-match=kvm
-ls -l /dev/kvm
+# GitHub's x86_64 Linux runners have /dev/kvm; let the agent's user open
+# it, as GitHub's documentation does, for the boot and install tests.
+# aarch64's agents boot nothing yet (ci/pipeline.py's BOOTS).
+if test "$arch" = x86_64
+then
+    echo "--- kvm"
+    echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+        | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+    sudo udevadm control --reload-rules
+    sudo udevadm trigger --name-match=kvm
+    ls -l /dev/kvm
+fi
 
 echo "--- root"
 sudo mkdir -p /mnt/ci /mnt/buildkite/builds
@@ -205,9 +223,9 @@ agent_env=() agent_flags=(--disconnect-after-idle-timeout 900)
 # The world's signing key, as the token: root's only, in memory, named
 # .sec so that signify's signatures say "verify with toushun.fstab.pub".
 # Only promote steps sign, with signify (Ubuntu's signify-openbsd, which
-# provisioning installs on every agent).  A gha-promote agent takes its one
+# provisioning installs on every agent).  A promote agent takes its one
 # job, waiting up to 10 minutes for it, and exits.
-if test "$AGENT_QUEUE" = gha-promote
+if test "${AGENT_QUEUE%-promote}" != "$AGENT_QUEUE"
 then
     sudo install -m 600 /dev/null /run/fluffy-ci/toushun.fstab.sec
     printf '%s\n' "$FLUFFY_WORLD_SIGNING_KEY" | sudo tee /run/fluffy-ci/toushun.fstab.sec > /dev/null
