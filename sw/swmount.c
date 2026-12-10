@@ -139,14 +139,12 @@ static int loop_mount_squashfs(int file_fd, const char *image_path, const char *
     return 0;
 }
 
-/* A line of an fstab, as getmntent read it: its mount point (/sw/NAME,
- * checked when it is mounted: mount_line), its image, its type, and its
- * image opened (fd, or -1 and errno: open_images).  A table: an fstab's
- * lines, in its order. */
+/* A line of an fstab, as getmntent read it: its mount point, its image,
+ * and its image opened (fd, or -1 and errno: open_images).  A table: an
+ * fstab's lines, in its order. */
 struct line {
     char *dir;
     char *image;
-    char *type;
     int fd;
     int errno_open;
 };
@@ -156,9 +154,9 @@ struct table {
 };
 
 /* read_table: the fstab PATH's lines into T; -1, said, if there is none
- * (or no memory for it), or if two of its lines mount on one mount point:
- * one would hide the other, the image the fstab names not the one seen,
- * so the table is wrong, whoever wrote it, and none of it is mounted. */
+ * (or no memory for it).  Nothing in them is checked: the fstab is
+ * swctl's (or bootstrap.sh's, or swbuild's), which wrote it right; a line
+ * that can't be mounted fails when it is (mount_tree). */
 static int read_table(const char *path, struct table *t)
 {
     FILE *fp = setmntent(path, "r");
@@ -180,16 +178,8 @@ static int read_table(const char *path, struct table *t)
         struct line *l = &t->lines[t->n++];
         l->dir = strdup(ent->mnt_dir);
         l->image = strdup(ent->mnt_fsname);
-        l->type = strdup(ent->mnt_type);
         l->fd = -1;
         l->errno_open = ENOENT;
-        for (int i = 0; i < t->n - 1; i++)
-            if (!strcmp(t->lines[i].dir, l->dir)) {
-                fprintf(stderr, "swmount: %s: two lines mount on %s (%s and %s): none mounted\n",
-                        path, l->dir, t->lines[i].image, l->image);
-                endmntent(fp);
-                return -1;
-            }
     }
     endmntent(fp);
     return 0;
@@ -206,41 +196,17 @@ static void open_images(struct table *t)
     }
 }
 
-/* pkg_name: the package a line mounts, its mount point's last part. */
-static const char *pkg_name(const struct line *l)
+/* mount_line: the line L's image (opened: open_images) mounted on its
+ * mount point, made if missing, as a squashfs; -1, said, if it isn't. */
+static int mount_line(const struct line *l)
 {
-    const char *slash = strrchr(l->dir, '/');
-    return slash ? slash + 1 : l->dir;
-}
-
-/* mount_line: the line L's package, its image opened (open_images),
- * mounted on TREE/NAME; -1, said, if it isn't. */
-static int mount_line(const char *tree, const struct line *l)
-{
-    /* NAME: one component, not . or .. */
-    const char *name = l->dir + strlen(SW_DIR "/");
-    char target[4096];
-    if (strncmp(l->dir, SW_DIR "/", strlen(SW_DIR "/")) != 0 || !*name ||
-        strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) {
-        fprintf(stderr, "swmount: not mounted: %s on %s, which is no %s/NAME\n",
-                l->image, l->dir, SW_DIR);
-        return -1;
-    }
-    /* A package's line, as libmount wrote it: a squashfs.  (getmntent
-     * skips no line: one it can't use fails here, by name.) */
-    if (strcmp(l->type, "squashfs") != 0) {
-        fprintf(stderr, "swmount: not mounted: %s on %s, of type '%s', not squashfs\n",
-                l->image, l->dir, l->type);
-        return -1;
-    }
     if (l->fd < 0) {
         fprintf(stderr, "swmount: open %s failed: %s\n", l->image, strerror(l->errno_open));
         fprintf(stderr, "swmount: not mounted: %s on %s\n", l->image, l->dir);
         return -1;
     }
-    snprintf(target, sizeof(target), "%s/%s", tree, name);
-    if ((mkdir(target, 0755) == 0 || errno == EEXIST) &&
-        loop_mount_squashfs(l->fd, l->image, target) == 0)
+    if ((mkdir(l->dir, 0755) == 0 || errno == EEXIST) &&
+        loop_mount_squashfs(l->fd, l->image, l->dir) == 0)
         return 0;
     fprintf(stderr, "swmount: not mounted: %s on %s\n", l->image, l->dir);
     return -1;
@@ -274,15 +240,15 @@ static void image_of(const char *dir, char *buf, size_t len)
 }
 
 /* carry_over: for each of T's lines, the running tree's mount of it,
- * cloned (open_tree), where /sw/NAME is a package's mount (a device of
- * its own) from the image the line names: a clone shares the running
+ * cloned (open_tree), where its mount point is a package's mount (a
+ * device of its own) from the image the line names: a clone shares the running
  * tree's loop device, so a new tree costs only what it changes.
  * -1 where there is none (a package mounted from its image by
  * mount_tree).  The clones, T's lines' in order; NULL, said, if not. */
 static int *carry_over(struct table *t)
 {
     struct stat sw, st;
-    char dir[4096], was[4096];
+    char was[4096];
     int *carry = calloc(t->n ? (size_t)t->n : 1, sizeof(*carry));
     if (!carry || stat(SW_DIR, &sw) < 0) {
         fprintf(stderr, "swmount: no %s: %s\n", SW_DIR, strerror(errno));
@@ -291,17 +257,16 @@ static int *carry_over(struct table *t)
     for (int i = 0; i < t->n; i++) {
         struct line *l = &t->lines[i];
         carry[i] = -1;
-        /* What the running tree has on /sw/NAME: a package's mount (a
-         * device of its own), and its image; or nothing. */
-        snprintf(dir, sizeof(dir), "%s/%s", SW_DIR, pkg_name(l));
-        if (stat(dir, &st) < 0 || st.st_dev == sw.st_dev)
+        /* What the running tree has there: a package's mount (a device
+         * of its own), and its image; or nothing. */
+        if (stat(l->dir, &st) < 0 || st.st_dev == sw.st_dev)
             continue;
-        image_of(dir, was, sizeof(was));
+        image_of(l->dir, was, sizeof(was));
         if (strcmp(was, l->image) != 0)
             continue;
-        carry[i] = open_tree(AT_FDCWD, dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
+        carry[i] = open_tree(AT_FDCWD, l->dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
         if (carry[i] < 0) {
-            fprintf(stderr, "swmount: %s not cloned: %s\n", dir, strerror(errno));
+            fprintf(stderr, "swmount: %s not cloned: %s\n", l->dir, strerror(errno));
             return NULL;
         }
     }
@@ -358,10 +323,10 @@ static int *replace_tree(struct table *t)
 }
 
 /* mount_tree: /sw, a tmpfs of its own on the anchor (replace_tree),
- * holding the packages of the fstab T, each line's on /sw/NAME, each
- * named when it isn't mounted, then made read-only.  CARRY[i], for T's
- * line i, a clone of the running tree's mount of it (carry_over), is put
- * on /sw/NAME as it is, its loop device shared with the running tree;
+ * holding the packages of the fstab T, each line's image on its mount
+ * point, each named when it isn't mounted, then made read-only.  CARRY[i],
+ * for T's line i, a clone of the running tree's mount of it (carry_over),
+ * is put there as it is, its loop device shared with the running tree;
  * where it is -1, the package is mounted from its image.  How many
  * weren't mounted (-1: no /sw made).  Nothing is written to the root, as
  * PID 1 and in a chroot alike; the root's /sw lies beneath, as it is. */
@@ -375,17 +340,15 @@ static int mount_tree(struct table *t, const int *carry)
     }
     for (int i = 0; i < t->n; i++) {
         struct line *l = &t->lines[i];
-        char target[4096];
         if (carry[i] >= 0) {
-            snprintf(target, sizeof(target), "%s/%s", SW_DIR, pkg_name(l));
-            if ((mkdir(target, 0755) < 0 && errno != EEXIST) ||
-                move_mount(carry[i], "", AT_FDCWD, target, MOVE_MOUNT_F_EMPTY_PATH) < 0) {
+            if ((mkdir(l->dir, 0755) < 0 && errno != EEXIST) ||
+                move_mount(carry[i], "", AT_FDCWD, l->dir, MOVE_MOUNT_F_EMPTY_PATH) < 0) {
                 fprintf(stderr, "swmount: %s not carried over: %s\n", l->dir, strerror(errno));
                 failed++;
             } else {
                 carried++;
             }
-        } else if (mount_line(SW_DIR, l) == 0) {
+        } else if (mount_line(l) == 0) {
             mounted++;
         } else {
             failed++;
