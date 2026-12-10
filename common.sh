@@ -494,14 +494,11 @@ mount_field() {
     __mf="$(findmnt -f -d backward -n -o "$3" --target "$2" 2> /dev/null)" || __mf=""
 }
 
-# install_swmount ROOT IMAGE: ROOT's /swmount, the boot's PID 1 (grub's
-# init=/swmount), made IMAGE's bin/swmount, at once (a rename), when it
-# differs: swctl's after a change, bootstrap.sh's on a root it prepares.
-# swmount runs from the root itself, before anything is mounted, so a new
-# swmount image takes effect at boot only through /swmount.  IMAGE is
-# mounted in a mount namespace of a subshell's own, gone with it.  The
-# /init of the time before swmount, if the root still has one, goes: no
-# entry boots it.
+# install_swmount ROOT IMAGE: ROOT's /swmount replaced by IMAGE's
+# bin/swmount in one rename, when they differ.  /swmount is grub's
+# init=/swmount: it runs before anything is mounted, so it must be a file
+# on the root itself.  swctl calls this for a change, bootstrap.sh for a
+# new root.  IMAGE is mounted in a mount namespace of a subshell's own.
 install_swmount() {
     local tmp new="$1/swmount.new"
     tmp="$(mktemp -d)"
@@ -517,7 +514,6 @@ install_swmount() {
         fatal "no bin/swmount from $2: $1/swmount left as it is"
     fi
     rmdir "$tmp"
-    rm -f "$1/init"
     # (Compared by sha256sum, coreutils', which swctl NEEDS: cmp is
     # diffutils', which no package the system keeps needs.)
     if test -f "$1/swmount" && test "$(sha256sum < "$new")" == "$(sha256sum < "$1/swmount")"
