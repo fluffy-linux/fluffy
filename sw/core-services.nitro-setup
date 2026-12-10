@@ -17,23 +17,6 @@ mkdir -p /dev/pts /dev/shm
 mount -t devpts -o nosuid,noexec,mode=0620,gid=5 devpts /dev/pts
 mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm
 
-# / read-write, with /etc/fstab's options for it, unless it is so already:
-# a snapshot booted from grub is an overlay, read-write from the start,
-# whose options are not /etc/fstab's (swmount.c, overlay_root).
-root_opts=""
-while read -r dev mnt type opts rest
-do
-    if test "$mnt" == /
-    then
-        root_opts="$opts"
-    fi
-done < /proc/mounts
-case ",$root_opts," in
-*,ro,*)
-    mount -o remount,rw /
-    ;;
-esac
-
 # /tmp a tmpfs.
 mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp
 

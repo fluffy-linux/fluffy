@@ -30,10 +30,9 @@ mkdir -pv "$FLUFFY/var/log"
 
 # Mount points for the virtual kernel file systems, as LFS makes them
 # ("Preparing Virtual Kernel File Systems").  The root has to bring them:
-# the kernel mounts it read-only, its devtmpfs automount needs /dev, and
-# nitro (/run) and core-services' SYS/setup (/proc, /sys) mount on it as
-# it is (SYS/setup remounts it read-write after), so it cannot make them
-# itself.
+# the kernel's devtmpfs automount needs /dev, and a snapshot booted from
+# grub is read-only under its overlay, where nitro (/run) and
+# core-services' SYS/setup (/proc, /sys) mount too.
 mkdir -pv "$FLUFFY"/{dev,proc,sys,run}
 
 if test ! -f "$FLUFFY/etc/machine-id"
@@ -41,23 +40,9 @@ then
     tr -d '-' < /proc/sys/kernel/random/uuid > "$FLUFFY/etc/machine-id"
 fi
 
-# /etc/fstab: the root's own line, the file system FLUFFY shows (root_of:
-# btrfs, its subvolume), for core-services' SYS/setup to remount it read-write
-# (mount -o remount,rw / takes the line's options).  A root on
-# another file system (a build root on a CI runner's disk) never boots,
-# and gets none.
-declare -A r=()
-if test ! -f "$FLUFFY/etc/fstab" && root_of r "$FLUFFY" && test -n "${r[uuid]}"
-then
-    table_new t
-    table_add fs "$t"
-    call mnt_fs_set_source "$fs" "string:UUID=${r[uuid]}"
-    call mnt_fs_set_target "$fs" string:/
-    call mnt_fs_set_fstype "$fs" string:btrfs
-    call mnt_fs_set_options "$fs" "string:${r[subvol]:+subvol=${r[subvol]},}defaults"
-    table_save "$t" "$FLUFFY/etc/fstab"
-    dlcall mnt_free_table "$t"
-fi
+# No /etc/fstab: the kernel mounts / read-write, by grub's root= and
+# rootflags= (write_grub), and swmount mounts the packages from
+# /etc/sw/fstab.
 
 # The lines the system mounts (system_fstab ROOT): the build's fstab
 # without -passN builds, -passN dropped from the rest, and over them

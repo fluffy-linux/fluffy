@@ -713,16 +713,18 @@ snapshot_title() {
 }
 
 # grub_entry TITLE IMAGE PARTUUID SUBVOL OPTIONS: a menu entry booting the
-# kernel in IMAGE (its path from the file system's top) with / the
-# partition PARTUUID's subvolume SUBVOL (none: its top), init=/swmount
-# (the root's: install_swmount), and OPTIONS.
+# kernel straight from the linux image IMAGE (its path from the file
+# system's top), by grub's loopback and squash4, with / the partition
+# PARTUUID's subvolume SUBVOL (none: its top), mounted read-write by the
+# kernel, init=/swmount (the root's: install_swmount), and OPTIONS.
+# Nothing else mounts /: there is no /etc/fstab.
 grub_entry() {
     local pkg ver
     if ! image_parts "$2" pkg ver
     then
         fatal "grub: $2 is no image named by its sha256"
     fi
-    printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s%s init=/swmount ro%s\n}\n\n' \
+    printf 'menuentry "%s" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s%s init=/swmount rw%s\n}\n\n' \
         "$1" "$2" "$ver" "$3" "${4:+ rootflags=subvol=$4}" "${5:+ $5}"
 }
 
