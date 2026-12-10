@@ -208,17 +208,10 @@ tmp="$(mktemp -d)"
 rows_batch=10 # rows a meta-data set-batch request sets: the most Buildkite takes ("Too many items (maximum 10)", build 264; its documentation gives no limit)
 
 # cleanup: at the step's exit, its own directory and what it left half
-# written; and the checkout's work given back to the step's user: swbuild
-# and the cache, as root, write the store (work/sw) and their work there,
-# and the agent, which is not root, must be able to clean the checkout
-# for its next job (Buildkite #276: "unlinkat work/sw/fstab: permission
-# denied", and the next job on that runner failed its checkout).
+# written.  (What it wrote as root in the checkout, the agent's
+# pre-checkout hook gives back to the agent's user: ci/gha-agent.sh.)
 cleanup() {
     rm -rf "$tmp" "$worlds_kept.$$" "${plan_file:+$plan_file.$$}" "${targets_file:+$targets_file.$$}"
-    if test -d work
-    then
-        sudo chown -R "$(id -u):$(id -g)" work
-    fi
 }
 trap cleanup EXIT
 

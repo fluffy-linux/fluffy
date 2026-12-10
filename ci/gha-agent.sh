@@ -220,6 +220,22 @@ sudo chmod 600 /run/fluffy-ci/ghcr-token
 # ci/step).  The run ends then, or at the latest at the job's 350-minute
 # limit.
 agent_env=() agent_flags=(--disconnect-after-idle-timeout 900)
+# A checkout the agent's user can clean: steps run swbuild and the cache
+# as root, which write the store (work/sw) in the checkout, and the agent
+# (not root) cleans the checkout before each job; a job that left root's
+# files there, killed or not, would fail the next job's checkout on this
+# runner (Buildkite #276, #277).  So before each checkout, root's hook
+# gives the checkout back to the agent's user.
+sudo install -d -m 755 /etc/fluffy-ci/hooks
+sudo tee /etc/fluffy-ci/hooks/pre-checkout > /dev/null << 'HOOK'
+#!/usr/bin/env bash
+set -euo pipefail
+if test -d "$BUILDKITE_BUILD_CHECKOUT_PATH"
+then
+    sudo chown -R "$(id -u):$(id -g)" "$BUILDKITE_BUILD_CHECKOUT_PATH"
+fi
+HOOK
+sudo chmod 755 /etc/fluffy-ci/hooks/pre-checkout
 # The world's signing key, as the token: root's only, in memory, named
 # .sec so that signify's signatures say "verify with toushun.fstab.pub".
 # Only promote steps sign, with signify (Ubuntu's signify-openbsd, which
@@ -252,4 +268,5 @@ env -i PATH="$PATH" HOME="$HOME" USER="$USER" LANG=C.UTF-8 \
         --tags "queue=$AGENT_QUEUE" \
         --name "$AGENT_QUEUE-%hostname-%spawn" \
         --build-path /mnt/buildkite/builds \
+        --hooks-path /etc/fluffy-ci/hooks \
         "${agent_flags[@]}"
