@@ -2,10 +2,10 @@
 # nitro's SYS/setup: run once a boot, before any other service, with
 # what a login needs before a getty starts.  (A new generation keeps
 # nitro's services as they are: this doesn't run again.)  What is
-# mounted before it: the kernel's /dev (CONFIG_DEVTMPFS_MOUNT), the
-# boot's /sw tree (swmount, PID 1 until it execs nitro, which made every
-# mount shared but /sw's), and /run (nitro's, which needs it for its own
-# state).  What this mounts, under shared parents, comes out shared.
+# mounted before it, by the kernel and swmount (PID 1 until it execs
+# nitro): /dev, the boot's /sw tree, /run and the booted kernel's modules
+# at /run/kernel/modules, every mount shared but /sw's.  What this mounts,
+# under shared parents, comes out shared.
 export PATH='/sw/*/bin'
 
 # The kernel's file systems: /proc first (mount itself, and everything
@@ -16,23 +16,6 @@ mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
 mkdir -p /dev/pts /dev/shm
 mount -t devpts -o nosuid,noexec,mode=0620,gid=5 devpts /dev/pts
 mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs /dev/shm
-
-# The booted kernel's modules, the boot's /sw/linux/lib/modules, bound
-# read-only at /run/kernel/modules for the life of the boot, where
-# modprobe and udev's kmod builtin look (sw/kmod's moduledir): modprobe
-# must load modules built for the running kernel, whatever /sw holds now.
-# linux changes like any package: a new generation mounts a new
-# /sw/linux, whose kernel boots next (grub.cfg) and whose modules come
-# into use only then.  The bind is a mount of its own of the boot's linux
-# image, so it keeps that image's squashfs (and its loop device and
-# file) alive after the trees that had it are gone; and /run is shared
-# (swmount's), so every namespace and every generation sees this one
-# mount.
-if test -d /sw/linux/lib/modules
-then
-    mkdir -p /run/kernel/modules
-    mount --bind -o ro /sw/linux/lib/modules /run/kernel/modules
-fi
 
 # / read-write, with /etc/fstab's options for it, unless it is so already:
 # a snapshot booted from grub is an overlay, read-write from the start,
