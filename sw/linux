@@ -18,19 +18,22 @@ KEEP=system
 # needs its own SoC's drivers and defconfig has them.
 case "$HOSTTYPE" in
 x86_64)
-    config=(08b122807a27b12dd76ba538c8b2e7bdf2d07aba30872178fb96d00a8bf2ae11 file://config-$VERSION-x86_64)
+    config=(d95983149ca173db3c855971e4b4a70ba22df3215db5edf10f2dbed3da185fa0 file://config-$VERSION-x86_64)
     image=bzImage # make's target, and its file in arch/x86/boot
     image_dir=arch/x86/boot
     ;;
 aarch64)
-    config=(287b56aaf77cec541a1097f23b689e195dac49ba25227938fd320011cd7f8a59 file://config-$VERSION-aarch64)
+    config=(f39ac2484c0ea012d04a0edda30b46d00e4170bfa747c3fdc4696ecad5604f2a file://config-$VERSION-aarch64)
     image=Image # uncompressed, as grub's arm64 linux command boots it
     image_dir=arch/arm64/boot
     ;;
 esac
 
 # Built straight from Fluffy's branch (our commits on upstream's v7.1.8
-# tag): swbuild fetches the pinned commit with git.
+# tag): swbuild fetches the pinned commit with git.  Each config's
+# CONFIG_MODPROBE_PATH is /sw/kmod/bin/modprobe, since Fluffy has no
+# /sbin: the kernel runs it for its own module requests, in the initial
+# mount namespace, whose /sw is the boot's tree.
 ARCHIVES=(
     e6370f42373f28f172a22707b6a11e46dd25cf23 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v$VERSION
     "${config[@]}"
