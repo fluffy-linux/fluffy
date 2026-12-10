@@ -1921,7 +1921,8 @@ lower_priority() {
 
 # build_swmount: in a cross build, the swmount that mounts its packages
 # (mount_pkgs): the checkout's sw/swmount.c, static, built with the
-# host's cc as work/swmount, as the build user.  Built at every build's
+# host's cc as work/swmount, as the build user, as the swmount recipe
+# builds it (-Wall -Wextra -Werror).  Built at every build's
 # start, from the source beside this swbuild: no Fluffy swmount exists
 # yet, a package of it would be one more step before the first, and one
 # the host keeps could be another version than the swbuild that runs it.
@@ -1930,7 +1931,7 @@ build_swmount() (
     call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
     call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" "uint32:$SUDO_UID"
     mkdir -p "$checkout/work"
-    cc -static -O2 -o "$checkout/work/swmount.new" "$checkout/sw/swmount.c"
+    cc -static -O2 -Wall -Wextra -Werror -o "$checkout/work/swmount.new" "$checkout/sw/swmount.c"
     mv -f "$checkout/work/swmount.new" "$checkout/work/swmount"
 )
 
