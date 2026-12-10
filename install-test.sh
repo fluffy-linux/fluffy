@@ -1,35 +1,33 @@
 #!/usr/bin/env bash
-# install-test.sh: swctl's MVP on a VM, from the world TAG of the
-# registry: a bare image given what an installed system starts as (swctl
-# upgrade: the world's kept packages and all they need) boots; a package
-# kept by hand (swctl add vim), and with world added (swctl add world) it
-# boots.  Each boot is boot-test.sh's: login: and the system running
-# (nitro's services settled, none failed).  These steps are made on the
-# image, from here, and the image booted again, taking effect at the
-# boot.  Then on the running system (boot-test.sh --guest), with the
-# world's own swctl (a package the system keeps): swctl remove world,
-# undo (world back) and undo again (redo), each taking effect at once
-# as a new generation (nitro, PID 1, re-executed into a new mount
-# namespace with the new tree, every running service kept as it is on
-# its tree, those a change installs started and those it removes
-# stopped, logins and services after on the new tree), the images no
-# line names deleted after each change and copied back from the
-# snapshot by undo, a change costing what it changes (swctl add which:
-# one loop device more, every unchanged mount carried over), the system
-# still running, and its /etc/sw/fstab at the end what it was before
-# world was added, vim still kept: add then remove is a no-op; a change
-# whose tree won't mount rolled back to its own snapshot; a change cut
-# short (killed) put back by the next swctl, which waits for it naming
-# its PID; a read-only snapshot of / before each change, five kept;
-# swctl status naming what is behind until restarted; linux changed
-# like any package, a new generation mounting the new /sw/linux, while
-# the running kernel's modules stay the boot's, at /run/kernel/modules,
-# where modprobe finds them, and swctl status names the next boot's
-# linux.  Then the image booted from the grub.cfg swctl wrote, grub's
-# default the newest snapshot: its own kernel and swmount, on an overlay
-# of it.  Last, swctl upgrade again, to the same world, on the image: every
-# line's image kept, no other.
+# install-test.sh: swctl on a VM, from the world TAG of the registry.
 #
+#   1. A bare image given what an installed system starts as (swctl
+#      upgrade: the world's kept packages and all they need) boots.
+#   2. swctl add vim, then add world, on the image; it boots.
+#   3. On the running system, with the world's own swctl: remove
+#      world, undo and redo, each live as a new generation (nitro, PID 1,
+#      re-executed into a new mount namespace, every running service
+#      readopted, unchanged mounts carried over); a refused change and a
+#      no-op change, neither leaving a snapshot; a second swctl waiting
+#      for the first's lock; a change killed after its commit made live
+#      by swctl apply; one loop device more for which; five snapshots
+#      kept; a new linux mounted by swctl apply, its kernel the next
+#      boot's; the kernel's own module requests (CONFIG_MODPROBE_PATH);
+#      every mount of PID 1 shared but /sw's.
+#   4. swctl add which killed just before the rename of /etc/sw/fstab;
+#      the guest stopped at once.
+#   5. Booted again: the old selection, whole.  Then swctl add which
+#      killed just after the rename; the guest stopped at once.
+#   6. Booted again: the new selection, whole.  Then which removed, and
+#      grub's default made the newest snapshot.
+#   7. The newest snapshot booted from swctl's grub.cfg, on an overlay.
+#   8. swctl upgrade to the same world, on the image: nothing changes.
+#   9. An image /etc/sw/fstab names spoiled: swmount, as PID 1, halts,
+#      saying to boot a snapshot.
+#
+# "Whole" means /etc/sw/fstab, PID 1's /sw tree, the images it names,
+# /swmount and grub.cfg's linux agree, and every image /etc/sw/fstab
+# names is in /var/sw.
 #
 # With --from FROM (CI's: the branch's last native world, the build's
 # native-1), the bare image is upgraded to the world FROM instead, vim
@@ -41,12 +39,11 @@
 # Usage: sudo ./install-test.sh [--out DIR] [--from FROM] TAG
 #
 # Outputs, in DIR (default ./install-test): a directory per boot,
-# 1-install (and with --from, 1-upgrade), 2-add-world, 3-live and
-# 4-snapshot, each boot-test.sh's (3-live's guest.log the guest's own
-# checks), each step's /etc/sw/fstab (N-STEP.fstab), its /var/sw's
-# images (N-STEP.fstab.images) and the world installed
-# (N-STEP.fstab.world), the guest's script (3-guest.sh), and the image,
-# 1-install/disk.img, kept after a failure.
+# boot-test.sh's (a guest.log of the guest's own checks in 3 to 6), each
+# step's /etc/sw/fstab (N-STEP.fstab), its /var/sw's images
+# (N-STEP.fstab.images) and the world installed (N-STEP.fstab.world),
+# the guest's scripts (N-guest.sh, each guest-lib.sh first), and the
+# image, 1-install/disk.img, kept after a failure.
 #
 # Environment: SIZE (the image's size, default 16G: world's images too),
 # and boot-test.sh's (MEM, SMP...).
@@ -208,6 +205,32 @@ world_has() {
     fi
 }
 
+# on_root SCRIPT: the bash SCRIPT run with the image's root mounted, its
+# path as $1, in a mount namespace of its own.
+on_root() {
+    unshare -m --propagation private bash -s "$REPO" "$IMG" "$1" << "EOF"
+set -euo pipefail
+repo="$1" img="$2" script="$3"
+source "$repo/common.sh"
+loop="" mnt="$(mktemp -d)"
+cleanup() {
+    if mountpoint -q "$mnt"
+    then
+        umount "$mnt"
+    fi
+    rmdir "$mnt"
+    if test -n "$loop"
+    then
+        losetup -d "$loop"
+    fi
+}
+trap cleanup EXIT
+attach_image loop "$img"
+mount -o subvol=@ "${loop}p2" "$mnt"
+bash -c "$script" bash "$mnt"
+EOF
+}
+
 if test -z "$FROM"
 then
     say "1: swctl upgrade to $TAG, on a bare image"
@@ -236,6 +259,11 @@ else
     fi
     "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/1-upgrade"
 fi
+# No /etc/fstab: the kernel mounts / read-write from grub's line.
+if ! on_root 'test ! -e "$1/etc/fstab" && grep -q "init=/swmount rw" "$1/boot/grub/grub.cfg"'
+then
+    die "the image has an /etc/fstab, or its grub.cfg doesn't boot init=/swmount rw"
+fi
 
 say "2: swctl add vim, then swctl add world"
 on_image "$OUT/2-add-vim.fstab" add vim
@@ -250,27 +278,16 @@ then
 fi
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/2-add-world"
 
-say "3: on the running system, swctl remove world, then undo and redo"
-# The image keeps the world's swctl (keep=system) and all it needs; world
-# is installed since step 2.  Its lines now:
+say "3: on the running system: remove world, undo and redo, refused and no-op changes, apply, a new linux"
 on_image "$OUT/3-before.fstab"
 if ! kept_as "$OUT/3-before.fstab" swctl system
 then
     die "the image keeps no swctl package"
 fi
-# The guest's script (boot-test.sh --guest; itself a nitro one-shot, which
-# a new generation keeps running in the namespace it started in, as every
-# service): each change takes effect at once as a new generation
-# (swctl's generation): nitro, PID 1, the same process,
-# re-executed in a new mount namespace that has the new tree, its
-# services kept as they are, each on the tree it started on, while a
-# service started after (a one-shot of its own, new_sees, or one the
-# change installs: dbus's, world's) and a login (nsenter into PID 1's
-# namespace, as the getty's login program) get the new one; a process
-# started before outside nitro keeps its tree too; swctl status names
-# what is behind; the system running.  Builtins, coreutils, util-linux's
-# tools, kmod's modprobe and nitroctl alone (what the kept set has).
-cat > "$OUT/3-guest.sh" << "EOF"
+# The guest scripts' helpers, the start of each (N-guest.sh).  Builtins,
+# coreutils, util-linux's tools, kmod's, iproute2's ip and nitroctl alone
+# (what the kept set has).
+cat > "$OUT/guest-lib.sh" << "EOF"
 #!/sw/bash/bin/bash
 set -u
 swctl=/sw/swctl/bin/swctl
@@ -288,35 +305,14 @@ pid1_same() { test "$(pid1_start)" == "$pid1_was"; }
 ns() { readlink "/proc/$1/ns/mnt"; }
 # dev PATH: the device PATH is on (a package's: its loop device).
 dev() { stat -L -c %d "$1"; }
-# image_of PATH: the image the package mounted on PATH is from (its loop
-# device's backing file).
-image_of() { local d; d="$(stat -L -c %Hd:%Ld "$1")"; cat "/sys/dev/block/$d/loop/backing_file"; }
-# modprobe_finds [COMMAND...]: whether modprobe (run by COMMAND, an
-# nsenter, if given) would load a module of the running kernel from
-# /run/kernel/modules, where the boot put them: one not loaded (the first
-# of its modules.order that /proc/modules hasn't), the file modprobe
-# -n (load nothing) -v names.  Said.
-modprobe_finds() {
-    local ko="" name="" out rel
-    local -A loaded=()
-    rel="$(uname -r)"
-    while read -r name _
-    do
-        loaded["$name"]=1
-    done < /proc/modules
-    while read -r ko
-    do
-        name="${ko##*/}"
-        name="${name%%.ko*}"
-        name="${name//-/_}"
-        if test -z "${loaded[$name]:-}"
-        then
-            break
-        fi
-    done < "/run/kernel/modules/$rel/modules.order"
-    out="$("$@" modprobe -n -v "$name" 2>&1)"
-    echo "modprobe -n -v $name: ${out//$'\n'/; }"
-    [[ "$out" == *"insmod /run/kernel/modules/$rel/$ko"* ]]
+# image_name PATH: the file name of the image the package mounted on PATH
+# is from (its loop device's backing file, " (deleted)" dropped).
+image_name() {
+    local d f
+    d="$(stat -L -c %Hd:%Ld "$1")"
+    f="$(< "/sys/dev/block/$d/loop/backing_file")"
+    f="${f% (deleted)}"
+    echo "${f##*/}"
 }
 # source_of FSTAB MOUNTPOINT: the image FSTAB's line of MOUNTPOINT names
 # (fstab_source); 1 without one.
@@ -328,6 +324,16 @@ source_of() {
         return 1
     fi
     echo "$src"
+}
+# snapshots: how many snapshots swctl has.
+snapshots() {
+    local s=(/.snapshots/*.swctl-*)
+    if test -e "${s[0]}"
+    then
+        echo "${#s[@]}"
+    else
+        echo 0
+    fi
 }
 # running WHEN: the system settled and nothing failed (boot-test.sh's
 # /etc/boot-test-settle; this script's service, boot-test-guest, not
@@ -341,8 +347,7 @@ running() {
     fi
 }
 # services VAR: into the associative array VAR, each service nitro has
-# up, its PID, by name (nitroctl list's "UP NAME (pid PID)"; one being
-# stopped, SHUTDOWN, not).
+# up, its PID, by name (nitroctl list's "UP NAME (pid PID)").
 services() {
     local -n out="$1"
     local state name rest
@@ -403,29 +408,15 @@ new_sees() {
     test "$r" == yes
 }
 # login_sees PATH: whether a login made now sees PATH: the getty's login
-# program, nsenter into PID 1's mount namespace (core-services' getty@), from
-# this script's (an old generation's).
+# program, nsenter into PID 1's mount namespace, from this script's (an
+# old generation's).
 login_sees() {
     /sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- /sw/bash/bin/bash -c "test -e $1"
 }
-# generation: a new generation from /etc/sw/fstab as it is now, made as
-# swctl's is (swctl's generation, which this script reaches no other way:
-# swctl makes one only after a change of its own), by util-linux's tools:
-# PID 1's namespace entered (nsenter), a copy of it made, its mounts'
-# propagation as it is (unshare --propagation unchanged), the root's
-# /swmount replacing the copied tree there, and nitroctl, from the new
-# tree, having nitro move into that copy, named through the shell that
-# execs it ($$).
-generation() {
-    /sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- \
-        /sw/util-linux/bin/unshare -m --propagation unchanged -- /sw/bash/bin/bash -c \
-        '/swmount && exec /sw/nitro/bin/nitroctl -t 60 Reexec "/proc/$$/root/sw/nitro/bin/nitro" "/proc/$$/ns/mnt"'
-}
-# live CHANGE...: swctl CHANGE run, its output saved; fails unless it
-# succeeded as a new generation: PID 1 the same process, in a namespace
-# other than before, running the new tree's nitro (its program on the
-# new tree's /sw/nitro), and every service it ran before still running
-# as the same process, in the namespace it was in.
+# live CHANGE...: swctl CHANGE run; fails unless it succeeded as a new
+# generation: PID 1 the same process, in a namespace other than before,
+# running the new tree's nitro, and every service it ran before and still
+# runs the same process, in the namespace it was in.
 live() {
     local was out name
     local -A before=() after=() before_ns=()
@@ -445,6 +436,7 @@ live() {
         printf '%s\n' "$out"
         fail "swctl $* made no new generation"
     fi
+    echo "swctl $*: ${out##*$'\n'}"
     if ! pid1_same
     then
         fail "PID 1 is not the nitro that booted after swctl $*"
@@ -470,58 +462,228 @@ live() {
         fi
     done
 }
-
-# With world, as step 2 left it: its services running since boot (dbus).
+# tree: PID 1's tree, each package's mount point and image name, sorted;
+# fstab_tree FSTAB: FSTAB's lines the same way.
+tree() {
+    local d
+    for d in "$sw"/*
+    do
+        echo "/sw/${d##*/} $(image_name "$d")"
+    done | LC_ALL=C sort
+}
+fstab_tree() {
+    local t
+    tree_line() {
+        local src tgt
+        fs_str "$1" source src
+        fs_str "$1" target tgt
+        echo "$tgt ${src##*/}"
+    }
+    table_load t "$1"
+    table_each "$t" tree_line | LC_ALL=C sort
+    dlcall mnt_free_table "$t"
+}
+# image_has IMAGE PATH FILE: whether FILE is the image IMAGE's PATH, the
+# same bytes (sha256sum), IMAGE mounted to look.
+image_has() {
+    local d r=1
+    d="$(mktemp -d)"
+    mount -t squashfs -o ro "$1" "$d"
+    if test "$(sha256sum < "$d/$2")" == "$(sha256sum < "$3")"
+    then
+        r=0
+    fi
+    umount "$d"
+    rmdir "$d"
+    return "$r"
+}
+# whole: the system agrees with its selection: PID 1's tree is
+# /etc/sw/fstab's, every image /etc/sw/fstab names is in /var/sw,
+# /swmount is its swmount image's bin/swmount, the running kernel's
+# modules are its linux image's, and grub.cfg's entry boots that image;
+# / is read-write with no /etc/fstab.
+whole() {
+    local swmount linux src t missing=0
+    if test "$(tree)" != "$(fstab_tree /etc/sw/fstab)"
+    then
+        echo "PID 1's tree:"
+        tree
+        echo "/etc/sw/fstab:"
+        fstab_tree /etc/sw/fstab
+        fail "PID 1's tree is not /etc/sw/fstab's"
+    fi
+    image_there() {
+        fs_str "$1" source src
+        if ! test -f "$src"
+        then
+            echo "missing: $src"
+            missing=$(( missing + 1 ))
+        fi
+    }
+    table_load t /etc/sw/fstab
+    table_each "$t" image_there
+    dlcall mnt_free_table "$t"
+    if (( missing > 0 ))
+    then
+        fail "$missing images /etc/sw/fstab names are not in /var/sw"
+    fi
+    swmount="$(source_of /etc/sw/fstab /sw/swmount)"
+    linux="$(source_of /etc/sw/fstab /sw/linux)"
+    if ! test -f /swmount || test -L /swmount || ! image_has "$swmount" bin/swmount /swmount
+    then
+        fail "/swmount is not a file, its swmount image's bin/swmount"
+    fi
+    if test "$(image_name /run/kernel/modules)" != "${linux##*/}"
+    then
+        fail "the running kernel's modules are $(image_name /run/kernel/modules)'s, not ${linux##*/}'s"
+    fi
+    if ! [[ "$(< /boot/grub/grub.cfg)" == *"loopback loop0 /@$linux"* ]]
+    then
+        fail "grub.cfg's entry doesn't boot $linux"
+    fi
+    if test -e /etc/fstab || ! [[ "$(findmnt -n -o OPTIONS /)" == rw,* ]]
+    then
+        fail "there is an /etc/fstab, or / isn't read-write"
+    fi
+    echo "whole: /etc/sw/fstab ($(fstab_tree /etc/sw/fstab | wc -l) lines), PID 1's tree, the images in /var/sw, /swmount, the running kernel and grub agree"
+}
+# held CUT: whether the swctl CUT, started in a session of its own, is
+# held: its cat of /etc/sw/grub.tail (a link to /proc/kmsg, whose reader
+# waits for the kernel's next message: write_grub's, right after the
+# commit) running, in its process group.
+held() {
+    local p stat
+    local -a f
+    for p in /proc/[0-9]*
+    do
+        if { stat="$(< "$p/stat")"; } 2> /dev/null && [[ "$stat" == *" (cat) "* ]]
+        then
+            read -r -a f <<< "${stat##*) }"
+            if test "${f[2]}" == "$1"
+            then
+                return 0
+            fi
+        fi
+    done
+    return 1
+}
+# hold_after_commit LOG CHANGE...: swctl CHANGE started in a session of
+# its own (setsid: its PID is its process group's, killed whole), its
+# output in LOG, and held right after its commit (held), its PID in cut;
+# fails unless held within 60 s.
+hold_after_commit() {
+    local log="$1"
+    shift
+    ln -sfn /proc/kmsg /etc/sw/grub.tail
+    setsid "$swctl" "$@" > "$log" 2>&1 &
+    cut=$!
+    for _ in $(seq 600)
+    do
+        if held "$cut"
+        then
+            return 0
+        fi
+        sleep 0.1
+    done
+    cat "$log"
+    fail "swctl $* wasn't held after its commit"
+}
+# kill_before_commit LOG CHANGE...: swctl CHANGE started in a session of
+# its own, killed (SIGKILL, its process group) the moment its check has
+# mounted the new tree (swmount's line in LOG), which is just before the
+# commit's sync and rename.  A writer keeps / busy, so that the sync
+# takes long and the kill lands in it.  Fails if swctl ends first.
+kill_before_commit() {
+    local log="$1" writer line=""
+    shift
+    setsid /sw/bash/bin/bash -c 'while true
+        do
+            dd if=/dev/zero of=/root/install-test-dirty bs=1M count=200 conv=notrunc status=none
+        done' &
+    writer=$!
+    sleep 1
+    true > "$log"
+    setsid "$swctl" "$@" > "$log" 2>&1 &
+    cut=$!
+    while ! [[ "$line" == *"swmount: mounted "* ]]
+    do
+        if ! test -e "/proc/$cut"
+        then
+            break
+        fi
+        line="$(< "$log")"
+    done
+    kill -KILL -- -"$cut" 2> /dev/null
+    wait "$cut"
+    kill -- -"$writer"
+    wait "$writer"
+    rm -f /root/install-test-dirty
+    if [[ "$(< "$log")" == *"packages installed"* ]]
+    then
+        cat "$log"
+        fail "swctl $* finished before it was killed"
+    fi
+}
+EOF
+cat "$OUT/guest-lib.sh" - > "$OUT/3-guest.sh" << "EOF"
+# With world, as step 2 left it: its services running since boot
+# (dbus's).
+whole
 before="$(packages)"
-if ! test -d "$sw/gcc/bin"
+if ! test -d "$sw/gcc/bin" || ! up dbus
 then
-    fail "PID 1 sees no /sw/gcc/bin at boot, world installed"
+    fail "no /sw/gcc/bin, or dbus not running, at boot with world"
 fi
-if ! up dbus
+if test "$(snapshots)" != 0
 then
-    fail "dbus, which world installs, isn't running at boot"
+    fail "$(snapshots) snapshots before any change on the running system"
 fi
+
+# The kernel's own module requests (CONFIG_MODPROBE_PATH): a sit tunnel
+# made with ip has the kernel ask for its module (request_module), which
+# it loads with /sw/kmod/bin/modprobe.  (The tunnel has its own ends:
+# sit, loaded, makes sit0, which has none.)
+if test "$(< /proc/sys/kernel/modprobe)" != /sw/kmod/bin/modprobe
+then
+    fail "the kernel's modprobe is $(< /proc/sys/kernel/modprobe)"
+fi
+if lsmod | grep -q '^sit '
+then
+    fail "sit is loaded before any sit tunnel"
+fi
+echo "lsmod before: $(lsmod | grep -c .) lines, no sit"
+if ! ip link add name t0 type sit local 192.0.2.1 remote 192.0.2.2
+then
+    fail "ip link add name t0 type sit failed"
+fi
+echo "lsmod after: $(lsmod | grep -E '^(sit|tunnel4|ip_tunnel) ' | tr -s ' ' | tr '\n' ';')"
+if ! lsmod | grep -q '^sit '
+then
+    fail "the kernel's request for sit loaded nothing"
+fi
+ip link del t0
+echo "kernel module request: /proc/sys/kernel/modprobe is /sw/kmod/bin/modprobe; sit loaded for ip link add type sit"
+
 # Started before any change, outside nitro: a process of its own session
-# (setsid), and a login's stand-in, in PID 1's namespace then (nsenter,
-# as the getty's login program).
+# (setsid), and a login's stand-in, in PID 1's namespace then.
 setsid sleep 1000 &
 outside=$!
 /sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- sleep 1000 &
 session=$!
 sleep 0.5
-if test "$(ns "$session")" != "$(ns 1)"
-then
-    fail "the login's stand-in is not in PID 1's namespace"
-fi
 declare -A boot=()
 services boot
 linux_dev="$(dev "$sw/linux")"
-# The running kernel's modules: the boot's /sw/linux's, bound at
-# /run/kernel/modules (core-services' SYS/setup), where modprobe finds
-# them.
-if test "$(dev /run/kernel/modules)" != "$linux_dev" || ! modprobe_finds
-then
-    fail "/run/kernel/modules isn't the boot's /sw/linux, or modprobe doesn't find the running kernel's modules there"
-fi
 gcc_img="$(source_of /etc/sw/fstab /sw/gcc)"
 
 live remove world
 removed="$(packages)"
-if test -e "$sw/gcc"
+if test -e "$sw/gcc" || new_sees /sw/gcc || login_sees /sw/gcc
 then
-    fail "PID 1 sees /sw/gcc after swctl remove world"
-fi
-if new_sees /sw/gcc
-then
-    fail "a service started after swctl remove world sees /sw/gcc"
-fi
-if login_sees /sw/gcc
-then
-    fail "a login after swctl remove world sees /sw/gcc"
+    fail "PID 1, a new service or a new login sees /sw/gcc after swctl remove world"
 fi
 # Running services, and the processes outside nitro, keep the tree they
-# started on: world's.  (dhcpcd's, chrooted for privilege separation,
-# has no /sw.)
+# started on: world's.  (dhcpcd's, chrooted, has no /sw.)
 for name in "${!boot[@]}"
 do
     if test -n "$(nitroctl pidof "$name" 2> /dev/null)" && test -d "/proc/${boot[$name]}/root/sw" &&
@@ -537,34 +699,30 @@ do
         fail "$p, started before swctl remove world outside nitro, lost /sw/gcc"
     fi
 done
-# uninstall = stop: dbus's service, gone with world
 if ! down dbus
 then
     fail "dbus, uninstalled by swctl remove world, still runs"
 fi
-# The images no line names deleted once the change is done (gcc's), the
-# snapshot before it keeping its own.
-snaps=(/.snapshots/*.swctl-*)
-if test -e "$gcc_img" || ! test -f "${snaps[-1]}$gcc_img"
+if test -e "$gcc_img"
 then
-    fail "gcc's image not deleted from /var/sw after swctl remove world, or not in ${snaps[-1]}"
+    fail "gcc's image not deleted from /var/sw after swctl remove world"
 fi
-# linux carried over: the mount the system booted with
 if test "$(dev "$sw/linux")" != "$linux_dev"
 then
     fail "PID 1's /sw/linux is not the boot's mount after swctl remove world"
 fi
+whole
 running "after swctl remove world"
-# swctl status names what is behind: the services started at boot (LOG,
-# udevd, the getty) and the processes outside nitro (?).
+# swctl status names what needs a restart: the services started at boot
+# and the processes outside nitro (?).
 if behind="$("$swctl" status)"
 then
-    fail "swctl status says nothing is behind after swctl remove world"
+    fail "swctl status says nothing needs a restart after swctl remove world"
 fi
 echo "swctl status after remove world: ${behind//$'\n'/, }"
-if ! [[ "$behind" == *udevd:* && "$behind" == *LOG:* && "$behind" == *"?:"* ]]
+if ! [[ "$behind" == *"udevd: "*" (needs restart)"* && "$behind" == *"LOG: "* && "$behind" == *"?: "* ]]
 then
-    fail "swctl status doesn't name udevd, LOG and ?: $behind"
+    fail "swctl status doesn't name udevd, LOG and ? as needing a restart: $behind"
 fi
 udevd="$(nitroctl pidof udevd)"
 nitroctl restart udevd
@@ -576,146 +734,100 @@ do
     fi
     sleep 0.1
 done
-if test "$(ns "$(nitroctl pidof udevd)")" != "$(ns 1)"
+if test "$(ns "$(nitroctl pidof udevd)")" != "$(ns 1)" || [[ "$("$swctl" status)" == *udevd:* ]]
 then
-    fail "udevd, restarted, isn't in the newest generation"
-fi
-behind="$("$swctl" status)"
-if [[ "$behind" == *udevd:* ]]
-then
-    fail "swctl status names udevd after its restart: $behind"
+    fail "udevd, restarted, isn't in the newest generation, or swctl status still names it"
 fi
 
 # swctl undo, to the snapshot before remove world: world back at once,
-# gcc's image copied back from the snapshot (restore_from).
+# gcc's image copied back from the snapshot.
 live undo
-if ! test -d "$sw/gcc/bin" || ! test -f "$gcc_img"
+if ! test -d "$sw/gcc/bin" || ! test -f "$gcc_img" || ! new_sees /sw/gcc/bin || ! login_sees /sw/gcc/bin
 then
-    fail "no /sw/gcc/bin, or no gcc image in /var/sw, after swctl undo"
+    fail "no /sw/gcc/bin for PID 1, a new service or a login, or no gcc image in /var/sw, after swctl undo"
 fi
-if ! new_sees /sw/gcc/bin
+if ! up dbus || test "$(ns "$(nitroctl pidof dbus)")" != "$(ns 1)"
 then
-    fail "a service started after swctl undo sees no /sw/gcc/bin"
+    fail "dbus, installed by swctl undo, isn't running in the newest generation"
 fi
-if ! login_sees /sw/gcc/bin
-then
-    fail "a login after swctl undo sees no /sw/gcc/bin"
-fi
-if test "$(packages)" != "$before" || ! test -e "$sw/world"
-then
-    fail "$(packages) packages after swctl undo, or world not mounted; $before at boot, with world"
-fi
-# install = start: dbus's service, which world installs, started in the
-# new generation
-if ! up dbus
-then
-    fail "dbus, installed by swctl undo, isn't running"
-fi
-if test "$(ns "$(nitroctl pidof dbus)")" != "$(ns 1)"
-then
-    fail "dbus didn't start in the newest generation"
-fi
-if [[ "$("$swctl" status)" == *"at the next boot"* ]]
-then
-    "$swctl" status
-    fail "swctl status names something for the next boot after swctl undo"
-fi
+whole
 running "after swctl undo"
 # swctl undo again, to the snapshot undo took: redo, world gone again.
 live undo
-if test "$(packages)" != "$removed" || test -e "$sw/gcc" || test -e "$gcc_img"
+if test "$(packages)" != "$removed" || test -e "$sw/gcc" || test -e "$gcc_img" || ! down dbus
 then
-    fail "$(packages) packages after swctl undo again ($removed without world), or gcc still there"
+    fail "$(packages) packages after swctl undo again ($removed without world), or gcc or dbus still there"
 fi
-if ! down dbus
-then
-    fail "dbus still runs after swctl undo again"
-fi
+whole
 running "after swctl undo again"
 
-# A change whose tree won't mount is refused, the old generation kept:
-# vim's image spoiled (its first 4 KiB, the squashfs superblock; its
-# sha256 xattr kept, as swctl trusts it), swctl undo (to world) fails at
-# its check (/swmount, as at boot), is rolled back to its own snapshot
-# (restore_from), PID 1 where it was; then the image mended.
-vim_img="$(source_of /etc/sw/fstab /sw/vim)"
-cp /etc/sw/fstab /run/install-test-fstab
-was="$(ns 1)"
-snaps_before=(/.snapshots/*.swctl-*)
-dd if="$vim_img" of=/run/install-test-superblock bs=4096 count=1 status=none
-dd if=/dev/zero of="$vim_img" bs=4096 count=1 conv=notrunc status=none
-if out="$("$swctl" undo 2>&1)"
+# A read-only snapshot of / before each change: remove world, undo,
+# undo; the one before remove world has world and its own images, the
+# one before the first undo hasn't.
+snaps=(/.snapshots/*.swctl-*)
+if ! [[ "${#snaps[@]}" == 3 && "${snaps[0]}" == *.swctl-remove && "${snaps[1]}" == *.swctl-undo && "${snaps[2]}" == *.swctl-undo ]]
 then
-    fail "swctl undo, vim's image spoiled, succeeded"
+    fail "snapshots after remove world and two undos: ${snaps[*]}"
 fi
-dd if=/run/install-test-superblock of="$vim_img" bs=4096 count=1 conv=notrunc status=none
-if ! [[ "$out" == *"doesn't mount"* && "$out" == *"put back"* ]]
+if ! source_of "${snaps[0]}/etc/sw/fstab" /sw/world > /dev/null || ! test -f "${snaps[0]}$gcc_img" ||
+    source_of "${snaps[1]}/etc/sw/fstab" /sw/world > /dev/null
+then
+    fail "${snaps[0]} has no world or gcc image of its own, or ${snaps[1]} has world"
+fi
+if { true > "${snaps[0]}/etc/sw/written"; } 2> /dev/null
+then
+    fail "${snaps[0]} is writable"
+fi
+# which's image kept for the changes after, outside /var/sw (which swctl
+# keeps as its fstab says), as a download would leave it: its sha256 in
+# its xattr (cp -a).  (The guest has no network.)
+which_img="$(source_of "${snaps[0]}/etc/sw/fstab" /sw/which)"
+cp -a "${snaps[0]}$which_img" /root/install-test-which
+echo "$which_img" > /root/install-test-which.path
+
+# A change whose tree won't mount is refused before its commit, and
+# leaves no snapshot: which's image spoiled (its first 4 KiB, the
+# squashfs superblock), swctl add which fails at its check.
+cp -a /root/install-test-which "$which_img"
+dd if=/dev/zero of="$which_img" bs=4096 count=1 conv=notrunc status=none
+fstab_was="$(< /etc/sw/fstab)" was="$(ns 1)" n="$(snapshots)"
+if out="$("$swctl" add which 2>&1)"
+then
+    fail "swctl add which, its image spoiled, succeeded"
+fi
+if ! [[ "$out" == *"the new tree doesn't mount"* ]]
 then
     printf '%s\n' "$out"
-    fail "swctl undo, vim's image spoiled, failed otherwise than at its check"
+    fail "swctl add which, its image spoiled, failed otherwise than at its check"
 fi
-snaps_after=(/.snapshots/*.swctl-*)
-if test "$(< /etc/sw/fstab)" != "$(< /run/install-test-fstab)" || test "$(ns 1)" != "$was" ||
-    test "${snaps_after[*]}" != "${snaps_before[*]}"
+if test "$(< /etc/sw/fstab)" != "$fstab_was" || test "$(ns 1)" != "$was" || test -e "$sw/which" ||
+    test "$(snapshots)" != "$n" || test -e /etc/sw/fstab.new
 then
-    fail "swctl undo, refused, changed /etc/sw/fstab, the generation or the snapshots"
+    fail "swctl add which, refused, changed /etc/sw/fstab, the generation or the tree, left a snapshot ($(snapshots), $n before) or its new fstab"
 fi
-running "after a refused swctl undo"
+echo "refused, no snapshot left: ${out##*$'\n'}"
+running "after a refused swctl add which"
 
-# A change cut short is put back by the next swctl.  swctl undo
-# stopped in its midst, its fstab written, its snapshot and journal
-# there: held in write_grub, at its cat of /etc/sw/grub.tail, a link
-# made to /proc/kmsg for this (a regular file, as write_grub asks, whose
-# reader waits for the kernel's next message: forever), swctl started in
-# a session of its own so that it and its cat are killed together; then
-# a second swctl started (add vim), which waits for the lock, naming the
-# first's PID; then the link removed and the first killed, cat and all.
-# The second, taking the lock, removes the files a swctl cut short
-# leaves (*.new, *.put, two put there for this) and puts back what the
-# journal's snapshot has: /etc/sw/fstab as before, no world, the
-# snapshot and journal gone, and a generation, what runs being what is
-# installed again.
-snaps_before=(/.snapshots/*.swctl-*)
-ln -s /proc/kmsg /etc/sw/grub.tail
-true > /var/sw/install-test.new
-true > /var/sw/install-test.put
-setsid "$swctl" undo > /run/install-test-cut.log 2>&1 &
-cut=$!
-# held: whether the first swctl's cat (its process group's) is running.
-held() {
-    local p stat
-    local -a f
-    for p in /proc/[0-9]*
-    do
-        if { stat="$(< "$p/stat")"; } 2> /dev/null && [[ "$stat" == *" (cat) "* ]]
-        then
-            read -r -a f <<< "${stat##*) }"
-            if test "${f[2]}" == "$cut"
-            then
-                return 0
-            fi
-        fi
-    done
-    return 1
-}
-for _ in $(seq 300)
-do
-    if held
-    then
-        break
-    fi
-    sleep 0.1
-done
-if ! held || ! test -f /var/sw/change || ! source_of /etc/sw/fstab /sw/world > /dev/null
+# A change that changes nothing takes no snapshot: vim is kept already.
+if ! out="$("$swctl" add vim 2>&1)" || ! [[ "$out" == *"nothing changed"* ]] || test "$(snapshots)" != "$n"
 then
-    cat /run/install-test-cut.log
-    fail "swctl undo wasn't held in its midst, its fstab written and its journal there"
+    printf '%s\n' "$out"
+    fail "swctl add vim, kept already, changed something or took a snapshot"
 fi
-if test "$(< /var/sw/swctl.lock)" != "$cut"
+echo "no-op, no snapshot: ${out##*$'\n'}"
+
+# A change committed but not made live, made live by swctl apply: swctl
+# add which (its image as downloaded) held right after its commit, a
+# second swctl (apply) waiting for its lock, naming its PID; the first
+# killed, so its change is committed and not live; the second then makes
+# it live.
+cp -a /root/install-test-which "$which_img"
+hold_after_commit /run/install-test-cut.log add which
+if ! source_of /etc/sw/fstab /sw/which > /dev/null || test -e "$sw/which"
 then
-    fail "the lock names $(< /var/sw/swctl.lock), not swctl undo's PID $cut"
+    fail "swctl add which, held after its commit, has no which in /etc/sw/fstab, or which is live"
 fi
-"$swctl" add vim > /run/install-test-next.log 2>&1 &
+"$swctl" apply > /run/install-test-next.log 2>&1 &
 next=$!
 for _ in $(seq 100)
 do
@@ -725,72 +837,35 @@ do
     fi
     sleep 0.1
 done
+was="$(ns 1)"
 rm /etc/sw/grub.tail
 kill -KILL -- -"$cut"
 wait "$cut"
-if ! wait "$next"
+if ! wait "$next" || ! [[ "$(< /run/install-test-next.log)" == *"waiting for swctl PID $cut"* ]]
 then
     cat /run/install-test-next.log
-    fail "the swctl after the one cut short failed"
+    fail "swctl apply didn't wait for PID $cut, or failed"
 fi
-cat /run/install-test-next.log
-next_log="$(< /run/install-test-next.log)"
-if ! [[ "$next_log" == *"waiting for swctl PID $cut"* && "$next_log" == *"swctl undo did not finish"* ]]
+if ! [[ "$(< /run/install-test-next.log)" == *"applied: live now, a new generation"* ]] ||
+    test "$(ns 1)" == "$was" || ! test -x "$sw/which/bin/which"
 then
-    fail "the next swctl didn't wait for PID $cut, or didn't find its change cut short"
+    cat /run/install-test-next.log
+    fail "swctl apply didn't make the committed change live"
 fi
-if source_of /etc/sw/fstab /sw/world > /dev/null || test -e /var/sw/change
+echo "committed, not live, then: $(tail -n 1 /run/install-test-next.log)"
+if out="$("$swctl" apply 2>&1)" && [[ "$out" == *"nothing to apply"* ]]
 then
-    fail "the change cut short wasn't put back"
+    echo "swctl apply again: ${out##*$'\n'}"
+else
+    printf '%s\n' "$out"
+    fail "swctl apply, the tree the selection's, didn't say nothing to apply"
 fi
-if test -e /var/sw/install-test.new || test -e /var/sw/install-test.put
-then
-    fail "the files a swctl cut short leaves weren't removed"
-fi
-snaps_after=(/.snapshots/*.swctl-*)
-if test "${#snaps_after[@]}" != "$(( ${#snaps_before[@]} + 1 ))"
-then
-    fail "${#snaps_after[@]} snapshots after the change cut short and add vim, ${#snaps_before[@]} before"
-fi
-if test -e "$sw/gcc"
-then
-    fail "PID 1 sees /sw/gcc after the change cut short was put back"
-fi
-running "after a change cut short"
+whole
+running "after swctl apply"
 
-# A read-only snapshot of / before each change done (the image's root is
-# the btrfs subvolume @): remove world, undo, undo again, add vim; the
-# one before remove world has world and its own images, the one before
-# the first undo hasn't.
-snaps=(/.snapshots/*.swctl-*)
-if test "${#snaps[@]}" != "4"
-then
-    fail "${#snaps[@]} snapshots after remove world, two undos and add vim: ${snaps[*]}"
-fi
-if ! [[ "${snaps[0]}" == *.swctl-remove && "${snaps[1]}" == *.swctl-undo && "${snaps[2]}" == *.swctl-undo && "${snaps[3]}" == *.swctl-add ]]
-then
-    fail "snapshots ${snaps[*]}"
-fi
-if ! source_of "${snaps[0]}/etc/sw/fstab" /sw/world > /dev/null || ! test -f "${snaps[0]}$gcc_img"
-then
-    fail "${snaps[0]}, before remove world, has no world, or no gcc image of its own"
-fi
-if source_of "${snaps[1]}/etc/sw/fstab" /sw/world > /dev/null
-then
-    fail "${snaps[1]}, before the first undo, has world"
-fi
-if { true > "${snaps[0]}/etc/sw/written"; } 2> /dev/null
-then
-    fail "${snaps[0]} is writable"
-fi
-# A change costs what it changes: swctl add which (which NEEDS glibc
-# alone, installed) makes a generation with one loop device more, every
-# other package's mount carried over from the running tree (the same
-# loop device, shared); swctl remove which, the generation that had it
-# left by every process, frees that one again.  (which's image put back
-# in /var/sw from the snapshot before remove world, as a download would
-# have left it: the guest has no network.)
-# loops: how many loop devices are in use (have a backing file).
+# A change costs what it changes: swctl remove which frees one loop
+# device; swctl add which (which NEEDS glibc alone) takes one more, every
+# other package's mount carried over (glibc's the same device).
 loops() {
     local f n=0
     for f in /sys/block/loop*/loop/backing_file
@@ -802,8 +877,8 @@ loops() {
     done
     echo "$n"
 }
-which_img="$(source_of "${snaps[0]}/etc/sw/fstab" /sw/which)"
-cp --reflink=auto "${snaps[0]}$which_img" "$which_img"
+live remove which
+cp -a /root/install-test-which "$which_img"
 loops_before="$(loops)"
 glibc_dev="$(dev "$sw/glibc")"
 live add which
@@ -826,61 +901,36 @@ then
     fail "swctl remove which: $(loops) loop devices, $loops_before before swctl add which"
 fi
 echo "loop devices: $loops_before, $(( loops_before + 1 )) with which, $(loops) without"
-running "after swctl add which and remove which"
-
-# Five snapshots kept: more changes (vim, kept already, added again) make
-# more, the oldest deleted; none of them mounts anything new, so none
-# makes a generation.
-for _ in 1 2 3 4
-do
-    if ! "$swctl" add vim > /dev/null 2>&1
-    then
-        fail "swctl add vim failed"
-    fi
-done
+# Five snapshots kept, the oldest deleted: remove world's is gone.
 kept=(/.snapshots/*.swctl-*)
-if test "${#kept[@]}" != "5"
+if test "${#kept[@]}" != 5 || test -e "${snaps[0]}"
 then
-    fail "${#kept[@]} snapshots after ten changes, not 5: ${kept[*]}"
+    fail "${#kept[@]} snapshots, not 5, or the oldest, ${snaps[0]}, is still there: ${kept[*]}"
 fi
-if test -e "${snaps[0]}"
-then
-    fail "the oldest snapshot, ${snaps[0]}, is still there"
-fi
-running "after ten changes"
+whole
+running "after the changes"
 
 # linux changes like any package, but the kernel that runs is the one
-# booted: /etc/sw/fstab's /sw/linux made another path to the same image
-# (a link in /var/sw/next: what boots next is not what runs, as after an
-# upgrade with a new kernel), and a generation made from it (generation,
-# as swctl's): /sw/linux mounted anew, from the fstab's
-# image, the rest (unchanged) carried over; /run/kernel/modules still
-# the boot's, where the new generation's modprobe finds the running
-# kernel's modules; swctl status naming the next boot's linux.  Then put
-# back, by a generation too, and nothing named for the next boot.
+# booted: /etc/sw/fstab's /sw/linux made another image (the same bytes
+# under another name, as an upgrade with a new kernel would name it), by
+# hand, as only a test does, and made live by swctl apply: /sw/linux
+# mounted anew, the rest carried over; /run/kernel/modules still the
+# boot's; swctl status naming the next boot's linux.  Then put back.
 cp /etc/sw/fstab /run/install-test-fstab
 linux_img="$(source_of /etc/sw/fstab /sw/linux)"
-next_img="/var/sw/next/${linux_img##*/}"
-mkdir -p /var/sw/next
-ln -f "$linux_img" "$next_img"
+image_parts "$linux_img" pkg ver
+next_img="/var/sw/linux-$ver.$(printf '%064d' 1).squashfs"
+cp --reflink=always "$linux_img" "$next_img"
 table_load t /etc/sw/fstab
 dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
 call mnt_fs_set_source "$fs" "string:$next_img"
 table_save "$t" /etc/sw/fstab
 bash_dev="$(dev "$sw/bash")"
-if ! generation
+live apply
+if test "$(dev "$sw/linux")" == "$linux_dev" || test "$(image_name "$sw/linux")" != "${next_img##*/}" ||
+    test "$(dev "$sw/bash")" != "$bash_dev" || test "$(dev /run/kernel/modules)" != "$linux_dev"
 then
-    fail "no generation with a new linux"
-fi
-if test "$(dev "$sw/linux")" == "$linux_dev" || test "$(image_of "$sw/linux")" != "$next_img" ||
-    test "$(dev "$sw/bash")" != "$bash_dev"
-then
-    fail "the generation didn't mount the new linux ($(image_of "$sw/linux")), or didn't carry bash over"
-fi
-if test "$(dev /run/kernel/modules)" != "$linux_dev" ||
-    ! modprobe_finds /sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt --
-then
-    fail "/run/kernel/modules isn't the boot's linux after a new one was mounted, or the new generation's modprobe doesn't find the running kernel's modules there"
+    fail "swctl apply didn't mount the new linux ($(image_name "$sw/linux")), didn't carry bash over, or moved /run/kernel/modules"
 fi
 next="linux $linux_img → $next_img at the next boot"
 if ! [[ "$("$swctl" status)" == *"$next"* ]]
@@ -890,40 +940,26 @@ then
 fi
 echo "swctl status with a new linux: $next"
 cp /run/install-test-fstab /etc/sw/fstab
-if ! generation
-then
-    fail "no generation with linux put back"
-fi
-rm -r /var/sw/next
-if test "$(image_of "$sw/linux")" != "$linux_img" || [[ "$("$swctl" status)" == *"at the next boot"* ]]
+live apply
+rm "$next_img"
+if test "$(image_name "$sw/linux")" != "${linux_img##*/}" || [[ "$("$swctl" status)" == *"at the next boot"* ]]
 then
     "$swctl" status
-    fail "/sw/linux isn't $linux_img again, or swctl status names something for the next boot, linux put back"
+    fail "/sw/linux isn't ${linux_img##*/} again, or swctl status names something for the next boot"
 fi
 running "after a new linux"
 kill "$outside" "$session"
 
-# Each change made live, by swctl's lines in the kernel's log (dmesg):
-# remove world, undo, undo again, the put back of the change cut short,
-# add which and remove which, six (adding vim, kept already, mounts
-# nothing new; the refused undo none).
-gens=0
-while IFS= read -r line
-do
-    case "$line" in
-    *"swctl: a new generation, nitro in it"*)
-        gens=$(( gens + 1 ))
-        ;;
-    esac
-done < <(dmesg)
-if test "$gens" != "6"
+# Each change made live, by swctl's lines in the kernel's log: remove
+# world, undo, undo, apply, remove which, add which, remove which, and
+# the two applies of the new linux: nine.
+gens="$(dmesg | grep -c 'swctl: a new generation, nitro in it')"
+if test "$gens" != 9
 then
-    fail "swctl made $gens generations, not 6"
+    fail "swctl made $gens generations, not 9"
 fi
-findmnt --task 1 -o TARGET,SOURCE,FSTYPE,OPTIONS,PROPAGATION /sw
-# PID 1's mounts, after six generations as at boot (core-services'
-# SYS/setup): every one shared but /sw, the anchor and the tree on it,
-# private, so that a tree mounted in a copy reaches no other namespace.
+# PID 1's mounts: every one shared but /sw, the anchor and the tree on
+# it, private.
 while read -r target prop
 do
     case "$target" in
@@ -939,69 +975,170 @@ do
         fail "PID 1's $target is $prop, not $want"
     fi
 done < <(findmnt --task 1 -rn -o TARGET,PROPAGATION)
-# For the next boot, from a snapshot (phase 4): this script's own service
-# gone (and the probes, new_sees'), grub's default the first snapshot's
-# entry (grub.head is the user's), and one more change (vim again), so
-# the newest snapshot has neither this script nor its service, and
-# swctl writes grub.cfg with it.
-rm -rf /etc/nitro/boot-test-guest /etc/nitro/install-test-probe* /etc/boot-test-guest
-head="$(< /etc/sw/grub.head)"
-printf '%s\n' "${head//set default=0/set default=1}" > /etc/sw/grub.head
-if ! "$swctl" add vim > /dev/null 2>&1
-then
-    fail "the last swctl add vim failed"
-fi
-cfg="$(< /boot/grub/grub.cfg)"
-if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy_snapshot=1* ]]
-then
-    fail "grub.cfg has no snapshot entry made the default"
-fi
-echo "PASS: $before packages with world, $removed without; 6 generations live, unchanged mounts carried over (one loop device for which), PID 1 the same nitro re-executed into each, every running service kept as it was on its tree, services and logins after on the new one, dbus stopped without world and started with it; images deleted after each change, copied back by undo; a refused change rolled back to its own snapshot; a change cut short put back by the next swctl; a new linux mounted, the running kernel's modules the boot's at /run/kernel/modules, modprobe finding them, swctl status naming the next boot's linux; a read-only snapshot before each change, 5 kept; undo and redo; running"
+whole
+rm -rf /etc/nitro/install-test-probe*
+# On disk before the boot test stops the machine at once: the fstab put
+# back by hand above was not written by swctl, which syncs its own.
+sync
+echo "PASS: $before packages with world, $removed without; 9 generations, unchanged mounts carried over, every running service readopted; undo and redo; a refused and a no-op change leaving no snapshot; a committed change made live by swctl apply after waiting for the lock; a new linux mounted, the running kernel's modules kept; sit loaded by the kernel's request; every mount shared but /sw's"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/3-live" --guest "$OUT/3-guest.sh"
 on_image "$OUT/3-after.fstab"
 # "swctl add world followed by swctl remove world needs to be safe": the
-# system's lines what they were before world was added, vim kept by hand
-# still; world's images deleted.
+# lines as before world was added, vim kept by hand still.
 if ! cmp -s "$OUT/2-add-vim.fstab" "$OUT/3-after.fstab"
 then
-    die "/etc/sw/fstab after swctl remove world (and undo, redo) on the running system is not what it was before swctl add world (2-add-vim.fstab, 3-after.fstab)"
-fi
-if ! grep -qx 'gcc-.*\.squashfs' "$OUT/3-before.fstab.images" || grep -qx 'gcc-.*\.squashfs' "$OUT/3-after.fstab.images"
-then
-    die "world's images weren't in /var/sw with world, or are without it (3-before.fstab.images, 3-after.fstab.images)"
+    die "/etc/sw/fstab after phase 3 is not what it was before swctl add world (2-add-vim.fstab, 3-after.fstab)"
 fi
 
-say "4: boot the newest snapshot from the grub.cfg swctl wrote"
-# grub's default its first snapshot entry (phase 3's last step): the
-# snapshot's own kernel, root and swmount, which makes / an overlay of it.
-"$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-snapshot"
-if ! grep -aq '^swmount: booting a snapshot' "$OUT/4-snapshot/serial.log"
+say "4: on the running system, swctl add which killed just before the rename of /etc/sw/fstab"
+cat "$OUT/guest-lib.sh" - > "$OUT/4-guest.sh" << "EOF"
+# Killed just before its commit's rename: swctl add which, its image in
+# /var/sw as a download would leave it, killed (kill_before_commit) once
+# its check mounted the new tree, in the commit's sync.  /etc/sw/fstab as
+# it was, the new one beside it (/etc/sw/fstab.new), PID 1 where it was.
+# Then synced (sync) and the machine stopped at once by the boot test
+# (QEMU killed): phase 5 boots what /etc/sw/fstab is.
+whole
+which_img="$(< /root/install-test-which.path)"
+cp -a /root/install-test-which "$which_img"
+fstab_was="$(< /etc/sw/fstab)" was="$(ns 1)"
+kill_before_commit /run/install-test-cut.log add which
+cat /run/install-test-cut.log
+if test "$(< /etc/sw/fstab)" != "$fstab_was" || test "$(ns 1)" != "$was" || test -e "$sw/which" ||
+    ! source_of /etc/sw/fstab.new /sw/which > /dev/null || ! test -f "$which_img"
 then
-    die "the boot from grub's default entry was not a snapshot's on an overlay (4-snapshot/serial.log)"
+    fail "swctl add which, killed before its rename: /etc/sw/fstab changed, PID 1 moved, or no new fstab or image beside it"
 fi
-say "5: swctl upgrade again (the same world): every line's image kept"
-# On the image (the guest has no network to fetch a world by): the lines
-# as before, each line's image kept, no other.
-on_image "$OUT/5-upgrade.fstab" upgrade
-if ! cmp -s "$OUT/3-after.fstab" "$OUT/5-upgrade.fstab"
+echo "killed before the rename: /etc/sw/fstab as it was; /etc/sw/fstab.new and which's image beside it"
+sync
+echo "PASS: killed before the rename; synced, for the reboot"
+EOF
+"$REPO/boot-test.sh" --image "$IMG" --out "$OUT/4-crash-before" --guest "$OUT/4-guest.sh"
+
+say "5: booted after the kill before the rename: the old selection, whole; then swctl add which killed just after the rename"
+cat "$OUT/guest-lib.sh" - > "$OUT/5-guest.sh" << "EOF"
+# The boot after the kill before the rename (phase 4): the old selection,
+# whole: no which.
+whole
+if test -e "$sw/which" || source_of /etc/sw/fstab /sw/which > /dev/null
 then
-    die "/etc/sw/fstab after swctl upgrade to the same world is not what it was (3-after.fstab, 5-upgrade.fstab)"
+    fail "the boot after a kill before the rename has which"
+fi
+echo "rebooted after a kill before the rename: the old selection, whole"
+
+# Killed just after the rename: swctl add which, held right after its
+# commit (hold_after_commit, in write_grub), then killed: /etc/sw/fstab
+# has which, PID 1's tree hasn't, grub.cfg not rewritten.  Synced, and
+# the machine stopped at once: phase 6 boots the new selection.
+which_img="$(< /root/install-test-which.path)"
+cp -a /root/install-test-which "$which_img"
+was="$(ns 1)"
+hold_after_commit /run/install-test-cut.log add which
+rm /etc/sw/grub.tail
+kill -KILL -- -"$cut"
+wait "$cut"
+cat /run/install-test-cut.log
+if ! source_of /etc/sw/fstab /sw/which > /dev/null || test "$(ns 1)" != "$was" || test -e "$sw/which" || ! test -f "$which_img"
+then
+    fail "swctl add which, killed after its rename: which not in /etc/sw/fstab, its image gone, or live"
+fi
+echo "killed after the rename: /etc/sw/fstab has which, not live"
+sync
+echo "PASS: killed after the rename; synced, for the reboot"
+EOF
+"$REPO/boot-test.sh" --image "$IMG" --out "$OUT/5-crash-after" --guest "$OUT/5-guest.sh"
+
+say "6: booted after the kill after the rename: the new selection, whole"
+cat "$OUT/guest-lib.sh" - > "$OUT/6-guest.sh" << "EOF"
+# The boot after the kill after the rename (phase 5): the new selection,
+# whole: which mounted at boot.
+whole
+if ! test -x "$sw/which/bin/which"
+then
+    fail "the boot after a kill after the rename has no which"
+fi
+echo "rebooted after a kill after the rename: the new selection, whole"
+# For the snapshot boot (phase 7): this script's service made one that
+# does nothing (its setup renamed over: the running one keeps its own
+# file, and the service stays, so the rescan after the change doesn't
+# stop it), grub's default the first snapshot's entry (grub.head is the
+# user's), and one more change, remove which, whose snapshot has neither
+# which nor this script; swctl writes grub.cfg with it.
+rm -f /etc/boot-test-guest /root/install-test-which*
+printf '#!/sw/bash/bin/bash\ntrue\n' > /etc/nitro/boot-test-guest/setup.new
+chmod 755 /etc/nitro/boot-test-guest/setup.new
+mv -f /etc/nitro/boot-test-guest/setup.new /etc/nitro/boot-test-guest/setup
+head="$(< /etc/sw/grub.head)"
+printf '%s\n' "${head//set default=0/set default=1}" > /etc/sw/grub.head
+live remove which
+cfg="$(< /boot/grub/grub.cfg)"
+if ! [[ "$cfg" == *"set default=1"* && "$cfg" == *fluffy_snapshot=1* ]] || test -e /etc/sw/fstab.new
+then
+    fail "grub.cfg has no snapshot entry made the default, or the new fstab the kill left is still there"
+fi
+whole
+# On disk before the machine is stopped: grub.head, edited by hand.
+sync
+echo "PASS: rebooted whole and new after a kill after the rename; which removed"
+EOF
+"$REPO/boot-test.sh" --image "$IMG" --out "$OUT/6-crash-after-boot" --guest "$OUT/6-guest.sh"
+on_image "$OUT/6-after.fstab"
+if ! cmp -s "$OUT/3-after.fstab" "$OUT/6-after.fstab"
+then
+    die "/etc/sw/fstab after phases 4 to 6 (which added and removed) is not what it was after phase 3 (3-after.fstab, 6-after.fstab)"
+fi
+
+say "7: boot the newest snapshot from the grub.cfg swctl wrote"
+"$REPO/boot-test.sh" --image "$IMG" --out "$OUT/7-snapshot"
+if ! grep -aq '^swmount: booting a snapshot' "$OUT/7-snapshot/serial.log"
+then
+    die "the boot from grub's default entry was not a snapshot's on an overlay (7-snapshot/serial.log)"
+fi
+
+say "8: swctl upgrade again (the same world): nothing changes"
+on_image "$OUT/8-upgrade.fstab" upgrade
+if ! cmp -s "$OUT/6-after.fstab" "$OUT/8-upgrade.fstab"
+then
+    die "/etc/sw/fstab after swctl upgrade to the same world is not what it was (6-after.fstab, 8-upgrade.fstab)"
 fi
 image_named() {
     local src
     fs_str "$1" source src
-    if ! grep -qxF "${src##*/}" "$OUT/5-upgrade.fstab.images"
+    if ! grep -qxF "${src##*/}" "$OUT/8-upgrade.fstab.images"
     then
         die "swctl upgrade deleted $src, which /etc/sw/fstab names"
     fi
 }
-table_load t "$OUT/5-upgrade.fstab"
+table_load t "$OUT/8-upgrade.fstab"
 table_each "$t" image_named
 dlcall mnt_free_table "$t"
-if test "$(wc -l < "$OUT/5-upgrade.fstab.images")" != "$(lines_of "$OUT/5-upgrade.fstab")"
+if test "$(wc -l < "$OUT/8-upgrade.fstab.images")" != "$(lines_of "$OUT/8-upgrade.fstab")"
 then
-    die "$(wc -l < "$OUT/5-upgrade.fstab.images") images after swctl upgrade, for $(lines_of "$OUT/5-upgrade.fstab") lines"
+    die "$(wc -l < "$OUT/8-upgrade.fstab.images") images after swctl upgrade, for $(lines_of "$OUT/8-upgrade.fstab") lines"
 fi
 
-say "PASS: upgrade${FROM:+ from $FROM by its own swctl, vim kept} ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), booted; remove world, undo and redo on the running system with its own swctl ($(lines_of "$OUT/3-before.fstab") packages), vim kept; the newest snapshot booted from swctl's grub.cfg; upgrade again, every line's image kept ($(wc -l < "$OUT/5-upgrade.fstab.images"))"
+say "9: an image /etc/sw/fstab names spoiled: swmount halts"
+# vim's image's first 4 KiB (its squashfs superblock) zeroed, kept aside,
+# and grub's default the selection again; the boot must stop at
+# swmount's halt, which names the way out; then the image mended.
+on_root 'set -e
+src="$(sed -n "s|^\(/var/sw/vim-[^ ]*\) /sw/vim .*|\1|p" "$1/etc/sw/fstab")"
+dd if="$1$src" of="$1/root/install-test-vim-head" bs=4096 count=1 status=none
+dd if=/dev/zero of="$1$src" bs=4096 count=1 conv=notrunc status=none
+sed -i "s/set default=1/set default=0/" "$1/etc/sw/grub.head" "$1/boot/grub/grub.cfg"'
+if "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/9-halt"
+then
+    die "the boot with vim's image spoiled passed"
+fi
+if ! grep -aq "swmount: this system can't start: boot an earlier snapshot" "$OUT/9-halt/serial.log" ||
+    ! grep -aq "reboot: System halted" "$OUT/9-halt/serial.log"
+then
+    die "the boot with vim's image spoiled didn't halt at swmount, saying to boot a snapshot (9-halt/serial.log)"
+fi
+on_root 'set -e
+src="$(sed -n "s|^\(/var/sw/vim-[^ ]*\) /sw/vim .*|\1|p" "$1/etc/sw/fstab")"
+dd if="$1/root/install-test-vim-head" of="$1$src" bs=4096 count=1 conv=notrunc status=none
+rm "$1/root/install-test-vim-head"'
+
+say "PASS: upgrade${FROM:+ from $FROM by its own swctl, vim kept} ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), booted; live changes, undo and redo, refused and no-op changes, apply, a new linux, the kernel's module requests; killed before and after the rename, rebooted whole each time; the newest snapshot booted; upgrade again changing nothing; a spoiled image halting the boot"
