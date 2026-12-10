@@ -45,7 +45,9 @@ given and PKG's line, which ci/step stores as PKG's row.
 check [PIECE]: once PKG's image is vetted or .checked, nothing.  Otherwise its
 CHECK runs on the published tree (swbuild check), against the images PKG was
 built against, tested or not, and when it passes the image is tagged
-.checked.  A retried check fetches the tree again; nothing is ever rebuilt.
+.checked.  A retried check fetches the tree again; nothing is rebuilt but
+a .built image with no tree, which is built again for its tree (the same
+image, or fatal).
 With PIECE, one piece of PKG's CHECKS (swbuild check RECIPE PIECE), which
 tags nothing.
 
@@ -312,7 +314,18 @@ def check(cache, worlds, recipe, piece=None):
     checked, tree = (registry.recipe_tag(l["recipe"], k) for k in ("checked", "tree"))
     d = cache.digest(tree)
     if not d:
-        fatal(f"check {name}: the cache has no {tree}")
+        # A .built image with no tree: published by something other than a
+        # CI build step (the arm64 workflow before Buildkite, Buildkite #279).
+        # The tree made again by building PKG again, which must come out as
+        # the same image, as a verify build's must, and published.
+        log(f"check {name}: the cache has no {tree}: {name} built again for it")
+        swbuild("build", "--defer-check", "--rebuild", *worlds, recipe)
+        again = line(name)
+        if again["image"] != l["image"]:
+            kept = keep(again, "check")
+            fatal(f"NOT REPRODUCED: {name} built again as {again['image']}, but {built} is {l['image']}; the image built is {kept}")
+        cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", None)
+        d = cache.digest(tree)
     cache.blob("sha256:" + d, TREE)
     swbuild("check", *worlds, recipe, *([piece] if piece else []))
     if piece:
