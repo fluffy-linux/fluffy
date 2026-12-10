@@ -49,12 +49,18 @@ fi
 # on the newest generation: getty@tty1, the screen's, a directory of that
 # name (nitro runs the template's run with tty1); SYS/setup starts one on
 # each serial console.  A getty is stopped with a hangup, as a terminal's
-# line dropping: login passes it on to the session's shell, which
-# ignores TERM (nitro kills it 7 s later regardless).
+# line dropping: after a login, the getty's process is the session's
+# shell (login, without PAM, execs it), which ignores TERM (nitro kills
+# it 7 s later regardless).  What a session leaves running when it ends
+# (nohup, a tmux) outlives it: a getty keeps its leftovers
+# (keep-leftovers, systemd's KillMode=process, as its getty@ has
+# without logind), where nitro kills every other service's, in its
+# cgroup, getty@TTY.service, until shutdown.
 INSTALL() {
     local d=$DESTDIR/sw/core-services/etc/nitro
     install -Dm0755 core-services.nitro-setup $d/SYS/setup
     install -Dm0755 core-services.nitro-getty $d/getty@/run
     echo h > $d/getty@/down-signal
+    true > $d/getty@/keep-leftovers
     mkdir -v $d/getty@tty1
 }

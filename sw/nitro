@@ -33,7 +33,10 @@ KEEP=system
 #   which journald labels whatever its processes log;
 # - an fd store (NOTIFY_SOCKET, FDSTORE=1) for a service with an fdstore
 #   file, journald, which so keeps its streams across its restarts;
-# - a service with an fd store stopped last, once the others are down.
+# - a service with an fd store stopped last, once the others are down;
+# - what a stopped service leaves in its cgroup killed (cgroup.kill) and
+#   waited for before it is down or starts again, unless it has a
+#   keep-leftovers file, as a getty has.
 ARCHIVES=(
     16ff7ea25af1c9c124d3d1ddccc4498e094bd88b https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
 )
@@ -73,8 +76,9 @@ MAKE() {
 
 # No CHECK: nitro's test suite (t/*.rb, make check) is Ruby, which the
 # world doesn't have.  The suite, upstream's 46 tests and our commits'
-# t/1700 and t/1900 to 1904, passes with a static nitro on a host's Ruby,
-# as a user and as root, which the namespace tests need.
+# t/1700, t/1900 to 1904 and t/2000 to 2007, passes with a static nitro
+# on a host's Ruby, as a user and as root, which the namespace and cgroup
+# tests need.
 
 # nitro and nitroctl; nitroctl also as halt, poweroff and reboot, which
 # it acts on by the name it is run as.
