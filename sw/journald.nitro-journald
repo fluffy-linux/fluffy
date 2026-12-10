@@ -10,8 +10,42 @@
 # writable (/ is read-write from the boot, grub's rw), so it writes
 # /var/log/journal from its start, not /run/log/journal until
 # journalctl --flush, which systemd runs once /var is mounted.
+# The fdstore file beside this script has nitro keep journald's streams,
+# the services' stdout and stderr: journald gives nitro each it accepts
+# (NOTIFY_SOCKET, FDSTORE=1) and gets them back when nitro starts it
+# again (LISTEN_FDS), so a restart of journald loses none of them; and
+# has nitro stop journald last, once the other services are down.
 export PATH='/sw/*/bin'
 export SYSTEMD_LOG_TARGET=kmsg
+
+# /var/log/journal, if missing, made without copy-on-write (btrfs's +C,
+# FS_NOCOW_FL), as systemd's tmpfiles makes it (journal-nocow.conf):
+# journald writes its files in place, which copy-on-write fragments, and
+# turns copy-on-write back on for the files it archives.  The machine's
+# directory journald makes in it, and its files, take the flag from it.
+# By the ioctl, through ctypes.sh: chattr is e2fsprogs', which the
+# system needn't have.
+FS_IOC_GETFLAGS=0x80086601 # _IOR('f', 1, long): an inode's flags read
+FS_IOC_SETFLAGS=0x40086602 # _IOW('f', 2, long): an inode's flags set
+FS_NOCOW_FL=0x00800000 # no copy-on-write
+if ! test -d /var/log/journal
+then
+    mkdir -p /var/log/journal
+    source ctypes.sh
+    exec {d}< /var/log/journal
+    dlcall -n p -r pointer calloc ulong:1 ulong:8
+    flags=(int:0)
+    dlcall ioctl "int:$d" "ulong:$(( FS_IOC_GETFLAGS ))" "$p"
+    unpack "$p" flags
+    flags=("int:$(( ${flags[0]#int:} | FS_NOCOW_FL ))")
+    pack "$p" flags
+    dlcall -n r -r int ioctl "int:$d" "ulong:$(( FS_IOC_SETFLAGS ))" "$p"
+    if test "$r" != int:0
+    then
+        echo "journald: /var/log/journal left copy-on-write ($r)" >&2
+    fi
+    exec {d}<&-
+fi
 mkdir -p /run/systemd/journal
 true > /run/systemd/journal/flushed
 exec systemd-journald

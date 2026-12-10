@@ -20,15 +20,19 @@ KEEP=system
 ARCHIVES=(
     ac4f1d73c4bbc3de57109529d61d6f650ceba88e https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
     2b3122b19b2b95ed98195effe6fda453e9d54d85fc9ebf5612fa5d89c298ad21 file://journald.conf
-    a688af63ae439ce19261b74b42e8f42eb199ab145f5e470b9b86f5bb2edbdf7f file://journald.nitro-journald
+    ef4e479fd76a74899ee41a8db8eb9f8ad174f28b940deed04445f7918deb35b9 file://journald.nitro-journald
 )
 
 # What the programs load: libsystemd-shared links glibc alone and loads
 # the rest by dlopen when it needs them: zstd, which journald compresses
 # the journal's files with, and acl, with which it lets each user read
-# their own journal.
+# their own journal.  The service's run script: bash, coreutils' mkdir
+# and ctypes.sh (/var/log/journal made without copy-on-write).
 NEEDS=(
     acl
+    bash
+    coreutils
+    ctypes-sh
     glibc
     zstd
 )
@@ -133,7 +137,9 @@ MAKE() {
 
 # journald's programs in bin (Fluffy has no libexec), libsystemd-shared,
 # which they link, in lib, where ld.so looks (/sw/*/lib); the package's
-# journald.conf, read before /etc's; and nitro's service.
+# journald.conf, read before /etc's; and nitro's service, with an
+# fdstore file: nitro keeps journald's streams while it restarts, and
+# stops it last.
 INSTALL() {
     config_shell
     cd build
@@ -143,5 +149,6 @@ INSTALL() {
     install -vm755 src/shared/libsystemd-shared-${VERSION%%.*}.so $d/lib/
     install -vm644 ../../journald.conf $d/etc/systemd/journald.conf
     install -Dm0755 ../../journald.nitro-journald $d/etc/nitro/journald/run
+    touch $d/etc/nitro/journald/fdstore
     drop_docs $d
 }
