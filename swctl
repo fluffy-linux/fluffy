@@ -34,9 +34,9 @@
 # core-services' SYS/setup put them, and a new linux's kernel and modules
 # take effect at the next boot (linux_next).
 # Elsewhere, at the next boot.  Once a change is done, the images no line
-# names any more are deleted (clean_images).  Before a change
-# to the running system whose / is a btrfs subvolume, / is snapshotted
-# read-only into /.snapshots, the newest five of swctl's kept
+# names any more are deleted (clean_images).  Before a change to the
+# running system, / (a btrfs subvolume: Fluffy's root always is) is
+# snapshotted read-only into /.snapshots, the newest five of swctl's kept
 # (snapshot_take).
 
 set -euo pipefail
@@ -666,7 +666,7 @@ init_check() {
 # failed change keeps none), grub.cfg written anew without it
 # (write_grub), all made durable, the journal removed.  (A failed change
 # started no generation: what runs is as it was.)  Without a snapshot
-# (FLUFFY, or / no btrfs subvolume) it can only say so.  Images fetched
+# (FLUFFY) it can only say so.  Images fetched
 # stay in /var/sw, named by their sha256; the next change done deletes
 # those no line names (clean_images).
 rollback() {
@@ -815,14 +815,15 @@ recover_change() {
     fi
 }
 
-# snapshot_take WHAT: on the running system (no FLUFFY) whose / is a
-# btrfs subvolume (its root's inode 256), / snapshotted read-only before
-# swctl WHAT changes it, whole, /etc and /var/sw with it (NOTES,
-# "Rollback is holistic"), as change_snap (snapshot_name).  /.snapshots
+# snapshot_take WHAT: on the running system (no FLUFFY), / snapshotted
+# read-only before swctl WHAT changes it, whole, /etc and /var/sw with it
+# (NOTES, "Rollback is holistic"), as change_snap (snapshot_name).  /
+# must be a btrfs subvolume (its root's inode 256), as Fluffy's root
+# always is: fatal otherwise, before anything is changed.  /.snapshots
 # is made, a subvolume, the first time (so a snapshot of / leaves it
-# out); fatal if it is something else.
-# Elsewhere, nothing (change_snap empty).  Either way the journal first
-# (journal_write).
+# out); fatal if it is something else.  A root (FLUFFY: an install, a
+# build root) is snapshotted by nothing (change_snap empty).  Either
+# way the journal first (journal_write).
 snapshot_take() {
     local snap src
     change_snap=""
@@ -833,9 +834,7 @@ snapshot_take() {
     fi
     if test "$(stat -f -c %T /)" != "btrfs" || test "$(stat -c %i /)" != "256"
     then
-        log "swctl: no snapshot: / is no btrfs subvolume"
-        journal_write "$1" ""
-        return 0
+        fatal "swctl: / is no btrfs subvolume, as Fluffy's root always is: no snapshot, nothing changed"
     fi
     if ! test -e "$snapshots"
     then
