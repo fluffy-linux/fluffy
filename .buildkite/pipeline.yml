@@ -1,13 +1,19 @@
 env:
   FLUFFY: /mnt/ci
-  # Every step on GitHub-hosted runners (the gha queue), the plan's and
-  # those ci/pipeline.py generates.  Unset, the generated steps name no
-  # queue, and take the cluster's default one.
-  FLUFFY_CI_QUEUE: gha
+  # Each architecture's steps on GitHub-hosted runners of its own (the
+  # plan's and those ci/pipeline.py generates): x86_64's on gha,
+  # aarch64's on gha-arm64.  Unset, an architecture's generated steps
+  # name no queue, and take the cluster's default one.
+  FLUFFY_CI_QUEUE_x86_64: gha
+  FLUFFY_CI_QUEUE_aarch64: gha-arm64
   # promote alone on agents of its own, which hold the world manifest's
-  # signing key and run nothing else (ci/gha-agent.sh).
-  FLUFFY_CI_PROMOTE_QUEUE: gha-promote
+  # signing key and run nothing else (ci/gha-agent.sh): an architecture's
+  # promote runs on its own architecture too (swbuild plan's recipe
+  # checksums are the machine's architecture's).
+  FLUFFY_CI_PROMOTE_QUEUE_x86_64: gha-promote
+  FLUFFY_CI_PROMOTE_QUEUE_aarch64: gha-arm64-promote
 
+# lock, unlock and the join, which build nothing.
 agents:
   queue: gha
 
@@ -20,39 +26,81 @@ steps:
   # lock waits for this build's unlock (or for this build to end, when a
   # failure stops it before the unlock).  A newer push cancels a build
   # still running (Buildkite's cancel-intermediate builds, on since
-  # 2026-12-06): the branch's newest commit is the one built.  A build is the
-  # commit's cross world (its steps' keys cross-), then its native world
-  # (the plain keys: the real build; the cross half's plan step uploads
-  # it once the cross world is promoted: ci/pipeline.py), all
-  # under this one lock (user, 2026-12-06: "I still prefer native to be in
-  # line and not asynchronous").
+  # 2026-12-06): the branch's newest commit is the one built.  A build is,
+  # for each architecture, in parallel, the commit's cross world (its
+  # steps' keys cross-...-ARCH), then its native world (...-ARCH: the
+  # real build; the cross half's plan step uploads it once the cross
+  # world is promoted: ci/pipeline.py), then the join of the
+  # architectures' native worlds, all under this one lock (user,
+  # 2026-12-06: "I still prefer native to be in line and not
+  # asynchronous").
   - label: "lock"
     key: "lock"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/ci"
 
-  - label: "cross-plan"
-    key: "cross-plan"
+  # The architectures, a group each, built alike, the way a multi-
+  # architecture container image is (ci/pipeline.py, Architectures): the
+  # list of what a branch builds.  arm64-attempt-0 builds aarch64 alone
+  # while arm64 settles, so x86_64 isn't built again for nothing; main,
+  # once fast-forwarded to it, both.  A group's waits wait for its own
+  # steps alone, and every step its plan step uploads (and those they
+  # upload) lands in it: the two never wait for each other.
+  #
+  # Each group's cross-plan: the plan resolved against the cache
+  # (swbuild resolve): each cached package's row stored, and the steps of
+  # the affected cone uploaded at once, cross-build-PKG-ARCH after the
+  # cone's builds it waits for and cross-check-PKG-ARCH, in parallel on
+  # as many agents as there are; then a wait, the boot tests (x86_64's
+  # alone: CI boots aarch64's worlds under QEMU without KVM later, so
+  # its halves have no boot gate yet) and cross-promote-ARCH.  As the
+  # agent's user, with no root (swbuild plan and resolve read only the
+  # recipes and the cache), with FLUFFY and the queues from env: above,
+  # and CROSS and FLUFFY_CI_ARCH from its own (the steps it uploads carry
+  # them on).  ci/step stores the targets (whose plan every step takes
+  # its rows by) as its meta-data ARCH:cross:targets before it uploads
+  # the steps, so before any can run.
+  - group: "x86_64"
+    if: build.branch != "arm64-attempt-0"
     depends_on: "lock"
-    # The plan resolved against the cache (swbuild resolve): each cached
-    # package's row stored, and the steps of the affected cone uploaded at
-    # once, cross-build-<pkg> after the cone's builds it waits for and
-    # cross-check-<pkg>, in parallel on as many agents as there are; then
-    # a wait, cross-boot-test and cross-promote.  As the agent's user,
-    # with no root (swbuild plan and resolve read only the recipes and the
-    # cache), with FLUFFY and the queues from env: above and CROSS from
-    # its own (the steps it uploads carry it on).  ci/step stores the
-    # targets (whose plan every step takes its rows by) as its meta-data
-    # cross:targets before it uploads the steps, so before any can run.
-    env:
-      CROSS: "1"
-    command: "ci/step plan sw/world"
+    steps:
+      - label: "cross-plan"
+        key: "cross-plan-x86_64"
+        agents:
+          queue: gha
+        env:
+          CROSS: "1"
+          FLUFFY_CI_ARCH: "x86_64"
+        command: "ci/step plan sw/world"
 
-  # The uploaded steps go before this wait (those the uploaded steps
-  # upload too, the native half's plan's among them), so unlock waits
-  # for all of them, both halves' promote too, whether they passed or
-  # not.
+  - group: "aarch64"
+    depends_on: "lock"
+    steps:
+      - label: "cross-plan"
+        key: "cross-plan-aarch64"
+        agents:
+          queue: gha-arm64
+        env:
+          CROSS: "1"
+          FLUFFY_CI_ARCH: "aarch64"
+        command: "ci/step plan sw/world"
+
+  # The groups' uploaded steps go before this wait (those the uploaded
+  # steps upload too, the native halves' plans' among them), so the join
+  # waits for every one of them, and runs only if all passed.
+  - wait
+
+  # The join: the architectures' native worlds, world.<commit>.ARCH each,
+  # published by their halves' promote, as one OCI image index,
+  # world.<commit>, each with its platform (linux/amd64, linux/arm64), and
+  # the branch's tag moved to it (ci/promote.py --join): what a system's
+  # swctl follows, taking its own architecture's world from it.
+  - label: "join"
+    key: "join"
+    command: "ci/step join"
+
+  # After the join, whether it passed or not, or ran at all.
   - wait:
     continue_on_failure: true
 

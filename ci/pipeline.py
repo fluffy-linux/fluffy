@@ -2,7 +2,8 @@
 """ci/pipeline.py steps|verify PLAN ...: CI's steps as Buildkite
 pipelines, in JSON (which YAML includes), for `buildkite-agent pipeline
 upload`: the one place a step is made (its key, its command and the
-environment it passes on, retry, timeout, artifacts and queue).  PLAN is
+environment it passes on, retry, timeout, artifacts and queue).  Each is
+an architecture's (FLUFFY_CI_ARCH: see Architectures).  PLAN is
 the records of `swbuild plan [WORLDS] RECIPE...` in a file (ci/step runs
 the plan); RECIPE..., the targets, recipe files' paths, as swbuild takes
 them, all in one directory, where every package's recipe is.
@@ -20,9 +21,9 @@ the jobs, and the converge-PKG steps the converge step may upload later
 (retry's limit), so that no retry of this half can take the build past
 Buildkite's QUOTA jobs, which it counts retries in and refuses past
 mid-build.  With --gates (the plan step's), and the jobs the build holds
-already (--held N: those the other halves reserved), a reserve past
-QUOTA is fatal, nothing written; converge's steps are reserved by its
-half's plan step.
+already for this architecture (--held N: those its other halves
+reserved), a reserve past its SHARE of QUOTA is fatal, nothing written;
+converge's steps are reserved by its half's plan step.
   build-<pkg>   --build: its image to build, after the build steps of the
                 packages it waits for (the plan's after=, those no other
                 one waits for) that are built here too (--build): the
@@ -43,7 +44,8 @@ half's plan step.
 --gates (the plan step's): after the steps, a wait, then CI's own
 policy, which the plan doesn't carry, for world's recipe alone
 (promote.py promotes it alone, and refuses anything else):
-  boot-test     world's images booted under KVM
+  boot-test     world's images booted under KVM (an architecture of
+                BOOTS alone, as install-test)
   boot-test-system
                 the same, for the packages kept from the start
                 (KEEP=system) alone: the least system boots
@@ -62,6 +64,8 @@ and, for a native world:
                 each booted
   advance       once the install test has passed: promote again, without
                 --hold: the plan vetted, the branch's tag moved
+                (an architecture CI doesn't boot yet has no install test
+                to hold for: its promote, without --hold, does this)
 and, for a cross world:
   (a wait)
   promote       the whole plan vetted at once, and the world's manifest
@@ -88,11 +92,31 @@ The cross half's steps are the same, each key with cross- before it: the
 native half, Fluffy's real build, has the plain keys (the user, 2026-12-06:
 "native is our real goal").  A step whose agent is lost is retried.
 
-Environment: FLUFFY and CROSS, passed on to every step (but the native
-half's plan, which plans with no CROSS); FLUFFY_CI_SEED and
-FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_QUEUE, the queue of every step;
-FLUFFY_CI_PROMOTE_QUEUE, the queue of promote alone, whose agents hold
-the world's signing key.
+Architectures.  A build builds each architecture of
+.buildkite/pipeline.yml's (fluffyci.world.PLATFORMS: x86_64, aarch64)
+as halves of its own, in parallel, the way a multi-architecture
+container image is built: its cross plan step, on its own runners
+(swbuild's recipe checksums are the machine's architecture's: X-Fluffy-
+Arch), uploads the same steps every architecture has, each key ending in
+-ARCH (build-gcc-aarch64, cross-promote-x86_64), on ARCH's queues; the
+retries, timeouts and test pieces are the same.  Each upload is one
+group, labelled ARCH, which Buildkite merges into the group the
+uploading step is in (pipeline.yml's group of ARCH): a group's waits
+wait for its own steps alone, so neither architecture's gates wait for
+the other's builds.  Its join comes after both (pipeline.yml).  Only the
+boot tests and the install test are an architecture's own (BOOTS): CI
+boots x86_64's worlds under KVM; aarch64's (QEMU's virt machine and
+AAVMF, without KVM) is work still to do, so its halves have no boot
+gate yet.  Each architecture's halves reserve their jobs against SHARE,
+QUOTA shared out alike, whatever the other reserves, and so whenever it
+does: the two halves plan at once.
+
+Environment: FLUFFY, FLUFFY_CI_ARCH and CROSS, passed on to every step
+(but the native half's plan, which plans with no CROSS); FLUFFY_CI_SEED
+and FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_QUEUE_<ARCH>, the queue of
+every step of ARCH; FLUFFY_CI_PROMOTE_QUEUE_<ARCH>, the queue of its
+promote steps alone, whose agents hold the world's signing key; unset,
+the steps name no queue, and take the cluster's default.
 """
 import argparse
 import json
@@ -104,7 +128,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fluffyci.plan  # noqa: E402
-from fluffyci import fatal  # noqa: E402
+from fluffyci import fatal, world  # noqa: E402
 
 # A step builds or checks one package: the slowest, check-gcc, takes about
 # an hour on gha's runners, so a step at twice that is wedged.  A job that
@@ -113,6 +137,9 @@ from fluffyci import fatal  # noqa: E402
 RETRY = {"automatic": [{"exit_status": -1, "limit": 2}]}
 UPLOAD = 500  # steps an upload at most: Buildkite's 500 jobs an upload
 QUOTA = 4000  # jobs a build at most, retries included: Buildkite's
+SHARE = QUOTA // len(world.PLATFORMS)  # an architecture's halves' jobs at most
+# The architectures whose worlds CI boots: KVM, on gha's x86_64 runners.
+BOOTS = ("x86_64",)
 
 
 def literal(s):
@@ -141,12 +168,20 @@ class Steps:
         if not recipes or len({os.path.dirname(r) for r in recipes}) != 1:
             fatal(f"{sys.argv[0]}: the recipes are not all in one directory")
         self.plan, self.recipes = plan, recipes
+        self.arch = os.environ.get("FLUFFY_CI_ARCH", "")
+        if self.arch not in world.PLATFORMS:
+            fatal(f"{sys.argv[0]}: FLUFFY_CI_ARCH names no architecture ({' '.join(world.PLATFORMS)}): {self.arch!r}")
+        # Its queues: every step's, and promote's (see Environment).
+        self.queue = os.environ.get("FLUFFY_CI_QUEUE_" + self.arch)
+        self.promote_queue = os.environ.get("FLUFFY_CI_PROMOTE_QUEUE_" + self.arch)
         # The targets, as the steps that take them all pass them on.
         self.tq = "".join(" " + shlex.quote(r) for r in recipes)
-        # The build's FLUFFY and CROSS, for ci/step to pass on.
+        # The build's FLUFFY, the half's architecture and CROSS, for
+        # ci/step to pass on.
         env = ""
         if os.environ.get("FLUFFY"):
             env += "FLUFFY=" + shlex.quote(os.environ["FLUFFY"]) + " "
+        env += "FLUFFY_CI_ARCH=" + self.arch + " "
         self.native_env = env
         if "CROSS" in os.environ:
             env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
@@ -165,21 +200,33 @@ class Steps:
         """pkg's recipe, in the targets' directory, quoted."""
         return shlex.quote(os.path.join(os.path.dirname(self.recipes[0]), pkg))
 
-    def step(self, key, command, deps=(), **more):
-        s = {"label": self.half + key, "key": step_key(self.half + key), "command": literal(command),
-             "timeout_in_minutes": 120, **more, "retry": RETRY}
-        if deps:
-            s["depends_on"] = [step_key(self.half + d) for d in deps]
+    def key(self, name):
+        """The key of the step NAME (its half's own, cross- or seed-,
+        before it) of this architecture."""
+        return step_key(f"{name}-{self.arch}")
+
+    def queued(self, s, queue):
+        """s, on queue (none: the cluster's default)."""
+        if queue:
+            s["agents"] = {"queue": queue}
         return s
 
-    def plan_step(self, key, more_env, deps):
-        """KEY: the native half planned in this build (no CROSS), with
-        MORE_ENV, after DEPS (keys); retried as every step is."""
-        s = {"label": key, "key": key, "command": literal(self.native_env + more_env + "ci/step plan" + self.tq),
+    def step(self, key, command, deps=(), **more):
+        s = {"label": self.half + key, "key": self.key(self.half + key), "command": literal(command),
+             "timeout_in_minutes": 120, **more, "retry": RETRY}
+        if deps:
+            s["depends_on"] = [self.key(self.half + d) for d in deps]
+        return self.queued(s, self.queue)
+
+    def plan_step(self, name, more_env, deps):
+        """NAME: the native half planned in this build (no CROSS), with
+        MORE_ENV, after DEPS (steps' names, as key takes them); retried as
+        every step is."""
+        s = {"label": name, "key": self.key(name), "command": literal(self.native_env + more_env + "ci/step plan" + self.tq),
              "timeout_in_minutes": 30, "retry": RETRY}
         if deps:
-            s["depends_on"] = deps
-        return s
+            s["depends_on"] = [self.key(d) for d in deps]
+        return self.queued(s, self.queue)
 
     def build(self, pkg, deps):
         """build-PKG, after the build steps of deps."""
@@ -222,6 +269,7 @@ class Steps:
         if self.plan["targets"] != ["world"]:
             return []
         out = [{"wait": None}]
+        boots = self.arch in BOOTS
         # Twice, the same steps on two sets: world, and the packages its
         # lines keep (X-fluffy.keep, from the recipes' KEEP=system), the
         # least a system boots with.  Both must reach login: and a running
@@ -231,9 +279,9 @@ class Steps:
         # (swbuild deploy; with no target, the kept set: the fstab's).  A
         # short limit, so that a wedged boot cannot hold an agent
         # (boot-test.sh's own limit for the boot is 3 minutes).
-        boots = {"boot-test": " --analyze" + self.tq,
-                 "boot-test-system": ""}
-        for label, args in boots.items():
+        tests = {"boot-test": " --analyze" + self.tq,
+                 "boot-test-system": ""} if boots else {}
+        for label, args in tests.items():
             out.append(self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
                                  artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
                                                  "boot-test/boot-analyze.txt"]))
@@ -242,7 +290,9 @@ class Steps:
             # A world that doesn't reach its fixed point in one round fails
             # (the user, 2026-12-06: "converge failure = build failure").
             out.append(self.step("converge", self.cmd + " converge" + self.tq, timeout_in_minutes=30))
-        out.append({"wait": None})
+        # (One wait, with no gate before it: aarch64's cross half.)
+        if out[-1] != {"wait": None}:
+            out.append({"wait": None})
         # Natively promote holds (--hold: world.<commit> published alone)
         # for the install test, which installs it by that tag: swctl
         # installs it on a bare VM (the world's kept packages), adds world,
@@ -250,8 +300,12 @@ class Steps:
         # running system; the installer installs native worlds.  A short
         # limit, for each boot's own is 3 minutes.  Then advance vets it
         # and moves the branch's tag: nothing of a half is vetted before
-        # all its tests pass.
-        if native:
+        # all its tests pass.  An architecture CI doesn't boot yet has
+        # none to hold for: its promote vets the world and moves the tag.
+        if native and not boots:
+            promoters = [self.step("promote", self.cmd + " promote" + self.tq)]
+            out += promoters
+        elif native:
             promoters = [self.step("promote", self.cmd + " promote --hold" + self.tq),
                          self.step("advance", self.cmd + " promote" + self.tq, ["install-test"])]
             out += [promoters[0],
@@ -264,10 +318,9 @@ class Steps:
             # The native half: once the cross world is promoted (it pins
             # it), in this build, under its lock.
             promoters = [self.step("promote", self.cmd + " promote" + self.tq)]
-            out += [promoters[0], self.plan_step("plan", "", [step_key("cross-promote")])]
-        if os.environ.get("FLUFFY_CI_PROMOTE_QUEUE"):
-            for s in promoters:
-                s["agents"] = {"queue": os.environ["FLUFFY_CI_PROMOTE_QUEUE"]}
+            out += [promoters[0], self.plan_step("plan", "", ["cross-promote"])]
+        for s in promoters:
+            self.queued(s, self.promote_queue)
         return out
 
     def verify(self):
@@ -279,11 +332,12 @@ class Steps:
         return out
 
 
-def pipeline(steps):
-    """The pipeline of steps, in JSON, a step a line."""
-    head = {"agents": {"queue": os.environ["FLUFFY_CI_QUEUE"]}} if os.environ.get("FLUFFY_CI_QUEUE") else {}
-    return (json.dumps(head)[:-1] + (", " if head else "") + '"steps": [\n' +
-            ",\n".join(json.dumps(s) for s in steps) + "\n]}")
+def pipeline(arch, steps):
+    """The pipeline of steps, in JSON, a step a line: one group, labelled
+    arch, which Buildkite merges into the uploading step's own (see
+    Architectures)."""
+    return ('{"steps": [{"group": ' + json.dumps(arch) + ', "steps": [\n' +
+            ",\n".join(json.dumps(s) for s in steps) + "\n]}]}")
 
 
 def write(steps, args):
@@ -311,11 +365,12 @@ def write(steps, args):
             units.append(steps.converge(p))
     gates = steps.gates() if args.gates else []
     jobs = sum(1 for u in units + [gates] for s in u if "key" in s)
-    later = len(names) if any(s.get("key") == "converge" for s in gates) else 0
+    later = len(names) if any(s.get("key") == steps.key("converge") for s in gates) else 0
     reserved = (jobs + later) * (1 + RETRY["automatic"][0]["limit"])
-    if args.gates and args.held + reserved > QUOTA:
+    if args.gates and args.held + reserved > SHARE:
         fatal(f"ci/pipeline.py: {jobs} jobs (and {later} converge steps it may add), with every retry {reserved}, "
-              f"and the {args.held} the build holds already, could pass Buildkite's {QUOTA} jobs a build: nothing uploaded")
+              f"and the {args.held} its architecture's other halves hold already, could pass {steps.arch}'s {SHARE} "
+              f"(Buildkite's {QUOTA} jobs a build, shared by {len(world.PLATFORMS)} architectures): nothing uploaded")
     out, room = [[]], UPLOAD - len(gates)
     for u in units:
         if len(u) > room:
@@ -328,7 +383,7 @@ def write(steps, args):
         out = []
     for i, ss in enumerate(out, 1):
         with open(os.path.join(args.dir, f"{i}.json"), "w") as f:
-            f.write(pipeline(ss) + "\n")
+            f.write(pipeline(steps.arch, ss) + "\n")
     print(jobs, len(out), reserved)
 
 
@@ -340,7 +395,8 @@ def main(args):
         fatal(usage)
     plan = fluffyci.plan.read(args[1])
     if args[0] == "verify":
-        print(pipeline(Steps(plan, args[2:]).verify()))
+        steps = Steps(plan, args[2:])
+        print(pipeline(steps.arch, steps.verify()))
     else:
         p = argparse.ArgumentParser(prog=f"{sys.argv[0]} steps PLAN", usage=usage)
         p.add_argument("--held", type=int)

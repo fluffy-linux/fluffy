@@ -3,15 +3,18 @@
          [--max-minutes M]
 
 The binary cache's garbage collector.  It keeps:
-  - the roots: for each mode (cross, native), the N (10) newest vetted
-    world manifests of the branch (main) and the one its moving tag
-    names, with every image their rows name: a tag <recipe-checksum>, or
+  - the roots: for each mode (cross, native) and architecture (x86_64,
+    aarch64), the N (10) newest vetted world manifests of the branch
+    (main), each tagged world.<commit>[.cross].<arch>, and the one its
+    moving tag names, with every image their rows name: a tag <recipe-checksum>, or
     that with .built, .checked or .tree (the deferred checks' tree), whose
     recipe checksum is a row's.  A world is vetted when every row's
     recipe is (its tag <recipe-checksum> is there): a held native world
     whose install test failed is not, and is no root (the owner: "A
     failing package has no need to stay"), nor does it take a vetted
     world's place among the N;
+  - the indexes joining a commit's worlds (world.<commit>,
+    world.branch-<hex>: ci/promote.py --join) that name a root;
   - anything created or tagged in the last D (3) days: a running or recent
     build's .built, .checked and .tree images, and worlds of other branches
     while they are new.  Three days is far longer than a build (a step's
@@ -119,12 +122,20 @@ def versions(reg):
     return vers, manifests
 
 
+def world_tag(t, arch):
+    """Whether t is a world's tag, an architecture's (arch True) or an
+    index's (arch False)."""
+    m = world.TAG.fullmatch(t)
+    return bool(m) and bool(m.group(3)) == arch
+
+
 def worlds(reg, vers, manifests, tmp):
     """[(digest, created, mode, branch, commit, fstab file)] of every
-    version with a world tag whose manifest is a signed world manifest."""
+    version with an architecture's world tag whose manifest is a signed
+    world manifest."""
     out = []
     for vid, digest, t, ts in vers:
-        if not any(world.TAG.fullmatch(x) for x in ts):
+        if not any(world_tag(x, True) for x in ts):
             continue
         f = os.path.join(tmp, "world-" + digest.removeprefix("sha256:"))
         got = world.get(reg, digest, f, manifests.get(digest))
@@ -185,36 +196,54 @@ def options():
 
 
 def roots_of(reg, vers, manifests, tmp, branch, keep):
-    """The roots, {digest: (mode, commit, fstab file)}: per mode, the
-    branch's keep newest vetted worlds (every row's recipe vetted) and
-    the one its moving tag names."""
+    """The roots, {digest: (mode, commit, fstab file)}: per mode and
+    architecture, the branch's keep newest vetted worlds (every row's
+    recipe vetted) and the one its moving tag names.  A world is an
+    architecture's by its commit's tag (its header doesn't say)."""
     tags_of = {digest: ts for _, digest, _, ts in vers}
     vetted = {m.group(1) for _, _, _, ts in vers for t in ts if (m := RECIPE_TAG.fullmatch(t)) and not m.group(2)}
-    moving_tag = {world.branch_tag(branch, mode): mode for mode in ("cross", "native")}
+    kinds = [(mode, a) for mode in ("cross", "native") for a in world.PLATFORMS]
+    moving_tag = {world.branch_tag(branch, *k): k for k in kinds}
     moving = {}
     for _, digest, _, ts in vers:
         for t in ts:
             if t in moving_tag:
                 moving[moving_tag[t]] = digest
-    roots, mode_n, unvetted = {}, {}, {}
+    roots, kind_n, unvetted = {}, {}, {}
     for digest, created, mode, wbranch, rev, f in sorted(
             worlds(reg, vers, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
-        if world.commit_tag(rev, mode) not in tags_of.get(digest, []):
+        k = next(((mode, a) for a in world.PLATFORMS if world.commit_tag(rev, mode, a) in tags_of.get(digest, [])), None)
+        if not k:
             continue
-        if moving.get(mode) == digest:
+        if moving.get(k) == digest:
             roots[digest] = (mode, rev, f)
-        if wbranch != branch or mode_n.get(mode, 0) >= keep:
+        if wbranch != branch or kind_n.get(k, 0) >= keep:
             continue
         if not all(row["recipe"] in vetted for row in fstab.lines(f)):
-            unvetted[mode] = unvetted.get(mode, 0) + 1
+            unvetted[k] = unvetted.get(k, 0) + 1
             continue
         roots[digest] = (mode, rev, f)
-        mode_n[mode] = mode_n.get(mode, 0) + 1
-    for mode in ("cross", "native"):
-        t = ", and the one its tag names" if moving.get(mode) else ""
-        u = f"; {unvetted[mode]} not vetted, passed over" if unvetted.get(mode) else ""
-        log(f"gc: {branch}'s {mode} worlds kept: {mode_n.get(mode, 0)}{t}{u}")
+        kind_n[k] = kind_n.get(k, 0) + 1
+    for k in kinds:
+        t = ", and the one its tag names" if moving.get(k) else ""
+        u = f"; {unvetted[k]} not vetted, passed over" if unvetted.get(k) else ""
+        log(f"gc: {branch}'s {k[0]} {k[1]} worlds kept: {kind_n.get(k, 0)}{t}{u}")
     return roots
+
+
+def joined(reg, vers, manifests, roots):
+    """The indexes kept, {digest}: each version with an index's world tag
+    (ci/promote.py --join) whose manifest is an index naming a root."""
+    out = set()
+    for _, digest, _, ts in vers:
+        if not any(world_tag(t, False) for t in ts):
+            continue
+        m = manifests.get(digest) or reg.manifest(digest)[1]
+        if m.get("mediaType") == "application/vnd.oci.image.index.v1+json" and \
+                any(e.get("digest") in roots for e in m.get("manifests") or []):
+            out.add(digest)
+    log(f"gc: the indexes of the kept worlds: {len(out)}")
+    return out
 
 
 def recipes_of(roots):
@@ -236,9 +265,9 @@ def recipes_of(roots):
 
 
 def doomed(vers, roots, keep_chk, grace_days, apply):
-    """The ids of the versions to delete: neither a root, nor tagged for a
-    recipe the roots name, nor of the last grace_days days; each printed,
-    and counted by its tags' kinds."""
+    """The ids of the versions to delete: neither a root (or an index of
+    one), nor tagged for a recipe the roots name, nor of the last
+    grace_days days; each printed, and counted by its tags' kinds."""
     cutoff = int(time.time()) - grace_days * 86400
     n_tags = n_root = n_recent = n_del = n_del_untagged = n_del_tags = 0
     del_kind, vetted_chk, todo = {}, set(), []
@@ -307,8 +336,9 @@ def main():
                       f"(it would keep only the last {a.grace_days} days)")
             log(f"gc: no world manifest of {a.branch} in the cache: --apply would refuse")
         keep_chk = recipes_of(roots)
+        indexes = joined(reg, vers, manifests, roots)
 
-    todo = doomed(vers, roots, keep_chk, a.grace_days, a.apply)
+    todo = doomed(vers, {**roots, **dict.fromkeys(indexes)}, keep_chk, a.grace_days, a.apply)
     if not a.apply or not todo:
         return
     section("DELETE")

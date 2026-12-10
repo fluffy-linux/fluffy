@@ -244,10 +244,12 @@ class Registry:
         return self.oras(["tag", f"{self.name}:{src}", dst])
 
     def oras(self, args, cwd=None):
-        """oras ARGS as fluffy, the token on its stdin; True when it
+        """oras ARGS as fluffy, the token on its stdin, its flags after the
+        command's words (one, or two: oras manifest push); True when it
         worked."""
+        n = 2 if args[:1] == ["manifest"] else 1
         with open(self.token_file) as tok:
-            return subprocess.run(["oras", *args[:1], "--password-stdin", "-u", "fluffy", *args[1:]],
+            return subprocess.run(["oras", *args[:n], "--password-stdin", "-u", "fluffy", *args[n:]],
                                   stdin=tok, stdout=subprocess.DEVNULL, cwd=cwd).returncode == 0
 
     def github(self, path, method="GET"):

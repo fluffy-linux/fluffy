@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""ci/promote.py [--hold] --rows FILE [WORLDS] RECIPE: the last step of a CI
-build, after every check step and the boot test passed: every image of the
+"""ci/promote.py [--hold] --rows FILE [WORLDS] RECIPE: the last step of a
+half of a CI build (an architecture's cross or native world, on that
+architecture's runners), after every check step and the boot test passed: every image of the
 plan of RECIPE (a recipe file's path, as swbuild takes it) is vetted, all
 at once (a commit is all or nothing), then the world's manifest is
 published.  RECIPE must be a recipe named world, alone: a world's tags
@@ -63,10 +64,12 @@ layers (application/vnd.fluffy.fstab, world.fstab; .signify,
 world.fstab.sig) of an OCI artifact of type application/vnd.fluffy.world.v1,
 whose annotations repeat the header (org.opencontainers.image.revision and
 .created, vnd.fluffy.world.mode, .branch, .targets; a native world's
-vnd.fluffy.world.native-1 and .cross), under two tags:
+vnd.fluffy.world.native-1 and .cross), under two tags, the machine's
+architecture's (ARCH: x86_64 or aarch64, fluffyci.world.arch; the
+header doesn't name it, and needn't: every recipe checksum does):
 
-  world.<commit>[.cross]           this commit's world; never moved
-  world.branch-<hex>[.cross]       the branch's newest world; moved forward
+  world.<commit>[.cross].<ARCH>       this commit's world; never moved
+  world.branch-<hex>[.cross].<ARCH>   the branch's newest world; moved forward
 
 The branch's name is written as the hex of its UTF-8 bytes (OCI tags are
 [A-Za-z0-9_][A-Za-z0-9._-]{0,127}): main's native world is
@@ -77,11 +80,30 @@ with a signing key, and the branch's tag moves only to a descendant of the
 commit it names (or from one this checkout doesn't have: history
 rewritten).
 
+ci/promote.py --join ARCH...: the build's last step, once every
+architecture's half has passed (ci/step join): the commit's native
+worlds, world.<commit>.<ARCH> each, joined as one OCI image index, each
+manifest with its platform (linux/amd64, linux/arm64: PLATFORMS), as a
+multi-architecture container image is, under the tags without an
+architecture:
+
+  world.<commit>                   the index of this build's worlds
+  world.branch-<hex>               the branch's newest index; moved forward
+
+which a system follows (etc/sw/toushun.fstab.image), its swctl taking its
+own architecture's manifest from it (common.sh's reg_manifest).  The
+index is no more than its manifests, each signed: it names, and isn't
+signed.  A later build of the same commit with other architectures (a
+branch fast-forwarded to it) makes world.<commit> again, of its own; the
+branch's tag moves as an architecture's does.  The same policy: only a
+branch's build, and with every ARCH's world published.
+
 Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE; CROSS, as for
 the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
 FLUFFY_WORLD_KEY_FILE; FLUFFY_CI_SEEDED=1 in a seeded native half, whose
 native-1 is its own seed (ci/step).
 """
+import hashlib
 import json
 import os
 import re
@@ -134,21 +156,12 @@ def pinned(the_plan, worlds):
     return out
 
 
-def publish(reg, packages, the_plan, native, hold):
-    """The publish policy (see the module's doc): the vetted plan's world
-    manifest published, and the branch's tag moved to it (not with hold),
-    only for a build of a branch, with a signing key, of the commit checked
-    out."""
+def branch_build():
+    """(the branch, the commit checked out) of a build of a branch (not a
+    pull request's), the build's commit; None for any other build."""
     branch, pr = os.environ.get("BUILDKITE_BRANCH", ""), os.environ.get("BUILDKITE_PULL_REQUEST", "false")
-    key = os.environ.get("FLUFFY_WORLD_KEY_FILE", "")
     if not branch or pr != "false":
-        log("world: no manifest published: not a build of a branch")
-        return
-    if not key:
-        log("world: no manifest published: no signing key (FLUFFY_WORLD_KEY_FILE)")
-        return
-    if not os.access(key, os.R_OK):
-        fatal(f"world: can't read the signing key {key}")
+        return None
     commit = git("rev-parse", "--verify", "HEAD").stdout.strip()
     # 40 digits: a world's tag names a SHA-1 commit (world.TAG).
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -156,10 +169,30 @@ def publish(reg, packages, the_plan, native, hold):
     bc = os.environ.get("BUILDKITE_COMMIT", "")
     if re.fullmatch(r"[0-9a-f]{40,64}", bc) and bc != commit:
         fatal(f"world: the checkout is at {commit}, the build at {bc}")
-    mode = the_plan["mode"]
-    name, btag = world.commit_tag(commit, mode), world.branch_tag(branch, mode)
-    if len(btag) > 128:
+    # (The longest: a cross world's, with the longest architecture's.)
+    if len(world.branch_tag(branch, "cross", max(world.PLATFORMS, key=len))) > 128:
         fatal(f"world: branch {branch}'s tag would be longer than 128 characters")
+    return branch, commit
+
+
+def publish(reg, packages, the_plan, native, hold):
+    """The publish policy (see the module's doc): the vetted plan's world
+    manifest published, and the branch's tag moved to it (not with hold),
+    only for a build of a branch, with a signing key, of the commit checked
+    out."""
+    key = os.environ.get("FLUFFY_WORLD_KEY_FILE", "")
+    built = branch_build()
+    if not built:
+        log("world: no manifest published: not a build of a branch")
+        return
+    if not key:
+        log("world: no manifest published: no signing key (FLUFFY_WORLD_KEY_FILE)")
+        return
+    if not os.access(key, os.R_OK):
+        fatal(f"world: can't read the signing key {key}")
+    branch, commit = built
+    mode, arch = the_plan["mode"], world.arch()
+    name, btag = world.commit_tag(commit, mode, arch), world.branch_tag(branch, mode, arch)
     section("WORLD")
     publish_world(reg, name, key, packages, the_plan, commit, branch, native)
     if hold:
@@ -206,10 +239,11 @@ def publish_world(reg, name, key, packages, the_plan, commit, branch, native):
 
 
 def advance_branch(reg, btag, name, commit):
-    """The branch's tag btag moved to name, commit's world, unless btag's
-    world is of commit already, or of a commit that commit doesn't descend
-    from (one unknown here doesn't count: history rewritten)."""
-    status, _, body = reg.get(f"manifests/{btag}", "application/vnd.oci.image.manifest.v1+json")
+    """The branch's tag btag moved to name, commit's world (or the index
+    of its worlds), unless btag's is of commit already, or of a commit
+    that commit doesn't descend from (one unknown here doesn't count:
+    history rewritten)."""
+    status, _, body = reg.get(f"manifests/{btag}", registry.MANIFEST_TYPES)
     if status not in (200, 404):
         fatal(f"cache: could not look up {btag} in {reg.name}")
     cur = ""
@@ -226,6 +260,55 @@ def advance_branch(reg, btag, name, commit):
     if not reg.oras(["tag", f"{reg.name}:{name}", btag]):
         fatal(f"cache: could not tag {btag}")
     log(f"world: {btag} is now {name}" + (f" (was {cur[:12]})" if cur else ""))
+
+
+def join(reg, arches):
+    """--join (see the module's doc): world.<commit>, the index of the
+    commit's native worlds of arches, each world.<commit>.<arch>, and the
+    branch's tag moved to it."""
+    built = branch_build()
+    if not built:
+        log("world: nothing joined: not a build of a branch")
+        return
+    branch, commit = built
+    entries, created = [], None
+    for a in arches:
+        tag = world.commit_tag(commit, "native", a)
+        status, _, body = reg.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+        if status != 200:
+            fatal(f"world: no {tag} to join (HTTP {status})")
+        m = json.loads(body)
+        ann = m.get("annotations") or {}
+        if m.get("artifactType") != "application/vnd.fluffy.world.v1" or \
+                ann.get("org.opencontainers.image.revision") != commit or ann.get("vnd.fluffy.world.mode") != "native":
+            fatal(f"world: {tag} is not {commit[:12]}'s native world")
+        created = created or ann.get("org.opencontainers.image.created")
+        # The manifest's very bytes' digest and size, as the index names it.
+        entries.append({"mediaType": "application/vnd.oci.image.manifest.v1+json",
+                        "digest": "sha256:" + hashlib.sha256(body).hexdigest(), "size": len(body),
+                        "platform": {"architecture": world.PLATFORMS[a], "os": "linux"}})
+        log(f"world: {tag} is linux/{world.PLATFORMS[a]}'s, {entries[-1]['digest']}")
+    index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+             "artifactType": "application/vnd.fluffy.world.v1", "manifests": entries,
+             "annotations": {"org.opencontainers.image.revision": commit,
+                             "org.opencontainers.image.created": created,
+                             "vnd.fluffy.world.mode": "native", "vnd.fluffy.world.branch": branch}}
+    name, btag = world.commit_tag(commit, "native"), world.branch_tag(branch, "native")
+    section("JOIN")
+    status, _, body = reg.get(f"manifests/{name}", "application/vnd.oci.image.index.v1+json")
+    if status == 200 and [e.get("digest") for e in json.loads(body).get("manifests") or []] == \
+            [e["digest"] for e in entries]:
+        log(f"world: {name} joins these worlds already")
+    else:
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "index.json")
+            with open(f, "w") as out:
+                json.dump(index, out, separators=(",", ":"))
+            if not reg.oras(["manifest", "push", "--media-type", "application/vnd.oci.image.index.v1+json",
+                             f"{reg.name}:{name}", f]):
+                fatal(f"cache: could not publish {name}")
+        log(f"world: published {name}, the index of {' '.join(arches)}")
+    advance_branch(reg, btag, name, commit)
 
 
 def plan_rows(rows, the_plan):
@@ -245,7 +328,21 @@ def plan_rows(rows, the_plan):
     return packages
 
 
+def registry_of():
+    """The cache's registry, with its token: promote is CI's."""
+    name = os.environ.get("FLUFFY_CACHE_REGISTRY")
+    token_file = os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
+    if not name or not token_file or not os.access(token_file, os.R_OK):
+        fatal("promote is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
+    return registry.Registry(name, token_file, what="cache")
+
+
 def main(args):
+    if args[:1] == ["--join"]:
+        if len(args) < 2 or any(a not in world.PLATFORMS for a in args[1:]) or len(set(args[1:])) != len(args) - 1:
+            fatal(f"Usage: {sys.argv[0]} --join ARCH... (each of {' '.join(world.PLATFORMS)}, once)")
+        join(registry_of(), args[1:])
+        return
     hold = args[:1] == ["--hold"]
     if hold:
         args = args[1:]
@@ -257,11 +354,7 @@ def main(args):
         fatal(f"promote: only a world is promoted, one recipe named world, not {' '.join(targets)}")
     if not os.path.isfile(rows):
         fatal(f"promote: no file {rows}")
-    name = os.environ.get("FLUFFY_CACHE_REGISTRY")
-    token_file = os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
-    if not name or not token_file or not os.access(token_file, os.R_OK):
-        fatal("promote is for CI steps: it needs FLUFFY_CACHE_REGISTRY and a readable FLUFFY_CACHE_TOKEN_FILE")
-    reg = registry.Registry(name, token_file, what="cache")
+    reg = registry_of()
     section("PREPARE")
     the_plan = plan.load(targets, worlds=worlds)
     native = pinned(the_plan, worlds)
