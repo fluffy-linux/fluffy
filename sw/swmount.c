@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <mntent.h>
 #include <sys/mount.h>
+#include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/sysmacros.h>
@@ -30,7 +31,6 @@
  * new tree's. */
 #define NITRO_PATH "/sw/nitro/bin/nitro"
 #define NITRO_DIRS "/sw/*/etc/nitro:/etc/nitro"
-#define EMERGENCY_SHELL "/sw/bash/bin/bash"
 /* The kernel argument that boots a snapshot (grub's entries for swctl's
  * snapshots: common.sh's write_grub).  A name=value with no dot, which
  * the kernel does not know, it passes to init in its environment: so
@@ -409,27 +409,26 @@ static void kmsg(const char *msg)
     int n = snprintf(line, sizeof(line), "swmount: %s\n", msg);
     if (n >= (int)sizeof(line))
         n = sizeof(line) - 1;
-    if (fd < 0 || write(fd, line, (size_t)n) < 0)
-        fprintf(stderr, "swmount: %s", line + strlen("swmount: "));
-    if (fd >= 0)
+    if (fd >= 0) {
+        if (write(fd, line, (size_t)n) < 0)
+            fprintf(stderr, "swmount: (not in the kernel's log: %s)\n", strerror(errno));
         close(fd);
+    }
 }
 
-/* run_nitro: PID 1's end, nitro, given NITRO_DIRS; if it
- * can't run, the emergency shell; if that can't either, a hang: PID 1
- * must never end.  Its failures logged by kmsg, which reaches the
- * console too. */
-static _Noreturn void run_nitro(void)
+/* halt: PID 1's end when the system can't start (no tree, or no nitro):
+ * WHY said on the console (stderr: the kernel's, for init) and in the
+ * kernel's log, with the way out, the boot of an earlier whole / (one of
+ * swctl's snapshots, each an entry of grub's menu: common.sh's
+ * write_grub), and the machine halted.  PID 1 must never exit (the
+ * kernel panics): if the halt fails, it waits for ever. */
+static _Noreturn void halt(const char *why)
 {
-    char msg[512];
-    char *argv[] = { (char *)NITRO_PATH, (char *)NITRO_DIRS, NULL };
-    execv(NITRO_PATH, argv);
-    snprintf(msg, sizeof(msg), "exec %s failed: %s; the emergency shell, %s", NITRO_PATH, strerror(errno),
-             EMERGENCY_SHELL);
-    kmsg(msg);
-    execl(EMERGENCY_SHELL, EMERGENCY_SHELL, (char *)NULL);
-    snprintf(msg, sizeof(msg), "exec %s failed: %s", EMERGENCY_SHELL, strerror(errno));
-    kmsg(msg);
+    const char *way = "this system can't start: boot a snapshot from grub's menu (\"Fluffy Linux, as before swctl ...\"), an earlier whole /; halting";
+    fprintf(stderr, "swmount: %s\nswmount: %s\n", why, way);
+    kmsg(why);
+    kmsg(way);
+    reboot(RB_HALT_SYSTEM);
     for (;;)
         pause();
 }
@@ -457,8 +456,9 @@ static _Noreturn void run_nitro(void)
  * As PID 1 (init=/swmount, under the kernel, which has mounted /dev):
  * with fluffy_snapshot in its environment, on an overlay of the
  * read-only root first (overlay_root); the boot's tree, the same way;
- * then nitro, even if a package isn't mounted (the boot goes on without
- * it), every mount shared but /sw's.  nitro takes the console and
+ * then nitro, every mount shared but /sw's.  If a package isn't mounted,
+ * or nitro can't run, the machine halts, saying why and the way out
+ * (halt).  nitro takes the console and
  * mounts /run; its first service, core-services' SYS/setup, the rest
  * (/proc, /sys, /dev/pts, /dev/shm) and the booted kernel's modules at
  * /run/kernel/modules.  (The kernel's arguments for init are not passed
@@ -496,7 +496,7 @@ int main(int argc, char *argv[])
         failed = mount_tree(&t, carry);
 
     /* What this PATH reaches (COMMAND, by execvp; nitro's services, which
-     * inherit it; the emergency shell) walks its * itself: Fluffy's
+     * inherit it) walks its * itself: Fluffy's
      * glibc's execvp and bash.  (A swmount built with another libc, a
      * cross build's, finds nothing by it: swbuild runs it with no
      * COMMAND.  nitro runs its services' scripts by path.) */
@@ -518,7 +518,19 @@ int main(int argc, char *argv[])
         fprintf(stderr, "swmount: exec %s failed: %s\n", argv[1], strerror(errno));
         return 127;
     }
+    if (failed) {
+        char why[128];
+        if (failed > 0)
+            snprintf(why, sizeof(why), "%d packages not mounted (above)", failed);
+        else
+            snprintf(why, sizeof(why), "no tree on %s (above)", SW_DIR);
+        halt(why);
+    }
     log_msg("executing nitro...");
     setenv("TERM", "linux", 0);
-    run_nitro();
+    char *nitro_argv[] = { (char *)NITRO_PATH, (char *)NITRO_DIRS, NULL };
+    execv(NITRO_PATH, nitro_argv);
+    char why[256];
+    snprintf(why, sizeof(why), "exec %s failed: %s", NITRO_PATH, strerror(errno));
+    halt(why);
 }

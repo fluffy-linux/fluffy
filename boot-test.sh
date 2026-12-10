@@ -75,7 +75,7 @@
 #
 # Exit status: 0 when "login:" appeared in time and the state is running; 1
 # otherwise (no login: within the timeout, QEMU exited, a kernel panic, a
-# dead /swmount, grub found nothing to boot, a state other than running,
+# /swmount that halted, grub found nothing to boot, a state other than running,
 # or a step before the boot failed).  QEMU is killed, and
 # the loop device and the mounts are released, however it ends.
 #
@@ -494,7 +494,7 @@ do
     if grep -aq 'login:' "$LOG" 2>/dev/null
     then
         result=pass
-    elif grep -aqE 'Kernel panic|swmount: exec /sw/bash/bin/bash failed|Failed to boot both default and fallback' "$LOG" 2>/dev/null
+    elif grep -aqE "Kernel panic|swmount: this system can't start|Failed to boot both default and fallback" "$LOG" 2>/dev/null
     then
         # Dead ends that never reach a getty: fail now, not at the timeout.
         result=stuck
