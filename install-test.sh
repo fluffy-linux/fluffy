@@ -13,7 +13,12 @@
 #      by swctl apply; one loop device more for which; five snapshots
 #      kept; a new linux mounted by swctl apply, its kernel the next
 #      boot's; the kernel's own module requests (CONFIG_MODPROBE_PATH);
-#      every mount of PID 1 shared but /sw's.
+#      every mount of PID 1 shared but /sw's.  journald, through every
+#      generation, the same process taking a service's stream, its lines
+#      labelled by the service's cgroup; journald killed (kill -9),
+#      every line kept; /var/log/journal without copy-on-write; a
+#      service's child kept in its cgroup through the generations and
+#      killed when the service stops.
 #   4. swctl add which killed just before the rename of /etc/sw/fstab;
 #      the guest stopped at once.
 #   5. Booted again: the old selection, whole.  Then swctl add which
@@ -295,6 +300,8 @@ swctl=/sw/swctl/bin/swctl
 source /sw/swctl/bin/common.sh
 sw=/proc/1/root/sw
 fail() { echo "FAIL: $*"; exit 1; }
+# journalctl's pager off: the guest has no terminal to page on.
+export SYSTEMD_PAGER=cat
 packages() { local d=("$sw"/*); echo "${#d[@]}"; }
 # PID 1, nitro, the same process throughout: its start time (the 22nd
 # field of /proc/1/stat, after its name in parentheses), as at first.
@@ -664,6 +671,55 @@ fi
 ip link del t0
 echo "kernel module request: /proc/sys/kernel/modprobe is /sw/kmod/bin/modprobe; sit loaded for ip link add type sit"
 
+# The journal on disk, made without copy-on-write (lsattr's C).
+if ! [[ "$(lsattr -d /var/log/journal)" == *C*" /var/log/journal" ]]
+then
+    fail "/var/log/journal is copy-on-write: $(lsattr -d /var/log/journal)"
+fi
+# Two services of this test's, started before any change: a ticker,
+# writing a numbered line every 0.2 s (its count in /run), and one whose
+# run leaves a child in its cgroup.  Both must keep running through every
+# generation, readopted like any service; journald too, the same
+# process, still taking the ticker's stream.
+mkdir -p /etc/nitro/install-test-ticker /etc/nitro/install-test-child
+cat > /etc/nitro/install-test-ticker/run << "E2"
+#!/sw/bash/bin/bash
+i=0
+while true
+do
+    i=$(( i + 1 ))
+    echo "tick $i"
+    echo "$i" > /run/install-test-ticker
+    /sw/coreutils/bin/sleep 0.2
+done
+E2
+cat > /etc/nitro/install-test-child/run << "E2"
+#!/sw/bash/bin/bash
+/sw/coreutils/bin/sleep infinity &
+echo $! > /run/install-test-child
+exec /sw/coreutils/bin/sleep infinity
+E2
+chmod 755 /etc/nitro/install-test-ticker/run /etc/nitro/install-test-child/run
+nitroctl rescan
+nitroctl start install-test-ticker
+nitroctl start install-test-child
+for _ in $(seq 50)
+do
+    if test -s /run/install-test-child
+    then
+        break
+    fi
+    sleep 0.1
+done
+journald="$(nitroctl pidof journald)" ticker="$(nitroctl pidof install-test-ticker)"
+child_run="$(nitroctl pidof install-test-child)" child="$(< /run/install-test-child)"
+child_cg=/sys/fs/cgroup/system.slice/install-test-child.service
+if test "$(< "/proc/$child/cgroup")" != "0::/system.slice/install-test-child.service"
+then
+    fail "install-test-child's child $child is in $(< "/proc/$child/cgroup"), not its service's cgroup"
+fi
+echo "before the generations: journald $journald, the ticker $ticker, install-test-child $child_run and its child $child in its cgroup"
+
 # Started before any change, outside nitro: a process of its own session
 # (setsid), and a login's stand-in, in PID 1's namespace then.
 setsid sleep 1000 &
@@ -958,6 +1014,102 @@ if test "$gens" != 9
 then
     fail "swctl made $gens generations, not 9"
 fi
+# journald the same process through every generation, the ticker's
+# stream still taken, every tick in the journal, labelled by its cgroup
+# (_SYSTEMD_UNIT) and its PID.
+ticks() {
+    journalctl _SYSTEMD_UNIT=install-test-ticker.service _PID="$ticker" -o cat
+}
+if test "$(nitroctl pidof journald)" != "$journald" || test "$(nitroctl pidof install-test-ticker)" != "$ticker"
+then
+    fail "journald ($journald, now $(nitroctl pidof journald)) or the ticker ($ticker, now $(nitroctl pidof install-test-ticker)) restarted by the generations"
+fi
+n="$(ticks | wc -l)"
+sleep 1
+if ! test "$(ticks | wc -l)" -gt "$n"
+then
+    fail "the ticker's stream is not taken any more after the generations"
+fi
+echo "journald $journald through the generations, still taking the ticker's stream ($(ticks | wc -l) ticks)"
+# journald killed (SIGKILL): nitro keeps its streams (its fd store) and
+# starts it again; not one tick lost.
+killed_at="$(< /run/install-test-ticker)"
+kill -KILL "$journald"
+for _ in $(seq 100)
+do
+    if test -n "$(nitroctl pidof journald)" && test "$(nitroctl pidof journald)" != "$journald" &&
+        test -S /run/systemd/journal/stdout
+    then
+        break
+    fi
+    sleep 0.1
+done
+sleep 1.5
+if test "$(nitroctl pidof journald)" == "$journald" || test "$(nitroctl pidof install-test-ticker)" != "$ticker"
+then
+    fail "journald not started again after kill -9, or the ticker died with it"
+fi
+mapfile -t got < <(ticks)
+i=1
+for l in "${got[@]}"
+do
+    if test "$l" != "tick $i"
+    then
+        fail "tick $i missing from the journal after journald's kill -9 at tick $killed_at: $l"
+    fi
+    i=$(( i + 1 ))
+done
+if ! test "$(( i - 1 ))" -gt "$killed_at"
+then
+    fail "no tick in the journal after journald's kill -9 at tick $killed_at"
+fi
+echo "journald killed at tick $killed_at, started again as $(nitroctl pidof journald): ticks 1 to $(( i - 1 )) in the journal, none lost"
+# A service started now, on the newest generation, labelled (-u); the
+# boot's kernel messages (-b -k) have every generation swctl made.
+mkdir -p /etc/nitro/install-test-after
+printf '#!/sw/bash/bin/bash\necho "after the generations, in $(readlink /proc/self/ns/mnt)"\nexec /sw/coreutils/bin/sleep infinity\n' > /etc/nitro/install-test-after/run
+chmod 755 /etc/nitro/install-test-after/run
+nitroctl rescan
+nitroctl start install-test-after
+sleep 0.5
+if test "$(journalctl -u install-test-after -o cat)" != "after the generations, in $(ns 1)"
+then
+    journalctl -u install-test-after -o export
+    fail "journalctl -u install-test-after: not its line, or not on the newest generation"
+fi
+# (journald takes a kmsg line's "swctl: " as its identifier.)
+if test "$(journalctl -b -k -t swctl -o cat | grep -c '^a new generation, nitro in it')" != 9
+then
+    journalctl -b -k -t swctl -o cat
+    fail "journalctl -b -k -t swctl has not the 9 generations"
+fi
+echo "journalctl -u install-test-after: $(journalctl -u install-test-after -o cat); journalctl -b -k: 9 generations"
+# install-test-child's child kept in its cgroup through the generations;
+# killed (cgroup.kill) when its service stops, the cgroup removed.
+if test "$(nitroctl pidof install-test-child)" != "$child_run" || ! test -e "/proc/$child" ||
+    test "$(< "/proc/$child/cgroup")" != "0::/system.slice/install-test-child.service"
+then
+    fail "install-test-child ($child_run) or its child ($child) stopped, or moved out of its cgroup, by a generation"
+fi
+nitroctl stop install-test-child
+for _ in $(seq 20)
+do
+    if ! test -e "/proc/$child"
+    then
+        break
+    fi
+    sleep 0.1
+done
+if test -e "/proc/$child" || test -d "$child_cg"
+then
+    fail "install-test-child's child $child alive, or its cgroup kept, after it stopped"
+fi
+echo "install-test-child's child $child kept through the generations; killed with its cgroup when it stopped"
+nitroctl down install-test-ticker
+nitroctl down install-test-after
+rm -rf /etc/nitro/install-test-ticker /etc/nitro/install-test-child /etc/nitro/install-test-after
+nitroctl rescan
+
 # PID 1's mounts: every one shared but /sw, the anchor and the tree on
 # it, private.
 while read -r target prop
@@ -980,7 +1132,7 @@ rm -rf /etc/nitro/install-test-probe*
 # On disk before the boot test stops the machine at once: the fstab put
 # back by hand above was not written by swctl, which syncs its own.
 sync
-echo "PASS: $before packages with world, $removed without; 9 generations, unchanged mounts carried over, every running service readopted; undo and redo; a refused and a no-op change leaving no snapshot; a committed change made live by swctl apply after waiting for the lock; a new linux mounted, the running kernel's modules kept; sit loaded by the kernel's request; every mount shared but /sw's"
+echo "PASS: $before packages with world, $removed without; 9 generations, unchanged mounts carried over, every running service readopted; undo and redo; a refused and a no-op change leaving no snapshot; a committed change made live by swctl apply after waiting for the lock; a new linux mounted, the running kernel's modules kept; sit loaded by the kernel's request; journald the same through the generations, no line lost to its kill -9; a service's child kept through the generations, killed with its service; every mount shared but /sw's"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/3-live" --guest "$OUT/3-guest.sh"
 on_image "$OUT/3-after.fstab"
@@ -1141,4 +1293,4 @@ src="$(sed -n "s|^\(/var/sw/vim-[^ ]*\) /sw/vim .*|\1|p" "$1/etc/sw/fstab")"
 dd if="$1/root/install-test-vim-head" of="$1$src" bs=4096 count=1 conv=notrunc status=none
 rm "$1/root/install-test-vim-head"'
 
-say "PASS: upgrade${FROM:+ from $FROM by its own swctl, vim kept} ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), booted; live changes, undo and redo, refused and no-op changes, apply, a new linux, the kernel's module requests; killed before and after the rename, rebooted whole each time; the newest snapshot booted; upgrade again changing nothing; a spoiled image halting the boot"
+say "PASS: upgrade${FROM:+ from $FROM by its own swctl, vim kept} ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), booted; live changes, undo and redo, refused and no-op changes, apply, a new linux, the kernel's module requests, journald and cgroups; killed before and after the rename, rebooted whole each time; the newest snapshot booted; upgrade again changing nothing; a spoiled image halting the boot"
