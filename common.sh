@@ -668,8 +668,8 @@ root_of() {
 # its end as it is (the user's own entries: another OS), and
 # grub_entries, more entries for the system as it is, each line NAME
 # OPTIONS (libvirt root=/dev/sda1: the kernel's last root= is the one it
-# takes), after the first; each optional.  Where swctl's snapshots are (snapshots), each booted by
-# an entry of its own.
+# takes), after the first; each optional.  Where swctl's snapshots are
+# (snapshots), each booted by an entry of its own.
 grub_head=/etc/sw/grub.head
 grub_cmdline=/etc/sw/cmdline
 grub_tail=/etc/sw/grub.tail

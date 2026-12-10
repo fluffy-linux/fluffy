@@ -292,8 +292,9 @@ static int *carry_over(struct table *t)
  * namespace even where the rest is shared (as PID 1, swmount makes every
  * mount shared first: main; a copy of PID 1's namespace, a generation's,
  * copies them so): a tree mounted on the root's /sw directory itself
- * would be on a shared mount, and reach every namespace.  It also hides the root's own /sw, where a build root keeps
- * its images (opened before).  The clones; NULL, said, if not. */
+ * would be on a shared mount, and reach every namespace.  It also hides
+ * the root's own /sw, where a build root keeps its images (opened
+ * before).  The clones; NULL, said, if not. */
 static int *replace_tree(struct table *t)
 {
     int *carry = carry_over(t);
@@ -437,32 +438,32 @@ static _Noreturn void halt(const char *why)
  * "swmount [COMMAND [ARG...]]": whatever tree is on /sw replaced by
  * /etc/sw/fstab's (replace_tree, mount_tree), then COMMAND, if any,
  * found in PATH; without one, swmount ends there, 0 if every package is
- * mounted.  The tree is mounted in the caller's mount namespace, as it
- * is: swmount makes none, changes no mount's propagation and mounts no
- * pseudo file system, since only the caller knows what it needs (in a
- * chroot, the caller binds the host's /dev, where the loop devices are).  swctl's check and bootstrap.sh run it
- * under "unshare -m" (a private copy of theirs, gone with it); a
- * generation, swctl's, in a copy of PID 1's, which nitro then moves into;
- * swbuild's sandbox in the one it has made, which keeps the tree swmount
- * leaves there.  Not the console: COMMAND keeps the caller's stdin,
- * stdout and stderr.  A package that isn't mounted is fatal (named, and
- * COMMAND not run, the rest left mounted for the caller's namespace to
- * take away): so swmount checks an fstab before the next boot uses it
- * (swctl's check: in a private copy, the running tree detached first, so
- * that nothing is carried over, as at boot).  Every mount goes when the namespace does, its
- * last process gone, and with them the packages' loop devices
- * (LO_FLAGS_AUTOCLEAR).
+ * mounted.  The tree is mounted in the caller's mount namespace: swmount
+ * makes none and mounts no pseudo file system, since only the caller
+ * knows what it needs (in a chroot, the caller binds the host's /dev,
+ * where the loop devices are), and changes no mount's propagation but
+ * the anchor's, which it makes private (replace_tree).  swctl's check and
+ * bootstrap.sh run it under "unshare -m" (a private copy of theirs, gone
+ * with it); a generation, swctl's, in a copy of PID 1's, which nitro then
+ * moves into; swbuild's sandbox in the one it has made, which keeps the
+ * tree swmount leaves there.  Not the console: COMMAND keeps the caller's
+ * stdin, stdout and stderr.  A package that isn't mounted is fatal
+ * (named, and COMMAND not run, the rest left mounted for the caller's
+ * namespace to take away): so swmount checks an fstab before the next
+ * boot uses it (swctl's check: in a private copy, the running tree
+ * detached first, so that nothing is carried over, as at boot).  Every
+ * mount goes when the namespace does, its last process gone, and with
+ * them the packages' loop devices (LO_FLAGS_AUTOCLEAR).
  *
  * As PID 1 (init=/swmount, under the kernel, which has mounted /dev):
  * with fluffy_snapshot in its environment, on an overlay of the
- * read-only root first (overlay_root); the boot's tree, the same way;
- * then nitro, every mount shared but /sw's.  If a package isn't mounted,
- * or nitro can't run, the machine halts, saying why and the way out
- * (halt).  nitro takes the console and
- * mounts /run; its first service, core-services' SYS/setup, the rest
- * (/proc, /sys, /dev/pts, /dev/shm) and the booted kernel's modules at
- * /run/kernel/modules.  (The kernel's arguments for init are not passed
- * on.)
+ * read-only root first (overlay_root); every mount made shared; the
+ * boot's tree, the same way; then nitro.  If a package isn't mounted, or
+ * nitro can't run, the machine halts, saying why and the way out (halt).
+ * nitro takes the console and mounts /run; its first service,
+ * core-services' SYS/setup, the rest (/proc, /sys, /dev/pts, /dev/shm)
+ * and the booted kernel's modules at /run/kernel/modules.  (The kernel's
+ * arguments for init are not passed on.)
  */
 int main(int argc, char *argv[])
 {
