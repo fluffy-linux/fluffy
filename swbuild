@@ -1001,8 +1001,11 @@ mount_pkgs() {
     call umount2 string:/run int:0
 }
 
-# swmount_bin: the swmount mount_pkgs runs, the checkout's, which
-# build_swmount compiles with the host's cc.
+# swmount_bin: the swmount mount_pkgs runs.  The checkout's, which
+# build_swmount compiles with the host's cc, in a cross build (no Fluffy
+# swmount exists until late in it) and for the build tool's own tree
+# before a build in a root; natively, inside the root, the build tool's
+# own (swbuild NEEDS swmount: cmd_build_one).
 swmount_bin="$checkout/work/swmount"
 
 # report_phase_err PHASE: run_phase's ERR trap, on build_single_pkg's pkg,
@@ -1985,6 +1988,11 @@ cmd_build_one() {
         fatal "Usage: $0 build-one <checkout> <mode> <recipe> <progress> <recipe-checksum> <check-piece>"
     fi
     checkout="$1" ci_mode="$2" check_piece="$6"
+    swmount_bin="$checkout/work/swmount"
+    if ! test -v CROSS
+    then
+        swmount_bin=/sw/swmount/bin/swmount
+    fi
     build_single_pkg "${@:3:3}"
 }
 
@@ -2007,9 +2015,10 @@ lower_priority() {
 
 # build_swmount: the checkout's sw/swmount.c compiled with the host's cc
 # as work/swmount, static, as the build user, with the swmount recipe's
-# warnings: swmount_bin, for cross and native builds alike (a cross
-# build starts before any Fluffy swmount exists).  Built at every
-# build's start, so it is always this checkout's.
+# warnings.  It is the swmount_bin of a cross build, which starts before
+# any Fluffy swmount exists, and natively of the first mount of the
+# build tool's tree in a root.  Built at every build's start, so it is
+# always this checkout's.
 build_swmount() (
     call setgroups ulong:0 "$NULL"
     call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
