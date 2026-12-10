@@ -282,6 +282,13 @@ setup() {
     cover / sw work
     host_bash
     cover /var sw
+    # The checkout's work directory made the caller's (sudo's), as if they
+    # had made it, when root would otherwise make it first, for the store:
+    # build_swmount compiles into it as them.  (A fresh checkout, as CI's.)
+    if test -n "${SUDO_UID:-}" && ! test -d "$checkout/work"
+    then
+        install -d -o "$SUDO_UID" -g "$SUDO_GID" "$checkout/work"
+    fi
     mkdir -p "$store"
     call mount "string:$store" string:/var/sw "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     cd "$here"
