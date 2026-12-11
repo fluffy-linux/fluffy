@@ -155,14 +155,24 @@ CHECK() {
     for f in file tty
     do
         echo "== test_curses, its output to the $f"
+        # (-u curses: run alone, the test needs its resource, which make
+        # test's --fast-ci enables.)
         if test "$f" == file
         then
-            LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -v test_curses > /tmp/curses.out 2> /tmp/curses.err
-            echo "== status $?"
+            if LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -u curses -v test_curses > /tmp/curses.out 2> /tmp/curses.err
+            then
+                echo "== status 0"
+            else
+                echo "== status $?"
+            fi
             tail -n 40 /tmp/curses.out
         else
-            LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -v test_curses 2> /tmp/curses.err
-            echo "== status $?"
+            if LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -u curses -v test_curses 2> /tmp/curses.err
+            then
+                echo "== status 0"
+            else
+                echo "== status $?"
+            fi
         fi
         echo "== its stderr:"
         cat /tmp/curses.err
