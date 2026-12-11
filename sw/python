@@ -145,153 +145,81 @@ MAKE() {
 CHECK() {
     config_shell
     unset SOURCE_DATE_EPOCH
-    # TEMPORARY (diagnosis, 2026-12-11): test_curses's crash takes
-    # test_init_pair before test_output_string (#298, setarch -R): a
-    # newscr cell with a negative pair, read by TransformLine's color
-    # loop.  A C program making the two tests' ncurses calls scans
-    # stdscr, newscr and curscr for a pair out of range after each one;
-    # on x86_64 (host ncurses 6.4, Fluffy's 6.6) it finds none.  Here,
-    # on aarch64, in a pty, C locale.  Revert.
-    cat > /tmp/repro.c << "CEOF"
-/* repro.c: the ncurses calls of CPython 3.14's test_init_pair and
- * test_output_string (Lib/test/test_curses.py), as its _curses makes
- * them, in the C locale, with the test's setUp (initscr again: wrefresh)
- * and cleanup (endwin) between; after each step stdscr, newscr and
- * curscr are scanned for a cell whose extended color pair is out of
- * range (getcchar's int pair, through opts). */
-#define _XOPEN_SOURCE_EXTENDED 1
-#include <curses.h>
-#include <locale.h>
-#include <stdio.h>
-#include <string.h>
+    # TEMPORARY (diagnosis, 2026-12-11): a C program making
+    # test_init_pair's and test_output_string's ncurses calls finds no
+    # cell with a pair out of range, here too (#299).  The tests
+    # themselves, run as the suite runs them, then stdscr, newscr and
+    # curscr scanned through ncurses's own functions (ctypes), where the
+    # next test's setUp crashes; under setarch -R, in a pty.  Revert.
+    cat > /tmp/diag.py << "PEOF"
+"""diag.py: CPython's test_init_pair and test_output_string, run as the
+suite runs them; then, where test_output_string_embedded_null_chars's
+setUp would crash, ncurses' stdscr, newscr and curscr scanned, by
+ncurses' own functions through ctypes, for a cell whose extended color
+pair is out of range; then wnoutrefresh(stdscr) and the scan again."""
+import ctypes
+import sys
+import unittest
 
-static FILE *out;
+from test import test_curses
+import curses
 
-static int
-scan_win(WINDOW *w, const char *wname, const char *what)
-{
-    int y, x, bad = 0, maxy, maxx;
-    getmaxyx(w, maxy, maxx);
-    for (y = 0; y < maxy; y++) {
-	for (x = 0; x < maxx; x++) {
-	    cchar_t c;
-	    wchar_t wch[CCHARW_MAX + 1];
-	    attr_t attrs;
-	    short spair;
-	    int pair = 0;
-	    if (mvwin_wch(w, y, x, &c) == ERR)
-		continue;
-	    if (getcchar(&c, wch, &attrs, &spair, &pair) == ERR)
-		continue;
-	    if (pair < 0 || pair >= COLOR_PAIRS) {
-		if (bad < 3)
-		    fprintf(out, "%s: %s (%d,%d) pair %d attrs %#lx char %#lx\n",
-			    what, wname, y, x, pair, (unsigned long) attrs,
-			    (unsigned long) wch[0]);
-		bad++;
-	    }
-	}
-    }
-    if (bad)
-	fprintf(out, "%s: %s: %d cells with a pair out of range\n", what, wname, bad);
-    return bad;
-}
+lib = ctypes.CDLL("libncursesw.so.6")
+lib.mvwin_wch.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+lib.getcchar.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+lib.getmaxy.argtypes = lib.getmaxx.argtypes = [ctypes.c_void_p]
+lib.wnoutrefresh.argtypes = [ctypes.c_void_p]
+CCHAR = 28  # attr_t, wchar_t[5], int ext_color
 
-static void
-scan(const char *what)
-{
-    int y, x;
-    getyx(stdscr, y, x);
-    scan_win(stdscr, "stdscr", what);
-    scan_win(newscr, "newscr", what);
-    scan_win(curscr, "curscr", what);
-    wmove(stdscr, y, x);
-}
 
-/* _curses's addstr/insstr/addnstr/insnstr: str through the wide call,
- * bytes through the narrow one; attr set around the call; y, x by the
- * mv form. */
-#define WITH_ATTR(a, call) do { attr_t _o = getattrs(stdscr); wattrset(stdscr, (a)); call; wattrset(stdscr, _o); } while (0)
+def scan(what):
+    pairs = ctypes.c_int.in_dll(lib, "COLOR_PAIRS").value
+    for wname in ("stdscr", "newscr", "curscr"):
+        w = ctypes.c_void_p.in_dll(lib, wname).value
+        if not w:
+            print(f"{what}: {wname} NULL", flush=True)
+            continue
+        maxy, maxx = lib.getmaxy(w), lib.getmaxx(w)
+        bad = 0
+        c = ctypes.create_string_buffer(CCHAR)
+        wch = (ctypes.c_int * 6)()
+        attrs = ctypes.c_uint()
+        spair = ctypes.c_short()
+        pair = ctypes.c_int()
+        for y in range(maxy):
+            for x in range(maxx):
+                if lib.mvwin_wch(w, y, x, c) != 0:
+                    continue
+                raw_ext = int.from_bytes(c.raw[24:28], "little", signed=True)
+                raw_attr = int.from_bytes(c.raw[0:4], "little")
+                pair.value = 0
+                lib.getcchar(c, wch, ctypes.byref(attrs), ctypes.byref(spair), ctypes.byref(pair))
+                if not 0 <= raw_ext < pairs or not 0 <= pair.value < pairs:
+                    if bad < 5:
+                        print(f"{what}: {wname} ({y},{x}) ext_color {raw_ext} pair {pair.value} "
+                              f"attr {raw_attr:#x} char {wch[0]:#x}", flush=True)
+                    bad += 1
+        print(f"{what}: {wname} {maxy}x{maxx}, {bad} cells with a pair out of range "
+              f"(COLOR_PAIRS {pairs})", flush=True)
 
-static void
-cycle(const char *what)
-{
-    /* the test's cleanup and the next setUp */
-    endwin();
-    wrefresh(stdscr);
-    scan(what);
-}
 
-int
-main(void)
-{
-    static const wchar_t *wide[] = { L"soupçon", L"àßçđ", L"soupçon ¤", L"soupçon €", L"дякую" };
-    static const wchar_t *nwide[] = { L"café", L"١٢٣٤", L"café ¤", L"café €", L"дякую" };
-    int i, f;
-    char name[64];
-
-    out = fopen("/dev/stderr", "w");
-    setlocale(LC_ALL, "");
-    initscr();
-    start_color();
-    /* test_init_pair */
-    init_pair(1, 0, 0);
-    init_pair(1, COLORS - 1, 0);
-    init_pair(1, 0, COLORS - 1);
-    if (COLOR_PAIRS - 1 > 1)
-	init_extended_pair(COLOR_PAIRS - 1, 0, 0);
-    scan("init_pair");
-    cycle("after test_init_pair");
-
-    /* test_output_string: addstr, then insstr */
-    for (f = 0; f < 2; f++) {
-	const char *fn = f ? "ins" : "add";
-	if (f) { wins_wstr(stdscr, L"abcd"); winsstr(stdscr, "abcd"); }
-	else { waddwstr(stdscr, L"abcd"); waddstr(stdscr, "abcd"); }
-	snprintf(name, sizeof name, "%sstr abcd", fn); scan(name);
-	for (i = 0; i < 5; i++) {
-	    wmove(stdscr, 0, 0);
-	    if (f) wins_wstr(stdscr, wide[i]); else waddwstr(stdscr, wide[i]);
-	    snprintf(name, sizeof name, "%sstr wide %d", fn, i); scan(name);
-	}
-	wmove(stdscr, 0, 0);
-	if (f) { WITH_ATTR(A_BOLD, wins_wstr(stdscr, L"abcd")); mvwins_wstr(stdscr, 1, 2, L"abcd"); WITH_ATTR(A_BOLD, mvwins_wstr(stdscr, 2, 3, L"abcd")); }
-	else { WITH_ATTR(A_BOLD, waddwstr(stdscr, L"abcd")); mvwaddwstr(stdscr, 1, 2, L"abcd"); WITH_ATTR(A_BOLD, mvwaddwstr(stdscr, 2, 3, L"abcd")); }
-	snprintf(name, sizeof name, "%sstr attr/mv", fn); scan(name);
-    }
-    /* addnstr, then insnstr */
-    for (f = 0; f < 2; f++) {
-	const char *fn = f ? "ins" : "add";
-	wmove(stdscr, 0, 0);
-	if (f) { wins_nwstr(stdscr, L"1234", 3); winsnstr(stdscr, "1234", 3); }
-	else { waddnwstr(stdscr, L"1234", 3); waddnstr(stdscr, "1234", 3); }
-	snprintf(name, sizeof name, "%snstr 1234", fn); scan(name);
-	for (i = 0; i < 5; i++) {
-	    wmove(stdscr, 0, 0);
-	    if (f) wins_nwstr(stdscr, nwide[i], 3); else waddnwstr(stdscr, nwide[i], 3);
-	    snprintf(name, sizeof name, "%snstr wide %d", fn, i); scan(name);
-	}
-	wmove(stdscr, 0, 0);
-	if (f) { wins_nwstr(stdscr, L"1234", 5); WITH_ATTR(A_BOLD, wins_nwstr(stdscr, L"1234", 3)); mvwins_nwstr(stdscr, 1, 2, L"1234", 3); WITH_ATTR(A_BOLD, mvwins_nwstr(stdscr, 2, 3, L"1234", 3)); }
-	else { waddnwstr(stdscr, L"1234", 5); WITH_ATTR(A_BOLD, waddnwstr(stdscr, L"1234", 3)); mvwaddnwstr(stdscr, 1, 2, L"1234", 3); WITH_ATTR(A_BOLD, mvwaddnwstr(stdscr, 2, 3, L"1234", 3)); }
-	snprintf(name, sizeof name, "%snstr attr/mv", fn); scan(name);
-    }
-    wnoutrefresh(stdscr);
-    scan("after wnoutrefresh");
-    cycle("after test_output_string");
-    endwin();
-    fprintf(out, "done, COLOR_PAIRS %d, COLORS %d, LINES %d, COLS %d\n", COLOR_PAIRS, COLORS, LINES, COLS);
-    return 0;
-}
-CEOF
-    gcc -Wall -o /tmp/repro /tmp/repro.c -lncursesw
-    if script -qec "stty cols 160 rows 100; TERM=xterm-256color LANG= LC_ALL= setarch -R /tmp/repro 2> /tmp/repro.err" /dev/null > /dev/null
+names = ["test_init_pair", "test_output_string"]
+suite = unittest.TestSuite(test_curses.TestCurses(n) for n in names)
+result = unittest.TextTestRunner(stream=sys.stderr, verbosity=2).run(suite)
+print(f"tests: {result.testsRun} run, {len(result.failures)} failures, {len(result.errors)} errors", flush=True)
+scan("after the two tests")
+lib.wnoutrefresh(ctypes.c_void_p.in_dll(lib, "stdscr").value)
+scan("after wnoutrefresh(stdscr)")
+curses.endwin()
+PEOF
+    if script -qec "stty cols 160 rows 100; TERM=xterm-256color LANG= LC_ALL= LD_LIBRARY_PATH=$PWD setarch -R ./python -X faulthandler /tmp/diag.py > /tmp/diag.out 2> /tmp/diag.err" /dev/null > /dev/null
     then
-        echo "== repro: status 0"
+        echo "== diag: status 0"
     else
-        echo "== repro: status $?"
+        echo "== diag: status $?"
     fi
-    cat /tmp/repro.err
+    cat /tmp/diag.out
+    grep -aE " ok$|ERROR|FAIL|Error|Fatal|File " /tmp/diag.err | tail -n 12
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
 
