@@ -824,6 +824,11 @@ then
     fail "$(packages) packages after swctl undo again ($removed without world), or gcc or dbus still there"
 fi
 whole
+# TEMPORARY (diagnosis, 2026-12-11): #284's guest script stopped here
+# for 1800 s on aarch64 (TCG); each command from here on, timed, to
+# guest.log.  Revert.
+PS4='+ ${EPOCHREALTIME} ${LINENO}: '
+set -x
 running "after swctl undo again"
 
 # A read-only snapshot of / before each change: remove world, undo,
