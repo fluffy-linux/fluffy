@@ -89,6 +89,137 @@ MAKE() {
 
 CHECK() {
     config_shell
+    # TEMPORARY (diagnosis, 2026-12-11): glibc's elf/tst-decorate-maps
+    # failed once on aarch64 (n_malloc_mmap 0), passed on its rerun.  Its
+    # logic standalone, run 300 times with its tunables: each run's 2 MiB
+    # block mmap'd or not, and the main arena's free top before it (the
+    # heap grows in 2 MiB THP steps on aarch64, so the block may fit in
+    # it).  Revert.
+    cat > /tmp/tdm.c << "CEOF"
+/* tdm.c: glibc's elf/tst-decorate-maps, standalone: 8 threads on glibc's
+ * stacks and 2 on the caller's, a 2 MiB malloc (mmap_threshold=1024 makes
+ * it an mmap of its own, named "[anon: glibc: malloc]"), the names in
+ * /proc/self/maps counted while the threads run and after they are joined,
+ * twice (guard pages off, then on).  Run with the test's tunables.
+ * It says, for each round, whether the 2 MiB block is an mmap'd chunk
+ * (its header's IS_MMAPPED bit) and the counts; when a count is not the
+ * test's, /proc/self/maps.  Exit status 1 when any count is wrong. */
+#define _GNU_SOURCE
+#include <malloc.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+static pthread_barrier_t b;
+
+static void *
+tf(void *closure)
+{
+    void *p = malloc(1024);
+    pthread_barrier_wait(&b);
+    pthread_barrier_wait(&b);
+    free(p);
+    return NULL;
+}
+
+struct counts { int def, user, arenas, mmaps; };
+
+static struct counts
+maps(int dump)
+{
+    struct counts r = { 0, 0, 0, 0 };
+    char line[512];
+    FILE *f = fopen("/proc/self/maps", "r");
+    while (fgets(line, sizeof line, f)) {
+	if (dump)
+	    fputs(line, stdout);
+	if (strstr(line, "[anon: glibc: pthread stack:"))
+	    r.def++;
+	else if (strstr(line, "[anon: glibc: pthread user stack:"))
+	    r.user++;
+	else if (strstr(line, "[anon: glibc: malloc arena]"))
+	    r.arenas++;
+	else if (strstr(line, "[anon: glibc: malloc]"))
+	    r.mmaps++;
+    }
+    fclose(f);
+    return r;
+}
+
+static int
+round_(int set_guard, int expected_arenas, int run)
+{
+    enum { ndef = 8, nuser = 2, n = ndef + nuser };
+    pthread_t thr[n];
+    int i, bad = 0;
+    pthread_barrier_init(&b, NULL, n + 1);
+    size_t top = mallinfo2().keepcost;
+    void *p = malloc(2 * 1024 * 1024);
+    size_t hdr = ((size_t *) p)[-1];
+    for (i = 0; i < n; i++) {
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	if (!set_guard)
+	    pthread_attr_setguardsize(&attr, 0);
+	if (i >= ndef) {
+	    size_t sz = 256 * 1024;
+	    void *stack = mmap(0, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+	    pthread_attr_setstack(&attr, stack, sz);
+	}
+	pthread_create(&thr[i], &attr, tf, NULL);
+	pthread_attr_destroy(&attr);
+    }
+    pthread_barrier_wait(&b);
+    struct counts r = maps(0);
+    if (r.def != ndef || r.user != nuser || r.arenas != expected_arenas || r.mmaps != 1)
+	bad = 1;
+    printf("run %d guard %d: main arena top %zu free before; block %p hdr %#zx mmapped %d; running: def %d user %d arenas %d mmaps %d\n",
+	   run, set_guard, top, p, hdr, (int) ((hdr & 2) != 0), r.def, r.user, r.arenas, r.mmaps);
+    if (bad)
+	maps(1);
+    pthread_barrier_wait(&b);
+    for (i = 0; i < n; i++)
+	pthread_join(thr[i], NULL);
+    r = maps(0);
+    if (r.def != 0 || r.user != 0 || r.arenas != expected_arenas || r.mmaps != 1) {
+	printf("run %d guard %d: joined: def %d user %d arenas %d mmaps %d\n", run, set_guard, r.def, r.user, r.arenas, r.mmaps);
+	maps(1);
+	bad = 1;
+    }
+    free(p);
+    return bad;
+}
+
+int
+main(int argc, char **argv)
+{
+    int run = argc > 1 ? atoi(argv[1]) : 0;
+    int bad = round_(0, 7, run);
+    bad |= round_(1, 7, run);
+    return bad;
+}
+CEOF
+    gcc -O2 -Wno-array-bounds -pthread -o /tmp/tdm /tmp/tdm.c
+    echo "== THP: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2> /dev/null)"
+    local i fails=0
+    for i in $(seq 300)
+    do
+        if ! GLIBC_TUNABLES=glibc.malloc.arena_max=8:glibc.malloc.mmap_threshold=1024:glibc.mem.decorate_maps=1 /tmp/tdm "$i" > "/tmp/tdm.$i" 2>&1
+        then
+            fails=$((fails + 1))
+            if test "$fails" == 1
+            then
+                echo "== the first failing run:"
+                cat "/tmp/tdm.$i"
+            fi
+        fi
+    done
+    echo "== tdm: $fails of 300 runs failed"
+    cat /tmp/tdm.* | grep -o 'mmapped [01]' | sort | uniq -c
+    cat /tmp/tdm.* | grep -o 'top [0-9]* free' | sort -t' ' -k2 -n | sed -n '1p;$p'
+    cat /tmp/tdm.* | grep 'mmapped 0' | grep -o 'top [0-9]* free' | sort -t' ' -k2 -n | sed -n '1p;$p'
     make -j$(nproc) check
 }
 
