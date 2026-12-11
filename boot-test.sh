@@ -14,9 +14,11 @@
 #        sudo ./boot-test.sh [options] --image FILE
 #
 # Options:
-#   --timeout N   hard limit, in seconds, from QEMU's start to "login:"
-#                 (default 180): QEMU runs under timeout(1), is killed
-#                 when it expires, and the test fails
+#   --timeout N   limit, in seconds, from QEMU's start to "login:"
+#                 (default 180): the test fails, and QEMU is killed.
+#                 QEMU itself runs under timeout(1) for that and every
+#                 wait after login: (ANALYZE_WAIT, and GUEST_WAIT with
+#                 --guest), the hard limit whatever happens
 #   --out DIR     where the image, the logs and the serial console's log
 #                 go (default ./boot-test)
 #   --keep        keep the image after a pass (it is always kept after a
@@ -541,12 +543,21 @@ clean() {
 }
 say "booting ($accel), the serial console in $LOG, for up to ${TIMEOUT}s"
 start="$(date +%s.%N)"
-# QEMU runs under timeout(1): the hard limit, whatever happens here.  The
-# serial port is the console; the report, the state and the guest
+login_by=$(( SECONDS + TIMEOUT ))
+# QEMU runs under timeout(1): the hard limit, whatever happens here, for
+# the boot and every wait after login: (the state and the report, and the
+# guest script).  (TIMEOUT alone killed an emulated guest's script
+# halfway: Buildkite #283 to #290, aarch64.)
+limit=$(( TIMEOUT + ANALYZE_WAIT ))
+if test -n "$GUEST"
+then
+    limit=$(( limit + GUEST_WAIT ))
+fi
+# The serial port is the console; the report, the state and the guest
 # script's output each go on a virtio console of their own (hvc0, hvc1,
 # hvc2, in this order), which every machine has as many of as it needs:
 # aarch64's virt machine has one serial port.
-timeout --kill-after=5 "$TIMEOUT" \
+timeout --kill-after=5 "$limit" \
     "${machine[@]}" -accel "$accel" -cpu max -smp "$SMP" -m "$MEM" \
     -drive "file=$IMG,format=raw,if=virtio" \
     -nic "$NET" -no-reboot \
@@ -584,6 +595,10 @@ do
         then
             result=pass
         fi
+    elif (( SECONDS >= login_by ))
+    then
+        # No login: in TIMEOUT; QEMU is stopped below.
+        result=timeout
     else
         sleep 0.2
     fi
