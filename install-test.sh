@@ -642,53 +642,24 @@ kill_before_commit() {
 }
 EOF
 cat "$OUT/guest-lib.sh" - > "$OUT/3-guest.sh" << "EOF"
-# TEMPORARY (diagnosis, 2026-12-11): #283 and #285's guest scripts hung
-# in swctl undo, #284's after it, before any mount; every 30 s, each task
-# in D state or of swctl's (its state, wait channel and kernel stack),
-# from /proc with bash's builtins alone (world's procps goes with
-# world).  Revert.
+# TEMPORARY (diagnosis, 2026-12-11): #283, #285 and #287's guest
+# scripts hung in swctl undo (#284's after it), before any mount; in
+# #287 a watcher reading /proc/PID/cmdline hung with it, so some task is
+# stuck holding its mmap_lock.  Every 30 s, the kernel's own list of
+# blocked tasks with their stacks (SysRq w) on the console, which reads
+# no task's memory, and the lock table.  Revert.
 (
     set +e
     while true
     do
         read -t 30 -r _ <> <(:) 2> /dev/null
         read -r up _ < /proc/uptime
-        echo "== tasks at $up s"
-        echo "/proc/locks:"
+        echo "== blocked tasks at $up s: on the console; /proc/locks:"
         while read -r line
         do
             echo "    $line"
         done < /proc/locks
-        for d in /proc/[0-9]*
-        do
-            for f in "$d"/fd/*
-            do
-                if test "$(readlink "$f" 2> /dev/null)" == /var/sw/swctl.lock
-                then
-                    args=()
-                    mapfile -d '' args < "$d/cmdline" 2> /dev/null
-                    echo "swctl.lock open in ${d#/proc/} (fd ${f##*/}): ${args[*]}"
-                fi
-            done
-            read -r stat < "$d/stat" 2> /dev/null || continue
-            rest="${stat##*) }"
-            state="${rest%% *}"
-            args=()
-            mapfile -d '' args < "$d/cmdline" 2> /dev/null
-            cmd="${args[*]}"
-            case "$state:$cmd" in
-            D:*|*swctl*|*swmount*|*nitroctl*|*sha256*|*btrfs*|*"cp "*|*unshare*)
-                wchan=""
-                read -r wchan < "$d/wchan" 2> /dev/null
-                echo "${d#/proc/} $state $wchan $cmd"
-                n=0
-                while read -r line && (( n++ < 16 ))
-                do
-                    echo "    $line"
-                done < "$d/stack" 2> /dev/null
-                ;;
-            esac
-        done
+        echo w > /proc/sysrq-trigger
     done
 ) &
 # With world, as step 2 left it: its services running since boot
