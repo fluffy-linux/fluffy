@@ -186,6 +186,29 @@ on_segv(int sig, siginfo_t *si, void *uc_)
 	n += snprintf(buf + n, sizeof buf - n, "SP(x20)->_color_pairs %#lx _pair_alloc %d\n",
 		      *(unsigned long *) (r[20] + 960), *(int *) (r[20] + 976));
     write(2, buf, n);
+    /* line 0's first cells: newscr's (x21), curscr's (x22), stdscr's
+       (_line at WINDOW+40, its text first); cchar_t: attr, chars[5],
+       ext_color (28 bytes) */
+    {
+	unsigned long lines[3];
+	const char *names[3] = { "newscr", "curscr", "stdscr" };
+	void **stdscr_p = dlsym(RTLD_DEFAULT, "stdscr");
+	int k, c;
+	lines[0] = r[21];
+	lines[1] = r[22];
+	lines[2] = (stdscr_p && *stdscr_p) ? **(unsigned long **) ((char *) *stdscr_p + 40) : 0;
+	for (k = 0; k < 3; k++) {
+	    if (!lines[k])
+		continue;
+	    n = snprintf(buf, sizeof buf, "%s line 0 at %#lx:\n", names[k], lines[k]);
+	    for (c = 0; c < 12; c++) {
+		unsigned int *cell = (unsigned int *) (lines[k] + 28 * c);
+		n += snprintf(buf + n, sizeof buf - n, "  [%d] attr %#x chars %#x %#x %#x %#x %#x ext %#x (%d)\n",
+			      c, cell[0], cell[1], cell[2], cell[3], cell[4], cell[5], cell[6], (int) cell[6]);
+	    }
+	    write(2, buf, n);
+	}
+    }
     signal(SIGSEGV, SIG_DFL);
     raise(SIGSEGV);
 }
@@ -219,7 +242,7 @@ CEOF
     else
         echo "== segv run: status $?"
     fi
-    grep -a -A12 'segv.so:' /tmp/curses.err || true
+    grep -a -A60 'segv.so:' /tmp/curses.err || true
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
 
