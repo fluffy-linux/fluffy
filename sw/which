@@ -89,12 +89,12 @@ MAKE() {
 
 CHECK() {
     config_shell
-    # TEMPORARY (diagnosis, 2026-12-11): glibc's elf/tst-decorate-maps
-    # failed once on aarch64 (n_malloc_mmap 0), passed on its rerun.  Its
-    # logic standalone, run 300 times with its tunables: each run's 2 MiB
-    # block mmap'd or not, and the main arena's free top before it (the
-    # heap grows in 2 MiB THP steps on aarch64, so the block may fit in
-    # it).  Revert.
+    # TEMPORARY (diagnosis, 2026-12-11): glibc's elf/tst-decorate-maps's
+    # flake (#306: its 2 MiB block served from the main arena's top, not
+    # mmap'd, in 34 of 1200 rounds, each when the top had more than 2 MiB
+    # free).  Its logic standalone, 300 runs with the fix (the block
+    # sized past the top: keepcost + 2 MiB) and 300 with the test's 2 MiB
+    # (TDM_OLD).  Revert.
     cat > /tmp/tdm.c << "CEOF"
 /* tdm.c: glibc's elf/tst-decorate-maps, standalone: 8 threads on glibc's
  * stacks and 2 on the caller's, a 2 MiB malloc (mmap_threshold=1024 makes
@@ -113,11 +113,13 @@ CHECK() {
 #include <sys/mman.h>
 
 static pthread_barrier_t b;
+static void *volatile keep;	/* so the compiler keeps each thread's malloc */
 
 static void *
 tf(void *closure)
 {
     void *p = malloc(1024);
+    keep = p;
     pthread_barrier_wait(&b);
     pthread_barrier_wait(&b);
     free(p);
@@ -156,7 +158,10 @@ round_(int set_guard, int expected_arenas, int run)
     int i, bad = 0;
     pthread_barrier_init(&b, NULL, n + 1);
     size_t top = mallinfo2().keepcost;
-    void *p = malloc(2 * 1024 * 1024);
+    /* FIXED: more than the main arena's top holds, so that malloc must
+       mmap it (with TDM_OLD, the test's 2 MiB as before) */
+    size_t size = getenv("TDM_OLD") ? 2 * 1024 * 1024 : top + 2 * 1024 * 1024;
+    void *p = malloc(size);
     size_t hdr = ((size_t *) p)[-1];
     for (i = 0; i < n; i++) {
 	pthread_attr_t attr;
@@ -202,24 +207,26 @@ main(int argc, char **argv)
 }
 CEOF
     gcc -O2 -Wno-array-bounds -pthread -o /tmp/tdm /tmp/tdm.c
-    echo "== THP: $(cat /sys/kernel/mm/transparent_hugepage/enabled 2> /dev/null)"
-    local i fails=0
-    for i in $(seq 300)
+    local i fails mode
+    for mode in fixed old
     do
-        if ! GLIBC_TUNABLES=glibc.malloc.arena_max=8:glibc.malloc.mmap_threshold=1024:glibc.mem.decorate_maps=1 /tmp/tdm "$i" > "/tmp/tdm.$i" 2>&1
-        then
-            fails=$((fails + 1))
-            if test "$fails" == 1
+        fails=0
+        rm -f /tmp/tdm.*.out
+        for i in $(seq 300)
+        do
+            if test "$mode" == old
             then
-                echo "== the first failing run:"
-                cat "/tmp/tdm.$i"
+                export TDM_OLD=1
+            else
+                unset TDM_OLD
             fi
-        fi
+            if ! GLIBC_TUNABLES=glibc.malloc.arena_max=8:glibc.malloc.mmap_threshold=1024:glibc.mem.decorate_maps=1 /tmp/tdm "$i" > "/tmp/tdm.$i.out" 2>&1
+            then
+                fails=$((fails + 1))
+            fi
+        done
+        echo "== tdm $mode: $fails of 300 runs failed; $(cat /tmp/tdm.*.out | grep -c 'mmapped 0') of 600 blocks not mmap'd"
     done
-    echo "== tdm: $fails of 300 runs failed"
-    cat /tmp/tdm.* | grep -o 'mmapped [01]' | sort | uniq -c
-    cat /tmp/tdm.* | grep -o 'top [0-9]* free' | sort -t' ' -k2 -n | sed -n '1p;$p'
-    cat /tmp/tdm.* | grep 'mmapped 0' | grep -o 'top [0-9]* free' | sort -t' ' -k2 -n | sed -n '1p;$p'
     make -j$(nproc) check
 }
 
