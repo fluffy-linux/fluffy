@@ -13,7 +13,11 @@ idle agents and the agent runs whose agent hasn't connected yet (a run
 takes about 2 minutes to set its runner up), keeping at most MAX agent
 runs in flight for each build queue, one for each promote queue and
 MIRROR_MAX for mirror (its sync is mostly network-bound, and each agent
-takes jobs back to back).
+takes jobs back to back), and never more than TOTAL agents, connected or
+on their way, in all: Buildkite's Free plan connects at most 10 at once,
+across the organization.  The room left is handed out a runner at a time
+to the queues with jobs waiting, in turn, so that neither architecture's
+builds take it all.
 A run is the queue's by its name, "agent <queue>" (the workflow's
 run-name).  Being the only one deciding, the
 cap is exact.  It exits after QUIET seconds with no job waiting or running
@@ -26,7 +30,7 @@ won't cancel it.  Counted, it would stand for a runner that never comes.
 
 Environment: BUILDKITE_AGENT_TOKEN (any agent token of the cluster, for the
 metrics), GITHUB_TOKEN (actions: write), GITHUB_REPOSITORY, GITHUB_REF_NAME;
-MAX (8), MIRROR_MAX (4), QUIET (300) and STALE (600) optional.  The tokens
+MAX (8), MIRROR_MAX (4), TOTAL (10), QUIET (300) and STALE (600) optional.  The tokens
 are never printed.  DRY_RUN=1: one round, saying what it would start and
 starting nothing (GITHUB_TOKEN then needs only to read the runs).
 
@@ -44,6 +48,7 @@ REPO, REF = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"]
 MAX, QUIET = int(os.environ.get("MAX", "8")), int(os.environ.get("QUIET", "300"))
 STALE = int(os.environ.get("STALE", "600"))
 MIRROR_MAX, DRY = int(os.environ.get("MIRROR_MAX", "4")), os.environ.get("DRY_RUN") == "1"
+TOTAL = int(os.environ.get("TOTAL", "10"))  # agents at once, all queues: Buildkite's Free plan's 10
 API = f"https://api.github.com/repos/{REPO}/actions/workflows/buildkite-agent.yml"
 
 
@@ -77,7 +82,10 @@ while True:
                                   "Bearer " + GH).get("workflow_runs", [])
                     if s == "in_progress" or time.time() - calendar.timegm(
                         time.strptime(r["created_at"], "%Y-%m-%dT%H:%M:%SZ")) < STALE]
-        busy = False
+        busy, want, said = False, {}, {}
+        # The room: TOTAL less every agent connected, of any queue, and
+        # every run of ours whose agent isn't connected yet.
+        room = TOTAL - sum(int(a.get("total", 0)) for a in m.get("agents", {}).get("queues", {}).values())
         for queue, most in QUEUES.items():
             jobs = m.get("jobs", {}).get("queues", {}).get(queue, {})
             agents = m.get("agents", {}).get("queues", {}).get(queue, {})
@@ -85,13 +93,23 @@ while True:
             idle, connected = int(agents.get("idle", 0)), int(agents.get("total", 0))
             runs = [r for r in all_runs if queue_of(r) == queue]
             pending = max(0, len(runs) - connected)
-            want = max(0, min(waiting - idle - pending, most - len(runs)))
-            for _ in range(0 if DRY else want):
-                call(f"{API}/dispatches", "Bearer " + GH, "POST", {"ref": REF, "inputs": {"queue": queue}})
-            print(time.strftime("%H:%M:%S"), f"{queue}: waiting={waiting} running={running} idle={idle} "
-                  f"agent runs={len(runs)} (no agent yet {pending}): "
-                  f"{'would start' if DRY else 'started'} {want}", flush=True)
+            room -= pending
+            want[queue] = max(0, min(waiting - idle - pending, most - len(runs)))
+            said[queue] = (f"{queue}: waiting={waiting} running={running} idle={idle} "
+                           f"agent runs={len(runs)} (no agent yet {pending})")
             busy = busy or waiting or running or runs
+        # The room handed out a runner at a time, the queues in turn.
+        start = dict.fromkeys(QUEUES, 0)
+        while room > 0 and any(want[q] > start[q] for q in QUEUES):
+            for q in QUEUES:
+                if room > 0 and want[q] > start[q]:
+                    start[q] += 1
+                    room -= 1
+        for queue in QUEUES:
+            for _ in range(0 if DRY else start[queue]):
+                call(f"{API}/dispatches", "Bearer " + GH, "POST", {"ref": REF, "inputs": {"queue": queue}})
+            print(time.strftime("%H:%M:%S"), f"{said[queue]}: wanted {want[queue]}, "
+                  f"{'would start' if DRY else 'started'} {start[queue]}", flush=True)
         if DRY:
             break
         if busy:
