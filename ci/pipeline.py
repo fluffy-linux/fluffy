@@ -44,8 +44,8 @@ converge's steps are reserved by its half's plan step.
 --gates (the plan step's): after the steps, a wait, then CI's own
 policy, which the plan doesn't carry, for world's recipe alone
 (promote.py promotes it alone, and refuses anything else):
-  boot-test     world's images booted under KVM (an architecture of
-                BOOTS alone, as install-test)
+  boot-test     world's images booted (boot-test.sh: under QEMU, with
+                KVM where the runner has it)
   boot-test-system
                 the same, for the packages kept from the start
                 (KEEP=system) alone: the least system boots
@@ -103,13 +103,10 @@ retries, timeouts and test pieces are the same.  Each upload is one
 group, labelled ARCH, which Buildkite merges into the group the
 uploading step is in (pipeline.yml's group of ARCH): a group's waits
 wait for its own steps alone, so neither architecture's gates wait for
-the other's builds.  Its join comes after both (pipeline.yml).  Only the
-boot tests and the install test are an architecture's own (BOOTS): CI
-boots x86_64's worlds under KVM; aarch64's (QEMU's virt machine and
-AAVMF, without KVM) is work still to do, so its halves have no boot
-gate yet.  Each architecture's halves reserve their jobs against SHARE,
-QUOTA shared out alike, whatever the other reserves, and so whenever it
-does: the two halves plan at once.
+the other's builds.  Its join comes after both (pipeline.yml).  Each
+architecture's halves reserve their jobs against SHARE, QUOTA shared out
+alike, whatever the other reserves, and so whenever it does: the two
+halves plan at once.
 
 Environment: FLUFFY, FLUFFY_CI_ARCH and CROSS, passed on to every step
 (but the native half's plan, which plans with no CROSS); FLUFFY_CI_SEED
@@ -138,8 +135,6 @@ RETRY = {"automatic": [{"exit_status": -1, "limit": 2}]}
 UPLOAD = 500  # steps an upload at most: Buildkite's 500 jobs an upload
 QUOTA = 4000  # jobs a build at most, retries included: Buildkite's
 SHARE = QUOTA // len(world.PLATFORMS)  # an architecture's halves' jobs at most
-# The architectures whose worlds CI boots: KVM, on gha's x86_64 runners.
-BOOTS = ("x86_64",)
 
 
 def literal(s):
@@ -269,7 +264,6 @@ class Steps:
         if self.plan["targets"] != ["world"]:
             return []
         out = [{"wait": None}]
-        boots = self.arch in BOOTS
         # Twice, the same steps on two sets: world, and the packages its
         # lines keep (X-fluffy.keep, from the recipes' KEEP=system), the
         # least a system boots with.  Both must reach login: and a running
@@ -280,7 +274,7 @@ class Steps:
         # short limit, so that a wedged boot cannot hold an agent
         # (boot-test.sh's own limit for the boot is 3 minutes).
         tests = {"boot-test": " --analyze" + self.tq,
-                 "boot-test-system": ""} if boots else {}
+                 "boot-test-system": ""}
         for label, args in tests.items():
             out.append(self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
                                  artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
@@ -290,9 +284,7 @@ class Steps:
             # A world that doesn't reach its fixed point in one round fails
             # (the user, 2026-12-06: "converge failure = build failure").
             out.append(self.step("converge", self.cmd + " converge" + self.tq, timeout_in_minutes=30))
-        # (One wait, with no gate before it: aarch64's cross half.)
-        if out[-1] != {"wait": None}:
-            out.append({"wait": None})
+        out.append({"wait": None})
         # Natively promote holds (--hold: world.<commit> published alone)
         # for the install test, which installs it by that tag: swctl
         # installs it on a bare VM (the world's kept packages), adds world,
@@ -300,12 +292,8 @@ class Steps:
         # running system; the installer installs native worlds.  A short
         # limit, for each boot's own is 3 minutes.  Then advance vets it
         # and moves the branch's tag: nothing of a half is vetted before
-        # all its tests pass.  An architecture CI doesn't boot yet has
-        # none to hold for: its promote vets the world and moves the tag.
-        if native and not boots:
-            promoters = [self.step("promote", self.cmd + " promote" + self.tq)]
-            out += promoters
-        elif native:
+        # all its tests pass.
+        if native:
             promoters = [self.step("promote", self.cmd + " promote --hold" + self.tq),
                          self.step("advance", self.cmd + " promote" + self.tq, ["install-test"])]
             out += [promoters[0],

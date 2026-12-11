@@ -1,11 +1,17 @@
 # The boot test's grub.cfg top (boot-test.sh makes it its image's
 # /etc/sw/grub.head, and ci.cmdline its /etc/sw/cmdline): a serial
 # console, where the test watches for login:.  ci.cmdline makes the
-# serial port a console of the kernel's, which has init's SYS/setup start
-# a getty there.
+# serial port a console of the kernel's, which has core-services'
+# SYS/setup start a getty there: x86_64's ttyS0 and aarch64's ttyAMA0
+# both, since a console the kernel has no such port for is none.
 set default=0
 set timeout=1
 
-serial --unit=0 --speed=115200
-terminal_input serial console
-terminal_output serial console
+# BIOS's console is the screen, so grub's terminal is the serial port as
+# well; UEFI's on QEMU (aarch64's) is already the serial port.
+if [ "$grub_platform" = pc ]
+then
+    serial --unit=0 --speed=115200
+    terminal_input serial console
+    terminal_output serial console
+fi

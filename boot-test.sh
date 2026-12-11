@@ -2,7 +2,7 @@
 # boot-test.sh: install the packages of RECIPEs (none: the packages its
 # fstab keeps) from the checkout's store (swbuild's work/sw, its images
 # and their lines) on a fresh disk image and boot it
-# under QEMU/KVM; it passes when a getty's
+# under QEMU (KVM when the host has it); it passes when a getty's
 # "login:" prompt reaches the serial console and the system is running:
 # once nitro's services have settled (none starting or waiting to be
 # restarted), none failed (nitroctl list: no FATAL).  Or a fresh image
@@ -31,8 +31,8 @@
 #   --image FILE  boot FILE, an image made before (with --keep, by
 #                 --install), as it is, and keep it
 #   --guest FILE  also run FILE, a script, in the guest once boot has
-#                 finished, as root, its output on a fourth
-#                 serial port; the test fails unless it exits 0 within
+#                 finished, as root, its output on a third
+#                 virtio console; the test fails unless it exits 0 within
 #                 GUEST_WAIT s.  It is put in the image (with --image too,
 #                 which it changes) as /etc/boot-test-guest, with the nitro
 #                 service that runs it, /etc/nitro/boot-test-guest
@@ -53,25 +53,37 @@
 #                 finish (default 300 s)
 #
 # Outputs, in OUT: serial.log (the console), state.log (the guest's
-# state, running or degraded and the services that failed, on its third
-# serial port), report.log (with --analyze, the guest's report, on its
-# second serial port), boot-analyze.txt (the report), guest.log (with
+# state, running or degraded and the services that failed, on its second
+# virtio console), report.log (with --analyze, the guest's report, on its
+# first virtio console), boot-analyze.txt (the report), guest.log (with
 # --guest, its script's output and status), and annotation.md with
 # annotation-style, a Buildkite annotation of them.
 #
-# The image is what an install would make: GPT with a BIOS boot partition
-# and a btrfs root whose subvolume @ is the Fluffy root: RECIPEs'
-# images in /var/sw and their lines as /etc/sw/fstab (swbuild deploy);
-# bootstrap.sh prepares the rest (/swmount, /boot/grub/grub.cfg...),
-# and Fluffy's grub is installed by
+# The image is what an install would make: GPT with the platform's
+# partition for grub (below) and a btrfs root whose subvolume @ is the
+# Fluffy root: RECIPEs' images in /var/sw and their lines as
+# /etc/sw/fstab (swbuild deploy); bootstrap.sh prepares the rest
+# (/swmount, /boot/grub/grub.cfg...), and Fluffy's grub is installed by
 # the image's own /swmount, which mounts the image's packages as at boot,
 # in a mount namespace of their own (unshare -m: swmount mounts in its
 # caller's), and runs grub-install there (sw/swmount.c), so /swmount's
 # mounts are tried before the boot.  grub.cfg is write_grub's
 # (common.sh), as on any system, the test giving only its settings
 # (boot/grub/ci.head and ci.cmdline): grub's serial terminal, and
-# console=ttyS0 for the kernel, so core-services' SYS/setup starts a getty
-# there.  The firmware is QEMU's own (SeaBIOS).
+# the serial port as a console of the kernel's, so core-services'
+# SYS/setup starts a getty there.
+#
+# The platform is the host's (HOSTTYPE): the test boots a world built for
+# the machine it runs on.
+#   x86_64   BIOS, as LFS: QEMU's q35 machine and its own firmware
+#            (SeaBIOS); grub's i386-pc core in a BIOS boot partition,
+#            its boot code in the disk's first sector.
+#   aarch64  UEFI: QEMU's virt machine and EDK II's firmware for it
+#            (AAVMF; Debian and Ubuntu's qemu-efi-aarch64); grub's
+#            arm64-efi image in an EFI system partition, put by
+#            grub-install --removable as EFI/BOOT/BOOTAA64.EFI, the file
+#            firmware boots when it has no boot entry, so no boot entry
+#            is written (--no-nvram) and the firmware keeps no variables.
 #
 # Exit status: 0 when "login:" appeared in time and the state is running; 1
 # otherwise (no login: within the timeout, QEMU exited, a kernel panic, a
@@ -79,8 +91,11 @@
 # or a step before the boot failed).  QEMU is killed, and
 # the loop device and the mounts are released, however it ends.
 #
-# Needs: root, /dev/kvm, chroot, qemu-system-x86_64,
-# timeout, sgdisk, losetup, mkfs.btrfs, btrfs, unshare, ctypes.sh (common.sh).
+# Needs: root, chroot, timeout, sgdisk, losetup, mkfs.btrfs, btrfs,
+# unshare, ctypes.sh (common.sh); x86_64: qemu-system-x86_64; aarch64:
+# qemu-system-aarch64, /usr/share/qemu-efi-aarch64/QEMU_EFI.fd,
+# mkfs.vfat.  /dev/kvm, when the host has one: without it, QEMU emulates
+# the machine (TCG), and a boot takes far longer.
 set -euo pipefail
 # (Parsed again after the re-exec into a mount namespace, below.)
 args=("$@")
@@ -162,9 +177,47 @@ if test -n "$DEPLOY" && ! test -s "$REPO/work/sw/fstab"
 then
     die "the checkout's store has no built world ($REPO/work/sw/fstab)"
 fi
-if ! test -c /dev/kvm
+
+# The platform's parts (see above): grub's partition, the first
+# (sgdisk's options); grub_install, which puts grub on the image; and the
+# machine QEMU boots.
+case "$HOSTTYPE" in
+x86_64)
+    grub_partition=(-n 1:0:+1M -t 1:ef02 -c 1:bios)
+    grub_install() {
+        in_root grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
+    }
+    machine=(qemu-system-x86_64 -machine q35)
+    ;;
+aarch64)
+    firmware=/usr/share/qemu-efi-aarch64/QEMU_EFI.fd
+    if ! test -f "$firmware"
+    then
+        die "no UEFI firmware for QEMU's virt machine: $firmware (Debian and Ubuntu: apt-get install qemu-efi-aarch64)"
+    fi
+    grub_partition=(-n 1:0:+64M -t 1:ef00 -c 1:esp)
+    # The EFI system partition: FAT32, as UEFI has it, mounted where an
+    # installed system's is, /boot/efi, while grub-install puts grub there.
+    grub_install() {
+        mkfs.vfat -F 32 -n ESP "${LOOP}p1" &&
+            mkdir -p "$MNT/boot/efi" &&
+            mount "${LOOP}p1" "$MNT/boot/efi" &&
+            in_root grub-install --target=arm64-efi --efi-directory=/boot/efi \
+                --boot-directory=/boot --removable --no-nvram &&
+            umount "$MNT/boot/efi"
+    }
+    machine=(qemu-system-aarch64 -machine virt -bios "$firmware")
+    ;;
+*)
+    die "no boot test for $HOSTTYPE"
+    ;;
+esac
+# KVM when the host has it; without it QEMU emulates the machine (TCG).
+# -cpu max is the host's CPU under KVM, and all QEMU emulates without.
+accel=tcg
+if test -c /dev/kvm
 then
-    die "no /dev/kvm"
+    accel=kvm
 fi
 
 # On Buildkite, each part's output in a collapsed section of its own.
@@ -209,7 +262,9 @@ cleanup() {
     then
         if mountpoint -q "$MNT"
         then
-            umount "$MNT"
+            # (-R: and aarch64's EFI system partition, when grub_install
+            # left it mounted.)
+            umount -R "$MNT"
         fi
         rmdir "$MNT"
     fi
@@ -294,8 +349,8 @@ EOF
 
 # put_guest ROOT: --guest's script in ROOT as /etc/boot-test-guest, and a
 # nitro service that runs it once boot has settled, its output and then
-# "@@boot-test-guest-end@@ STATUS" on the fourth serial port, ttyS3 (QEMU
-# writes it to guest.log): /etc/nitro/boot-test-guest, a one-shot (a
+# "@@boot-test-guest-end@@ STATUS" on the third virtio console, hvc2
+# (QEMU writes it to guest.log): /etc/nitro/boot-test-guest, a one-shot (a
 # setup, no run), so nitro runs it once and doesn't restart it.
 put_guest() {
     put_settle "$1"
@@ -308,7 +363,7 @@ export PATH='/sw/*/bin'
 {
     /etc/boot-test-guest
     echo "@@boot-test-guest-end@@ $?"
-} > /dev/ttyS3 2>&1
+} > /dev/hvc2 2>&1
 EOF
     chmod 755 "$1/etc/nitro/boot-test-guest/setup"
 }
@@ -336,10 +391,10 @@ section "image"
 fs_uuid=a3affbd1-ec89-426a-928b-0c82041ecc92
 part_uuid=85710030-2128-4c64-a2b3-03fb204ba1c2
 
-# GPT: a BIOS boot partition, where grub's i386-pc core goes, and the root.
+# GPT: the platform's partition for grub, and the root.
 truncate -s "$SIZE" "$IMG"
 sgdisk -o \
-    -n 1:0:+1M -t 1:ef02 -c 1:bios \
+    "${grub_partition[@]}" \
     -n 2:0:0   -t 2:8304 -c 2:fluffy -u "2:$part_uuid" \
     "$IMG" > /dev/null
 attach_image LOOP "$IMG"
@@ -392,13 +447,17 @@ else
     fi
 fi
 say "installing Fluffy's grub on $LOOP"
-# In a mount namespace of its own: the host's /dev (swmount's loop
-# devices, grub-install's $LOOP), /proc and /sys in the image's root,
-# where swmount mounts none (a system's own are core-services'), then
-# its packages, by its /swmount, and grub-install run there.
-if ! unshare -m bash -c 'mount --rbind /dev "$1/dev" && mount -t proc proc "$1/proc" &&
-    mount -t sysfs sysfs "$1/sys" && exec chroot "$1" /swmount "${@:2}"' \
-    bash "$MNT" grub-install --target=i386-pc --boot-directory=/boot "$LOOP" > "$OUT/grub-install.log" 2>&1
+# in_root COMMAND...: COMMAND run in the image's root, in a mount
+# namespace of its own: the host's /dev (swmount's loop devices,
+# grub-install's $LOOP), /proc and /sys in the image's root, where
+# swmount mounts none (a system's own are core-services'), then its
+# packages, by its /swmount, and COMMAND run there.
+in_root() {
+    unshare -m bash -c 'mount --rbind /dev "$1/dev" && mount -t proc proc "$1/proc" &&
+        mount -t sysfs sysfs "$1/sys" && exec chroot "$1" /swmount "${@:2}"' \
+        bash "$MNT" "$@"
+}
+if ! grub_install > "$OUT/grub-install.log" 2>&1
 then
     cat "$OUT/grub-install.log" >&2
     die "grub-install failed"
@@ -419,21 +478,21 @@ then
 fi
 cp "$cfg" "$OUT/grub.cfg"
 
-# The system's state once boot has finished, on a third serial port, ttyS2
-# (QEMU writes it to state.log): /etc/boot-test-settle's, from a nitro
-# one-shot of the image's own, /etc/nitro/boot-test-state.  Only in this
+# The system's state once boot has finished, on the second virtio
+# console, hvc1 (QEMU writes it to state.log): /etc/boot-test-settle's,
+# from a nitro one-shot of the image's own, /etc/nitro/boot-test-state.  Only in this
 # throwaway image.
 put_settle "$MNT"
 mkdir -p "$MNT/etc/nitro/boot-test-state"
 cat > "$MNT/etc/nitro/boot-test-state/setup" << "EOF"
 #!/sw/bash/bin/bash
-/etc/boot-test-settle > /dev/ttyS2 2>&1
+/etc/boot-test-settle > /dev/hvc1 2>&1
 EOF
 chmod 755 "$MNT/etc/nitro/boot-test-state/setup"
 
-# With --analyze, a report of the boot once it has settled, on the second
-# serial port, ttyS1 (QEMU writes it to report.log; the getty owns the
-# console's, ttyS0, and hangs it up when it starts), between markers: the
+# With --analyze, a report of the boot once it has settled, on the first
+# virtio console, hvc0 (QEMU writes it to report.log; the getty owns the
+# serial console and hangs it up when it starts), between markers: the
 # kernel's clock then (seconds since it started: how long the boot took
 # to settle) and nitroctl list (each service's state and how long it has
 # been in it).  The host stops the guest once it has login:, the state
@@ -453,7 +512,7 @@ read -r up rest < /proc/uptime
     echo
     nitroctl list
     echo "@@boot-test-analyze-end@@"
-} > /dev/ttyS1 2>&1
+} > /dev/hvc0 2>&1
 EOF
 chmod 755 "$MNT/etc/nitro/boot-test-analyze/setup"
 fi
@@ -472,14 +531,22 @@ LOOP=""
 fi
 
 section "boot"
-say "booting, the serial console in $LOG, for up to ${TIMEOUT}s"
+say "booting ($accel), the serial console in $LOG, for up to ${TIMEOUT}s"
 start="$(date +%s.%N)"
-# QEMU runs under timeout(1): the hard limit, whatever happens here.
+# QEMU runs under timeout(1): the hard limit, whatever happens here.  The
+# serial port is the console; the report, the state and the guest
+# script's output each go on a virtio console of their own (hvc0, hvc1,
+# hvc2, in this order), which every machine has as many of as it needs:
+# aarch64's virt machine has one serial port.
 timeout --kill-after=5 "$TIMEOUT" \
-    qemu-system-x86_64 -enable-kvm -machine q35 -cpu host -smp "$SMP" -m "$MEM" \
+    "${machine[@]}" -accel "$accel" -cpu max -smp "$SMP" -m "$MEM" \
     -drive "file=$IMG,format=raw,if=virtio" \
     -nic "$NET" -no-reboot \
-    -nographic -monitor none -serial "file:$LOG" -serial "file:$REPORT" -serial "file:$STATE" -serial "file:$GUEST_LOG" \
+    -nographic -monitor none -serial "file:$LOG" \
+    -device virtio-serial-pci \
+    -chardev "file,id=report,path=$REPORT" -device virtconsole,chardev=report \
+    -chardev "file,id=state,path=$STATE" -device virtconsole,chardev=state \
+    -chardev "file,id=guest,path=$GUEST_LOG" -device virtconsole,chardev=guest \
     < /dev/null > "$OUT/qemu.log" 2>&1 &
 QEMU_PID=$!
 

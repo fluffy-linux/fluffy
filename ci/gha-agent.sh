@@ -187,17 +187,19 @@ then
             --disconnect-after-idle-timeout 120
 fi
 
-# GitHub's x86_64 Linux runners have /dev/kvm; let the agent's user open
-# it, as GitHub's documentation does, for the boot and install tests.
-# aarch64's agents boot nothing yet (ci/pipeline.py's BOOTS).
-if test "$arch" = x86_64
+# A runner with /dev/kvm (GitHub's x86_64 Linux runners): let the agent's
+# user open it, as GitHub's documentation does, for the boot and install
+# tests.  Without it, they boot under QEMU's emulation (boot-test.sh).
+echo "--- kvm"
+if test -c /dev/kvm
 then
-    echo "--- kvm"
     echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
         | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
     sudo udevadm control --reload-rules
     sudo udevadm trigger --name-match=kvm
     ls -l /dev/kvm
+else
+    echo "no /dev/kvm"
 fi
 
 echo "--- root"

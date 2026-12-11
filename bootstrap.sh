@@ -99,8 +99,9 @@ fi
 # and grub.tail; a root without them is given the checkout's
 # boot/grub/grub.head and grub.entries (the user's machine's: a 4K
 # console, a libvirt entry).  Only for a root that boots, one with grub
-# installed (its /boot/grub/i386-pc or x86_64-efi, grub-install's): the
-# boot test runs this again once it has installed grub.  (write_grub
+# installed (its /boot/grub/i386-pc, x86_64-efi or arm64-efi,
+# grub-install's): the boot test runs this again once it has installed
+# grub.  (write_grub
 # itself leaves a root alone that isn't btrfs on a GPT partition: a CI
 # build root.)
 mkdir -p "$FLUFFY/etc/sw"
@@ -111,7 +112,7 @@ do
         cp -v "$DIR/boot/grub/$f" "$FLUFFY/etc/sw/$f"
     fi
 done
-if test -d "$FLUFFY/boot/grub/i386-pc" || test -d "$FLUFFY/boot/grub/x86_64-efi"
+if test -d "$FLUFFY/boot/grub/i386-pc" || test -d "$FLUFFY/boot/grub/x86_64-efi" || test -d "$FLUFFY/boot/grub/arm64-efi"
 then
     write_grub "$FLUFFY"
 fi
