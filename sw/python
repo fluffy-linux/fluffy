@@ -146,32 +146,32 @@ CHECK() {
     config_shell
     unset SOURCE_DATE_EPOCH
     # TEMPORARY (diagnosis, 2026-12-11): test_curses dies of SIGSEGV on
-    # aarch64, natively only (#282, #293, #295: in ncurses' TransformLine,
-    # from wrefresh in initscr called again; the cross ncurses has the
-    # same code, byte for byte).  Five runs as they are, five with
-    # MALLOC_PERTURB_ (freed and new memory filled), each one's status and
-    # its traceback's last lines.  Revert.
-    local mode i st perturb
-    for mode in plain perturb
+    # aarch64 about 2 runs in 5, cross and native alike (#296), in
+    # ncurses' TransformLine (+0x4c0), from wrefresh in initscr called
+    # again; MALLOC_PERTURB_ changes nothing.  TransformLine disassembled
+    # up to the fault; then five runs with no address randomization
+    # (setarch -R) and five with it.  Revert.
+    local lib mode i st
+    lib="$(readlink -f /sw/ncurses/lib/libncursesw.so.6)"
+    echo "== TransformLine in $lib"
+    objdump -d --no-show-raw-insn --start-address=0x32240 --stop-address=0x32740 "$lib" | tail -n +7
+    for mode in norandom random
     do
         for i in 1 2 3 4 5
         do
-            perturb=""
-            if test "$mode" == perturb
+            if test "$mode" == norandom
             then
-                perturb=165
+                set -- setarch -R
+            else
+                set --
             fi
-            if MALLOC_PERTURB_=$perturb LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -u curses test_curses > /tmp/curses.out 2> /tmp/curses.err
+            if LD_LIBRARY_PATH=$PWD "$@" ./python -X faulthandler -m test -u curses test_curses > /tmp/curses.out 2> /tmp/curses.err
             then
                 st=0
             else
                 st=$?
             fi
             echo "== test_curses $mode $i: status $st"
-            if test "$st" != 0
-            then
-                grep -E 'libncurses|_curses|File .*test_curses' /tmp/curses.err | head -n 8
-            fi
         done
     done
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
