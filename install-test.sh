@@ -51,8 +51,12 @@
 # image, 1-install/disk.img, kept after a failure.
 #
 # Environment: SIZE (the image's size, default 16G: world's images too),
-# and boot-test.sh's (MEM, SMP...).
+# and boot-test.sh's (MEM, SMP...; GUEST_WAIT is 1800 s here unless
+# given: a guard against a hung guest script alone, which under KVM
+# takes well under a minute, and emulated, as on aarch64's runners,
+# which have no KVM, minutes).
 set -euo pipefail
+export GUEST_WAIT="${GUEST_WAIT:-1800}"
 
 die() { echo "install-test: $*" >&2; exit 1; }
 say() { echo "install-test: $*" >&2; }
@@ -425,7 +429,7 @@ login_sees() {
 # running the new tree's nitro, and every service it ran before and still
 # runs the same process, in the namespace it was in.
 live() {
-    local was out name
+    local was out name up
     local -A before=() after=() before_ns=()
     was="$(ns 1)"
     services before
@@ -433,6 +437,10 @@ live() {
     do
         before_ns["$name"]="$(ns "${before[$name]}")"
     done
+    # (When each change starts and ends, by the guest's clock: on an
+    # emulated machine, aarch64's runners', they take far longer.)
+    read -r up _ < /proc/uptime
+    echo "swctl $*: at ${up} s"
     if ! out="$("$swctl" "$@" 2>&1)"
     then
         printf '%s\n' "$out"
@@ -443,7 +451,8 @@ live() {
         printf '%s\n' "$out"
         fail "swctl $* made no new generation"
     fi
-    echo "swctl $*: ${out##*$'\n'}"
+    read -r up _ < /proc/uptime
+    echo "swctl $*: ${out##*$'\n'} (done at ${up} s)"
     if ! pid1_same
     then
         fail "PID 1 is not the nitro that booted after swctl $*"
