@@ -146,33 +146,33 @@ CHECK() {
     config_shell
     unset SOURCE_DATE_EPOCH
     # TEMPORARY (diagnosis, 2026-12-11): test_curses dies of SIGSEGV on
-    # aarch64 about 2 runs in 5, cross and native alike (#296), in
-    # ncurses' TransformLine (+0x4c0), from wrefresh in initscr called
-    # again; MALLOC_PERTURB_ changes nothing.  TransformLine disassembled
-    # up to the fault; then five runs with no address randomization
-    # (setarch -R) and five with it.  Revert.
-    local lib mode i st
-    lib="$(readlink -f /sw/ncurses/lib/libncursesw.so.6)"
-    echo "== TransformLine in $lib"
-    objdump -d --no-show-raw-insn --start-address=0x32240 --stop-address=0x32740 "$lib" | tail -n +7
-    for mode in norandom random
+    # aarch64, every time without address randomization (#297), in
+    # ncurses' TransformLine reading _color_pairs[pair] for a newscr cell
+    # whose pair is negative, in test_output_string_embedded_null_chars's
+    # setUp.  Which earlier tests it takes: each set run under setarch -R
+    # with the crashing test last.  Revert.
+    local name st entry
+    local -a args
+    local -a sets=(
+        'all:'
+        'none:-m test_output_string_embedded_null_chars'
+        'output_string:-m test_output_string -m test_output_string_embedded_null_chars'
+        'issue13051:-m test_issue13051 -m test_output_string_embedded_null_chars'
+        'issue13051+output_string:-m test_issue13051 -m test_output_string -m test_output_string_embedded_null_chars'
+        'start_color+output_string:-m test_start_color -m test_init_pair -m test_output_string -m test_output_string_embedded_null_chars'
+        'issue13051+start_color+output_string:-m test_issue13051 -m test_init_pair -m test_output_string -m test_output_string_embedded_null_chars'
+    )
+    for entry in "${sets[@]}"
     do
-        for i in 1 2 3 4 5
-        do
-            if test "$mode" == norandom
-            then
-                set -- setarch -R
-            else
-                set --
-            fi
-            if LD_LIBRARY_PATH=$PWD "$@" ./python -X faulthandler -m test -u curses test_curses > /tmp/curses.out 2> /tmp/curses.err
-            then
-                st=0
-            else
-                st=$?
-            fi
-            echo "== test_curses $mode $i: status $st"
-        done
+        name="${entry%%:*}"
+        read -r -a args <<< "${entry#*:}"
+        if LD_LIBRARY_PATH=$PWD setarch -R ./python -X faulthandler -m test -u curses -v "${args[@]}" test_curses > /tmp/curses.out 2> /tmp/curses.err
+        then
+            st=0
+        else
+            st=$?
+        fi
+        echo "== test_curses $name: status $st, $(grep -c ' \.\.\. ' /tmp/curses.out) tests"
     done
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
