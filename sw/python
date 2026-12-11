@@ -146,36 +146,33 @@ CHECK() {
     config_shell
     unset SOURCE_DATE_EPOCH
     # TEMPORARY (diagnosis, 2026-12-11): test_curses dies of SIGSEGV on
-    # aarch64 (#282, #293; it passed in #280), and the test's terminal
-    # swallows faulthandler's traceback.  It alone, verbose, with the
-    # traceback to a file: its output to a file (stdout no terminal), then
-    # on the job's terminal as make test runs it.  Revert.
-    local f
-    echo "== TERM=${TERM:-} tty: $(tty 2>&1) size: $(stty size 2>&1)"
-    for f in file tty
+    # aarch64, natively only (#282, #293, #295: in ncurses' TransformLine,
+    # from wrefresh in initscr called again; the cross ncurses has the
+    # same code, byte for byte).  Five runs as they are, five with
+    # MALLOC_PERTURB_ (freed and new memory filled), each one's status and
+    # its traceback's last lines.  Revert.
+    local mode i st perturb
+    for mode in plain perturb
     do
-        echo "== test_curses, its output to the $f"
-        # (-u curses: run alone, the test needs its resource, which make
-        # test's --fast-ci enables.)
-        if test "$f" == file
-        then
-            if LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -u curses -v test_curses > /tmp/curses.out 2> /tmp/curses.err
+        for i in 1 2 3 4 5
+        do
+            perturb=""
+            if test "$mode" == perturb
             then
-                echo "== status 0"
-            else
-                echo "== status $?"
+                perturb=165
             fi
-            tail -n 40 /tmp/curses.out
-        else
-            if LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -u curses -v test_curses 2> /tmp/curses.err
+            if MALLOC_PERTURB_=$perturb LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -u curses test_curses > /tmp/curses.out 2> /tmp/curses.err
             then
-                echo "== status 0"
+                st=0
             else
-                echo "== status $?"
+                st=$?
             fi
-        fi
-        echo "== its stderr:"
-        cat /tmp/curses.err
+            echo "== test_curses $mode $i: status $st"
+            if test "$st" != 0
+            then
+                grep -E 'libncurses|_curses|File .*test_curses' /tmp/curses.err | head -n 8
+            fi
+        done
     done
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
