@@ -145,6 +145,28 @@ MAKE() {
 CHECK() {
     config_shell
     unset SOURCE_DATE_EPOCH
+    # TEMPORARY (diagnosis, 2026-12-11): test_curses dies of SIGSEGV on
+    # aarch64 (#282, #293; it passed in #280), and the test's terminal
+    # swallows faulthandler's traceback.  It alone, verbose, with the
+    # traceback to a file: its output to a file (stdout no terminal), then
+    # on the job's terminal as make test runs it.  Revert.
+    local f
+    echo "== TERM=${TERM:-} tty: $(tty 2>&1) size: $(stty size 2>&1)"
+    for f in file tty
+    do
+        echo "== test_curses, its output to the $f"
+        if test "$f" == file
+        then
+            LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -v test_curses > /tmp/curses.out 2> /tmp/curses.err
+            echo "== status $?"
+            tail -n 40 /tmp/curses.out
+        else
+            LD_LIBRARY_PATH=$PWD ./python -X faulthandler -m test -v test_curses 2> /tmp/curses.err
+            echo "== status $?"
+        fi
+        echo "== its stderr:"
+        cat /tmp/curses.err
+    done
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
 
