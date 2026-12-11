@@ -658,6 +658,16 @@ done
 (
     set +e
     trap '' HUP INT TERM TSTP TTIN TTOU
+    # The kernel's base (KASLR), for the vCPUs' addresses QEMU's monitor
+    # gives (boot-test.sh's qemu-cpus.log) against System.map.
+    while read -r addr _ name
+    do
+        if test "$name" == _text
+        then
+            echo "install-test watcher: _text at $addr" > /dev/kmsg
+            break
+        fi
+    done < /proc/kallsyms
     while true
     do
         read -t 30 -r _ <> <(:) 2> /dev/null

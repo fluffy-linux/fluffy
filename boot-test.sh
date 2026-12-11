@@ -550,7 +550,7 @@ timeout --kill-after=5 "$TIMEOUT" \
     "${machine[@]}" -accel "$accel" -cpu max -smp "$SMP" -m "$MEM" \
     -drive "file=$IMG,format=raw,if=virtio" \
     -nic "$NET" -no-reboot \
-    -nographic -monitor none -serial "file:$LOG" \
+    -nographic -monitor "unix:$OUT/monitor.sock,server=on,wait=off" -serial "file:$LOG" \
     -device virtio-serial-pci \
     -chardev "file,id=report,path=$REPORT" -device virtconsole,chardev=report \
     -chardev "file,id=state,path=$STATE" -device virtconsole,chardev=state \
@@ -629,6 +629,37 @@ then
             sleep 0.2
         done
     fi
+fi
+# TEMPORARY (diagnosis, 2026-12-11): when the guest script didn't
+# finish, where QEMU's vCPUs are (its monitor), three times 2 s apart,
+# in qemu-cpus.log: the guest seems to stop whole in install-test's live
+# phase on aarch64.  Revert.
+if test -n "$QEMU_PID" && test -n "$GUEST" && ! grep -aq '@@boot-test-guest-end@@' "$GUEST_LOG" 2>/dev/null
+then
+    python3 -I - "$OUT/monitor.sock" > "$OUT/qemu-cpus.log" 2>&1 << "PYEOF" || true
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.settimeout(3)
+def cmd(c):
+    s.sendall((c + "\n").encode())
+    out = b""
+    try:
+        while True:
+            d = s.recv(65536)
+            if not d:
+                break
+            out += d
+    except socket.timeout:
+        pass
+    sys.stdout.write(out.decode(errors="replace"))
+    sys.stdout.flush()
+cmd("")
+for _ in range(3):
+    for c in ["info status", "info cpus", "info registers -a", "cpu 0", "x/4i $pc", "cpu 1", "x/4i $pc"]:
+        cmd(c)
+    time.sleep(2)
+PYEOF
 fi
 if test -n "$QEMU_PID"
 then
