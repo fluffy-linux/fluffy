@@ -654,8 +654,22 @@ cat "$OUT/guest-lib.sh" - > "$OUT/3-guest.sh" << "EOF"
         read -t 30 -r _ <> <(:) 2> /dev/null
         read -r up _ < /proc/uptime
         echo "== tasks at $up s"
+        echo "/proc/locks:"
+        while read -r line
+        do
+            echo "    $line"
+        done < /proc/locks
         for d in /proc/[0-9]*
         do
+            for f in "$d"/fd/*
+            do
+                if test "$(readlink "$f" 2> /dev/null)" == /var/sw/swctl.lock
+                then
+                    args=()
+                    mapfile -d '' args < "$d/cmdline" 2> /dev/null
+                    echo "swctl.lock open in ${d#/proc/} (fd ${f##*/}): ${args[*]}"
+                fi
+            done
             read -r stat < "$d/stat" 2> /dev/null || continue
             rest="${stat##*) }"
             state="${rest%% *}"
