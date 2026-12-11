@@ -1,0 +1,19 @@
+# A phase of an architecture's build, a build of its own (the fluffy-half
+# pipeline's, which only triggers start: infra's terraform), so that each
+# has Buildkite's 4,000 jobs a build to itself (the user, 2026-12-11: "we
+# split the jobs up to give us plenty of room not to hit buildkite limits
+# as we add more packages"): a commit's cross build or native build,
+# triggered by .buildkite/pipeline.yml, or its converge build, triggered
+# by its native build's last gate (ci/pipeline.py).  The trigger's
+# environment names the phase's one step (FLUFFY_CI_STEP: plan, or
+# converge), its architecture and queues, and CROSS for the cross build;
+# the step uploads the rest (ci/step).
+env:
+  FLUFFY: /mnt/ci
+
+steps:
+  - label: "${FLUFFY_CI_STEP}"
+    key: "${FLUFFY_CI_STEP}"
+    agents:
+      queue: "${FLUFFY_CI_QUEUE}"
+    command: "ci/step ${FLUFFY_CI_STEP} sw/world"

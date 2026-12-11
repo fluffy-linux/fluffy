@@ -9,8 +9,8 @@
 # bytes), and a step takes the lines of the packages it needs, assembled
 # (rows); swbuild builds or checks with them.  swbuild knows no rows: only
 # its fstab.  Only this script talks to buildkite-agent, and names the
-# build's meta-data keys (targets, jobs, fstab:<pkg>, worlds, each an
-# architecture's), as the agent's user: the job's token never reaches a command run as root,
+# build's meta-data keys (targets, jobs, fstab:<pkg>, worlds), as the
+# agent's user: the job's token never reaches a command run as root,
 # which only reads and writes the rows' files.  Every call to it but an
 # annotation and an upload goes through agent, which fails the step if
 # it fails (buildkite-agent tries each request again itself); an upload
@@ -47,17 +47,18 @@
 #                       here (--analyze: with the guest's report of the
 #                       boot, its settling time and nitroctl list), its
 #                       annotation posted pass or fail
-#   converge RECIPE...  natively, round 2, a gate: every package of the
-#                       targets' plan resolved (swbuild resolve) with
-#                       round 1's world, every package's row
-#                       (world_rows), as --native-1 and as the fstab
-#                       resolved against (the cross world pinned as
-#                       ever): one whose round-2 recipe checksum is round
-#                       1's is converged as it is, one whose round-2
-#                       image is cached must be round 1's (ci/cache.py
-#                       converged), and each one left, whose image is to
-#                       be built, a converge-build step uploaded
-#                       (converge-PKG), before the gates' next wait
+#   converge RECIPE...  natively, round 2, the converge build's first
+#                       step: every package of the native build's plan
+#                       resolved (swbuild resolve) with round 1's world,
+#                       every package's row (world_rows), as --native-1
+#                       and as the fstab resolved against (the cross
+#                       world pinned as ever): one whose round-2 recipe
+#                       checksum is round 1's is converged as it is, one
+#                       whose round-2 image is cached must be round 1's
+#                       (ci/cache.py converged), and each one left, whose
+#                       image is to be built, a converge-build step
+#                       uploaded (converge-PKG), with the gates after
+#                       them (promote --hold, install-test, advance)
 #   converge-build RECIPE
 #                       natively, round 2 of one package: ci/cache.py
 #                       converge RECIPE, with round 1's world as the
@@ -73,28 +74,24 @@
 #                       root); it promotes world's recipe alone; --hold,
 #                       world.<commit>.<arch> published alone, for the
 #                       install test
-#   join                the build's last step, of no architecture: once
-#                       every half has passed, ci/promote.py --join of
-#                       the architectures whose native half planned (the
-#                       meta-data ARCH:targets), their worlds joined as
-#                       one index, world.<commit>; a verify build's joins
-#                       nothing
+#   join ARCH...        the commit's build's last step, of no
+#                       architecture: once every phase's build has
+#                       passed, ci/promote.py --join of the ARCHs
+#                       .buildkite/pipeline.yml built, their worlds joined
+#                       as one index, world.<commit>; a verify build's
+#                       joins nothing
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
 # name (the file's), names the meta-data: PKG's row is fstab:PKG.
 #
-# A build is, for each architecture of .buildkite/pipeline.yml's, in
-# parallel on that architecture's runners (FLUFFY_CI_ARCH, which every
+# A commit's build is, for each architecture of .buildkite/pipeline.yml's,
+# in parallel on that architecture's runners (FLUFFY_CI_ARCH, which every
 # step but join carries, and which must be this machine's: bash's
-# HOSTTYPE, as swbuild's recipe checksums take it), a commit's cross
-# build, then its native build, in one Buildkite build (ci/pipeline.py:
-# the cross half's last step plans the native half once its world is
-# promoted); then the join.  An architecture's meta-data keys and the
-# agent's copies are its own: ARCH: before each key (aarch64:fstab:PKG),
-# ARCH- before the copy's name.  The cross half's are its own within
-# them: ARCH:cross: before each key (aarch64:cross:fstab:PKG,
-# aarch64:cross:targets, aarch64:cross:worlds), ARCH-cross- before the
-# copy's name; the native half, the real build, has ARCH: alone.
+# HOSTTYPE, as swbuild's recipe checksums take it), its cross build, then
+# its native build, then its converge build, each a Buildkite build of its
+# own (ci/pipeline.py, Phases); then the join.  So a phase's meta-data keys
+# are its build's own; a native build's seed's alone have seed: before
+# them (seed:fstab:PKG), seed- before the agent's copies.
 #
 # A step's rows are assembled from the packages' own lines (rows): the
 # meta-data keys read once, then the keys needed, 8 at a time, each kept
@@ -105,8 +102,9 @@
 # (rows.py --of); a check step, those and its package; a world (the boot
 # tests, converge, promote), every package of the plan.
 #
-# The agent's state of a build is a directory named by its number
-# (BUILDKITE_BUILD_NUMBER) in ${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci:
+# The agent's state of a build is a directory named by its id
+# (BUILDKITE_BUILD_ID: two pipelines' builds can share a number) in
+# ${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci:
 # the agent's user's own, not the checkout, which the agent cleans before
 # every job, nor FLUFFY's root, which is root's.  It holds the targets,
 # their plan, the pinned worlds and the rows read or set, each written
@@ -117,17 +115,18 @@
 # errexit throughout, so that a failure stops it before anything half
 # made is kept.
 #
-# Natively (no CROSS; the native half, planned once the cross half's world
-# is promoted), the plan step first pins the build's two worlds
+# Natively (no CROSS; the native build, once the cross build has promoted
+# its world), the plan step first pins the build's two worlds
 # (ci/worlds.py pin: native-1, the branch's last native world, none at
 # bootstrap; cross, this commit's cross world), verified, and stores the
 # record as the meta-data worlds; every later step fetches and verifies the
 # same two (ci/worlds.py fetch) and passes them on (--native-1, --cross).
-# With no native-1 (the branch's first native world), the native half is
+# With no native-1 (the branch's first native world), the native build is
 # seeded: its plan uploads its builds once as the seed (seed-build-PKG,
-# their keys ARCH:seed:, FLUFFY_CI_SEED), then seeded-plan plans it again
-# with the seed's world as native-1 (the meta-data ARCH:seed:world,
-# FLUFFY_CI_SEEDED, which every step of that half takes as its native-1): what it promotes
+# their keys seed:, FLUFFY_CI_SEED), then seeded-plan plans it again
+# with the seed's world as native-1 (the meta-data seed:world,
+# FLUFFY_CI_SEEDED, which every step of that build and its converge build
+# takes as its native-1): what it promotes
 # is built by a native toolchain, and converge checks its fixed point.
 #
 # A verify build (FLUFFY_VERIFY=1; see ci/pipeline.py) pins the commit's
@@ -139,7 +138,7 @@
 # keeps the agent's variables each command needs, and only those:
 # ci/cache.py (cache) the cache's and FLUFFY_VERIFY; promote the cache's,
 # the build's branch and commit, the world's signing key
-# (FLUFFY_WORLD_KEY_FILE) and FLUFFY_CI_SEEDED (a seeded half's native-1
+# (FLUFFY_WORLD_KEY_FILE) and FLUFFY_CI_SEEDED (a seeded build's native-1
 # is its seed: ci/promote.py).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -153,7 +152,7 @@ refuse() {
 
 kind="${1:?Usage: ci/step plan|build|check|checked|converge|converge-build|boot-test|install-test|promote|join ARG...}"
 shift
-# The half's architecture: this machine's, for every step but the join,
+# The phase's architecture: this machine's, for every step but the join,
 # which has none.
 arch="${FLUFFY_CI_ARCH:-}"
 if test "$kind" != join && test "$arch" != "$HOSTTYPE"
@@ -176,26 +175,30 @@ then
     verify=1
 fi
 fstab="$PWD/work/sw/fstab"
-build="${BUILDKITE_BUILD_NUMBER:?ci/step runs in a Buildkite job, which has a BUILDKITE_BUILD_NUMBER}"
-if ! [[ "$build" =~ ^[0-9]+$ ]]
+build="${BUILDKITE_BUILD_ID:?ci/step runs in a Buildkite job, which has a BUILDKITE_BUILD_ID}"
+if ! [[ "$build" =~ ^[0-9a-f-]+$ ]]
 then
-    refuse "ci/step: not a build number: $build"
+    refuse "ci/step: not a build id: $build"
 fi
 state="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci"
 here="$state/$build"
-# The half of the build this step is in: its architecture's keys and
-# files (ns, the meta-data's prefix; the files', with - for :), and
-# within them the cross half's own, and a native seed's (FLUFFY_CI_SEED:
-# ci/pipeline.py); the native half, Fluffy's real build, has its
-# architecture's alone (the user: "native is our real goal").
-ns="$arch:"
-if test -v CROSS
-then
-    ns+="cross:"
-fi
+# A native build's seed has its own keys and files within the build (ns,
+# the meta-data's prefix; the files', with - for :): FLUFFY_CI_SEED,
+# ci/pipeline.py.  The seeded plan, and every other phase's build, have
+# the build's own.
+ns=""
 if test "${FLUFFY_CI_SEED:-}" == "1"
 then
-    ns="$arch:seed:"
+    ns="seed:"
+fi
+# The converge build reads its native build's meta-data, which it is the
+# round 2 of: the rows, the worlds, the targets and the seed's world, by
+# that build's id (FLUFFY_CI_NATIVE_BUILD, from its trigger: ci/pipeline.py);
+# what it reserves for itself is its own.
+native_build=()
+if test -n "${FLUFFY_CI_NATIVE_BUILD:-}"
+then
+    native_build=(--build "$FLUFFY_CI_NATIVE_BUILD")
 fi
 seeded=""
 if test "${FLUFFY_CI_SEEDED:-}" == "1"
@@ -241,7 +244,7 @@ enter_build() {
     mkdir "$here"
 }
 
-# kept VAR NAME: into VAR, where the agent keeps this half's NAME: in its
+# kept VAR NAME: into VAR, where the agent keeps this build's NAME: in its
 # state of the build once made (enter_build), else in the step's own
 # directory.
 kept() {
@@ -279,7 +282,7 @@ plan_kept() {
     kept plan_file plan
     if ! test -e "$targets_file"
     then
-        agent /dev/null "$targets_file.$$" meta-data get "${ns}targets"
+        agent /dev/null "$targets_file.$$" meta-data get "${native_build[@]}" "${ns}targets"
         mv -f "$targets_file.$$" "$targets_file"
     fi
     if ! test -e "$plan_file"
@@ -324,7 +327,7 @@ fetch_rows() {
     then
         return 0
     fi
-    agent /dev/null "$tmp/keys" meta-data keys
+    agent /dev/null "$tmp/keys" meta-data keys "${native_build[@]}"
     while read -r key
     do
         has["$key"]=1
@@ -338,8 +341,8 @@ fetch_rows() {
         fi
     done
     if ! printf '%s\n' "${want[@]}" |
-        xargs -P 8 -I {} bash -c 'agent /dev/null "$3/.$1.$$" meta-data get "$2$1"; mv -f "$3/.$1.$$" "$3/$1"' \
-            _ {} "${ns}fstab:" "$rows_dir"
+        xargs -P 8 -I {} bash -c 'agent /dev/null "$3/.$1.$$" meta-data get "${@:4}" "$2$1"; mv -f "$3/.$1.$$" "$3/$1"' \
+            _ {} "${ns}fstab:" "$rows_dir" "${native_build[@]}"
     then
         echo "ci/step: could not fetch the rows of ${#want[@]} packages (${want[*]:0:8}${want[8]:+ ...})" >&2
         exit 1
@@ -403,7 +406,7 @@ worlds() {
         cp -R "$worlds_kept" "$tmp/worlds"
     else
         mkdir -p "$tmp/worlds"
-        agent /dev/null "$tmp/worlds/pinned" meta-data get "${ns}worlds"
+        agent /dev/null "$tmp/worlds/pinned" meta-data get "${native_build[@]}" "${ns}worlds"
         python3 -I ci/worlds.py fetch "$tmp/worlds" < "$tmp/worlds/pinned"
         # Whole or not at all: another step of the build on this agent may
         # keep its copy first, and then this one goes.
@@ -418,8 +421,8 @@ worlds() {
     fi
     if test -n "$seeded"
     then
-        # A seeded half's native-1: the seed's world (seed_world).
-        agent /dev/null "$tmp/worlds/seed.got" meta-data get "$arch:seed:world"
+        # A seeded build's native-1: the seed's world (seed_world).
+        agent /dev/null "$tmp/worlds/seed.got" meta-data get "${native_build[@]}" "seed:world"
         python3 -I ci/rows.py "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got"
     fi
     world_args
@@ -427,15 +430,15 @@ worlds() {
 
 # seed_world: the seeded-plan step's: the seed's world, every seed
 # package's row (as world_rows takes a native world's), stored as the
-# meta-data ARCH:seed:world, and as this plan's native-1 (in place of the
+# meta-data seed:world, and as this plan's native-1 (in place of the
 # one pinned, if any: world_args passes it on).
 seed_world() {
     local ns_was="$ns"
-    ns="$arch:seed:"
+    ns="seed:"
     world_rows
     ns="$ns_was"
     cp "$tmp/in" "$tmp/worlds/native-1.fstab"
-    agent "$tmp/worlds/native-1.fstab" /dev/null meta-data set "$arch:seed:world"
+    agent "$tmp/worlds/native-1.fstab" /dev/null meta-data set "seed:world"
 }
 
 # world_rows: the world's rows, its every line, as promote takes them:
@@ -489,18 +492,17 @@ upload() {
     done
 }
 
-# held: into held, the jobs this architecture's halves hold already:
-# those its other halves' plan steps reserved (the meta-data
-# ARCH:cross:jobs and ARCH:seed:jobs, ci/pipeline.py's count), for this
-# half's to be counted against its architecture's share of Buildkite's
-# 4,000 a build.
+# held: into held, the jobs this build holds already: those its earlier
+# uploads reserved (a seeded build's seed's, the meta-data seed:jobs:
+# ci/pipeline.py's count), for this upload's to be counted against
+# Buildkite's 4,000 a build.
 held() {
     local key
     held=0
     agent /dev/null "$tmp/keys" meta-data keys
     while read -r key
     do
-        if [[ "$key" == "$arch:"@(cross:jobs|seed:jobs) ]] && test "$key" != "${ns}jobs"
+        if [[ "$key" == @(jobs|seed:jobs) ]] && test "$key" != "${ns}jobs"
         then
             agent /dev/null "$tmp/held" meta-data get "$key"
             held=$(( held + $(< "$tmp/held") ))
@@ -542,8 +544,8 @@ plan)
         fi
         python3 -I ci/worlds.py "$pin" "$tmp/worlds" > "$tmp/worlds/pinned"
         world_args
-        # A seeded half's plan takes the seed's world as native-1 (seed_world
-        # reads the seed half's plan, by the worlds pinned, then puts the
+        # A seeded build's plan takes the seed's world as native-1 (seed_world
+        # reads the seed's plan, by the worlds pinned, then puts the
         # seed's world in native-1's place).
         if test -n "$seeded"
         then
@@ -563,7 +565,7 @@ plan)
     # 2026-12-08).  A converged native world takes nothing from cross, so
     # an ordinary build is never seeded (main's at 637fc46: 0 of 106).
     # The seed is stage 1 of gcc's three (built with what came from cross),
-    # the seeded half stage 2 (built from the seed's world alone), converge
+    # the seeded build stage 2 (built from the seed's world alone), converge
     # stage 3 (built from stage 2, and the same): so a seeded plan that
     # still takes anything from cross is a stage 2 built with stage 0, and
     # fails.
@@ -577,7 +579,7 @@ plan)
         fi
         if test -z "$seeded" && test -n "$from_cross"
         then
-            ns="$arch:seed:"
+            ns="seed:"
             export FLUFFY_CI_SEED=1
         fi
     fi
@@ -659,7 +661,7 @@ plan)
         took "checks looked up"
     fi
     # The jobs: refused before any upload if the build could pass 4,000
-    # (ci/pipeline.py), and reserved for the halves planned after this.
+    # (ci/pipeline.py), and reserved, for an upload of the same build after this (a seed's seeded plan).
     held
     mkdir "$tmp/up"
     python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --gates "${cone[@]}" "${checks[@]}" "$tmp/up" "$@" > "$tmp/count"
@@ -668,9 +670,16 @@ plan)
     agent "$tmp/reserved" /dev/null meta-data set "${ns}jobs"
     upload "$tmp/up"
     took "upload"
-    summary="${ns#"$arch:"}"
-    summary="$arch ${summary:-native:}"
-    summary="${summary%:} half: $(wc -l < "$tmp/states") packages, ${#cached[@]} cached ($vetted vetted, ${#built[@]} .built), $(( ${#cone[@]} / 2 )) in the affected cone; this half's $jobs jobs in $uploads uploads; $arch's jobs, with every retry, at most $(( held + reserved )) of its half of Buildkite's 4,000"
+    phase=native
+    if test -v CROSS
+    then
+        phase=cross
+    fi
+    if test -n "$ns"
+    then
+        phase+=" seed"
+    fi
+    summary="$arch $phase: $(wc -l < "$tmp/states") packages, ${#cached[@]} cached ($vetted vetted, ${#built[@]} .built), $(( ${#cone[@]} / 2 )) in the affected cone; $jobs jobs in $uploads uploads; the build's jobs, with every retry, at most $(( held + reserved )) of Buildkite's 4,000"
     echo "ci/step: $summary"
     printf '%s\n' "$summary" | buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-plan}" --style info || true
     echo "ci/step: $spent"
@@ -777,9 +786,14 @@ converge)
     then
         python3 -I ci/cache.py converged "$tmp/round-1.fstab" "$tmp/round-2.fstab" "${cached[@]}"
     fi
-    # (Its jobs reserved by the plan step: ci/pipeline.py.)
+    # Its steps and its gates (promote --hold, the install test, advance),
+    # refused before any upload if they could pass the build's 4,000.
+    held
     mkdir "$tmp/up"
-    python3 -I ci/pipeline.py steps "$plan_file" "${converges[@]}" "$tmp/up" "$@" > /dev/null
+    python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --gates "${converges[@]}" "$tmp/up" "$@" > "$tmp/count"
+    read -r jobs uploads reserved < "$tmp/count"
+    printf '%s\n' "$reserved" > "$tmp/reserved"
+    agent "$tmp/reserved" /dev/null meta-data set "jobs"
     upload "$tmp/up"
     took upload
     echo "ci/step: $spent"
@@ -842,10 +856,10 @@ install-test)
     fi
     tag="world.${BUILDKITE_COMMIT:?}.$arch"
     # From the branch's last native world (the build's pinned native-1,
-    # its line of the meta-data ARCH:worlds; none at bootstrap, or
+    # its line of the native build's meta-data worlds; none at bootstrap, or
     # seeded), upgraded to this one by its own swctl, as users' are.
     from=()
-    agent /dev/null "$tmp/worlds.got" meta-data get "${ns}worlds"
+    agent /dev/null "$tmp/worlds.got" meta-data get "${native_build[@]}" "${ns}worlds"
     n1="$(awk '$1 == "native-1" { print $2 }' "$tmp/worlds.got")"
     if test -n "$n1"
     then
@@ -881,34 +895,19 @@ promote)
         python3 -I ci/promote.py "${hold[@]}" --rows "$tmp/in" "${wargs[@]}" "$@"
     ;;
 join)
-    if test $# -ne 0
+    if (( $# == 0 ))
     then
-        refuse "Usage: ci/step join"
+        refuse "Usage: ci/step join ARCH..."
     fi
     if test -n "$verify"
     then
         echo "ci/step: a verify build publishes nothing: nothing to join"
         exit 0
     fi
-    # The architectures whose native half planned (ARCH:targets: a seed's
-    # is ARCH:seed:targets, its seeded half's ARCH:targets), every one of
-    # which has passed by now: the join comes after them all.
-    arches=()
-    agent /dev/null "$tmp/keys" meta-data keys
-    while read -r key
-    do
-        if [[ "$key" =~ ^([a-z0-9_]+):targets$ ]]
-        then
-            arches+=("${BASH_REMATCH[1]}")
-        fi
-    done < "$tmp/keys"
-    if (( ${#arches[@]} == 0 ))
-    then
-        echo "ci/step: join: no architecture's native half planned" >&2
-        exit 1
-    fi
+    # The architectures .buildkite/pipeline.yml built, every one of whose
+    # builds has passed by now: the join comes after them all.
     sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST" \
-        python3 -I ci/promote.py --join "${arches[@]}"
+        python3 -I ci/promote.py --join "$@"
     ;;
 *)
     echo "ci/step: no such step: $kind" >&2
