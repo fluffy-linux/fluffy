@@ -642,45 +642,6 @@ kill_before_commit() {
 }
 EOF
 cat "$OUT/guest-lib.sh" - > "$OUT/3-guest.sh" << "EOF"
-# TEMPORARY (diagnosis, 2026-12-11): the guest script stops dead in
-# the live phase on aarch64 (#283 to #288), at different commands, and
-# in #288 a watcher it started stopped at the same moment, with no task
-# blocked in the kernel (SysRq w) and no message from nitro: as if
-# signalled or stopped together.  Any of the signals that would do that
-# is reported, to the kernel's log (the console); the watcher ignores
-# them, and every 30 s says on the console the guest script's state
-# (R, S, T, Z, or gone), with SysRq w's blocked tasks.  Revert.
-guest_pid=$$
-for sig in HUP INT TERM TSTP TTIN TTOU
-do
-    trap "echo 'install-test guest: SIG$sig' > /dev/kmsg; echo 'install-test guest: SIG$sig'" "$sig"
-done
-(
-    set +e
-    trap '' HUP INT TERM TSTP TTIN TTOU
-    # The kernel's base (KASLR), for the vCPUs' addresses QEMU's monitor
-    # gives (boot-test.sh's qemu-cpus.log) against System.map.
-    while read -r addr _ name
-    do
-        if test "$name" == _text
-        then
-            echo "install-test watcher: _text at $addr" > /dev/kmsg
-            break
-        fi
-    done < /proc/kallsyms
-    while true
-    do
-        read -t 30 -r _ <> <(:) 2> /dev/null
-        state=gone
-        if read -r stat < "/proc/$guest_pid/stat" 2> /dev/null
-        then
-            rest="${stat##*) }"
-            state="${rest%% *}"
-        fi
-        echo "install-test watcher: guest script $guest_pid: $state" > /dev/kmsg
-        echo w > /proc/sysrq-trigger
-    done
-) &
 # With world, as step 2 left it: its services running since boot
 # (dbus's).
 whole
@@ -863,11 +824,6 @@ then
     fail "$(packages) packages after swctl undo again ($removed without world), or gcc or dbus still there"
 fi
 whole
-# TEMPORARY (diagnosis, 2026-12-11): #284's guest script stopped here
-# for 1800 s on aarch64 (TCG); each command from here on, timed, to
-# guest.log.  Revert.
-PS4='+ ${EPOCHREALTIME} ${LINENO}: '
-set -x
 running "after swctl undo again"
 
 # A read-only snapshot of / before each change: remove world, undo,
