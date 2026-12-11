@@ -531,6 +531,14 @@ LOOP=""
 fi
 
 section "boot"
+# clean FILE: FILE, one of QEMU's, without terminal control sequences and
+# carriage returns: the guest's getty's, and the firmware's, which writes
+# its screen clearing to every console it finds, the virtio consoles too
+# (aarch64's EDK II: ESC[2J ESC[01;01H ESC[=3h), before the guest's
+# first line.
+clean() {
+    sed 's/\x1b\[[0-9;?!=]*[A-Za-z]//g; s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\)//g; s/\x1bP[^\x1b]*\x1b\\//g; s/\x1b[78]//g; s/\r//g' "$1" 2>/dev/null
+}
 say "booting ($accel), the serial console in $LOG, for up to ${TIMEOUT}s"
 start="$(date +%s.%N)"
 # QEMU runs under timeout(1): the hard limit, whatever happens here.  The
@@ -589,7 +597,7 @@ if test "$result" = "pass" && test -n "$QEMU_PID"
 then
     for _ in $(seq $(( ANALYZE_WAIT * 5 )))
     do
-        if grep -aqE '^[a-z]+' "$STATE" 2>/dev/null
+        if clean "$STATE" | grep -aqE '^[a-z]+'
         then
             if ! test "$ANALYZE" = "1"
             then
@@ -629,14 +637,10 @@ then
     QEMU_PID=""
 fi
 
-# The log without terminal control sequences and carriage returns.
-clean_log() {
-    sed 's/\x1b\[[0-9;?!]*[A-Za-z]//g; s/\x1b\][^\x07\x1b]*\(\x07\|\x1b\\\)//g; s/\x1bP[^\x1b]*\x1b\\//g; s/\x1b[78]//g; s/\r//g' "$LOG" 2>/dev/null
-}
 # The guest's state: running, or what it was instead (degraded: a
 # service failed; starting: never settled), or none.  login: alone isn't
 # a pass.
-state="$(tr -d '\r' < "$STATE" 2>/dev/null | grep -aoE '^[a-z]+' | head -n 1 || true)"
+state="$(clean "$STATE" | grep -aoE '^[a-z]+' | head -n 1 || true)"
 if test "$result" = "pass" && test "$state" != "running"
 then
     result=state
@@ -645,7 +649,7 @@ fi
 guest_status=""
 if test -n "$GUEST"
 then
-    guest_status="$(tr -d '\r' < "$GUEST_LOG" 2>/dev/null | sed -n 's/^@@boot-test-guest-end@@ \([0-9]*\)$/\1/p' | head -n 1)"
+    guest_status="$(clean "$GUEST_LOG" | sed -n 's/^@@boot-test-guest-end@@ \([0-9]*\)$/\1/p' | head -n 1)"
     if test "$result" = "pass" && test "$guest_status" != "0"
     then
         result=guest
@@ -654,7 +658,7 @@ fi
 # The guest's report, when it sent one.
 analyze="$OUT/boot-analyze.txt"
 rm -f "$analyze"
-tr -d '\r' < "$REPORT" 2>/dev/null | sed -n '/@@boot-test-analyze-begin@@/,/@@boot-test-analyze-end@@/{//!p}' > "$analyze"
+clean "$REPORT" | sed -n '/@@boot-test-analyze-begin@@/,/@@boot-test-analyze-end@@/{//!p}' > "$analyze"
 if ! test -s "$analyze"
 then
     rm -f "$analyze"
@@ -662,7 +666,7 @@ fi
 
 # The log's tail, without the report's blocks.
 echo "----- the last $SERIAL_TAIL lines of $LOG"
-clean_log | tail -n "$SERIAL_TAIL"
+clean "$LOG" | tail -n "$SERIAL_TAIL"
 echo
 echo "-----"
 if test -f "$analyze"
@@ -677,14 +681,14 @@ echo "state: ${state:-none}"
 if test -n "$GUEST"
 then
     echo "----- the guest script ($GUEST_LOG)"
-    tr -d '\r' < "$GUEST_LOG" 2>/dev/null | grep -av '^@@boot-test-guest-end@@' || true
+    clean "$GUEST_LOG" | grep -av '^@@boot-test-guest-end@@' || true
     echo "-----"
     echo "guest script: ${guest_status:+status }${guest_status:-did not finish}"
 fi
 # The services that failed: the state's lines after its first, as
 # nitroctl list gave them ("FATAL NAME ...": the name).
 failed_services() {
-    tr -d '\r' < "$STATE" 2>/dev/null | sed -n 's/^FATAL \([^ ]*\).*/\1/p' | sort -u
+    clean "$STATE" | sed -n 's/^FATAL \([^ ]*\).*/\1/p' | sort -u
 }
 
 # A Buildkite annotation (annotation.md, its style in annotation-style),
@@ -724,7 +728,7 @@ write_annotation() {
             echo '<details><summary>The serial console'"'"'s last lines</summary>'
             echo
             echo '```'
-            clean_log | tail -n "$SERIAL_TAIL"
+            clean "$LOG" | tail -n "$SERIAL_TAIL"
             echo '```'
             echo '</details>'
         fi
