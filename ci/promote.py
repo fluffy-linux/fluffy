@@ -367,7 +367,9 @@ def main(args):
                 fatal(f"promote: {p['recipe']} ({p['name']}) is vetted, but not as the image its row names")
             n_vetted += 1
             continue
-        for tag in (registry.recipe_tag(p["recipe"], k) for k in ["built"] + (["checked"] if p["check"] else [])):
+        # TEMPORARY (user, 2026-12-11): --hold without checks, while CI
+        # runs none (ci/step plan); advance still requires them.  Revert.
+        for tag in (registry.recipe_tag(p["recipe"], k) for k in ["built"] + (["checked"] if p["check"] and not hold else [])):
             d = reg.digest(tag)
             if not d:
                 fatal(f"promote: {p['name']} has no {tag}")
