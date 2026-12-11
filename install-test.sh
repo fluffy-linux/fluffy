@@ -642,6 +642,41 @@ kill_before_commit() {
 }
 EOF
 cat "$OUT/guest-lib.sh" - > "$OUT/3-guest.sh" << "EOF"
+# TEMPORARY (diagnosis, 2026-12-11): #283 and #285's guest scripts hung
+# in swctl undo, #284's after it, before any mount; every 30 s, each task
+# in D state or of swctl's (its state, wait channel and kernel stack),
+# from /proc with bash's builtins alone (world's procps goes with
+# world).  Revert.
+(
+    set +e
+    while true
+    do
+        read -t 30 -r _ <> <(:) 2> /dev/null
+        read -r up _ < /proc/uptime
+        echo "== tasks at $up s"
+        for d in /proc/[0-9]*
+        do
+            read -r stat < "$d/stat" 2> /dev/null || continue
+            rest="${stat##*) }"
+            state="${rest%% *}"
+            args=()
+            mapfile -d '' args < "$d/cmdline" 2> /dev/null
+            cmd="${args[*]}"
+            case "$state:$cmd" in
+            D:*|*swctl*|*swmount*|*nitroctl*|*sha256*|*btrfs*|*"cp "*|*unshare*)
+                wchan=""
+                read -r wchan < "$d/wchan" 2> /dev/null
+                echo "${d#/proc/} $state $wchan $cmd"
+                n=0
+                while read -r line && (( n++ < 16 ))
+                do
+                    echo "    $line"
+                done < "$d/stack" 2> /dev/null
+                ;;
+            esac
+        done
+    done
+) &
 # With world, as step 2 left it: its services running since boot
 # (dbus's).
 whole
