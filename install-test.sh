@@ -735,7 +735,20 @@ setsid sleep 1000 &
 outside=$!
 /sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- sleep 1000 &
 session=$!
-sleep 0.5
+# Until both are sleep (nsenter in PID 1's namespace by then), up to
+# 120 s: emulated, an exec takes long, and one landing after remove
+# world would be in its generation.
+for _ in $(seq 1200)
+do
+    a="" b=""
+    read -r a < "/proc/$outside/comm" 2> /dev/null
+    read -r b < "/proc/$session/comm" 2> /dev/null
+    if test "$a" == sleep && test "$b" == sleep
+    then
+        break
+    fi
+    sleep 0.1
+done
 declare -A boot=()
 services boot
 linux_dev="$(dev "$sw/linux")"
@@ -1034,7 +1047,16 @@ then
     fail "journald ($journald, now $(nitroctl pidof journald)) or the ticker ($ticker, now $(nitroctl pidof install-test-ticker)) restarted by the generations"
 fi
 n="$(ticks | wc -l)"
-sleep 1
+# A tick more in the journal, waited for up to 120 s (emulated, journald
+# and journalctl are slow).
+for _ in $(seq 120)
+do
+    sleep 1
+    if test "$(ticks | wc -l)" -gt "$n"
+    then
+        break
+    fi
+done
 if ! test "$(ticks | wc -l)" -gt "$n"
 then
     fail "the ticker's stream is not taken any more after the generations"
@@ -1042,9 +1064,13 @@ fi
 echo "journald $journald through the generations, still taking the ticker's stream ($(ticks | wc -l) ticks)"
 # journald killed (SIGKILL): nitro keeps its streams (its fd store) and
 # starts it again; not one tick lost.
+# Each wait is for its condition, up to 120 s: emulated (aarch64's
+# runners), the new journald takes seconds to start and to take the
+# stream back (Buildkite #291: a fixed 1.5 s found no tick after the
+# kill).
 killed_at="$(< /run/install-test-ticker)"
 kill -KILL "$journald"
-for _ in $(seq 100)
+for _ in $(seq 1200)
 do
     if test -n "$(nitroctl pidof journald)" && test "$(nitroctl pidof journald)" != "$journald" &&
         test -S /run/systemd/journal/stdout
@@ -1053,12 +1079,19 @@ do
     fi
     sleep 0.1
 done
-sleep 1.5
 if test "$(nitroctl pidof journald)" == "$journald" || test "$(nitroctl pidof install-test-ticker)" != "$ticker"
 then
     fail "journald not started again after kill -9, or the ticker died with it"
 fi
-mapfile -t got < <(ticks)
+for _ in $(seq 120)
+do
+    mapfile -t got < <(ticks)
+    if (( ${#got[@]} > killed_at ))
+    then
+        break
+    fi
+    sleep 1
+done
 i=1
 for l in "${got[@]}"
 do
@@ -1080,7 +1113,15 @@ printf '#!/sw/bash/bin/bash\necho "after the generations, in $(readlink /proc/se
 chmod 755 /etc/nitro/install-test-after/run
 nitroctl rescan
 nitroctl start install-test-after
-sleep 0.5
+# Its line in the journal, waited for up to 120 s (emulated, slow).
+for _ in $(seq 1200)
+do
+    if test -n "$(journalctl -u install-test-after -o cat)"
+    then
+        break
+    fi
+    sleep 0.1
+done
 if test "$(journalctl -u install-test-after -o cat)" != "after the generations, in $(ns 1)"
 then
     journalctl -u install-test-after -o export
