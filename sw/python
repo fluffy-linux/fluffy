@@ -159,9 +159,7 @@ ncurses' own functions through ctypes, for a cell whose extended color
 pair is out of range; then wnoutrefresh(stdscr) and the scan again."""
 import ctypes
 import sys
-import unittest
 
-from test import test_curses
 import curses
 
 lib = ctypes.CDLL("libncursesw.so.6")
@@ -203,10 +201,15 @@ def scan(what):
               f"(COLOR_PAIRS {pairs})", flush=True)
 
 
-names = ["test_init_pair", "test_output_string"]
-suite = unittest.TestSuite(test_curses.TestCurses(n) for n in names)
-result = unittest.TextTestRunner(stream=sys.stderr, verbosity=2).run(suite)
-print(f"tests: {result.testsRun} run, {len(result.failures)} failures, {len(result.errors)} errors", flush=True)
+# As the crashing runs run them (setarch -R; python -m test -u curses -v
+# -m test_init_pair -m test_output_string test_curses): regrtest itself,
+# in this process, so its heap is laid out as theirs.
+from test.libregrtest.main import main as regrtest_main
+sys.argv = ["-m test", "-u", "curses", "-v", "-m", "test_init_pair", "-m", "test_output_string", "test_curses"]
+try:
+    regrtest_main()
+except SystemExit as e:
+    print(f"regrtest: exit {e.code}", flush=True)
 scan("after the two tests")
 
 
@@ -248,7 +251,7 @@ PEOF
     else
         echo "== diag: status $?"
     fi
-    grep -av " 0 cells" /tmp/diag.out
+    grep -av " 0 cells" /tmp/diag.out | grep -av "^0:\|^==\|^$"
     grep -aE " ok$|ERROR|FAIL|Error|Fatal|File |libncurses" /tmp/diag.err | tail -n 14
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
