@@ -208,8 +208,38 @@ suite = unittest.TestSuite(test_curses.TestCurses(n) for n in names)
 result = unittest.TextTestRunner(stream=sys.stderr, verbosity=2).run(suite)
 print(f"tests: {result.testsRun} run, {len(result.failures)} failures, {len(result.errors)} errors", flush=True)
 scan("after the two tests")
+
+
+def table(what):
+    """SP's color-pair table (struct screen: _color_pairs at 960,
+    _pair_count, _pair_limit, _pair_alloc at 968, 972, 976; aarch64 and
+    x86_64 alike) against the mapping that holds it."""
+    sp = ctypes.c_void_p.in_dll(lib, "SP").value
+    base = ctypes.c_void_p.from_address(sp + 960).value
+    count, limit, alloc = (ctypes.c_int.from_address(sp + o).value for o in (968, 972, 976))
+    end = base + alloc * 20
+    held = None
+    for line in open("/proc/self/maps"):
+        lo, hi = (int(v, 16) for v in line.split()[0].split("-"))
+        if lo <= base < hi:
+            held = (lo, hi, line.strip())
+    print(f"{what}: SP {sp:#x} _color_pairs {base:#x} _pair_count {count} _pair_limit {limit} "
+          f"_pair_alloc {alloc}: table to {end:#x}", flush=True)
+    if held:
+        lo, hi, line = held
+        print(f"{what}: held by {line}; the table {'fits' if end <= hi else f'runs {end - hi:#x} bytes past it'}"
+              f", {base - lo:#x} bytes in", flush=True)
+    else:
+        print(f"{what}: no mapping holds _color_pairs", flush=True)
+
+
+table("after the two tests")
 lib.wnoutrefresh(ctypes.c_void_p.in_dll(lib, "stdscr").value)
 scan("after wnoutrefresh(stdscr)")
+table("before initscr")
+print("initscr (the next setUp's): ", flush=True)
+curses.initscr()
+print("initscr returned", flush=True)
 curses.endwin()
 PEOF
     if script -qec "stty cols 160 rows 100; TERM=xterm-256color LANG= LC_ALL= LD_LIBRARY_PATH=$PWD setarch -R ./python -X faulthandler /tmp/diag.py > /tmp/diag.out 2> /tmp/diag.err" /dev/null > /dev/null
@@ -218,8 +248,8 @@ PEOF
     else
         echo "== diag: status $?"
     fi
-    cat /tmp/diag.out
-    grep -aE " ok$|ERROR|FAIL|Error|Fatal|File " /tmp/diag.err | tail -n 12
+    grep -av " 0 cells" /tmp/diag.out
+    grep -aE " ok$|ERROR|FAIL|Error|Fatal|File |libncurses" /tmp/diag.err | tail -n 14
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
 
