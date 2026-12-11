@@ -642,23 +642,32 @@ kill_before_commit() {
 }
 EOF
 cat "$OUT/guest-lib.sh" - > "$OUT/3-guest.sh" << "EOF"
-# TEMPORARY (diagnosis, 2026-12-11): #283, #285 and #287's guest
-# scripts hung in swctl undo (#284's after it), before any mount; in
-# #287 a watcher reading /proc/PID/cmdline hung with it, so some task is
-# stuck holding its mmap_lock.  Every 30 s, the kernel's own list of
-# blocked tasks with their stacks (SysRq w) on the console, which reads
-# no task's memory, and the lock table.  Revert.
+# TEMPORARY (diagnosis, 2026-12-11): the guest script stops dead in
+# the live phase on aarch64 (#283 to #288), at different commands, and
+# in #288 a watcher it started stopped at the same moment, with no task
+# blocked in the kernel (SysRq w) and no message from nitro: as if
+# signalled or stopped together.  Any of the signals that would do that
+# is reported, to the kernel's log (the console); the watcher ignores
+# them, and every 30 s says on the console the guest script's state
+# (R, S, T, Z, or gone), with SysRq w's blocked tasks.  Revert.
+guest_pid=$$
+for sig in HUP INT TERM TSTP TTIN TTOU
+do
+    trap "echo 'install-test guest: SIG$sig' > /dev/kmsg; echo 'install-test guest: SIG$sig'" "$sig"
+done
 (
     set +e
+    trap '' HUP INT TERM TSTP TTIN TTOU
     while true
     do
         read -t 30 -r _ <> <(:) 2> /dev/null
-        read -r up _ < /proc/uptime
-        echo "== blocked tasks at $up s: on the console; /proc/locks:"
-        while read -r line
-        do
-            echo "    $line"
-        done < /proc/locks
+        state=gone
+        if read -r stat < "/proc/$guest_pid/stat" 2> /dev/null
+        then
+            rest="${stat##*) }"
+            state="${rest%% *}"
+        fi
+        echo "install-test watcher: guest script $guest_pid: $state" > /dev/kmsg
         echo w > /proc/sysrq-trigger
     done
 ) &
