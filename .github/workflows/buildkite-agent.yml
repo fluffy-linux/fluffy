@@ -1,14 +1,16 @@
 # Buildkite agents on GitHub-hosted runners, for Fluffy's own CI (the gha
-# queue, and gha-arm64 for aarch64's half of a build).  GitHub's terms allow GitHub-hosted runners for "the production,
+# queue, and gha-arm64 for aarch64's builds).  GitHub's terms allow GitHub-hosted runners for "the production,
 # testing, deployment, or publication of the software project" of the
 # repository: this builds, tests and publishes Fluffy, and nothing else.
 #
 # Four jobs:
 # - scaler, on a push and every 15 minutes (for a retried job or a build
-#   started in Buildkite), one per branch (its concurrency group): it
-#   starts agent runs of this workflow while gha or gha-arm64 (or a
-#   promote queue, or mirror) has jobs waiting, at most 8 at once for
-#   each build queue, and ends when the queues have been quiet for 5
+#   started in Buildkite), one per branch (its concurrency group, a newer
+#   one replacing the one running, so that a push's scaler, its limits
+#   among them, takes over at once: the one before would run on until the
+#   queues are quiet): it starts agent runs of this workflow while gha or
+#   gha-arm64 (or a promote queue, or mirror) has jobs waiting, at most 19
+#   at once in all, and ends when the queues have been quiet for 5
 #   minutes (ci/gha-scaler.py).  The only job that may start workflows.
 #   (Schedules run on the default branch alone: another branch's scaler
 #   starts on its pushes.)
@@ -53,7 +55,7 @@ jobs:
     timeout-minutes: 350
     concurrency:
       group: scaler-${{ github.ref_name }}
-      cancel-in-progress: false
+      cancel-in-progress: true
     permissions:
       contents: read
       actions: write
