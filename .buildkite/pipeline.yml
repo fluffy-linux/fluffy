@@ -42,13 +42,10 @@ steps:
     concurrency_group: "fluffy/ci"
 
   # The architectures, a group each, built alike, the way a multi-
-  # architecture container image is: the list of what a branch builds.
-  # arm64-attempt-0 builds aarch64 alone while arm64 settles, so x86_64
-  # isn't built again for nothing; main, once fast-forwarded to it, both.
+  # architecture container image is: the list of what a commit builds.
   # A group's steps wait for its own alone: the two never wait for each
   # other.
   - group: "x86_64"
-    if: build.branch != "arm64-attempt-0"
     depends_on: "lock"
     steps:
       - label: "cross"
@@ -122,11 +119,6 @@ steps:
   # architectures named, as the groups above build them.
   - label: "join"
     key: "join"
-    if: build.branch == "arm64-attempt-0"
-    command: "ci/step join aarch64"
-  - label: "join"
-    key: "join-all"
-    if: build.branch != "arm64-attempt-0"
     command: "ci/step join x86_64 aarch64"
 
   # After the join, whether it passed or not, or ran at all.
