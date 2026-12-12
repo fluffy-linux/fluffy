@@ -2,6 +2,7 @@
 # recipe that installed it: INSTALL ends with
 #
 #     drop_docs $DESTDIR/sw/<pkg>
+#     drop_debug $DESTDIR/sw/<pkg>
 #     drop_la $DESTDIR/sw/<pkg>
 #
 # (drop_la only where the package installs libtool archives).
@@ -12,6 +13,51 @@
 drop_docs() {
     rm -rf "$1"/share/{man,info,doc,gtk-doc,help,html} "$1"/{man,info,doc}
 }
+
+# drop_debug DIR: DIR's programs and libraries stripped as LFS strips its
+# system ("Stripping"), the debug information and the symbols nothing
+# links against gone (user, 2026-12-12: "short term strip, long term
+# offer dbgsym sister packages"): the programs in bin, sbin and libexec
+# and every shared library (*.so, *.so.*) --strip-unneeded, every static
+# archive (*.a) --strip-debug.  What LFS leaves whole stays whole: kernel
+# modules, grub's modules and images, object files (crt1.o).  A file is
+# stripped only when it is what its name says, by its first bytes (an
+# ELF file, an ar archive): a libc.so is a linker script, a bin/ program
+# may be a script.  Built with -g as before: a file's debug information
+# is its commit's, built again (builds are reproducible), for a dbgsym
+# package later.  By bash's globstar and read, not find and od: not every
+# build has findutils or coreutils.
+drop_debug() (
+    shopt -s globstar nullglob
+    export LC_ALL=C # read -N counts bytes
+    declare -A seen
+    local f magic
+    for f in "$1"/{bin,sbin,libexec}/** "$1"/**/*.so "$1"/**/*.so.*
+    do
+        if test -L "$f" || ! test -f "$f" || test -v "seen[$f]"
+        then
+            continue
+        fi
+        seen[$f]=1
+        IFS= read -r -N 4 magic < "$f" || true
+        if test "$magic" == $'\x7fELF'
+        then
+            strip --strip-unneeded "$f"
+        fi
+    done
+    for f in "$1"/**/*.a
+    do
+        if test -L "$f" || ! test -f "$f"
+        then
+            continue
+        fi
+        IFS= read -r -N 8 magic < "$f" || true
+        if test "$magic" == $'!<arch>\n'
+        then
+            strip --strip-debug "$f"
+        fi
+    done
+)
 
 # drop_la DIR: libtool's .la files under DIR, as LFS deletes them ("only
 # useful when linking with static libraries ... potentially harmful when
