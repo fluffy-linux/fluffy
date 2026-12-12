@@ -14,10 +14,13 @@ takes about 2 minutes to set its runner up), keeping at most MAX agent
 runs in flight for each build queue, one for each promote queue and
 MIRROR_MAX for mirror (its sync is mostly network-bound, and each agent
 takes jobs back to back), and never more than TOTAL agents, connected or
-on their way, in all: Buildkite's Free plan connects at most 10 at once,
-across the organization.  The room left is handed out a runner at a time
-to the queues with jobs waiting, in turn, so that neither architecture's
-builds take it all.
+on their way, in all: GitHub's Free plan runs 20 jobs at once, across the
+organization's public repositories, and this scaler is one of them (the
+user, 2026-12-11: "scale to 19 + 1", once Buildkite Pro lifted its own
+cap of 10 connected agents).  The room left is handed out a runner at a
+time to the queues with jobs waiting, in turn, so that both
+architectures' builds share it when both have work, and either may take
+it all when the other has none.
 A run is the queue's by its name, "agent <queue>" (the workflow's
 run-name).  Being the only one deciding, the
 cap is exact.  It exits after QUIET seconds with no job waiting or running
@@ -30,7 +33,7 @@ won't cancel it.  Counted, it would stand for a runner that never comes.
 
 Environment: BUILDKITE_AGENT_TOKEN (any agent token of the cluster, for the
 metrics), GITHUB_TOKEN (actions: write), GITHUB_REPOSITORY, GITHUB_REF_NAME;
-MAX (8), MIRROR_MAX (4), TOTAL (10), QUIET (300) and STALE (600) optional.  The tokens
+MAX (19), MIRROR_MAX (4), TOTAL (19), QUIET (300) and STALE (600) optional.  The tokens
 are never printed.  DRY_RUN=1: one round, saying what it would start and
 starting nothing (GITHUB_TOKEN then needs only to read the runs).
 
@@ -45,10 +48,10 @@ import calendar, json, os, subprocess, time
 
 BK, GH = os.environ["BUILDKITE_AGENT_TOKEN"], os.environ["GITHUB_TOKEN"]
 REPO, REF = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_REF_NAME"]
-MAX, QUIET = int(os.environ.get("MAX", "8")), int(os.environ.get("QUIET", "300"))
+MAX, QUIET = int(os.environ.get("MAX", "19")), int(os.environ.get("QUIET", "300"))
 STALE = int(os.environ.get("STALE", "600"))
 MIRROR_MAX, DRY = int(os.environ.get("MIRROR_MAX", "4")), os.environ.get("DRY_RUN") == "1"
-TOTAL = int(os.environ.get("TOTAL", "10"))  # agents at once, all queues: Buildkite's Free plan's 10
+TOTAL = int(os.environ.get("TOTAL", "19"))  # agents at once, all queues: GitHub Free's 20 jobs, less the scaler's
 API = f"https://api.github.com/repos/{REPO}/actions/workflows/buildkite-agent.yml"
 
 
