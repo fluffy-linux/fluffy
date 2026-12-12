@@ -72,7 +72,8 @@
 # mounts are tried before the boot.  grub.cfg is write_grub's
 # (common.sh), as on any system, the test giving only its settings
 # (boot/grub/ci.head and ci.cmdline): grub's serial terminal, and
-# the serial port as a console of the kernel's, so core-services'
+# the platform's serial port as the kernel's console, last (so that it is
+# /dev/console, where swmount and nitro write), so core-services'
 # SYS/setup starts a getty there.
 #
 # The platform is the host's (HOSTTYPE): the test boots a world built for
@@ -180,11 +181,12 @@ then
     die "the checkout's store has no built world ($REPO/work/sw/fstab)"
 fi
 
-# The platform's parts (see above): grub's partition, the first
-# (sgdisk's options); grub_install, which puts grub on the image; and the
-# machine QEMU boots.
+# The platform's parts (see above): its serial port (the kernel's
+# console); grub's partition, the first (sgdisk's options); grub_install,
+# which puts grub on the image; and the machine QEMU boots.
 case "$HOSTTYPE" in
 x86_64)
+    serial=ttyS0
     grub_partition=(-n 1:0:+1M -t 1:ef02 -c 1:bios)
     grub_install() {
         in_root grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
@@ -192,6 +194,7 @@ x86_64)
     machine=(qemu-system-x86_64 -machine q35)
     ;;
 aarch64)
+    serial=ttyAMA0
     firmware=/usr/share/qemu-efi-aarch64/QEMU_EFI.fd
     if ! test -f "$firmware"
     then
@@ -413,7 +416,11 @@ mount -o subvol=@ "${LOOP}p2" "$MNT"
 # (bootstrap.sh, swctl) writes it with them (write_grub).
 mkdir -p "$MNT/etc/sw"
 cp "$REPO/boot/grub/ci.head" "$MNT/etc/sw/grub.head"
-cp "$REPO/boot/grub/ci.cmdline" "$MNT/etc/sw/cmdline"
+# The platform's serial port the last console: the kernel's preferred one
+# is the last console= it was given, and with one it has no port for
+# (x86_64's ttyAMA0) /dev/console was the screen, and swmount's and
+# nitro's lines never reached the serial log (#313's phase 7).
+printf '%s console=%s,115200\n' "$(< "$REPO/boot/grub/ci.cmdline")" "$serial" > "$MNT/etc/sw/cmdline"
 : > "$MNT/etc/sw/grub.entries"
 # The images a running system of RECIPEs mounts, in /var/sw, and their
 # lines as /etc/sw/fstab, from the store's (swbuild deploy: only what
