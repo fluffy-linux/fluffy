@@ -13,7 +13,6 @@ ARCHIVES=(
 
 NEEDS=(
     glibc
-    perl
     zlib
 )
 
@@ -88,4 +87,10 @@ INSTALL() {
     config_shell
     make DESTDIR=$DESTDIR INSTALL_LIBS= MANSUFFIX=ssl OPENSSLDIR=/sw/openssl/etc/ssl install
     drop_docs $DESTDIR/sw/openssl
+    # Not LFS's: openssl's perl scripts, etc/ssl/misc's CA.pl (a demo CA
+    # around openssl req and ca) and tsget (RFC 3161 timestamps over HTTP,
+    # through CPAN's WWW::Curl, which Fluffy's perl doesn't have), aren't
+    # packaged: the system's openssl needs no perl (user, 2026-12-12:
+    # "Drop them"), and the openssl command does all they do.
+    rm -r $DESTDIR/sw/openssl/etc/ssl/misc
 }
