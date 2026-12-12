@@ -28,6 +28,20 @@ drop_docs() {
 # package later.  By bash's globstar and read, not find and od: not every
 # build has findutils or coreutils.
 drop_debug() (
+    # strip FLAG FILE: strip writes FILE in place, so a file installed
+    # read-only (perl's libperl.so, 0444) is made writable for it and put
+    # back after (LFS strips as root, which a build here isn't).
+    strip_file() {
+        if test -w "$2"
+        then
+            strip "$1" "$2"
+        else
+            chmod u+w "$2"
+            strip "$1" "$2"
+            chmod u-w "$2"
+        fi
+    }
+
     shopt -s globstar nullglob
     export LC_ALL=C # read -N counts bytes
     declare -A seen
@@ -42,7 +56,7 @@ drop_debug() (
         IFS= read -r -N 4 magic < "$f" || true
         if test "$magic" == $'\x7fELF'
         then
-            strip --strip-unneeded "$f"
+            strip_file --strip-unneeded "$f"
         fi
     done
     for f in "$1"/**/*.a
@@ -54,7 +68,7 @@ drop_debug() (
         IFS= read -r -N 8 magic < "$f" || true
         if test "$magic" == $'!<arch>\n'
         then
-            strip --strip-debug "$f"
+            strip_file --strip-debug "$f"
         fi
     done
 )
