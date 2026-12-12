@@ -6,14 +6,14 @@ cycles": rule A, pinned at plan time); or, for a verify build
 (FLUFFY_VERIFY=1), the commit's own world.
 
 Every world is this machine's architecture's (fluffyci.world.arch: a
-half of a build runs on its architecture's runners), its tags ending in
+phase of a build runs on its architecture's runners), its tags ending in
 .<arch>.
 
 pin DIR: native-1, the native world the branch's tag
 (world.branch-<hex>.<arch>) names, by its own tag, world.<commit>.<arch>,
 which never moves (the same manifest, or fatal); and cross, this commit's
 cross world (world.<BUILDKITE_COMMIT>.cross.<arch>), published by this
-build's cross half.  Each is fetched and verified (fluffyci.world.fetch:
+commit's cross build.  Each is fetched and verified (fluffyci.world.fetch:
 signed by a trusted key, its header the tag's mode and commit, native-1's
 of the branch), into DIR/native-1.fstab and DIR/cross.fstab, beside its
 signature (.sig); and the record, a line "NAME TAG DIGEST" per world (its

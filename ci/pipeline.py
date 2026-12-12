@@ -85,7 +85,7 @@ no check, boot test or promote.
 Phases.  A commit's build (.buildkite/pipeline.yml) is, for each
 architecture (fluffyci.world.PLATFORMS: x86_64, aarch64), in parallel, its
 cross build, then its native build, which triggers its converge build,
-each a build of its own (the fluffy-half pipeline: .buildkite/half.yml),
+each a build of its own (the fluffy-phase pipeline: .buildkite/phase.yml),
 with Buildkite's QUOTA jobs a build to itself (the user, 2026-12-11: "we
 split the jobs up to give us plenty of room not to hit buildkite limits as
 we add more packages").  So a step's key is its own within its build:
@@ -94,7 +94,7 @@ recipe checksums are the machine's architecture's: X-Fluffy-Arch).
 
 Environment: FLUFFY, FLUFFY_CI_ARCH and CROSS, passed on to every step;
 FLUFFY_CI_SEED and FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_STEP, the
-phase's one step (plan, or converge: half.yml); FLUFFY_CI_QUEUE, the
+phase's one step (plan, or converge: phase.yml); FLUFFY_CI_QUEUE, the
 queue of every step, and FLUFFY_CI_PROMOTE_QUEUE, of the promote steps
 alone, whose agents hold the world's signing key (unset, the steps name
 no queue, and take the cluster's default); FLUFFY_CI_NATIVE_BUILD, the
@@ -136,7 +136,7 @@ class Steps:
     """The steps of a phase's build, PLAN's, each a dict as Buildkite
     takes it, whose command is ci/step's with the build's environment.
 
-    A native half with no native-1 (the branch's first native world) is
+    A native build with no native-1 (the branch's first native world) is
     seeded (ci/step plan sets FLUFFY_CI_SEED): its builds once, as the
     seed, then its plan again with the seed as native-1 (seeded-plan:
     FLUFFY_CI_SEEDED, which every step of that build carries), so that what
@@ -159,7 +159,7 @@ class Steps:
         self.converging = os.environ.get("FLUFFY_CI_STEP") == "converge"
         # The targets, as the steps that take them all pass them on.
         self.tq = "".join(" " + shlex.quote(r) for r in recipes)
-        # The build's FLUFFY, the half's architecture and CROSS, for
+        # The build's FLUFFY, its architecture and CROSS, for
         # ci/step to pass on.
         env = ""
         if os.environ.get("FLUFFY"):
@@ -177,7 +177,7 @@ class Steps:
         self.cmd = env + "ci/step"
         # The seed's keys are its own (seed-): the seeded plan runs in the
         # same build after them, under the plain keys.
-        self.half = "seed-" if self.seed else ""
+        self.prefix = "seed-" if self.seed else ""
 
     def recipe(self, pkg):
         """pkg's recipe, in the targets' directory, quoted."""
@@ -194,10 +194,10 @@ class Steps:
         return s
 
     def step(self, key, command, deps=(), **more):
-        s = {"label": self.half + key, "key": self.key(self.half + key), "command": literal(command),
+        s = {"label": self.prefix + key, "key": self.key(self.prefix + key), "command": literal(command),
              "timeout_in_minutes": 120, **more, "retry": RETRY}
         if deps:
-            s["depends_on"] = [self.key(self.half + d) for d in deps]
+            s["depends_on"] = [self.key(self.prefix + d) for d in deps]
         return self.queued(s, self.queue)
 
     def plan_step(self, name, more_env, deps):
@@ -259,9 +259,9 @@ class Steps:
             env["FLUFFY_CI_PROMOTE_QUEUE"] = self.promote_queue
         if self.seeded:
             env["FLUFFY_CI_SEEDED"] = "1"
-        return {"label": "converge", "key": self.key("converge"), "trigger": "fluffy-half",
+        return {"label": "converge", "key": self.key("converge"), "trigger": "fluffy-phase",
                 "build": {"commit": need["BUILDKITE_COMMIT"], "branch": literal(need["BUILDKITE_BRANCH"]),
-                          "message": f"{self.arch} converge (fluffy-half #{need['BUILDKITE_BUILD_NUMBER']})",
+                          "message": f"{self.arch} converge (fluffy-phase #{need['BUILDKITE_BUILD_NUMBER']})",
                           "env": {k: literal(v) for k, v in env.items()}}}
 
     def gates(self):

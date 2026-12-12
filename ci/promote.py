@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ci/promote.py [--hold] --rows FILE [WORLDS] RECIPE: the last step of a
-half of a CI build (an architecture's cross or native world, on that
+phase of a CI build (an architecture's cross or native world, on that
 architecture's runners), after every check step and the boot test passed: every image of the
 plan of RECIPE (a recipe file's path, as swbuild takes it) is vetted, all
 at once (a commit is all or nothing), then the world's manifest is
@@ -16,7 +16,7 @@ tag not moved.  Nothing follows a commit's tag but that build's own
 install test, so a world whose install test fails is never anyone's: the
 same promote without --hold, once the install test has passed, vets it
 and moves the branch's tag (its world.<commit> published already).  So
-nothing of a half of a build is vetted until all of that half's tests
+nothing of a phase of a build is vetted until all of that phase's tests
 have passed (the user, 2026-12-06: no torn world).
 
 The rows (FILE: the world's every line, its packages' rows, see ci/step)
@@ -81,7 +81,7 @@ commit it names (or from one this checkout doesn't have: history
 rewritten).
 
 ci/promote.py --join ARCH...: the build's last step, once every
-architecture's half has passed (ci/step join): the commit's native
+architecture's phases have passed (ci/step join): the commit's native
 worlds, world.<commit>.<ARCH> each, joined as one OCI image index, each
 manifest with its platform (linux/amd64, linux/arm64: PLATFORMS), as a
 multi-architecture container image is, under the tags without an
@@ -100,7 +100,7 @@ branch's build, and with every ARCH's world published.
 
 Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE; CROSS, as for
 the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
-FLUFFY_WORLD_KEY_FILE; FLUFFY_CI_SEEDED=1 in a seeded native half, whose
+FLUFFY_WORLD_KEY_FILE; FLUFFY_CI_SEEDED=1 in a seeded native build, whose
 native-1 is its own seed (ci/step).
 """
 import hashlib

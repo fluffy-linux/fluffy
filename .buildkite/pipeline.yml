@@ -1,7 +1,7 @@
 # A commit's build: for each architecture, in parallel, its cross build,
 # then its native build, which triggers its converge build; then the join
 # of the architectures' native worlds.  Each phase is a build of its own,
-# of the fluffy-half pipeline (.buildkite/half.yml), with Buildkite's
+# of the fluffy-phase pipeline (.buildkite/phase.yml), with Buildkite's
 # 4,000 jobs a build to itself (the user, 2026-12-11: "we split the jobs
 # up to give us plenty of room not to hit buildkite limits as we add more
 # packages"; "Can we split on cross, native, converge?").  This build
@@ -50,7 +50,7 @@ steps:
     steps:
       - label: "cross"
         key: "cross-x86_64"
-        trigger: "fluffy-half"
+        trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
           branch: "${BUILDKITE_BRANCH}"
@@ -65,7 +65,7 @@ steps:
       - label: "native"
         key: "native-x86_64"
         depends_on: "cross-x86_64"
-        trigger: "fluffy-half"
+        trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
           branch: "${BUILDKITE_BRANCH}"
@@ -82,7 +82,7 @@ steps:
     steps:
       - label: "cross"
         key: "cross-aarch64"
-        trigger: "fluffy-half"
+        trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
           branch: "${BUILDKITE_BRANCH}"
@@ -97,7 +97,7 @@ steps:
       - label: "native"
         key: "native-aarch64"
         depends_on: "cross-aarch64"
-        trigger: "fluffy-half"
+        trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
           branch: "${BUILDKITE_BRANCH}"
