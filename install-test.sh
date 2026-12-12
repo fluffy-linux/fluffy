@@ -1063,7 +1063,10 @@ then
 fi
 echo "journald $journald through the generations, still taking the ticker's stream ($(ticks | wc -l) ticks)"
 # journald killed (SIGKILL): nitro keeps its streams (its fd store) and
-# starts it again; not one tick lost.
+# starts it again; not one tick lost.  A tick may come twice: journald
+# (the systemd fork's) leaves a stream's lines in its socket until they
+# are in the journal (MSG_PEEK), so the batch it had written and not yet
+# taken off the socket when it was killed is written again.
 # Each wait is for its condition, up to 120 s: emulated (aarch64's
 # runners), the new journald takes seconds to start and to take the
 # stream back (Buildkite #291: a fixed 1.5 s found no tick after the
@@ -1086,26 +1089,35 @@ fi
 for _ in $(seq 120)
 do
     mapfile -t got < <(ticks)
-    if (( ${#got[@]} > killed_at ))
+    if (( ${#got[@]} > 0 )) && (( ${got[-1]#tick } > killed_at ))
     then
         break
     fi
     sleep 1
 done
-i=1
+# Every tick in order, each at most one past the highest before it.
+max=0 again=0
 for l in "${got[@]}"
 do
-    if test "$l" != "tick $i"
+    k="${l#tick }"
+    if ! [[ "$l" == "tick $k" && "$k" =~ ^[0-9]+$ ]]
     then
-        fail "tick $i missing from the journal after journald's kill -9 at tick $killed_at: $l"
+        fail "not a tick in the journal: $l"
+    elif (( k > max + 1 ))
+    then
+        fail "tick $(( max + 1 )) missing from the journal after journald's kill -9 at tick $killed_at: $l"
+    elif (( k <= max ))
+    then
+        again=$(( again + 1 ))
+    else
+        max="$k"
     fi
-    i=$(( i + 1 ))
 done
-if ! test "$(( i - 1 ))" -gt "$killed_at"
+if ! test "$max" -gt "$killed_at"
 then
     fail "no tick in the journal after journald's kill -9 at tick $killed_at"
 fi
-echo "journald killed at tick $killed_at, started again as $(nitroctl pidof journald): ticks 1 to $(( i - 1 )) in the journal, none lost"
+echo "journald killed at tick $killed_at, started again as $(nitroctl pidof journald): ticks 1 to $max in the journal, none lost, $again twice"
 # A service started now, on the newest generation, labelled (-u); the
 # boot's kernel messages (-b -k) have every generation swctl made.
 mkdir -p /etc/nitro/install-test-after

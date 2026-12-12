@@ -18,7 +18,7 @@ KEEP=system
 # systemd).  The branch's commits it relies on: journald.conf read from
 # every package's etc (/sw/*/etc/systemd/journald.conf), /etc's last.
 ARCHIVES=(
-    ac4f1d73c4bbc3de57109529d61d6f650ceba88e https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
+    2504acc807de45f08a857bde39ce11c54bbbf0df https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION
     2b3122b19b2b95ed98195effe6fda453e9d54d85fc9ebf5612fa5d89c298ad21 file://journald.conf
     ef4e479fd76a74899ee41a8db8eb9f8ad174f28b940deed04445f7918deb35b9 file://journald.nitro-journald
 )
@@ -133,6 +133,17 @@ MAKE() {
         -Dvendor-pkg-prefix=/sw
 
     ninja systemd-journald journalctl systemd-cat
+}
+
+# The fork's test of the stream it keeps in its socket until each line is
+# in the journal (test-journald-stream: killed with SIGKILL again and
+# again, it loses no line), what install-test's kill -9 of journald
+# relies on.
+CHECK() {
+    config_shell
+    cd build
+    ninja test-journald-stream
+    ./test-journald-stream
 }
 
 # journald's programs in bin (Fluffy has no libexec), libsystemd-shared,
