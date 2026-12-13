@@ -1,0 +1,52 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0
+
+# The language packs: lang-<language>, one a language of
+# sw/languages.common, each a part of this recipe, joining that language's
+# pieces from every package that has some, each package's own part,
+# which the recipe BUILD_NEEDS: today glibc's compiled locales
+# (glibc-locale-<language>, which nothing else NEEDS), later every
+# package's translations.  A pack NEEDS glibc, which reads its locales
+# (in every /sw/*/lib/locale).  lang itself is a meta package, its
+# content its NEEDS, every pack: world NEEDS it, all languages, and
+# system NEEDS lang-en alone, English (the user, 2026-12-13).
+source languages.common
+PARTS=()
+NEEDS=()
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        coreutils-pass1
+    )
+else
+    BUILD_NEEDS=(
+        coreutils
+    )
+fi
+for l in "${LANGUAGES[@]}"
+do
+    PARTS+=("$l")
+    NEEDS+=("lang-$l")
+    BUILD_NEEDS+=("glibc-locale-$l")
+    declare -n n="${l^^}_NEEDS"
+    n=(glibc)
+    unset -n n
+done
+unset l
+
+# Each pack: its language's locales, as glibc's part has them.
+INSTALL() {
+    local language destdir
+    for language in "${LANGUAGES[@]}"
+    do
+        destdir=${language^^}_DESTDIR
+        mkdir -p ${!destdir}/sw/lang-$language/lib/locale
+        cp -R /sw/glibc-locale-$language/lib/locale/. ${!destdir}/sw/lang-$language/lib/locale
+    done
+}

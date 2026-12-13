@@ -86,6 +86,29 @@ else
     )
 fi
 
+# One part a language (sw/languages.common), glibc-locale-<language>:
+# that language's compiled locales, which INSTALL moves there; C.UTF-8
+# stays in glibc.  Build-only: no system NEEDS them, and the language
+# packs (sw/lang) BUILD_NEEDS them all, each pack joining its language's
+# pieces from every package.  Each NEEDS glibc, which reads its locales
+# (in every /sw/*/lib/locale: the branch's default search list).
+#
+# And glibc-i18n (part i18n, Fedora's glibc-locale-source): share/i18n,
+# the locales' and charmaps' sources (~16 MB), which only localedef
+# reads, to compile a locale that isn't shipped compiled; every locale of
+# SUPPORTED is, in its language's pack.  world NEEDS it; system doesn't.
+source languages.common
+PARTS=(i18n)
+I18N_NEEDS=(glibc)
+for l in "${LANGUAGES[@]}"
+do
+    PARTS+=("locale-$l")
+    declare -n n="LOCALE_${l^^}_NEEDS"
+    n=(glibc)
+    unset -n n
+done
+unset l
+
 source config_shell.common
 source drop.common
 
@@ -161,11 +184,50 @@ INSTALL() {
     # Serially: in parallel, two makes can install libc.so.6 at once, and
     # the second's mv of libc.so.6.new finds it gone (build 142, pass1).
     make install
-    # Serially: in parallel, the locales go into locale-archive in a
-    # different order each time, and so does its layout, so glibc's image
-    # never came out the same twice (the same 886 locales, ~78 MB of
-    # differing bytes).
-    make localedata/install-locales
+    # The locales as directories, one a locale (install-locale-files,
+    # localedef --no-archive), where LFS makes the one locale-archive
+    # (install-locales): glibc reads one archive file, which can't be
+    # split, and Fluffy packages them by language, each language's a part
+    # (PARTS, above).  In parallel: each locale is a directory of its own,
+    # written by its own localedef, with no hard links to another's
+    # (--no-hard-links), so they come out the same in any order.  (The
+    # archive was installed serially: its layout followed the order, and
+    # glibc's image never came out the same twice.)
+    make -j$(nproc) localedata/install-locale-files
+    # Each locale moved into its language's part, C.UTF-8 left; a locale
+    # of a language languages.common lacks, or a language there with no
+    # locale, fails the build: the list is the PARTS, and must be
+    # SUPPORTED's.
+    local locale language destdir
+    for locale in $DESTDIR/sw/glibc/lib/locale/*
+    do
+        language=${locale##*/}
+        language=${language%%[_.@]*}
+        if test "$language" == "C"
+        then
+            continue
+        fi
+        destdir=LOCALE_${language^^}_DESTDIR
+        if ! test -v "$destdir"
+        then
+            echo "glibc: ${locale##*/} is in $language, which sw/languages.common lacks" >&2
+            return 1
+        fi
+        mkdir -p ${!destdir}/sw/glibc-locale-$language/lib/locale
+        mv $locale ${!destdir}/sw/glibc-locale-$language/lib/locale
+    done
+    for language in "${LANGUAGES[@]}"
+    do
+        destdir=LOCALE_${language^^}_DESTDIR
+        if ! test -d ${!destdir}/sw/glibc-locale-$language/lib/locale
+        then
+            echo "glibc: sw/languages.common has $language, which no locale built is in" >&2
+            return 1
+        fi
+    done
+    # The sources, into glibc-i18n (PARTS, above).
+    mkdir -p $I18N_DESTDIR/sw/glibc-i18n/share
+    mv $DESTDIR/sw/glibc/share/i18n $I18N_DESTDIR/sw/glibc-i18n/share
 
     mkdir -p $DESTDIR/sw/glibc/etc
     install -m 644 ../../glibc.passwd $DESTDIR/sw/glibc/etc/passwd
