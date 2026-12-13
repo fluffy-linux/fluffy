@@ -1,0 +1,187 @@
+# Unkernel (github.com/pithings/unkernel: Linux on WebAssembly, an
+# aarch64 userland under an emulator in the browser or Node), the pieces
+# Fluffy's demo in the browser is made of.  Not in world: the target
+# beside it that CI's unkernel phase builds, on aarch64, from that
+# phase's native world (.buildkite/pipeline.yml; the user, 2026-12-13:
+# "It shouldn't be in world but it should be a target sitting beside
+# world").  For now its kernel bundle, unkernel.wasm (the 32-bit-memory
+# kernel, the base initramfs and the data disk template in one module);
+# the SDK, the page and the Fluffy image it boots come later.  Native
+# only: no cross build makes it.
+if test -v CROSS
+then
+    echo "sw/unkernel: native only (not in world)" >&2
+    exit 1
+fi
+# And on aarch64 alone: Unkernel's guest is aarch64, and its base's
+# busybox is sw/busybox, built for the machine (on x86_64, the bundle's
+# kernel can't run its /init: "error -8").
+if test "$HOSTTYPE" != aarch64
+then
+    echo "sw/unkernel: aarch64 only (its guest, and sw/busybox in its base, are aarch64)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=0.3.0
+
+# Built straight from Fluffy's branch (our commits on upstream's commit
+# 8c60aa6 of 2026-12-11, release 0.3.0's line: btrfs, the base's busybox
+# from BUSYBOX_STATIC, a prepared kernel tree, #! lines on Fluffy); then
+# the sources its build fetches itself, here archives of their own: Linux
+# at Unkernel's base (kernel/build.sh: LINUX_BASE, v7.3.8; our branch, its
+# build's scripts on /sw/bash, as sw/linux's), whose series
+# (kernel/patches/linux) MAKE applies; and LLVM at Unkernel's pin
+# (LLVM_TAG), whose wasm-ld MAKE builds with Unkernel's patches
+# (kernel/patches/llvm), as its toolchain step does.
+ARCHIVES=(
+    b3fe9b9b8296108e55a06b60333cedec81b5b7cd https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261211-8c60aa6
+    59cd7e04a3c23ed800c5c52c3d32535b49e699d1 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v7.3.8 linux
+    14fbba85fb09230ea9ae82518c94185d0eca5400 https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-22.1.8 llvm-project
+)
+
+# The bundle is data, for a browser or Node: it NEEDS nothing.
+NEEDS=()
+
+BUILD_NEEDS=(
+    bash
+    bc
+    binaryen
+    binutils
+    bison
+    busybox
+    cmake
+    coreutils
+    diffutils
+    e2fsprogs
+    findutils
+    flex
+    gawk
+    gcc
+    glibc
+    grep
+    gzip
+    libffi
+    libgcc
+    libstdcpp
+    linux-headers
+    llvm
+    make
+    ninja
+    node
+    patch
+    python
+    sed
+    tar
+    zig
+    zlib
+)
+
+source config_shell.common
+
+# What kernel/build.sh builds for the bundle, with the toolchain and the
+# kernel tree laid out first as its own steps would leave them:
+# - the kernel tree: Linux v7.3.8 with Unkernel's series applied, a tree,
+#   not a checkout (kernel/build.sh: KSRC), so its build stamps are given:
+#   the build "number" is this source's commit, Unkernel's way of telling
+#   two kernels apart; the time, the newest of the series' dates (the
+#   newest commit on the kernel tree, as kernel/build.sh takes it); and
+#   the release a checkout's build has, 7.3.8+ (LOCALVERSION);
+# - the toolchain (build_toolchain's vendor/toolchain/bin): clang and
+#   LLVM's tools are sw/llvm's; wasm-ld is lld with Unkernel's patches,
+#   built here against sw/llvm's LLVM (lld alone: its own sources and
+#   the build's shared cmake modules), with the stamp of the patches it
+#   has (.llvm-patches), so the kernel build takes it as is.
+# Then, as Unkernel's release workflow builds them (.github/workflows/
+# release.yml: KW_RELEASE=1, the base without its test programs, which
+# base-test.cpio has), the UP kernel alone (KW_SMP=0: no SMP kernel and
+# no patch to it in the bundle), the data disk template and the base, with
+# sw/busybox as the base's busybox (BUSYBOX_STATIC) and without guest
+# Vulkan and VA-API (KW_VK=0, KW_VA=0: their headers and libva would be
+# downloads).  Zig's caches stay in the build's tree.
+MAKE() {
+    config_shell
+    local p newest=0 t
+    while read -r p
+    do
+        patch -d ../linux -Np1 -i "$PWD/kernel/patches/linux/$p"
+        t="$(date -d "$(sed -n 's/^Date: //p' "kernel/patches/linux/$p" | head -1)" +%s)"
+        if (( t > newest ))
+        then
+            newest=$t
+        fi
+    done < kernel/patches/linux/series
+    export KSRC="$PWD/../linux"
+    export KBUILD_BUILD_VERSION="${ARCHIVES[0]:0:12}"
+    export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@$newest")"
+    export LOCALVERSION=+
+
+    for p in kernel/patches/llvm/*.patch
+    do
+        patch -d ../llvm-project -Np1 -i "$PWD/$p"
+    done
+    cmake -S ../llvm-project/lld -B ../lld-build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DLLVM_DIR=/sw/llvm/lib/cmake/llvm \
+        -DLLVM_INCLUDE_TESTS=OFF
+    ninja -C ../lld-build lld
+    mkdir -p vendor/toolchain/bin
+    for t in clang llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-ranlib llvm-readelf llvm-strip
+    do
+        ln -s /sw/llvm/bin/$t vendor/toolchain/bin/$t
+    done
+    ln -s "$(realpath ../lld-build/bin/lld)" vendor/toolchain/bin/wasm-ld
+    cat kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1 > vendor/toolchain/bin/.llvm-patches
+
+    export ZIG=/sw/zig/bin/zig ZIG_GLOBAL_CACHE_DIR="$PWD/../zig-cache" ZIG_LOCAL_CACHE_DIR="$PWD/../zig-cache"
+    export KW_RELEASE=1 KW_SMP=0 KW_VK=0 KW_VA=0 BUSYBOX_STATIC=/sw/busybox/bin/busybox
+    # sw/binaryen's wasm-opt lowers the kernel to a 32-bit memory
+    # (vmlinux32.wasm), not the release binary kernel/build.sh downloads.
+    export WASM_OPT=/sw/binaryen/bin/wasm-opt
+    # The kernel's host programs (fixdep and the like, built with gcc:
+    # HOSTCC=gcc) linked by binutils' ld: Kbuild with LLVM= links them with
+    # lld (-fuse-ld=lld) unless HOSTLDFLAGS names a linker, and sw/llvm
+    # builds no ELF lld.
+    export HOSTLDFLAGS=-fuse-ld=bfd
+    bash kernel/build.sh kernel
+    bash kernel/build.sh datadisk
+    bash kernel/build.sh base
+
+    # The tree CHECK runs on is published (build --defer-check): what
+    # neither CHECK nor INSTALL reads goes first, the sources of LLVM and
+    # Linux, lld's build and Zig's caches (several GB).
+    rm -rf ../llvm-project ../lld-build ../linux ../zig-cache
+}
+
+# Unkernel's release smoke tests of the UP kernel, by its own CLI under
+# Node: kwtest, the kernel's tests, with the emulator's JIT and without;
+# abitest, the arm64 user ABI without a libc (both from base-test.cpio).
+# Then the bundle boots to the base's shell (no distro image, no network),
+# which runs a command and powers off: the kernel, the base and its
+# busybox (Fluffy's: the base's is sw/busybox's, byte for byte) work
+# together.  (A run's verdict is its summary line, as the workflow reads
+# it; the console's lines end in CR LF.)
+CHECK() {
+    config_shell
+    local jit
+    for jit in "" --no-jit
+    do
+        node js/cli.ts --timeout 900 $jit --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
+            --append "console=hvc0 rdinit=/usr/bin/kwtest" < /dev/null > kwtest.log 2>&1 || true
+        grep -q 'kwtest: 0 failure(s)' kwtest.log
+    done
+    node js/cli.ts --timeout 300 --kernel vendor/build/bundle/unkernel.wasm --initrd base-test \
+        --append "console=hvc0 rdinit=/usr/bin/abitest" < /dev/null > abitest.log 2>&1 || true
+    grep -q 'abitest: 0 failure(s)' abitest.log
+    cmp vendor/build/initramfs/base-root/bin/busybox /sw/busybox/bin/busybox
+    node js/cli.ts --kernel vendor/build/bundle/unkernel.wasm --distro none --no-net --timeout 120 \
+        --input $'uname -sm; echo kw-check-$((6*7)); poweroff -f\n' > check.out 2>&1
+    grep -q $'^Linux aarch64\r$' check.out
+    grep -q $'^kw-check-42\r$' check.out
+}
+
+INSTALL() {
+    install -vDm644 vendor/build/bundle/unkernel.wasm "$DESTDIR/sw/unkernel/share/unkernel/unkernel.wasm"
+    install -vDm644 LICENSE "$DESTDIR/sw/unkernel/share/licenses/unkernel/LICENSE"
+    install -vDm644 LICENSE-MIT "$DESTDIR/sw/unkernel/share/licenses/unkernel/LICENSE-MIT"
+}
