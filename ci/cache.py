@@ -24,8 +24,15 @@ as the same image, and stops when it is there as another
 (Registry.there); but a .tree there already is kept whatever it holds,
 since a tree isn't reproducible.
 
+A recipe with PARTS makes more packages than PKG from its one build,
+PKG-PART for each part: its packages, a set (own), published, cached and
+compared as one; each image has its own tags (<recipe>-PART,
+<recipe>-PART.built: registry.recipe_tag), while the tree and .checked are
+PKG's alone (one build, one CHECK).  A recipe is cached when every one of
+its images is, all vetted or all .built: one missing builds them all.
+
 The root's fstab is the step's rows (a build step's: the lines of every
-package of PKG's plan but PKG; a check step's: those and PKG's line),
+package of PKG's plan but PKG's own; a check step's: those and PKG's own),
 whole, as ci/step wrote them: swbuild then finds each
 package by its line (one that is its recipe's), and fetches what PKG's
 build mounts.  The fstab is replaced, not merged: what the step was
@@ -122,6 +129,14 @@ FSTAB = os.path.join(STORE, "fstab")
 SEEN = os.path.join(STORE, "cache-seen")
 LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")
 VERIFY = os.environ.get("FLUFFY_VERIFY") == "1"
+POOL = 8  # registry requests at once, for a recipe's images (glibc's 200 parts)
+
+
+def each(f, items):
+    """f of each of items, POOL at once, their results in order; a fatal one
+    (fatal's SystemExit) is raised again here."""
+    with concurrent.futures.ThreadPoolExecutor(POOL) as pool:
+        return list(pool.map(f, items))
 
 
 def image_file(l):
@@ -204,6 +219,31 @@ def line(name):
     return l
 
 
+def own(name, fstab_file=FSTAB):
+    """The lines of the packages the recipe name's build makes, its own
+    and its parts' (PARTS), by package, its own first: the lines of
+    fstab_file of name's recipe checksum (name's line's), which swbuild
+    writes for all of them at once.  The recipe checksum names the recipe
+    (its file's name is in it), so no other recipe's line has it."""
+    by = fstab.by_package(fstab_file)
+    l = by.get(name)
+    if not l:
+        fatal(f"{name}: {fstab_file} has no line of its image")
+    out = {name: l}
+    for p, x in by.items():
+        if p != name and x["recipe"] == l["recipe"]:
+            if not p.startswith(name + "-"):
+                fatal(f"{name}: {fstab_file}'s line of {p} has its recipe checksum, but {p} is no part of it")
+            out[p] = x
+    return out
+
+
+def tag(name, p, l, kind=None):
+    """The tag of p's image, a package of the recipe name, by its line l:
+    vetted, or of kind (registry.recipe_tag, with p's part)."""
+    return registry.recipe_tag(l["recipe"], kind, None if p == name else p[len(name) + 1:])
+
+
 def found(cache, l, tag):
     """Whether the cache has tag, which must then be l's image."""
     d = cache.digest(tag)
@@ -213,28 +253,38 @@ def found(cache, l, tag):
 
 
 def build(cache, worlds, recipe, round_1=None):
-    """round_1, converge's: PKG's line in round 1's world, which its image
-    must be."""
+    """round_1, converge's: the lines of PKG's packages in round 1's world
+    (own), which their images must be."""
     name = os.path.basename(recipe)
     swbuild("build", "--defer-check", "--resolve-unvetted", *(["--rebuild"] if VERIFY else []), *worlds, recipe)
-    l = line(name)
-    vetted, built, tree = (registry.recipe_tag(l["recipe"], k) for k in (None, "built", "tree"))
+    lines = own(name)
+    l = lines[name]
     if VERIFY:
-        verify(cache, name, l, vetted)
+        verify(cache, name, lines)
         return
-    if round_1 and l["image"] != round_1["image"]:
-        if os.path.exists(TREE):
-            os.remove(TREE)
-        kept = keep(l, "converge")
-        fatal(not_converged(name, l, round_1) + f"; the image built is {kept}")
-    if round_1 and l["recipe"] == round_1["recipe"]:
-        log(f"CONVERGED: {name}'s inputs came out of round 1 as they went in")
-        if os.path.exists(TREE):
-            os.remove(TREE)
-        return
-    cached = next((t for t in (vetted, built) if found(cache, l, t)), None)
+    if round_1:
+        if sorted(round_1) != sorted(lines):
+            fatal(f"NOT CONVERGED: {name} made {' '.join(sorted(lines))} in round 2, but {' '.join(sorted(round_1))} in round 1")
+        bad = [p for p in lines if lines[p]["image"] != round_1[p]["image"]]
+        if bad:
+            if os.path.exists(TREE):
+                os.remove(TREE)
+            fatal("\n".join(not_converged(p, lines[p], round_1[p]) + f"; the image built is {keep(lines[p], 'converge')}"
+                            for p in bad))
+        if l["recipe"] == round_1[name]["recipe"]:
+            log(f"CONVERGED: {name}'s inputs came out of round 1 as they went in")
+            if os.path.exists(TREE):
+                os.remove(TREE)
+            return
+    # Cached: every image's tag there, all vetted or all .built.
+    cached = None
+    for k in (None, "built"):
+        tags = [tag(name, p, x, k) for p, x in lines.items()]
+        if all(each(lambda xt: found(cache, *xt), zip(lines.values(), tags))):
+            cached = tags
+            break
     if cached:
-        log(f"CACHED({cached})")
+        log(f"CACHED({' '.join(cached)})")
     else:
         section("PUBLISH")
         # The tree is this build's: swbuild removes an old one before it
@@ -242,12 +292,14 @@ def build(cache, worlds, recipe, round_1=None):
         # and one there already is of a build of the same recipe, whose
         # image is: it is kept, whatever its digest (a retried step's, say).
         if os.path.exists(TREE):
-            cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", None)
-        cache.push(image_file(l), built, "application/vnd.fluffy.image.v1", l["image"])
+            cache.push(TREE, registry.recipe_tag(l["recipe"], "tree"), "application/vnd.fluffy.tree.v1", None)
+        each(lambda px: cache.push(image_file(px[1]), tag(name, *px, "built"), "application/vnd.fluffy.image.v1", px[1]["image"]),
+             lines.items())
     if os.path.exists(TREE):
         os.remove(TREE)
     if round_1:
-        log(f"CONVERGED: {name} built in round 2 as round 1's image, {l['image']}")
+        for p, x in lines.items():
+            log(f"CONVERGED: {p} built in round 2 as round 1's image, {x['image']}")
 
 
 def not_converged(name, l, round_1):
@@ -269,18 +321,23 @@ def keep(l, d):
     return kept
 
 
-def verify(cache, name, l, vetted):
-    """A verify build's: the image just built against the one vetted."""
+def verify(cache, name, lines):
+    """A verify build's: each image just built (lines: own) against the
+    one vetted."""
     if os.path.exists(TREE):
         os.remove(TREE)
-    want = cache.digest(vetted)
-    if not want:
-        fatal(f"verify {name}: the cache has no {vetted}, the image to compare with")
-    if l["image"] == want:
-        log(f"REPRODUCED({vetted}): {want}")
-        return
-    kept = keep(l, "verify")
-    fatal(f"NOT REPRODUCED: {name} built as {l['image']}, but {vetted} is {want}; the image built is {kept}")
+    bad = []
+    wants = each(lambda pl: cache.digest(tag(name, *pl)), lines.items())
+    for (p, l), want in zip(lines.items(), wants):
+        vetted = tag(name, p, l)
+        if not want:
+            fatal(f"verify {p}: the cache has no {vetted}, the image to compare with")
+        if l["image"] == want:
+            log(f"REPRODUCED({vetted}): {want}")
+            continue
+        bad.append(f"NOT REPRODUCED: {p} built as {l['image']}, but {vetted} is {want}; the image built is {keep(l, 'verify')}")
+    if bad:
+        fatal("\n".join(bad))
 
 
 def settled(cache, l):
@@ -317,13 +374,16 @@ def check(cache, worlds, recipe, piece=None):
         # A .built image with no tree: published by something other than a
         # CI build step (the arm64 workflow before Buildkite, Buildkite #279).
         # The tree made again by building PKG again, which must come out as
-        # the same image, as a verify build's must, and published.
+        # the same images, as a verify build's must, and published.
         log(f"check {name}: the cache has no {tree}: {name} built again for it")
+        was = own(name)
         swbuild("build", "--defer-check", "--rebuild", *worlds, recipe)
-        again = line(name)
-        if again["image"] != l["image"]:
-            kept = keep(again, "check")
-            fatal(f"NOT REPRODUCED: {name} built again as {again['image']}, but {built} is {l['image']}; the image built is {kept}")
+        again = own(name)
+        bad = [f"NOT REPRODUCED: {p} built again as {again[p]['image']}, but {tag(name, p, x, 'built')} is "
+               f"{x['image']}; the image built is {keep(again[p], 'check')}"
+               for p, x in was.items() if again[p]["image"] != x["image"]]
+        if bad:
+            fatal("\n".join(bad))
         cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", None)
         d = cache.digest(tree)
     cache.blob("sha256:" + d, TREE)
@@ -386,17 +446,13 @@ def converged(round_1, round_2, pkgs):
         fatal("\n".join(bad))
 
 
-def round_1_line(worlds, recipe):
-    """converge's: RECIPE's package's line in its native-1, round 1's
-    world."""
+def round_1_lines(worlds, recipe):
+    """converge's: the lines of RECIPE's packages in its native-1, round 1's
+    world (own)."""
     files = dict(zip(worlds[::2], worlds[1::2]))
     if "--native-1" not in files or "CROSS" in os.environ:
         fatal("converge is native, and takes round 1's world as --native-1")
-    name = os.path.basename(recipe)
-    l = fstab.by_package(files["--native-1"]).get(name)
-    if not l:
-        fatal(f"converge {name}: round 1's world has no line of its image")
-    return l
+    return own(os.path.basename(recipe), files["--native-1"])
 
 
 def main(args):
@@ -423,7 +479,7 @@ def main(args):
     if kind == "check":
         check(cache, worlds, *rest)
     elif kind == "converge":
-        build(cache, worlds, recipe, round_1_line(worlds, recipe))
+        build(cache, worlds, recipe, round_1_lines(worlds, recipe))
     elif kind == "build":
         build(cache, worlds, recipe)
     else:

@@ -39,7 +39,8 @@ def read(path):
 def parse(text):
     """{"mode", "targets", "packages": [...], "steps": [...]} of swbuild
     plan's records, text; each package or step a dict of its fields (lists
-    as lists, check as a bool), with its name or id as "name" or "id"."""
+    as lists, check as a bool), with its name or id as "name" or "id"; a
+    part's package with "part-of", its recipe's package."""
     plan = {"packages": [], "steps": []}
     for kind, fs in records(text):
         rec = {k: ([] if v == "-" else v.split(",")) if k in LISTS else v for k, v in fields(fs[1:]).items()}
@@ -68,6 +69,22 @@ def world_args(args):
 
 
 def after(plan):
-    """{package: the packages its build step waits for}: its build's
-    after= (cross, all it mounts; natively, rule (2)'s alone)."""
+    """{recipe: the recipes its build step waits for}: its build's after=
+    (cross, the recipes of all it mounts; natively, rule (2)'s alone).
+    A recipe's package is named as the recipe is."""
     return {s["pkg"]: [a.split(":", 1)[1] for a in s["after"]] for s in plan["steps"] if s["kind"] == "build"}
+
+
+def recipe_of(plan):
+    """{package: its recipe's package}: a part's (part-of), and a recipe's
+    own package, itself (PARTS: one recipe, several packages, built by its
+    recipe's steps)."""
+    return {p["name"]: p.get("part-of", p["name"]) for p in plan["packages"]}
+
+
+def packages_of(plan):
+    """{recipe: its packages}, its own then its parts', in plan order."""
+    out = {}
+    for p in plan["packages"]:
+        out.setdefault(p.get("part-of", p["name"]), []).append(p["name"])
+    return out

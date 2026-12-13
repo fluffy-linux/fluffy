@@ -11,10 +11,12 @@ naming its image: fluffyci.fstab.by_package) as the fstab DIR/PKG,
 alone: the row CI stores for it.
 
 rows.py --of PLAN PKG...: the packages whose lines PKGs' builds take,
-printed a line each: what each build step waits for in PLAN (swbuild
-plan's records in a file: its after=), and what those wait for, all the
-way down (cross, all they mount; natively, rule (2)'s alone), PKGs left
-out.  rows.py --every PLAN: every package of PLAN, a line each."""
+printed a line each: every package of the recipes each build step waits
+for in PLAN (swbuild plan's records in a file: its after=), and of what
+those wait for, all the way down (cross, all they mount; natively, rule
+(2)'s alone), PKGs' own left out.  rows.py --own PLAN PKG: PKG's recipe's
+packages, its own and its parts' (PARTS), a line each: what its build
+step makes.  rows.py --every PLAN: every package of PLAN, a line each."""
 import os
 import sys
 
@@ -41,7 +43,8 @@ def split(lines, d, pkgs):
 
 
 def of(plan_file, pkgs):
-    after = plan.after(plan.read(plan_file))
+    the_plan = plan.read(plan_file)
+    after, packages = plan.after(the_plan), plan.packages_of(the_plan)
     seen, todo = set(), list(pkgs)
     for p in pkgs:
         if p not in after:
@@ -51,15 +54,25 @@ def of(plan_file, pkgs):
             if d not in seen:
                 seen.add(d)
                 todo.append(d)
-    print("".join(p + "\n" for p in sorted(seen - set(pkgs))), end="")
+    rows = {q for d in seen - set(pkgs) for q in packages[d]}
+    print("".join(p + "\n" for p in sorted(rows)), end="")
+
+
+def own(plan_file, pkg):
+    packages = plan.packages_of(plan.read(plan_file))
+    if pkg not in packages:
+        fatal(f"rows: no recipe {pkg} in {plan_file}")
+    print("".join(p + "\n" for p in packages[pkg]), end="")
 
 
 def main(args):
-    usage = f"Usage: {sys.argv[0]} OUT FSTAB... | --split FSTAB DIR PKG... | --of PLAN PKG... | --every PLAN"
+    usage = f"Usage: {sys.argv[0]} OUT FSTAB... | --split FSTAB DIR PKG... | --of PLAN PKG... | --own PLAN PKG | --every PLAN"
     if args[:1] == ["--split"] and len(args) >= 3:
         split(args[1], args[2], args[3:])
     elif args[:1] == ["--of"] and len(args) >= 3:
         of(args[1], args[2:])
+    elif args[:1] == ["--own"] and len(args) == 3:
+        own(args[1], args[2])
     elif args[:1] == ["--every"] and len(args) == 2:
         print("".join(p["name"] + "\n" for p in plan.read(args[1])["packages"]), end="")
     elif args and not args[0].startswith("--"):

@@ -20,8 +20,12 @@ from . import fatal, log
 GITHUB = "https://api.github.com"
 # A recipe's tags in the cache, all named by its recipe checksum: the
 # checksum alone, its image vetted, and CI's own, the checksum with the
-# suffix of a kind (see ci/cache.py).
+# suffix of a kind (see ci/cache.py).  A part's image (PARTS: one recipe,
+# several packages) is the checksum's too, with -PART: vetted, or .built
+# (its recipe's one tree and one CHECK are the recipe's own tags').
 TAG_KINDS = ("built", "checked", "tree")
+# A part's name, as swbuild takes it (recipe_parts_read).
+PART = r"[a-zA-Z][a-zA-Z0-9-]*"
 TRIES = 6  # tries of a request on any error but an HTTP answer: curl's, a blob's request's
 MANIFEST_TYPES = ", ".join([
     "application/vnd.oci.image.manifest.v1+json",
@@ -30,10 +34,13 @@ MANIFEST_TYPES = ", ".join([
     "application/vnd.docker.distribution.manifest.list.v2+json"])
 
 
-def recipe_tag(recipe, kind=None):
-    """The tag of the recipe checksum recipe: vetted, or of kind."""
+def recipe_tag(recipe, kind=None, part=None):
+    """The tag of the recipe checksum recipe: vetted, or of kind; with
+    part, its part's image's (as swbuild's pkg_tag names it)."""
     assert kind is None or kind in TAG_KINDS, kind
-    return recipe if kind is None else f"{recipe}.{kind}"
+    assert part is None or re.fullmatch(PART, part), part
+    name = recipe if part is None else f"{recipe}-{part}"
+    return name if kind is None else f"{name}.{kind}"
 
 
 def epoch(s):

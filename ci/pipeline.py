@@ -39,6 +39,10 @@ written: a phase that outgrows its build fails loudly before it starts.
                 to build, with round 1's world as native-1, which must be
                 round 1's image (ci/step converge-build)
 
+A step is a recipe's: a part's package (PARTS: the plan's part-of=) named
+by --build, --check or --converge is its recipe's, whose one build step
+makes all its packages, and whose check steps check that one build.
+
 --gates: after the steps, a wait, then CI's own policy, which the plan
 doesn't carry, for world's recipe alone (promote.py promotes it alone, and
 refuses anything else).  The cross and native builds' (the plan step's):
@@ -359,27 +363,30 @@ def pipeline(steps):
 
 
 def write(steps, args):
-    """The units asked for, in plan order, each package's steps one, in
-    pipelines of at most UPLOAD steps; the gates in the first."""
-    names = {p["name"] for p in steps.plan["packages"]}
+    """The units asked for, in plan order, each recipe's steps one, in
+    pipelines of at most UPLOAD steps; the gates in the first.  A part
+    (PARTS) asked for is its recipe (part-of), whose steps build it."""
+    recipe = fluffyci.plan.recipe_of(steps.plan)
+    asked = {}
     for kind in ("build", "check", "converge"):
         for pkg in getattr(args, kind):
-            if pkg not in names:
+            if pkg not in recipe:
                 fatal(f"ci/pipeline.py: no package {pkg} in the plan")
-    built, after = set(args.build), fluffyci.plan.after(steps.plan)
+        asked[kind] = {recipe[p] for p in getattr(args, kind)}
+    built, after = asked["build"], fluffyci.plan.after(steps.plan)
     checks = {p["name"]: p for p in steps.plan["packages"]}
     # What each build here waits for, all the way down, within the cone:
     # a build step depends on those of its own that none of the others
     # already waits for (fewer keys, the same order).
     below, units = {}, []
-    for p in (p["name"] for p in steps.plan["packages"]):
+    for p in (p["name"] for p in steps.plan["packages"] if "part-of" not in p):
         direct = [d for d in after[p] if d in built]
         below[p] = set(direct).union(*(below[d] for d in direct))
         if p in built:
             units.append(steps.build(p, [d for d in direct if not any(d in below[e] for e in direct)]))
-        if p in args.check or (args.check_builds and p in built and (checks[p]["check"] or checks[p]["checks"])):
+        if p in asked["check"] or (args.check_builds and p in built and (checks[p]["check"] or checks[p]["checks"])):
             units.append(steps.check(p, p in built))
-        if p in args.converge:
+        if p in asked["converge"]:
             units.append(steps.converge(p))
     gates = steps.gates() if args.gates else []
     jobs = sum(1 for u in units + [gates] for s in u if "key" in s)

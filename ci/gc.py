@@ -7,9 +7,11 @@ The binary cache's garbage collector.  It keeps:
     aarch64), the N (10) newest vetted world manifests of the branch
     (main), each tagged world.<commit>[.cross].<arch>, and the one its
     moving tag names, with every image their rows name: a tag <recipe-checksum>, or
-    that with .built, .checked or .tree (the deferred checks' tree), whose
+    that with .built, .checked or .tree (the deferred checks' tree), and a
+    part's (PARTS), <recipe-checksum>-PART and its .built, whose
     recipe checksum is a row's.  A world is vetted when every row's
-    recipe is (its tag <recipe-checksum> is there): a held native world
+    recipe is (its tag <recipe-checksum> is there: promote vets a
+    recipe's parts before it, so its own tag stands for them): a held native world
     whose install test failed is not, and is no root (the owner: "A
     failing package has no need to stay"), nor does it take a vetted
     world's place among the N;
@@ -63,8 +65,9 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import fstab, registry, world  # noqa: E402
 
-# A recipe's tag: vetted, or CI's own.
-RECIPE_TAG = re.compile(r"([0-9a-f]{64})(?:\.(" + "|".join(registry.TAG_KINDS) + "))?")
+# A recipe's tag: vetted, or CI's own; its own package's, or a part's
+# (group 2, the part; group 3, the kind).
+RECIPE_TAG = re.compile(r"([0-9a-f]{64})(?:-(" + registry.PART + r"))?(?:\.(" + "|".join(registry.TAG_KINDS) + "))?")
 
 
 def package_path(reg):
@@ -201,7 +204,8 @@ def roots_of(reg, vers, manifests, tmp, branch, keep):
     recipe vetted) and the one its moving tag names.  A world is an
     architecture's by its commit's tag (its header doesn't say)."""
     tags_of = {digest: ts for _, digest, _, ts in vers}
-    vetted = {m.group(1) for _, _, _, ts in vers for t in ts if (m := RECIPE_TAG.fullmatch(t)) and not m.group(2)}
+    vetted = {m.group(1) for _, _, _, ts in vers for t in ts
+              if (m := RECIPE_TAG.fullmatch(t)) and not m.group(2) and not m.group(3)}
     kinds = [(mode, a) for mode in ("cross", "native") for a in world.PLATFORMS]
     moving_tag = {world.branch_tag(branch, *k): k for k in kinds}
     moving = {}
@@ -278,7 +282,7 @@ def doomed(vers, roots, keep_chk, grace_days, apply):
             m = RECIPE_TAG.fullmatch(tag)
             if m and m.group(1) in keep_chk:
                 kept = "root"
-                if not m.group(2):
+                if not m.group(2) and not m.group(3):
                     vetted_chk.add(m.group(1))
         if not kept and t >= cutoff:
             kept = "recent"
@@ -296,7 +300,7 @@ def doomed(vers, roots, keep_chk, grace_days, apply):
             if world.TAG.fullmatch(tag):
                 kind = "world"
             elif m := RECIPE_TAG.fullmatch(tag):
-                kind = m.group(2) or "vetted"
+                kind = m.group(3) or "vetted"
             else:
                 kind = "other"
             del_kind[kind] = del_kind.get(kind, 0) + 1

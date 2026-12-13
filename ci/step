@@ -30,13 +30,15 @@
 #                       build's static pipeline uploaded instead
 #   build RECIPE        ci/cache.py build RECIPE, with the rows of what
 #                       its build waits for (its plan: rows.py --of): its
-#                       image, cached by now (early cutoff) or built; its
-#                       own line, from swbuild's fstab then, stored as
-#                       fstab:PKG.  A verify build's stores nothing
+#                       images, its package's and its parts' (PARTS:
+#                       rows.py --own), cached by now (early cutoff) or
+#                       built; each one's own line, from swbuild's fstab
+#                       then, stored as fstab:PKG.  A verify build's
+#                       stores nothing
 #   check RECIPE [PIECE]
-#                       ci/cache.py check RECIPE [PIECE], with PKG's row
-#                       and those its build took: CHECK, or the piece of
-#                       its CHECKS
+#                       ci/cache.py check RECIPE [PIECE], with the rows of
+#                       its packages and those its build took: CHECK, or
+#                       the piece of its CHECKS
 #   checked RECIPE      ci/cache.py checked RECIPE, with the same rows:
 #                       once every piece of its CHECKS passed
 #   boot-test [--analyze] [RECIPE...]
@@ -82,7 +84,9 @@
 #                       joins nothing
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
-# name (the file's), names the meta-data: PKG's row is fstab:PKG.
+# name (the file's), names the meta-data: PKG's row is fstab:PKG.  A
+# recipe with PARTS makes more packages, PKG-PART, each with its row, from
+# one build step and one check (rows.py --own).
 #
 # A commit's build is, for each architecture of .buildkite/pipeline.yml's,
 # in parallel on that architecture's runners (FLUFFY_CI_ARCH, which every
@@ -364,6 +368,41 @@ needs() {
     mapfile -t pkgs < <(python3 -I ci/rows.py --of "$plan_file" "$@")
 }
 
+# own PKG: into made, the packages PKG's build makes, its own and its
+# parts' (rows.py --own), by the targets' plan.
+own() {
+    plan_kept
+    mapfile -t made < <(python3 -I ci/rows.py --own "$plan_file" "$1")
+}
+
+# store_rows FSTAB PKG...: each PKG's row, its line in FSTAB (rows.py
+# --split), set as the meta-data ${ns}fstab:PKG, rows_batch rows a request
+# (meta-data set-batch: KEY=VALUE arguments, each value a row, its newline
+# kept), 8 requests at once, as fetch_rows fetches (a plan step's cached
+# rows, a recipe's with glibc's 200 parts); then kept as fetch_rows keeps
+# the rows it fetches.
+store_rows() {
+    local fstab_in="$1" pkg
+    shift
+    kept rows_dir rows
+    mkdir -p "$tmp/new" "$rows_dir"
+    python3 -I ci/rows.py --split "$fstab_in" "$tmp/new" "$@"
+    # (Each KEY=VALUE ended by a NUL, for xargs -0: a row holds spaces.)
+    for pkg
+    do
+        printf '%s=%s\n\0' "${ns}fstab:$pkg" "$(< "$tmp/new/$pkg")"
+    done > "$tmp/rows.set"
+    if ! xargs -0 -n "$rows_batch" -P 8 buildkite-agent meta-data set-batch < "$tmp/rows.set"
+    then
+        echo "ci/step: could not set the rows of $# packages (${*:1:8}${9:+ ...})" >&2
+        exit 1
+    fi
+    for pkg
+    do
+        mv -f "$tmp/new/$pkg" "$rows_dir/$pkg"
+    done
+}
+
 # as_fstab: the rows the step takes as swbuild's fstab, its store's
 # (work/sw, made if missing), replaced whole (ci/rows.py, as root): sorted
 # and each once, so that the step's rows out (the fstab, with its line)
@@ -616,31 +655,9 @@ plan)
             *) echo "ci/step: plan: $pkg is $state, resolved from nothing" >&2; exit 1 ;;
         esac
     done < "$tmp/states"
-    kept rows_dir rows
-    mkdir -p "$tmp/new" "$rows_dir"
     if (( ${#cached[@]} > 0 ))
     then
-        # rows_batch rows a request (meta-data set-batch: KEY=VALUE
-        # arguments, each value a row, its newline kept), then kept.
-        python3 -I ci/rows.py --split "$tmp/resolved" "$tmp/new" "${cached[@]}"
-        batch=()
-        for pkg in "${cached[@]}"
-        do
-            batch+=("${ns}fstab:$pkg=$(< "$tmp/new/$pkg")"$'\n')
-            if (( ${#batch[@]} == rows_batch ))
-            then
-                agent /dev/null /dev/null meta-data set-batch "${batch[@]}"
-                batch=()
-            fi
-        done
-        if (( ${#batch[@]} > 0 ))
-        then
-            agent /dev/null /dev/null meta-data set-batch "${batch[@]}"
-        fi
-        for pkg in "${cached[@]}"
-        do
-            mv -f "$tmp/new/$pkg" "$rows_dir/$pkg"
-        done
+        store_rows "$tmp/resolved" "${cached[@]}"
     fi
     took "rows set (${#cached[@]})"
     # The checks: a cached image neither vetted nor .checked, at once; a
@@ -712,14 +729,10 @@ build)
         echo "ci/step: $spent"
         exit 0
     fi
-    # Its row: its own line, from the store's fstab; kept, as fetch_rows
-    # keeps the rows it fetches.
-    mkdir "$tmp/own"
-    python3 -I ci/rows.py --split "$fstab" "$tmp/own" "${recipe##*/}"
-    agent "$tmp/own/${recipe##*/}" /dev/null meta-data set "${ns}fstab:${recipe##*/}"
-    kept rows_dir rows
-    mkdir -p "$rows_dir"
-    mv -f "$tmp/own/${recipe##*/}" "$rows_dir/${recipe##*/}"
+    # Its rows: each package's own line, its own and its parts', from the
+    # store's fstab.
+    own "${recipe##*/}"
+    store_rows "$fstab" "${made[@]}"
     took "meta-data set"
     echo "ci/step: $spent"
     ;;
@@ -740,7 +753,8 @@ check|checked)
     enter_build
     worlds
     needs "${recipe##*/}"
-    rows "${recipe##*/}" "${pkgs[@]}"
+    own "${recipe##*/}"
+    rows "${made[@]}" "${pkgs[@]}"
     took rows
     bootstrap
     took bootstrap

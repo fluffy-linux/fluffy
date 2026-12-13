@@ -27,7 +27,12 @@ published as <recipe-checksum>.built and, when its recipe has a CHECK,
 .checked, with that very image; any that isn't stops the promotion before
 anything is vetted.  Vetting tags the .built version <recipe-checksum>,
 the tag local builds look up; images vetted already are left as they are
-(a vetted tag never moves, and must be the row's image).
+(a vetted tag never moves, and must be the row's image).  A part's image
+(PARTS: the plan's part-of=) is tagged as its part's,
+<recipe-checksum>-PART.built and <recipe-checksum>-PART, and has no
+.checked: its recipe's own package's stands for the one build's CHECK.
+A recipe's parts are vetted before its own package, so that its own
+vetted tag, the last, says the whole recipe is (ci/gc.py).
 
 The world manifest is the plan's fstab, written through libmount
 (fluffyci.fstab), one row per package in plan order, after a header of
@@ -119,6 +124,7 @@ the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
 FLUFFY_CI_SEEDED=1 in a seeded native build, whose
 native-1 is its own seed (ci/step).
 """
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -362,7 +368,9 @@ def plan_rows(rows, the_plan):
         row = by_pkg.get(p["name"])
         if not row or not row["recipe"] or not row["image"]:
             fatal(f"promote: no row for {p['name']}")
-        packages.append({"name": p["name"], "check": p["check"], **row})
+        # A part's own name in its recipe's (part-of=: foo's foo-doc, doc).
+        part = p["name"][len(p["part-of"]) + 1:] if "part-of" in p else None
+        packages.append({"name": p["name"], "check": p["check"], "part": part, **row})
     return packages
 
 
@@ -403,14 +411,18 @@ def main(args):
     native = pinned(the_plan, worlds)
     packages = plan_rows(rows, the_plan)
     todo, n_vetted = [], 0
-    for p in packages:
-        vetted = reg.digest(registry.recipe_tag(p["recipe"]))
+    # The vetted tags looked up 8 at once (a world's packages: glibc's 200
+    # parts among them).
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        vetted_of = list(pool.map(lambda p: reg.digest(registry.recipe_tag(p["recipe"], part=p["part"])), packages))
+    for p, vetted in zip(packages, vetted_of):
         if vetted:
             if vetted != p["image"]:
-                fatal(f"promote: {p['recipe']} ({p['name']}) is vetted, but not as the image its row names")
+                fatal(f"promote: {registry.recipe_tag(p['recipe'], part=p['part'])} ({p['name']}) is vetted, "
+                      "but not as the image its row names")
             n_vetted += 1
             continue
-        for tag in (registry.recipe_tag(p["recipe"], k) for k in ["built"] + (["checked"] if p["check"] else [])):
+        for tag in (registry.recipe_tag(p["recipe"], k, p["part"]) for k in ["built"] + (["checked"] if p["check"] else [])):
             d = reg.digest(tag)
             if not d:
                 fatal(f"promote: {p['name']} has no {tag}")
@@ -421,10 +433,16 @@ def main(args):
     if hold:
         log(f"promote: {len(todo)} images to vet once the install test passes, {n_vetted} vetted already, of {len(packages)}")
         todo = []
-    for p in todo:
-        # The .built version tagged as vetted (a tag never moves).
-        if not reg.tag(registry.recipe_tag(p["recipe"], "built"), registry.recipe_tag(p["recipe"]), p["image"]):
+    # The .built version tagged as vetted (a tag never moves), 8 at once:
+    # every part first, then the recipes' own packages, so that a recipe's
+    # own vetted tag, its last, stands for its parts too.
+    def vet(p):
+        if not reg.tag(registry.recipe_tag(p["recipe"], "built", p["part"]), registry.recipe_tag(p["recipe"], part=p["part"]),
+                       p["image"]):
             fatal(f"cache: could not promote {p['name']}")
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        list(pool.map(vet, [p for p in todo if p["part"] is not None]))
+        list(pool.map(vet, [p for p in todo if p["part"] is None]))
     if not hold:
         log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
     publish(reg, packages, the_plan, native, hold, out)

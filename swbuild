@@ -108,16 +108,28 @@ recipe_arg() {
 # VERSION or a build environment (SWBUILD, and SWBUILD_ENV when it is
 # empty, from a file it sources: there is no default, on purpose), or
 # with a KEEP: keep marks are gone (the user, 2026-12-12: groups replaced
-# them; the base a system boots is the package system, sw/system).
+# them; the base a system boots is the package system, sw/system).  Its
+# PARTS into recipe_parts and recipe_part_needs (recipe_parts_read).
 recipe_eval() {
-    local back="$PWD"
+    local back="$PWD" var
     unset -f MAKE CHECK INSTALL SWBUILD_ENV
     unset SWBUILD
     unset KEEP
-    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() CHECKS=()
+    # The NAME_NEEDS of every part read so far gone (part_names): a part
+    # whose recipe forgot its NEEDS must not find another recipe's.  (An
+    # array of that name that a recipe set for no part of its own is
+    # left: listing every variable here, for each of the plan's recipes,
+    # costs a subshell each.  A part it stood in for fails its build,
+    # which reads its recipe alone.)
+    for var in "${!part_names[@]}"
+    do
+        unset "${var}_NEEDS"
+    done
+    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() CHECKS=() PARTS=()
     cd "$1"
     builtin source "./$2"
     cd "$back"
+    recipe_parts_read "$2"
     # VERSION names the image, by which a line is known as PKG's
     # (image_parts, VERSION after the last -): a digit first, and no -.
     if ! [[ "$VERSION" =~ ^[0-9][a-zA-Z0-9._+]*$ ]]
@@ -160,6 +172,76 @@ recipe_eval() {
         fi
     fi
 }
+
+# PARTS (see NOTES, "PARTS: one recipe, several packages"): more packages
+# from the recipe's one build, PKG-PART for each PART, each a package like
+# any other (its image, mounted at /sw/PKG-PART, and its line).  A part's
+# NEEDS are the array NAME_NEEDS, NAME the part's own (part_var), which
+# the recipe must declare, empty or not: no part NEEDS anything, its
+# recipe's package included, unless it says so.  INSTALL installs its
+# files under NAME_DESTDIR, as the package's under DESTDIR.  Read with the
+# recipe, as its NEEDS are, never from what a build makes.
+#
+# part_var VAR PART: into VAR, PART's NAME: upper-cased, - as _ (part
+# locale-de's NEEDS are LOCALE_DE_NEEDS).
+part_var() {
+    local -n __pv="$1"
+    __pv="${2^^}"
+    __pv="${__pv//-/_}"
+}
+
+# The longest part: its tags in the cache, <recipe-checksum>-PART.built,
+# are OCI tags, at most 128 characters.
+PART_MAX=57 # 128, less 64 (the checksum), 1 (-) and 6 (.built)
+
+# recipe_parts_read PKG: the PARTS of the recipe PKG just sourced, into
+# recipe_parts, and by part its NEEDS (NAME_NEEDS, space-separated) into
+# recipe_part_needs; fatal on a part that is no plain name of its own
+# (letters, digits and -, a letter first: its NAME a shell variable's),
+# that would read as a -passN build of PKG's (PKG-pass1), or whose NAME
+# is another part's (Doc and doc) or BUILD (BUILD_NEEDS is the recipe's);
+# and on one with no NAME_NEEDS array.  The names its NEEDS give are
+# checked as the recipe's are, by the plan (plan_load).
+recipe_parts_read() {
+    local part var decl
+    local -A by_var=()
+    recipe_parts=()
+    recipe_part_needs=()
+    for part in "${PARTS[@]}"
+    do
+        if ! [[ "$part" =~ ^[a-zA-Z][a-zA-Z0-9-]*$ ]] || (( ${#part} > PART_MAX ))
+        then
+            fatal "invalid part in $1's PARTS: '$part' (a letter, then letters, digits or -, at most $PART_MAX)"
+        fi
+        if [[ "$part" == pass+([0-9]) ]]
+        then
+            fatal "part $part of $1: $1-$part would be a -passN build of $1"
+        fi
+        part_var var "$part"
+        if test "$var" == "BUILD"
+        then
+            fatal "part $part of $1: its NEEDS would be BUILD_NEEDS, the recipe's own"
+        fi
+        if test -n "${by_var[$var]:-}"
+        then
+            fatal "parts ${by_var[$var]} and $part of $1 are both ${var} (${var}_NEEDS, ${var}_DESTDIR): one NAME a part"
+        fi
+        by_var["$var"]="$part" part_names["$var"]=1
+        # (An array of that very name: compgen's, -X keeping only it; no
+        # subshell, for glibc's 200 parts.)
+        if ! compgen -A arrayvar -X "!${var}_NEEDS" "${var}_NEEDS" > /dev/null
+        then
+            fatal "part $part of $1 has no ${var}_NEEDS array (${var}_NEEDS=(), if it NEEDS nothing)"
+        fi
+        # (The array's words, by indirection: ${!decl} of NAME_NEEDS[*];
+        # - for an empty one, which set -u takes for unset there.)
+        decl="${var}_NEEDS[*]"
+        recipe_parts+=("$part")
+        recipe_part_needs["$part"]="${!decl-}"
+    done
+}
+declare -a recipe_parts=()
+declare -A recipe_part_needs=() part_names=()
 
 # as_root: root again (the saved uid), for one of swbuild's own steps in a
 # subshell.
@@ -840,8 +922,7 @@ mount_chroot_shm() {
 # fs_line FS VAR: into the associative array VAR, the line FS (NULL:
 # none) as fs, and its source, its image's sha256 (in its name:
 # image_sum) and its recipe checksum as src, img and chk, each empty
-# without; 1 if FS is NULL.  fstab_get TABLE PKG VAR: the same of PKG's
-# line of TABLE (table_names: of any version).
+# without; 1 if FS is NULL.
 fs_line() {
     local -n __fl="$2"
     local __fl_v
@@ -861,11 +942,6 @@ fs_line() {
         __fl[chk]="$__fl_v"
     fi
 }
-fstab_get() {
-    local -A lines=()
-    table_names lines "$1"
-    fs_line "${lines[$2]:-$NULL}" "$3"
-}
 
 # fstab_line TABLE FS PKG SRC NEEDS RECIPE: the line FS of TABLE (a new
 # one, added to TABLE, if NULL) made PKG's: the image SRC (its sha256 in
@@ -884,19 +960,32 @@ fstab_line() {
     call mnt_fs_set_options "$fs" "string:${needs:+X-fluffy.needs=\"$needs\",}X-fluffy.recipe-checksum=$6"
 }
 
-# fstab_register PKG SRC NEEDS RECIPE: PKG's line in the fstab set
-# (fstab_line) and saved; an earlier image of it removed.
+# fstab_register RECIPE PKG SRC NEEDS...: each PKG's line in the fstab
+# set (fstab_line), its image SRC, its NEEDS and the RECIPE checksum, all
+# saved at once (a recipe's own package and its parts, from one build);
+# each one's earlier image removed.
 fstab_register() {
-    local t
-    local -A old=()
+    local t chk="$1"
+    local -a gone=()
+    local -A old=() lines=()
+    shift
     table_load t "$FSTAB"
-    fstab_get "$t" "$1" old || true
-    fstab_line "$t" "${old[fs]}" "$@"
+    table_names lines "$t"
+    while (( $# > 0 ))
+    do
+        fs_line "${lines[$1]:-$NULL}" old || true
+        fstab_line "$t" "${old[fs]}" "$1" "$2" "$3" "$chk"
+        if test -n "${old[src]}" && test "${old[src]}" != "$2"
+        then
+            gone+=("${old[src]}")
+        fi
+        shift 3
+    done
     table_save "$t" "$FSTAB"
     dlcall mnt_free_table "$t"
-    if test -n "${old[src]}" && test "${old[src]}" != "$2"
+    if (( ${#gone[@]} > 0 ))
     then
-        rm -f "${old[src]}"
+        rm -f -- "${gone[@]}"
     fi
 }
 
@@ -1188,7 +1277,8 @@ tool_env() {
 }
 
 # phase_mounts PHASE DIR SUB: what a phase sees: /sw read-only, its
-# /sw/.build behind a tmpfs (writable only for INSTALL's DESTDIR), /work
+# /sw/.build behind a tmpfs (writable only for INSTALL's DESTDIR, and each
+# part's NAME_DESTDIR, /sw/.build/parts/PART), /work
 # $work_dir/src read-only but for the source directory DIR (SUB under it),
 # writable (MAKE, INSTALL) or overlaid (CHECK).  Without a source
 # directory, /work is DIR; with DIRECTORY entries, MAKE moves them, so
@@ -1202,6 +1292,13 @@ phase_mounts() {
         call mount string:tmpfs string:/sw/.build string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
         make_dirs "/sw/.build/destdir/sw/$mount_pkg"
         call mount "string:$work_dir/installed" "string:/sw/.build/destdir/sw/$mount_pkg" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
+        local part name
+        for part in "${recipe_parts[@]}"
+        do
+            mount_name name "$pkg-$part"
+            make_dirs "/sw/.build/parts/$part/sw/$name"
+            call mount "string:$work_dir/parts/$part" "string:/sw/.build/parts/$part/sw/$name" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
+        done
         call mount string:none string:/sw/.build "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
     else
         call mount string:tmpfs string:/sw/.build string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV | MS_RDONLY ))" string:mode=0555
@@ -1236,8 +1333,9 @@ phase_mounts() {
 # lockdown_exec PHASE [ARG]: the recipe's MAKE, CHECK or INSTALL, as the build
 # user, with exactly its BUILD_NEEDS, $work_dir/src at /work (ARCHIVES[1..N]
 # beside the source, as ../<file>), no network, nothing else writable;
-# INSTALL with DESTDIR, and nothing more (a program INSTALL runs from
-# what it installed is named by the recipe, under $DESTDIR).
+# INSTALL with DESTDIR, each part's NAME_DESTDIR (part_var), and
+# nothing more (a program INSTALL runs from what it installed is named by
+# the recipe, under $DESTDIR).
 lockdown_exec() (
     local wd="$PWD" src_root="$work_dir/src" sub=""
     case "$1" in
@@ -1251,7 +1349,7 @@ lockdown_exec() (
     esac
     case "$1" in
         CHECK) mkdir -p "$work_dir/test-results" "$work_dir/test-work" ;;
-        INSTALL) mkdir -p "$work_dir/installed" ;;
+        INSTALL) mkdir -p "$work_dir/installed" "${recipe_parts[@]/#/$work_dir/parts/}" ;;
     esac
     sandbox_tools "${BUILD_NEEDS[@]}"
     phase_mounts "$1" "$wd" "$sub"
@@ -1264,20 +1362,26 @@ lockdown_exec() (
     if test "$1" == "INSTALL"
     then
         export DESTDIR=/sw/.build/destdir
+        local part var
+        for part in "${recipe_parts[@]}"
+        do
+            part_var var "$part"
+            export "${var}_DESTDIR=/sw/.build/parts/$part"
+        done
     fi
     "$@"
 )
 
-# squashfs_exec STEP: STEP, as root, in a sandbox (sandbox_ns), with the
-# store, /var/sw, writable, where STEP writes (the image, the deferred
-# tree), and /sw as it is: the build tool's tree (SWBUILD and all it
-# NEEDS, build_in_root's), or none (the host's tools).
+# squashfs_exec STEP [ARG...]: STEP ARGs, as root, in a sandbox
+# (sandbox_ns), with the store, /var/sw, writable, where STEP writes (an
+# image, the deferred tree), and /sw as it is: the build tool's tree
+# (SWBUILD and all it NEEDS, build_in_root's), or none (the host's tools).
 squashfs_exec() (
     local wd="$PWD"
     sandbox_ns
     sandbox_root "$wd"
     sandbox_env
-    "$1"
+    "$@"
 )
 
 # install_notices SRC DEST: SRC's top-level licence and notice files
@@ -1329,21 +1433,28 @@ run_checks() {
 }
 
 # Below, in build_single_pkg's subshell: its pkg, progress, recipe_chk,
-# mount_pkg, work_dir, phase_log, src_dir, squashfs_new, the archives and
-# ci_mode.
+# mount_pkg, work_dir, phase_log, src_dir, the archives, the recipe's
+# parts (recipe_parts, recipe_part_needs) and ci_mode.  What INSTALL
+# installs goes into $work_dir/installed, the package's root, and each
+# part's into $work_dir/parts/PART.
 
 # clear_work: the build's work area gone, as root: CHECK's overlay leaves
 # directories only root may remove.
 clear_work() (
     as_root
-    rm -rf "$work_dir"/{src,installed,test-results,test-work}
+    rm -rf "$work_dir"/{src,installed,parts,test-results,test-work}
 )
 
-# squash_image: the image of what INSTALL installed, as it installed it
-# (what a package doesn't ship, its recipe deletes: drop.common).
-squash_image() {
-    rm -f "$squashfs_new"
-    mksquashfs "$work_dir/installed" "$squashfs_new" -all-root -comp zstd -quiet -no-progress
+# squash_images DIR NEW...: for each DIR, what INSTALL installed into a
+# package's root, the image NEW, as it installed it (what a package
+# doesn't ship, its recipe deletes: drop.common).
+squash_images() {
+    while (( $# > 0 ))
+    do
+        rm -f "$2"
+        mksquashfs "$1" "$2" -all-root -comp zstd -quiet -no-progress
+        shift 2
+    done
 }
 
 # build_in_root: the package built by swbuild run again in FLUFFY's root
@@ -1463,7 +1574,7 @@ place_archive() {
 fetch_sources() {
     local i
     clear_work
-    mkdir -p "$work_dir/src" "$work_dir/installed"
+    mkdir -p "$work_dir/src" "$work_dir/installed" "${recipe_parts[@]/#/$work_dir/parts/}"
     # Saved-uid and saved-gid 0 dropped for good before any download or
     # extraction.
     (
@@ -1487,31 +1598,54 @@ squash_tree() {
     mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
 }
 
-# package_image (PACKAGE): the notices added, the image made and
-# registered.  install_notices runs as the build user, whose INSTALL left
-# the tree, with swbuild's tools: as root it would follow a source's
-# symlink to a file only root may read.
+# package_image (PACKAGE): for the package and each part, the notices
+# added, the image made; then their lines registered, together.
+# install_notices runs as the build user, whose INSTALL left the tree,
+# with swbuild's tools: as root it would follow a source's symlink to a
+# file only root may read.  (The notices go into every image, a part's
+# too: each is a package, shipped on its own.)
 package_image() {
-    local img_chk img
+    local img_chk img i part dir
+    local -a pkgs=("$pkg") dirs=("$work_dir/installed") needs=("${NEEDS[*]}") lines=() squash=()
+    for part in "${recipe_parts[@]}"
+    do
+        pkgs+=("$pkg-$part") dirs+=("$work_dir/parts/$part") needs+=("${recipe_part_needs[$part]}")
+    done
     # Out of the sources, which clear_work removes.
     cd "$work_dir"
     if test -n "${arc_into[0]:-}"
     then
-        ( umask 022; install_notices "$src_dir" "$work_dir/installed" )
+        (
+            umask 022
+            for dir in "${dirs[@]}"
+            do
+                install_notices "$src_dir" "$dir"
+            done
+        )
     fi
-    squashfs_exec squash_image
+    # Each image, until its sha256 names it, PKG-VERSION.squashfs.new: all
+    # in one sandbox.
+    for i in "${!pkgs[@]}"
+    do
+        squash+=("${dirs[i]}" "/var/sw/${pkgs[i]}-$VERSION.squashfs.new")
+    done
+    squashfs_exec squash_images "${squash[@]}"
     (
         as_root
-        # Named by its sha256 (image_path); the same image keeps its file.
-        sha256_hash "$squashfs_new" img_chk
-        image_path img "$pkg" "$VERSION" "$img_chk"
-        if check_sha256 "$img" "$img_chk"
-        then
-            rm -f "$squashfs_new"
-        else
-            mv -f "$squashfs_new" "$img"
-        fi
-        fstab_register "$pkg" "$img" "${NEEDS[*]}" "$recipe_chk"
+        for i in "${!pkgs[@]}"
+        do
+            # Named by its sha256 (image_path); the same image keeps its file.
+            sha256_hash "/var/sw/${pkgs[i]}-$VERSION.squashfs.new" img_chk
+            image_path img "${pkgs[i]}" "$VERSION" "$img_chk"
+            if check_sha256 "$img" "$img_chk"
+            then
+                rm -f "/var/sw/${pkgs[i]}-$VERSION.squashfs.new"
+            else
+                mv -f "/var/sw/${pkgs[i]}-$VERSION.squashfs.new" "$img"
+            fi
+            lines+=("${pkgs[i]}" "$img" "${needs[i]}")
+        done
+        fstab_register "$recipe_chk" "${lines[@]}"
         clear_work
     )
     rm -f "$phase_log"
@@ -1546,8 +1680,6 @@ build_single_pkg() {
         recipe_eval "$recipe_dir" "$pkg"
         parse_archives "$pkg" "$VERSION"
         src_dir="$work_dir/src${arc_into[0]:+/${arc_into[0]}}"
-        # (The image, until its sha256 names it: package_image.)
-        squashfs_new="/var/sw/$pkg-$VERSION.squashfs.new"
 
         # On the host's tools (no build tool, SWBUILD), only into a root.
         if test -z "$SWBUILD" && test -z "${FLUFFY:-}"
@@ -1662,9 +1794,17 @@ format_recipe_mime() {
 
 # The plan (plan_pkgs), one per process, as global arrays by package name:
 # targets and order; pkg_dir, pkg_ver (VERSION), pkg_bneeds (SWBUILD and
-# BUILD_NEEDS), pkg_needs, pkg_sourced, pkg_has_check and pkg_checks; pkg_mounts
-# (plan_mounts); and plan_resolve's pkg_recipe_chk, pkg_img_chk,
-# plan_state and cache_tag.
+# BUILD_NEEDS), pkg_needs, pkg_sourced, pkg_has_check and pkg_checks;
+# pkg_recipe, the recipe a package is built by, and pkg_parts, a recipe's
+# parts' packages (PARTS); pkg_mounts (plan_mounts); and plan_resolve's
+# pkg_recipe_chk, pkg_img_chk, plan_state and cache_tag.
+#
+# A part (PKG-PART) is a package of the plan like any other, its NEEDS
+# its own, but built by its recipe's build: its pkg_recipe is PKG, its
+# pkg_dir and pkg_ver PKG's, and its pkg_bneeds PKG's (what its build
+# mounts is PKG's), with no CHECK of its own (PKG's checks the build).
+# In order, a recipe's parts follow it; what a recipe makes is resolved,
+# built, fetched and cached as one (plan_resolve).
 #
 # Natively (plan_native set; no CROSS): the two worlds pinned at plan time
 # (world_opts), native_1 and cross_world, fstabs' paths, whose lines of
@@ -1677,9 +1817,22 @@ format_recipe_mime() {
 plan_native="" native_1="" cross_world=""
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=() pkg_checks=()
+declare -A pkg_recipe=() pkg_parts=()
 declare -A pkg_mounts=() bneeds_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=() cache_tag=()
 declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
+
+# with_parts VAR RECIPE...: into VAR, RECIPEs' packages, each recipe's
+# own then its parts' (pkg_parts), in RECIPEs' order.
+with_parts() {
+    local -n __wp="$1"
+    local r
+    __wp=()
+    for r in "${@:2}"
+    do
+        __wp+=("$r" ${pkg_parts[$r]:-})
+    done
+}
 
 # plan_load RECIPE...: the plan, each recipe sourced once, printed as the
 # arrays' declarations; run in a subshell, so recipes' definitions stay
@@ -1687,6 +1840,7 @@ declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
 plan_load() {
     local -a targets=() order=() root_nodes=()
     local -A pkg_dir=() pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=() pkg_checks=() branch_pin=()
+    local -A pkg_recipe=() pkg_parts=()
 
     # in_dir PKG DIR: PKG's recipe is DIR/PKG; fatal if it was another's.
     in_dir() {
@@ -1708,7 +1862,8 @@ plan_load() {
             fatal "recipe file not found: $dir/$pkg_name"
         fi
 
-        local -a recipe_sourced=()
+        local -a recipe_sourced=() recipe_parts=()
+        local -A recipe_part_needs=()
         recipe_eval "$dir" "$pkg_name"
 
         # A file:// archive is a file of the checkout's own, beside the
@@ -1762,23 +1917,6 @@ plan_load() {
             branch_pin["${ARCHIVES[a+1]}"]="${ARCHIVES[a]} $pkg_name"
         done
 
-        local need kind
-        for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}" ${SWBUILD:+"SWBUILD:$SWBUILD"}
-        do
-            kind="${need%%:*}" need="${need#*:}"
-            # (A name already found in this directory was checked then.)
-            if test "${pkg_dir[$need]:-}" == "$dir"
-            then
-                continue
-            fi
-            require_plain_name "$need" "invalid package name: $need (in $kind of $pkg_name)"
-            if ! test -f "$dir/$need"
-            then
-                fatal "recipe file not found: $dir/$need (in $kind of $pkg_name)"
-            fi
-            in_dir "$need" "$dir"
-        done
-
         pkg_sourced["$pkg_name"]="${recipe_sourced[*]}"
         pkg_ver["$pkg_name"]="$VERSION"
         pkg_needs["$pkg_name"]="${NEEDS[*]}"
@@ -1788,20 +1926,102 @@ plan_load() {
         then
             pkg_has_check["$pkg_name"]=1
         fi
+        pkg_recipe["$pkg_name"]="$pkg_name"
 
         local -a bneeds=(${SWBUILD:+"$SWBUILD"} "${BUILD_NEEDS[@]}")
         pkg_bneeds["$pkg_name"]="${bneeds[*]}"
+
+        # Its parts, each a package: built as it is, by its build (its
+        # BUILD_NEEDS, its VERSION), its NEEDS its own.  A part's name is no
+        # recipe's, and no other recipe's part's.
+        local part p var
+        local -a parts=() named=()
+        for part in "${recipe_parts[@]}"
+        do
+            p="$pkg_name-$part"
+            if test -e "$dir/$p"
+            then
+                fatal "$dir/$pkg_name's part $part is $p, but $dir/$p is a recipe: a name is one package's"
+            fi
+            if test -n "${pkg_recipe[$p]:-}"
+            then
+                fatal "$p is a part of both $dir/${pkg_recipe[$p]} and $dir/$pkg_name: a name is one package's"
+            fi
+            in_dir "$p" "$dir"
+            pkg_recipe["$p"]="$pkg_name"
+            pkg_ver["$p"]="$VERSION"
+            pkg_needs["$p"]="${recipe_part_needs[$part]}"
+            pkg_bneeds["$p"]="${bneeds[*]}"
+            pkg_checks["$p"]=""
+            pkg_has_check["$p"]=0
+            parts+=("$p")
+            part_var var "$part"
+            for f in ${recipe_part_needs[$part]}
+            do
+                named+=("${var}_NEEDS:$f")
+            done
+        done
+        if (( ${#parts[@]} > 0 ))
+        then
+            pkg_parts["$pkg_name"]="${parts[*]}"
+        fi
+
+        # Each name it gives, a recipe beside it or a part of one.  (The
+        # list is made before the loop, whose part_owner may read another
+        # recipe, over this one's variables.)
+        local need kind
+        for need in "${NEEDS[@]/#/NEEDS:}" "${BUILD_NEEDS[@]/#/BUILD_NEEDS:}" ${SWBUILD:+"SWBUILD:$SWBUILD"} "${named[@]}"
+        do
+            kind="${need%%:*}" need="${need#*:}"
+            # (A name already found in this directory was checked then.)
+            if test "${pkg_dir[$need]:-}" == "$dir"
+            then
+                continue
+            fi
+            require_plain_name "$need" "invalid package name: $need (in $kind of $pkg_name)"
+            if test -f "$dir/$need"
+            then
+                in_dir "$need" "$dir"
+            else
+                part_owner "$need" "$dir" "$kind of $pkg_name"
+            fi
+        done
+    }
+
+    # part_owner NAME DIR WHAT: NAME, which names no recipe in DIR, a part
+    # of a recipe there (pkg_recipe): of one whose name NAME starts with,
+    # then a -, its part the rest (foo-doc, foo's part doc).  Each such
+    # recipe is read, and two that make NAME are fatal as they are read
+    # (load_pkg_meta); none is, naming WHAT named it.
+    part_owner() {
+        local stem="$1"
+        while [[ "$stem" == *-* ]]
+        do
+            stem="${stem%-*}"
+            if test -f "$2/$stem"
+            then
+                in_dir "$stem" "$2"
+                load_pkg_meta "$stem"
+            fi
+        done
+        if test "${pkg_dir[$1]:-}" != "$2"
+        then
+            fatal "recipe file not found: $2/$1, and no recipe there has it among its PARTS (in $3)"
+        fi
     }
 
     # A package's build needs its BUILD_NEEDS to run; to run, it needs
-    # its build and its NEEDS to run.
+    # its recipe's build and its NEEDS to run.
     build_step() {
         local mode="${1%%:*}" pkg_name="${1#*:}" dep
-        load_pkg_meta "$pkg_name"
+        if test -z "${pkg_recipe[$pkg_name]:-}"
+        then
+            load_pkg_meta "$pkg_name"
+        fi
         case "$mode" in
             build) for dep in ${pkg_bneeds[$pkg_name]:-}; do step_deps+=("run:$dep"); done ;;
             run)
-                step_deps+=("build:$pkg_name")
+                step_deps+=("build:${pkg_recipe[$pkg_name]}")
                 for dep in ${pkg_needs[$pkg_name]:-}; do step_deps+=("run:$dep"); done
                 ;;
             *) fatal "unknown plan mode: $mode" ;;
@@ -1817,8 +2037,46 @@ plan_load() {
         root_nodes+=("build:$recipe_name")
     done
 
-    local -a pin_files=() pin_sums=() pin_of=()
-    dfs ${plan_native:+-s} order build_step "${root_nodes[@]}"
+    # A recipe's packages are one set: one of them needed to run, its
+    # recipe is built, and every one of them is a package of the plan, so
+    # each runs, its NEEDS with it (a world is every line its NEEDS name).
+    # So once a package runs, its recipe's others do too: roots after the
+    # targets', until none is new.  (A recipe without parts adds none.)
+    local -a pin_files=() pin_sums=() pin_of=() more=() extra=()
+    local node q
+    local -A runs=()
+    while true
+    do
+        dfs ${plan_native:+-s} order build_step "${root_nodes[@]}" "${extra[@]}"
+        runs=() more=()
+        for node in "${order[@]}"
+        do
+            if [[ "$node" == run:* ]]
+            then
+                runs["${node#run:}"]=1
+            fi
+        done
+        for node in "${order[@]}"
+        do
+            if ! [[ "$node" == run:* ]]
+            then
+                continue
+            fi
+            for q in "${pkg_recipe[${node#run:}]}" ${pkg_parts[${pkg_recipe[${node#run:}]}]:-}
+            do
+                if test -z "${runs[$q]:-}"
+                then
+                    runs["$q"]=1
+                    more+=("run:$q")
+                fi
+            done
+        done
+        if (( ${#more[@]} == 0 ))
+        then
+            break
+        fi
+        extra+=("${more[@]}")
+    done
     if (( ${#pin_files[@]} > 0 ))
     then
         local i sum
@@ -1837,17 +2095,17 @@ plan_load() {
         fi
     fi
 
-    local node
-    local -a pkgs=()
+    # The packages: each recipe built, in build order, its parts after it.
+    local -a recipes=()
     for node in "${order[@]}"
     do
         if [[ "$node" == build:* ]]
         then
-            pkgs+=("${node#build:}")
+            recipes+=("${node#build:}")
         fi
     done
-    order=("${pkgs[@]}")
-    declare -p targets order pkg_dir pkg_ver pkg_bneeds pkg_sourced pkg_needs pkg_has_check pkg_checks
+    with_parts order "${recipes[@]}"
+    declare -p targets order pkg_dir pkg_ver pkg_bneeds pkg_sourced pkg_needs pkg_has_check pkg_checks pkg_recipe pkg_parts
 }
 
 # plan_pkgs RECIPE...: the plan (plan_load) as globals, with each
@@ -2133,14 +2391,15 @@ cmd_build() {
         native_targets build
     fi
 
-    local next t
-    local -A built=()
+    local next t q
+    local -A built=() lines=()
     while true
     do
         plan_resolve
+        # (A recipe's parts, after it in order, are built with it.)
         for next in "${order[@]}"
         do
-            if test "${plan_state[$next]:-}" == "build"
+            if test "${plan_state[$next]:-}" == "build" && test "${pkg_recipe[$next]}" == "$next"
             then
                 break
             fi
@@ -2156,36 +2415,43 @@ cmd_build() {
             native_inputs "$next"
         fi
         build_single_pkg "${pkg_dir[$next]}/$next" "$(plan_label "$next")" "${pkg_recipe_chk[$next]}"
+        # Its lines, its own package's and its parts'.
         table_load t "$FSTAB"
-        if ! fstab_get "$t" "$next" built
-        then
-            fatal "failed to locate registered fstab entry for $next after build"
-        fi
+        table_names lines "$t"
+        for q in "$next" ${pkg_parts[$next]:-}
+        do
+            if ! fs_line "${lines[$q]:-$NULL}" built
+            then
+                fatal "failed to locate registered fstab entry for $q after build"
+            fi
+            if test -z "${built[img]}"
+            then
+                fatal "$q's line after its build names no image by its sha256: ${built[src]}"
+            fi
+            pkg_img_chk["$q"]="${built[img]}" plan_state["$q"]=here
+        done
         dlcall mnt_free_table "$t"
-        if test -z "${built[img]}"
-        then
-            fatal "$next's line after its build names no image by its sha256: ${built[src]}"
-        fi
-        pkg_img_chk["$next"]="${built[img]}" plan_state["$next"]=here
     done
 }
 
-# built_here_step PKG: dfs's step, what PKG mounts from a build here
-# (mount_from's :build:), by pkg_mounts, worked out (plan_mounts).
+# built_here_step RECIPE: dfs's step, the recipes of what RECIPE's build
+# mounts from a build here (mount_from's :build:), by pkg_mounts, worked
+# out (plan_mounts): a part mounted waits for its recipe's build.
 built_here_step() {
     local m
     for m in ${pkg_mounts[$1]}
     do
         if [[ "${mount_from[$m]}" == *:build:* ]]
         then
-            step_deps+=("$m")
+            step_deps+=("${pkg_recipe[$m]}")
         fi
     done
 }
 
 # native_targets CMD: natively, the packages to build (or check): the
-# targets, and those built here by rule 2 that they mount, recursively;
-# every other package of the plan an input (plan_state).
+# targets' recipes, and those built here by rule 2 that they mount,
+# recursively, each with its parts; every other package of the plan an
+# input (plan_state).
 native_targets() {
     local pkg
     local -a want_l=()
@@ -2196,6 +2462,7 @@ native_targets() {
         plan_mounts "$pkg"
     done
     dfs want_l built_here_step "${targets[@]}"
+    with_parts want_l "${want_l[@]}"
     for pkg in "${want_l[@]}"
     do
         want["$pkg"]=1
@@ -2267,7 +2534,8 @@ native_inputs() {
 }
 
 # build_deferred RECIPE [REBUILD] (CI's build step): only RECIPE's
-# package built, CHECK deferred, and only what its build mounts fetched;
+# packages built (its own and its parts'), CHECK deferred, and only what
+# its build mounts fetched;
 # the rest of its plan by the lines the step was given, one missing being
 # fatal.  A target the cache has only gets its line, nothing fetched;
 # with REBUILD (--rebuild: a verify build's, ci/cache.py), it is built
@@ -2281,14 +2549,15 @@ build_deferred() {
         native_targets build
     fi
     local target="${targets[0]}" pkg
-    local -a need=()
+    local -a need=() made=()
     plan_mounts "$target"
     read -ra need <<< "${pkg_mounts[$target]}"
+    made=("$target" ${pkg_parts[$target]:-})
     rm -f "$tree_file"
     plan_resolve
     for pkg in "${order[@]}"
     do
-        if test "$pkg" != "$target" && test "${plan_state[$pkg]:-}" == "build"
+        if test "${pkg_recipe[$pkg]}" != "$target" && test "${plan_state[$pkg]:-}" == "build"
         then
             fatal "defer $target: the fstab has no line of $pkg's recipe, which CI's steps are given"
         fi
@@ -2296,12 +2565,18 @@ build_deferred() {
     if test -n "${2:-}" && test "${plan_state[$target]:-}" != "build"
     then
         log "$target $(plan_label "$target"): verify: built again (its image is ${plan_state[$target]:-unknown})"
-        plan_state["$target"]=build
+        for pkg in "${made[@]}"
+        do
+            plan_state["$pkg"]=build
+        done
     fi
     if test "${plan_state[$target]:-}" == "cache"
     then
-        plan_register "$target"
-        log "$target $(plan_label "$target"): CACHED"
+        plan_register "${made[@]}"
+        for pkg in "${made[@]}"
+        do
+            log "$pkg $(plan_label "$pkg"): CACHED"
+        done
         return 0
     fi
     plan_fetch "${need[@]}"
@@ -2473,15 +2748,31 @@ plan_register() {
     fi
 }
 
-# plan_resolve: each package not resolved yet whose build's mounts are
-# known, by its recipe checksum (worked out, never taken from a line), into
-# plan_state:
-#   line   the fstab's line is its recipe's, and, in a local build, its
-#          image is here or a registry is set to fetch it from;
-#   cache  else a cache tag of its recipe names its image, the tag found
-#          in cache_tag (a local build and resolve look up every package,
-#          a CI build step only its target, other CI steps none);
-#   build  neither.
+# pkg_tag VAR PKG [SUFFIX]: into VAR, the cache's tag of PKG's image, by
+# its recipe checksum (see NOTES, "The cache's tags by recipe checksum"):
+# the checksum alone for a recipe's own package, and for its part PART
+# the checksum, -, and PART (the image of foo-doc, <checksum>-doc); then
+# SUFFIX (.built).  A recipe's tags name no package, only its own parts.
+pkg_tag() {
+    local r="${pkg_recipe[$2]}"
+    if test "$r" == "$2"
+    then
+        printf -v "$1" '%s%s' "${pkg_recipe_chk[$2]}" "${3:-}"
+    else
+        printf -v "$1" '%s-%s%s' "${pkg_recipe_chk[$2]}" "${2#"$r"-}" "${3:-}"
+    fi
+}
+
+# plan_resolve: each recipe not resolved yet whose build's mounts are
+# known, by its recipe checksum (worked out, never taken from a line), its
+# packages (its own and its parts') as one, into plan_state:
+#   line   the fstab's line of each is its recipe's, and, in a local
+#          build, its image is here or a registry is set to fetch it from;
+#   cache  else a cache tag of its recipe names the image of each, all
+#          vetted or all .built (pkg_tag), the tag found in cache_tag (a
+#          local build and resolve look up every package, a CI build step
+#          only its target's, other CI steps none);
+#   build  neither: one image missing builds them all.
 # A package whose build mounts one still to be built waits for its image,
 # so a rebuild giving the same image changes no checksum after it.  The
 # plan's order puts each package after what it mounts, so one pass
@@ -2491,9 +2782,9 @@ plan_register() {
 # looked up together (reg_image_digests: vetted, and with cache_unvetted
 # .built, at once), and another pass follows while any was looked up.
 plan_resolve() {
-    local pkg chk b ready tag t mime="$FSTAB.recipe.$$" pass=1
-    local -a ask=() tags=()
-    local -A lines=() found=() l=()
+    local pkg chk b ready tag t mime="$FSTAB.recipe.$$" pass=1 q suffix all
+    local -a ask=() tags=() made=()
+    local -A lines=() found=() l=() img=()
     table_load t "$FSTAB"
     table_names lines "$t"
     while test -n "$pass"
@@ -2501,7 +2792,8 @@ plan_resolve() {
         pass="" ask=()
         for pkg in "${order[@]}"
         do
-            if test -n "${plan_state[$pkg]:-}"
+            # (A part is resolved with its recipe, before it in order.)
+            if test -n "${plan_state[$pkg]:-}" || test "${pkg_recipe[$pkg]}" != "$pkg"
             then
                 continue
             fi
@@ -2521,16 +2813,30 @@ plan_resolve() {
             # (The manifest in a file, sha256sum its one process: no subshells.)
             format_recipe_mime "$pkg" > "$mime"
             read -r chk _ < <(sha256sum < "$mime")
-            pkg_recipe_chk["$pkg"]="$chk"
-            fs_line "${lines[$pkg]:-$NULL}" l || true
-            if test -n "${l[img]}" && test "${l[chk]}" == "$chk" &&
-                { test -n "$ci_mode" || check_sha256 "${l[src]}" "${l[img]}" || cache_enabled; }
-            then
-                pkg_img_chk["$pkg"]="${l[img]}" plan_state["$pkg"]=line
-                continue
-            fi
-            plan_state["$pkg"]=build
-            if ! cache_enabled
+            made=("$pkg" ${pkg_parts[$pkg]:-})
+            all=1 img=()
+            for q in "${made[@]}"
+            do
+                pkg_recipe_chk["$q"]="$chk"
+                fs_line "${lines[$q]:-$NULL}" l || true
+                if test -n "${l[img]}" && test "${l[chk]}" == "$chk" &&
+                    { test -n "$ci_mode" || check_sha256 "${l[src]}" "${l[img]}" || cache_enabled; }
+                then
+                    img["$q"]="${l[img]}"
+                else
+                    all=""
+                fi
+            done
+            for q in "${made[@]}"
+            do
+                if test -n "$all"
+                then
+                    pkg_img_chk["$q"]="${img[$q]}" plan_state["$q"]=line
+                else
+                    plan_state["$q"]=build
+                fi
+            done
+            if test -n "$all" || ! cache_enabled
             then
                 continue
             fi
@@ -2550,22 +2856,43 @@ plan_resolve() {
             tags=()
             for pkg in "${ask[@]}"
             do
-                tags+=("${pkg_recipe_chk[$pkg]}" ${cache_unvetted:+"${pkg_recipe_chk[$pkg]}.built"})
+                for q in "$pkg" ${pkg_parts[$pkg]:-}
+                do
+                    for suffix in "" ${cache_unvetted:+.built}
+                    do
+                        pkg_tag tag "$q" "$suffix"
+                        tags+=("$tag")
+                    done
+                done
             done
             mkdir "$mime.d"
             reg_image_digests found "$mime.d" "${tags[@]}"
             rmdir "$mime.d"
             for pkg in "${ask[@]}"
             do
-                chk="${pkg_recipe_chk[$pkg]}"
-                for tag in "$chk" ${cache_unvetted:+"$chk.built"}
+                made=("$pkg" ${pkg_parts[$pkg]:-})
+                for suffix in "" ${cache_unvetted:+.built}
                 do
-                    if test -n "${found[$tag]:-}"
+                    all=1
+                    for q in "${made[@]}"
+                    do
+                        pkg_tag tag "$q" "$suffix"
+                        if test -z "${found[$tag]:-}"
+                        then
+                            all=""
+                        fi
+                    done
+                    if test -z "$all"
                     then
-                        pkg_img_chk["$pkg"]="${found[$tag]}" plan_state["$pkg"]=cache cache_tag["$pkg"]="$tag"
-                        cache_seen "$tag" "${found[$tag]}"
-                        break
+                        continue
                     fi
+                    for q in "${made[@]}"
+                    do
+                        pkg_tag tag "$q" "$suffix"
+                        pkg_img_chk["$q"]="${found[$tag]}" plan_state["$q"]=cache cache_tag["$q"]="$tag"
+                        cache_seen "$tag" "${found[$tag]}"
+                    done
+                    break
                 done
             done
         fi
@@ -2683,13 +3010,14 @@ plan_native_from() {
         at["$pkg"]="$name"
     done
     # Rule 2's packages: none at first, then those whose every mount
-    # point is in native-1 or theirs, until no more join.
+    # point is in native-1 or theirs, until no more join; a recipe's parts
+    # with it (its build's mounts are theirs).
     while test -n "$grew"
     do
         grew=""
         for pkg in "${order[@]}"
         do
-            if test -n "${built[$pkg]:-}"
+            if test -n "${built[$pkg]:-}" || test "${pkg_recipe[$pkg]}" != "$pkg"
             then
                 continue
             fi
@@ -2701,7 +3029,11 @@ plan_native_from() {
                     continue 2
                 fi
             done
-            built["$pkg"]=1 grew=1
+            for m in "$pkg" ${pkg_parts[$pkg]:-}
+            do
+                built["$m"]=1
+            done
+            grew=1
         done
     done
     # Each mount point's source, the same for every build mounting it:
@@ -2739,9 +3071,19 @@ plan_native_from() {
             done
         done
     fi
-    # Each package after what it mounts from this build.
+    # Each package after what it mounts from this build: each recipe
+    # after the recipes of those, its parts after it (with_parts).
     local was="${order[*]}"
-    dfs order built_here_step "${order[@]}"
+    local -a recipes=()
+    for pkg in "${order[@]}"
+    do
+        if test "${pkg_recipe[$pkg]}" == "$pkg"
+        then
+            recipes+=("$pkg")
+        fi
+    done
+    dfs recipes built_here_step "${recipes[@]}"
+    with_parts order "${recipes[@]}"
     if test "${order[*]}" == "$was"
     then
         return 0
@@ -2770,10 +3112,13 @@ plan_native_from() {
 # recipes alone (see NOTES, "swbuild plan").  Tab-separated records, lists
 # comma-separated, - when empty:
 #   plan  1  mode=cross|native  targets=PKG,...
-#   pkg   NAME  check=0|1  checks=PIECE,...  mounts=...  [from=...]
+#   pkg   NAME  check=0|1  checks=PIECE,...  mounts=...  [from=...]  [part-of=RECIPE]
 #   step  ID  kind=build|check|checked  pkg=NAME  [piece=PIECE]  after=ID,...
 # A package's line is found by its name (table_names): its image's file is
-# known only once it is built (its sha256 in its name).
+# known only once it is built (its sha256 in its name).  A part (PARTS)
+# says its recipe (part-of=), whose steps build and check it: a part has
+# none, and a build waits for the build step of the recipe of each
+# package it mounts.
 #
 # Natively, swbuild plan [--native-1 FSTAB] --cross FSTAB RECIPE...: every
 # package builds once, its build's mounts taken by rule A
@@ -2791,6 +3136,7 @@ cmd_plan() {
 
     local mode=native pkg m a f c x t="${targets[*]}"
     local -a steps=()
+    local -A after=()
     if test -v CROSS
     then
         mode=cross
@@ -2804,21 +3150,35 @@ cmd_plan() {
     do
         plan_mounts "$pkg"
         m="${pkg_mounts[$pkg]// /,}"
-        a="${m:+build:${m//,/,build:}}"
-        f=""
+        # after=: the build step of each mount's recipe, once (cross, of
+        # every mount; natively, of those built here), f: natively, from=.
+        a="" f="" after=()
+        for x in ${pkg_mounts[$pkg]}
+        do
+            if test -n "$plan_native"
+            then
+                f+=",${mount_from[$x]}"
+                if ! [[ "${mount_from[$x]}" == *:build:* ]]
+                then
+                    continue
+                fi
+            fi
+            if test -z "${after[${pkg_recipe[$x]}]:-}"
+            then
+                after["${pkg_recipe[$x]}"]=1
+                a+=",build:${pkg_recipe[$x]}"
+            fi
+        done
+        a="${a#,}"
         if test -n "$plan_native"
         then
-            a=""
-            for x in ${pkg_mounts[$pkg]}
-            do
-                f+=",${mount_from[$x]}"
-                if [[ "${mount_from[$x]}" == *:build:* ]]
-                then
-                    a+=",build:$x"
-                fi
-            done
-            f="${f#,}" a="${a#,}"
+            f="${f#,}"
             f="	from=${f:--}"
+        fi
+        if test "${pkg_recipe[$pkg]}" != "$pkg"
+        then
+            printf 'pkg\t%s\tcheck=0\tchecks=-\tmounts=%s%s\tpart-of=%s\n' "$pkg" "${m:--}" "$f" "${pkg_recipe[$pkg]}"
+            continue
         fi
         c="${pkg_checks[$pkg]:-}" x="${pkg_checks[$pkg]:--}"
         printf 'pkg\t%s\tcheck=%s\tchecks=%s\tmounts=%s%s\n' "$pkg" "${pkg_has_check[$pkg]}" "${x// /,}" "${m:--}" "$f"
@@ -2845,7 +3205,7 @@ cmd_plan() {
 # against FILE's lines and the cache (plan_resolve, a level at a time), as
 # the agent's user: no root, no /sw, no memo, nothing fetched or removed.
 # Each package's state is printed, a line "PKG STATE [RECIPE-CHECKSUM]", in
-# plan order:
+# plan order, a part's its recipe's:
 #   line    FILE has its recipe's line
 #   vetted  else its recipe's vetted tag names its image
 #   built   else its recipe's .built tag does (CI's own)
@@ -2860,7 +3220,7 @@ cmd_plan() {
 # RECIPE...: every package of the plan, each build's mounts taken by rule
 # A (plan_native_from), as the native half's build steps take them.
 cmd_resolve() {
-    local pkg t state usage="Usage: $0 resolve --fstab FILE [--native-1 FSTAB --cross FSTAB] <recipe...> (CROSS: $0 resolve --fstab FILE <recipe...>)"
+    local pkg t state tag usage="Usage: $0 resolve --fstab FILE [--native-1 FSTAB --cross FSTAB] <recipe...> (CROSS: $0 resolve --fstab FILE <recipe...>)"
     local -A lines=()
     if test "${1:-}" != "--fstab" || test $# -lt 3
     then
@@ -2897,7 +3257,8 @@ cmd_resolve() {
         if test "$state" == "cache"
         then
             state=built
-            if test "${cache_tag[$pkg]}" == "${pkg_recipe_chk[$pkg]}"
+            pkg_tag tag "$pkg"
+            if test "${cache_tag[$pkg]}" == "$tag"
             then
                 state=vetted
             fi
