@@ -45,8 +45,8 @@ refuses anything else).  The cross and native builds' (the plan step's):
   boot-test     world's images booted (boot-test.sh: under QEMU, with
                 KVM where the runner has it)
   boot-test-system
-                the same, for the packages kept from the start
-                (KEEP=system) alone: the least system boots
+                the same, for the package system alone (sw/system:
+                the base a system boots)
   (a wait)
 and, for the cross build:
   promote       the whole plan vetted at once, and the world's manifest
@@ -274,8 +274,8 @@ class Steps:
         if self.converging:
             # The converge build's: promote holds (--hold: world.<commit>
             # published alone) for the install test, which installs it by
-            # that tag: swctl installs it on a bare VM (the world's kept
-            # packages), adds world, removes it, each booted, then adds and
+            # that tag: swctl installs it on a bare VM (the package
+            # system, its group's), adds world, removes it, each booted, then adds and
             # removes world on the running system; the installer installs
             # native worlds.  Then advance vets it and moves the branch's
             # tag: nothing is vetted before all the tests pass.
@@ -290,13 +290,13 @@ class Steps:
             for s in promoters:
                 self.queued(s, self.promote_queue)
             return out
-        # Twice, the same steps on two sets: world, and the packages its
-        # lines keep (X-fluffy.keep, from the recipes' KEEP=system), the
-        # least a system boots with.  Both must reach login: and a running
+        # Twice, the same steps on two sets: world, and the package system
+        # alone (sw/system), the least a system boots with.  Both must reach login: and a running
         # state (nitro's services settled, none failed); world's also
         # sends a report of the boot (--analyze).  Each takes the world's lines
         # (ci/step world_rows) and deploys its targets and all they NEED
-        # (swbuild deploy; with no target, the kept set: the fstab's).  A
+        # (swbuild deploy, which adds the package system to any targets,
+        # each set in its group: system, default).  A
         # short limit, so that a wedged boot cannot hold an agent
         # (boot-test.sh's own limit for the boot is 3 minutes).
         tests = {"boot-test": " --analyze" + self.tq,

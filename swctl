@@ -5,9 +5,11 @@
 # running system: generations").
 #
 #   swctl upgrade        the newest world of the system's source installed
-#   swctl add PKG...     PKGs kept, and all they need installed
-#   swctl remove PKG...  PKGs no longer kept, and what nothing kept needs
-#                        no longer installed
+#   swctl add [--group G] PKG...     PKGs added to the group G (default),
+#                        and all they need installed
+#   swctl remove [--group G] PKG...  PKGs taken out of the group G
+#                        (default), and what no group needs then no
+#                        longer installed
 #   swctl undo [SNAP]    the packages as they were at a snapshot (the
 #                        newest: the last change undone)
 #   swctl apply          the running system's tree made the selection's,
@@ -23,9 +25,15 @@
 #   /var/sw/fstab, fstab.sig      the world installed from, as signed
 #   /var/sw/*.squashfs            the images, named by their sha256
 #   /swmount                      the swmount package's binary, grub's init
-# A line of /etc/sw/fstab is kept (X-fluffy.keep) by the system, as its
-# world says, or by the user (swctl add), or both.  The selection is every
-# kept line and all they NEED.
+# A line of /etc/sw/fstab is a package's (/sw/NAME, its image in /var/sw,
+# its line the world's) or a group's (a name, mounting nothing: common.sh's
+# fs_is_group): the user's, its members its NEEDS.  swctl add and remove
+# change the groups' members, and nothing else does; an upgrade changes
+# only what is under them (the user, 2026-12-12: groups replaced keep
+# marks).  A system starts with the group system holding the package
+# system, the base it boots (a bare root's first upgrade, or swbuild
+# deploy), so a plain swctl remove system (from default) can't take that
+# away.  The selection is every group's members and all they NEED.
 #
 # A change commits by one rename of /etc/sw/fstab (change).  On the
 # running system it then goes live as a new generation, which nitro
@@ -194,82 +202,72 @@ world_read() {
     table_each "$world_table" world_line
 }
 
-# kept_by REASONS REASON: whether REASONS, a keep mark's (kept_roots),
-# has REASON.
-kept_by() {
-    [[ ",$1," == *",$2,"* ]]
-}
-
-# The kept packages of the root's /etc/sw/fstab (kept_read, kept_roots):
-# kept, by name, why each is kept (system, user, or system,user);
-# kept_user, the names the user keeps, sorted.
-declare -A kept=()
-kept_user=()
-kept_read() {
-    local t name
-    # (A bare root, its first upgrade, has none: nothing kept yet.)
+# The root's /etc/sw/fstab, read (installed_read): groups, each group's
+# members by its name (groups_of), and installed, each package's line
+# there by its name (table_names), held by installed_table: for the
+# packages a newer world no longer has (install_set).  A bare root, its
+# first upgrade, has neither.
+declare -A groups=() installed=()
+installed_table="$NULL"
+installed_read() {
     if ! test -f "$root/etc/sw/fstab"
     then
         return 0
     fi
-    table_load t "$root/etc/sw/fstab"
-    kept_roots kept "$t"
-    dlcall mnt_free_table "$t"
-    for name in $(printf '%s\n' "${!kept[@]}" | LC_ALL=C sort)
-    do
-        if kept_by "${kept[$name]}" user
-        then
-            kept_user+=("$name")
-        fi
-    done
+    table_load installed_table "$root/etc/sw/fstab"
+    groups_of groups "$installed_table"
+    table_names installed "$installed_table"
 }
-# install_set VAR USER...: into the associative array VAR, the packages
-# installed from the world read: those it keeps (keep=system), the USER
-# ones (keep=user, beside system on one the world keeps), and all they
-# NEED, recursively; fatal on a NEED the world has no line of.  VAR[NAME]
-# is system, user, system,user or needed.
+
+# install_set VAR: into the associative array VAR, the packages installed:
+# every group's members and all they NEED, recursively, by the lines of
+# the world read; a package that world has no line of (a newer world
+# dropped it) by its installed line, as it was, its image kept ("if a
+# package is needed, it and it's transitive dependencies stay": the user,
+# 2026-12-12).  Fatal on a NEED in neither.  VAR[NAME] is world, or
+# installed for a line kept as it was.
 install_set() {
     local -n __is="$1"
-    local name
-    local -a all=()
-    local -A kept_w=() lines=()
+    local name m t fs
+    local -a all=() roots=()
+    local -A lines=() member=()
     __is=()
-    kept_roots kept_w "$world_table"
-    for name in "${!kept_w[@]}"
+    for name in "${!groups[@]}"
     do
-        if test "${kept_w[$name]}" != "system"
-        then
-            fatal "swctl: the world keeps $name as ${kept_w[$name]}: a world keeps a package for the system alone"
-        fi
-        __is["$name"]=system
+        for m in ${groups[$name]}
+        do
+            member["$m"]=1
+        done
     done
-    for name in "${@:2}"
+    if (( ${#member[@]} > 0 ))
+    then
+        mapfile -t roots < <(printf '%s\n' "${!member[@]}" | LC_ALL=C sort)
+    fi
+    # (common.sh's needs_closure, as a system mounts them: -f, a -passN
+    # NEED read as its final; over the world's lines and the installed
+    # lines of the packages it lacks.)
+    table_new t
+    for name in "${!w_fs[@]}"
+    do
+        table_add fs "$t" "${w_fs[$name]}"
+    done
+    for name in "${!installed[@]}"
     do
         if test -z "${w_fs[$name]:-}"
         then
-            fatal "swctl: the world has no package $name"
-        fi
-        if test -z "${__is[$name]:-}"
-        then
-            __is["$name"]=user
-        elif ! kept_by "${__is[$name]}" user
-        then
-            __is["$name"]+=",user"
+            table_add fs "$t" "${installed[$name]}"
         fi
     done
-    # (common.sh's needs_closure, by the world's lines, as a system mounts
-    # them: -f, a -passN NEED read as its final; the roots in name order.)
-    local -a roots=()
-    if (( ${#__is[@]} > 0 ))
-    then
-        mapfile -t roots < <(printf '%s\n' "${!__is[@]}" | LC_ALL=C sort)
-    fi
-    needs_closure all lines "$world_table" -f "${roots[@]}"
+    needs_closure all lines "$t" -f "${roots[@]}"
+    dlcall mnt_free_table "$t"
     for name in "${all[@]}"
     do
-        if test -z "${__is[$name]:-}"
+        if test -n "${w_fs[$name]:-}"
         then
-            __is["$name"]=needed
+            __is["$name"]=world
+        else
+            __is["$name"]=installed
+            log "swctl: $name stays as installed: the world has it no longer, and a group needs it"
         fi
     done
 }
@@ -319,30 +317,29 @@ fstab_header="# generated by swctl - do not edit"
 
 # install SET WHAT [WORLD]: the change WHAT (upgrade, add, remove) to the
 # selection SET (install_set's VAR's name), with WORLD as the world
-# installed from (upgrade's).  The new fstab has the world's line of each
-# package in SET, naming its image in /var/sw, and keep=user on those
-# the user keeps.
+# installed from (upgrade's).  The new fstab has the groups' lines, as add
+# or remove left them, then each package's in SET: the world's, naming its
+# image in /var/sw, or the installed line of one the world no longer has.
 install() {
     local -n __set="$1"
-    local name file t fs how
+    local name file t fs
     table_new t
     call mnt_table_set_intro_comment "$t" "string:$fstab_header
 "
+    for name in $(printf '%s\n' "${!groups[@]}" | LC_ALL=C sort)
+    do
+        table_add_group "$t" "$name" ${groups[$name]}
+    done
     for name in $(printf '%s\n' "${!__set[@]}" | LC_ALL=C sort)
     do
+        if test "${__set[$name]}" == installed
+        then
+            table_add fs "$t" "${installed[$name]}"
+            continue
+        fi
         table_add_system fs "$t" "${w_fs[$name]}"
         image_file "$name" file
         call mnt_fs_set_source "$fs" "string:$file"
-        how="${__set[$name]}"
-        if kept_by "$how" user
-        then
-            # (A list is quoted: libmount's values hold no bare comma.)
-            if [[ "$how" == *,* ]]
-            then
-                how="\"$how\""
-            fi
-            fs_set_opt "$fs" X-fluffy.keep "$how"
-        fi
     done
     mkdir -p "$root/etc/sw"
     exit_rm+=("$new_fstab")
@@ -361,6 +358,11 @@ fetch_images() {
     mkdir -p "$root/var/sw"
     for name in "${!fetch_set[@]}"
     do
+        # (One kept as installed has its image in /var/sw already.)
+        if test "${fetch_set[$name]}" == installed
+        then
+            continue
+        fi
         image_file "$name" file
         get+=("$root$file" "${w_img[$name]}")
     done
@@ -374,6 +376,10 @@ restore_images() {
     local t
     restore_image() {
         local src sum got
+        if fs_is_group "$1"
+        then
+            return 0
+        fi
         fs_str "$1" source src
         if ! image_sum sum "$src"
         then
@@ -609,6 +615,10 @@ tree_is() {
     done
     tree_line() {
         local src tgt
+        if fs_is_group "$1"
+        then
+            return 0
+        fi
         fs_str "$1" source src
         fs_str "$1" target tgt
         want+=("${src##*/} $tgt")
@@ -805,11 +815,11 @@ clean_images() {
 }
 # swctl upgrade: the newest world of the root's source (source_ref)
 # fetched and checked; refused if it is older than the one installed (a
-# registry serving an old signed world) or lacks a package the user
-# keeps (remove it first); then installed: its images fetched, the world
-# kept as /var/sw/fstab, and /etc/sw/fstab its lines for every package it
-# keeps, the user keeps (whether the world keeps it too or not), and all
-# they need (install).
+# registry serving an old signed world); then installed: its images
+# fetched, the world kept as /var/sw/fstab, and /etc/sw/fstab the groups
+# as they are and the lines of all their members need (install_set,
+# install): the world's, or, for a package it no longer has, the
+# installed line as it was.
 cmd_upgrade() {
     if test $# -ne 0
     then
@@ -848,106 +858,167 @@ cmd_upgrade() {
         fatal "swctl: $ref is older (${head[created]}) than the world installed (${old[created]})"
     fi
     world_read
-    kept_read
-    for name in "${kept_user[@]}"
-    do
-        if test -z "${w_fs[$name]:-}"
-        then
-            fatal "swctl: $ref has no $name, which you keep: swctl remove $name first"
-        fi
-    done
-    install_set set "${kept_user[@]}"
+    installed_read
+    # A bare root's first upgrade, an install: its groups start as system,
+    # holding the package system, the base it boots (the user, 2026-12-12:
+    # "During bootstrap for normal tests, we add 'system' to the 'system'
+    # group"), so that a plain swctl remove system can't take it away.
+    # Here, not in bootstrap.sh, which also readies build roots, where no
+    # system is installed.
+    if ! test -f "$root/etc/sw/fstab"
+    then
+        groups[system]=system
+        log "swctl: a bare root: the group system holds the package system"
+    fi
+    install_set set
     install set upgrade "$new"
     log "swctl: upgraded to ${head[commit]} (${head[created]}): ${#set[@]} packages; $change_how"
 }
 
-# swctl add PKG...: PKGs kept by the user (keep=user), and all they need
-# installed from the installed world (install).  One the system keeps is
-# kept by the user too (keep="system,user"): it stays the system's while
-# the world keeps it, and the user's once a world stops.
-cmd_add() {
-    if test $# -lt 1
+# group_arg VAR ARGS...: the group an add or remove names (--group G,
+# first), into VAR, default without one; the rest of ARGS, the packages,
+# into args.
+group_arg() {
+    local -n __ga="$1"
+    __ga=default
+    args=("${@:2}")
+    if test "${args[0]:-}" == "--group"
     then
-        fatal "Usage: $0 add <package>..."
+        if test "${#args[@]}" -lt 2
+        then
+            fatal "swctl: --group needs a group's name"
+        fi
+        __ga="${args[1]}"
+        args=("${args[@]:2}")
+    fi
+    require_plain_name "$__ga" "swctl: a group's name is a plain name: $__ga"
+}
+
+# swctl add [--group G] PKG...: PKGs added to the group G (default), and
+# all they need installed from the installed world (install).  A package
+# in G already is said so, and one wanted elsewhere too is fine (vim in
+# default while world has it).
+cmd_add() {
+    local g name m there
+    local -a args=() members=()
+    local -A set=()
+    group_arg g "$@"
+    if test "${#args[@]}" -lt 1
+    then
+        fatal "Usage: $0 add [--group G] <package>..."
     fi
     lock
-    local name
-    local -a users=()
-    local -A set=()
     installed_world
-    kept_read
-    users=("${kept_user[@]}")
-    for name
+    installed_read
+    members=(${groups[$g]:-})
+    for name in "${args[@]}"
     do
         if test -z "${w_fs[$name]:-}"
         then
             fatal "swctl: the installed world has no package $name"
         fi
-        case ",${kept[$name]:-}," in
-            *,user,*) log "swctl: $name is kept already" ;;
-            *,system,*)
-                log "swctl: $name is kept by the system; now by you too"
-                users+=("$name")
-                ;;
-            *) users+=("$name") ;;
-        esac
+        there=""
+        for m in "${members[@]}"
+        do
+            if test "$m" == "$name"
+            then
+                there=1
+            fi
+        done
+        if test -n "$there"
+        then
+            log "swctl: $name is in the group $g already"
+        else
+            members+=("$name")
+        fi
     done
-    install_set set "${users[@]}"
+    groups["$g"]="$(printf '%s\n' "${members[@]}" | LC_ALL=C sort | tr '\n' ' ')"
+    groups["$g"]="${groups[$g]% }"
+    install_set set
     install set add
     log "swctl: ${#set[@]} packages installed; $change_how"
 }
 
-# swctl remove PKG...: PKGs no longer kept by the user (keep=user taken
-# off), and what nothing kept needs then no longer installed (install);
-# one the system keeps too stays, the system's.  A package the system
-# alone keeps (keep=system) is refused, and so is one that isn't kept,
-# naming what needs it.
+# swctl remove [--group G] PKG...: PKGs taken out of the group G
+# (default), and what no group needs then no longer installed (install);
+# a package something still needs stays, and is said so.  One not in G
+# is refused, naming the groups it is in (swctl remove --group system
+# system takes the base away; a plain swctl remove system can't), or what
+# needs it if it is in none.  A group left with no members has no line.
 cmd_remove() {
-    if test $# -lt 1
+    local g name m p need other
+    local -a args=() members=() by=() kept=()
+    local -A set=() now=() gone=()
+    group_arg g "$@"
+    if test "${#args[@]}" -lt 1
     then
-        fatal "Usage: $0 remove <package>..."
+        fatal "Usage: $0 remove [--group G] <package>..."
     fi
     lock
-    local name p need
-    local -a users=() by=()
-    local -A set=() now=() gone=()
     installed_world
-    kept_read
-    install_set now "${kept_user[@]}"
-    for name
+    installed_read
+    members=(${groups[$g]:-})
+    for name in "${args[@]}"
     do
-        case ",${kept[$name]:-}," in
-            *,user,*) gone["$name"]=1 ;;
-            *,system,*) fatal "swctl: $name is kept by the system: not removed" ;;
-            *)
-                by=()
-                for p in "${!now[@]}"
-                do
-                    for need in ${w_needs[$p]}
-                    do
-                        if test "$need" == "$name"
-                        then
-                            by+=("$p")
-                        fi
-                    done
-                done
-                fatal "swctl: $name is not kept${by[*]:+; it is needed by $(printf '%s\n' "${by[@]}" | LC_ALL=C sort | tr '\n' ' ')}"
-                ;;
-        esac
-    done
-    for name in "${kept_user[@]}"
-    do
-        if test -z "${gone[$name]:-}"
+        for m in "${members[@]}"
+        do
+            if test "$m" == "$name"
+            then
+                gone["$name"]=1
+            fi
+        done
+        if test -n "${gone[$name]:-}"
         then
-            users+=("$name")
+            continue
+        fi
+        other=""
+        for p in $(printf '%s\n' "${!groups[@]}" | LC_ALL=C sort)
+        do
+            for m in ${groups[$p]}
+            do
+                if test "$m" == "$name"
+                then
+                    other+=" $p"
+                fi
+            done
+        done
+        if test -n "$other"
+        then
+            fatal "swctl: $name is not in the group $g but in:$other (swctl remove --group GROUP $name)"
+        fi
+        install_set now
+        by=()
+        for p in "${!now[@]}"
+        do
+            for need in ${w_needs[$p]:-}
+            do
+                if test "$need" == "$name"
+                then
+                    by+=("$p")
+                fi
+            done
+        done
+        fatal "swctl: $name is in no group${by[*]:+; it is needed by $(printf '%s\n' "${by[@]}" | LC_ALL=C sort | tr '\n' ' ')}"
+    done
+    for m in "${members[@]}"
+    do
+        if test -z "${gone[$m]:-}"
+        then
+            kept+=("$m")
         fi
     done
-    install_set set "${users[@]}"
+    if (( ${#kept[@]} > 0 ))
+    then
+        groups["$g"]="${kept[*]}"
+    else
+        unset 'groups[$g]'
+    fi
+    install_set set
     for name in "${!gone[@]}"
     do
         if test -n "${set[$name]:-}"
         then
-            log "swctl: $name stays: ${set[$name]} by what is kept"
+            log "swctl: $name stays: another group, or what one needs, needs it"
         fi
     done
     install set remove

@@ -130,6 +130,12 @@ static int read_table(const char *path, struct table *t)
         return -1;
     }
     while ((ent = getmntent(fp)) != NULL) {
+        /* A group's line ("none NAME none": a name, not a path, the
+         * user's, swctl's) mounts nothing: skipped.  Any other line that
+         * isn't /sw/NAME is still refused, loudly (mount_tree). */
+        if (ent->mnt_dir[0] != '/' && strcmp(ent->mnt_fsname, "none") == 0
+            && strcmp(ent->mnt_type, "none") == 0)
+            continue;
         struct line *more = realloc(t->lines, (t->n + 1) * sizeof(*more));
         if (!more) {
             fprintf(stderr, "swmount: no memory for %s\n", path);

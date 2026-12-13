@@ -379,39 +379,66 @@ fs_needs() {
     done
 }
 
-# kept_roots VAR TABLE: into the associative array VAR, the packages
-# TABLE's lines keep (X-fluffy.keep), by their mount points' names, each
-# why it is kept, a list of reasons as the line has it: system (a
-# recipe's KEEP), user (swctl add), or both, "system,user" (later a
-# bundle's); fatal on a reason not known.  The roots of what a system
-# installs; the fstab is the one place a package is kept (the user: "we
-# should not mark kept things outside fstab").
-kept_roots() {
-    local -n __kr="$1"
-    __kr=()
-    kept_root_line() {
-        local __kr_tgt __kr_v __kr_r
-        local -a __kr_rs=()
-        if fs_is_pass "$1"
+# fs_is_group FS: whether the line FS is a group's: its target a name, not
+# a path.  A line that mounts /sw/NAME is a package's, ours, its image
+# built from its recipe; a group (default, system) is the user's: it
+# mounts nothing and has no image, and its members are its NEEDS
+# (X-fluffy.needs).  The same fstab, two namespaces, so that "the users
+# names can never step on ours or vice versa" (the user, 2026-12-12: the
+# groups replaced keep marks).
+fs_is_group() {
+    local __fig_t
+    fs_str "$1" target __fig_t
+    [[ "$__fig_t" != /* ]]
+}
+
+# groups_of VAR TABLE: into the associative array VAR, each of TABLE's
+# groups (fs_is_group) by name, its members (its NEEDS as named, space-
+# separated).  The members of every group are the roots of what a system
+# installs.  Fatal on a group named other than plainly, on two lines of
+# one group, and on a line with a keep mark (X-fluffy.keep), which the
+# groups replaced: an old fstab is a loud error, not a fallback.
+groups_of() {
+    local -n __go="$1"
+    __go=()
+    group_line() {
+        local __gl_t __gl_v
+        local -a __gl_n=()
+        fs_str "$1" target __gl_t
+        if get_fs_opt "$1" X-fluffy.keep __gl_v
+        then
+            fatal "the line of $__gl_t has a keep mark (X-fluffy.keep=$__gl_v): groups replaced keep marks"
+        fi
+        if ! fs_is_group "$1"
         then
             return 0
         fi
-        if ! get_fs_opt "$1" X-fluffy.keep __kr_v
+        require_plain_name "$__gl_t" "a group's name is no plain name: $__gl_t"
+        if test -v "__go[$__gl_t]"
         then
-            return 0
+            fatal "two lines of the group $__gl_t"
         fi
-        fs_str "$1" target __kr_tgt
-        IFS=, read -ra __kr_rs <<< "$__kr_v"
-        for __kr_r in "${__kr_rs[@]}"
-        do
-            case "$__kr_r" in
-                system|user) ;;
-                *) fatal "the line of $__kr_tgt is kept for a reason not known: X-fluffy.keep=$__kr_v" ;;
-            esac
-        done
-        __kr["${__kr_tgt##*/}"]="$__kr_v"
+        fs_needs __gl_n "$1"
+        __go["$__gl_t"]="${__gl_n[*]}"
     }
-    table_each "$2" kept_root_line
+    table_each "$2" group_line
+}
+
+# table_add_group TABLE NAME MEMBER...: the line of the group NAME added
+# to TABLE: "none NAME none", mounting nothing, its MEMBERs its NEEDS (a
+# group with none has no line).
+table_add_group() {
+    local fs members
+    if test $# -lt 3
+    then
+        return 0
+    fi
+    members="${*:3}"
+    table_add fs "$1"
+    call mnt_fs_set_source "$fs" "string:none"
+    call mnt_fs_set_target "$fs" "string:$2"
+    call mnt_fs_set_fstype "$fs" "string:none"
+    fs_set_opt "$fs" X-fluffy.needs "\"${members// /,}\""
 }
 
 # needs_closure VAR LINES TABLE [-f] ROOT...: into VAR, ROOTs and all they

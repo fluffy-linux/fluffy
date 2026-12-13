@@ -2,7 +2,7 @@
 # install-test.sh: swctl on a VM, from the world TAG of the registry.
 #
 #   1. A bare image given what an installed system starts as (swctl
-#      upgrade: the world's kept packages and all they need) boots.
+#      upgrade: the package system, its group's, and all it needs) boots.
 #   2. swctl add vim, then add world, on the image; it boots.
 #   3. On the running system, with the world's own swctl: remove
 #      world, undo and redo, each live as a new generation (nitro, PID 1,
@@ -36,7 +36,7 @@
 #
 # With --from FROM (CI's: the branch's last native world, the build's
 # native-1), the bare image is upgraded to the world FROM instead, vim
-# kept by hand with its own swctl, and then upgraded to TAG by its own
+# added by hand with its own swctl, and then upgraded to TAG by its own
 # swctl (FROM's), as an installed system is: every line then names the
 # image TAG's world has for it, the images no line names deleted, vim
 # kept still, and it boots.
@@ -176,24 +176,32 @@ cp "$mnt/var/sw/fstab" "$out.world"
 EOF
 }
 
-# kept_as FSTAB NAME HOW: whether FSTAB's line of /sw/NAME is kept HOW
-# (X-fluffy.keep, as the line has it: system, user or system,user).
-kept_as() {
-    local t fs how=""
+# in_group FSTAB GROUP NAME: whether FSTAB's group GROUP has the package
+# NAME (common.sh's groups_of: the groups replaced keep marks).
+in_group() {
+    local t m
+    local -A g=()
     table_load t "$1"
-    dlcall -r pointer -n fs mnt_table_find_target "$t" "string:/sw/$2" int:0
-    if test "$fs" != "$NULL"
-    then
-        get_fs_opt "$fs" X-fluffy.keep how || true
-    fi
+    groups_of g "$t"
     dlcall mnt_free_table "$t"
-    test "$how" == "$3"
+    for m in ${g[$2]:-}
+    do
+        if test "$m" == "$3"
+        then
+            return 0
+        fi
+    done
+    return 1
 }
-# lines_of FSTAB: how many lines FSTAB has.
+# lines_of FSTAB: how many packages' lines FSTAB has (a group's line has
+# no image).
 lines_of() {
     local t n=0
     count_line() {
-        n=$(( n + 1 ))
+        if ! fs_is_group "$1"
+        then
+            n=$(( n + 1 ))
+        fi
     }
     table_load t "$1"
     table_each "$t" count_line
@@ -202,9 +210,14 @@ lines_of() {
 }
 
 # world_has FS: whether the line FS names the image the world installed
-# (the global world, a file) has for its mount point; dies if not.
+# (the global world, a file) has for its mount point; dies if not.  A
+# group's line names none.
 world_has() {
     local tgt src want
+    if fs_is_group "$1"
+    then
+        return 0
+    fi
     fs_str "$1" target tgt
     fs_str "$1" source src
     fstab_source want "$world" "$tgt"
@@ -249,14 +262,14 @@ else
     say "1: swctl upgrade to $FROM, on a bare image; vim kept, by its own swctl; then its own swctl upgrades it to $TAG"
     "$REPO/boot-test.sh" --install "$FROM" --keep --out "$OUT/1-install"
     on_image --own "$OUT/1-install.fstab" add vim
-    if ! kept_as "$OUT/1-install.fstab" vim user
+    if ! in_group "$OUT/1-install.fstab" default vim
     then
-        die "vim isn't kept after $FROM's swctl add vim"
+        die "vim isn't in the group default after $FROM's swctl add vim"
     fi
     on_image --own --to "$TAG" "$OUT/1-upgrade.fstab" upgrade
-    if ! kept_as "$OUT/1-upgrade.fstab" vim user
+    if ! in_group "$OUT/1-upgrade.fstab" default vim
     then
-        die "vim, kept by hand, isn't kept after the upgrade from $FROM"
+        die "vim, added by hand, isn't in the group default after the upgrade from $FROM"
     fi
     world="$OUT/1-upgrade.fstab.world"
     table_load t "$OUT/1-upgrade.fstab"
@@ -276,22 +289,22 @@ fi
 
 say "2: swctl add vim, then swctl add world"
 on_image "$OUT/2-add-vim.fstab" add vim
-if ! kept_as "$OUT/2-add-vim.fstab" vim user
+if ! in_group "$OUT/2-add-vim.fstab" default vim
 then
-    die "vim isn't kept after swctl add vim"
+    die "vim isn't in the group default after swctl add vim"
 fi
 on_image "$OUT/2-add-world.fstab" add world
-if ! kept_as "$OUT/2-add-world.fstab" world user
+if ! in_group "$OUT/2-add-world.fstab" default world
 then
-    die "world isn't kept after swctl add world"
+    die "world isn't in the group default after swctl add world"
 fi
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/2-add-world"
 
 say "3: on the running system: remove world, undo and redo, refused and no-op changes, apply, a new linux"
 on_image "$OUT/3-before.fstab"
-if ! kept_as "$OUT/3-before.fstab" swctl system
+if ! in_group "$OUT/3-before.fstab" system system
 then
-    die "the image keeps no swctl package"
+    die "the image's group system holds no package system"
 fi
 # The guest scripts' helpers, the start of each (N-guest.sh).  Builtins,
 # coreutils, util-linux's tools, kmod's, iproute2's ip and nitroctl alone
@@ -491,6 +504,10 @@ fstab_tree() {
     local t
     tree_line() {
         local src tgt
+        if fs_is_group "$1"
+        then
+            return 0
+        fi
         fs_str "$1" source src
         fs_str "$1" target tgt
         echo "$tgt ${src##*/}"
@@ -529,6 +546,10 @@ whole() {
         fail "PID 1's tree is not /etc/sw/fstab's"
     fi
     image_there() {
+        if fs_is_group "$1"
+        then
+            return 0
+        fi
         fs_str "$1" source src
         if ! test -f "$src"
         then
@@ -886,13 +907,26 @@ fi
 echo "refused, no snapshot left: ${out##*$'\n'}"
 running "after a refused swctl add which"
 
-# A change that changes nothing takes no snapshot: vim is kept already.
+# A change that changes nothing takes no snapshot: vim is in the group
+# default already.
 if ! out="$("$swctl" add vim 2>&1)" || ! [[ "$out" == *"nothing changed"* ]] || test "$(snapshots)" != "$n"
 then
     printf '%s\n' "$out"
-    fail "swctl add vim, kept already, changed something or took a snapshot"
+    fail "swctl add vim, in default already, changed something or took a snapshot"
 fi
 echo "no-op, no snapshot: ${out##*$'\n'}"
+
+# The base is the group system's: a plain swctl remove system, aimed at
+# the group default, is refused, naming the group it is in, and changes
+# nothing (the user, 2026-12-12: "This prevents swctl remove system unless
+# they say swctl remove --group system system").
+if out="$("$swctl" remove system 2>&1)" || ! [[ "$out" == *"not in the group default but in: system"* ]] ||
+    test "$(snapshots)" != "$n" || test "$(< /etc/sw/fstab)" != "$fstab_was"
+then
+    printf '%s\n' "$out"
+    fail "swctl remove system wasn't refused naming its group, or changed something"
+fi
+echo "refused, the base in its group: ${out##*$'\n'}"
 
 # A change committed but not made live, made live by swctl apply: swctl
 # add which (its image as downloaded) held right after its commit, a
@@ -1318,6 +1352,10 @@ then
 fi
 image_named() {
     local src
+    if fs_is_group "$1"
+    then
+        return 0
+    fi
     fs_str "$1" source src
     if ! grep -qxF "${src##*/}" "$OUT/8-upgrade.fstab.images"
     then

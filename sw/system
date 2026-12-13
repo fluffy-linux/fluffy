@@ -1,0 +1,50 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0
+
+# The base a system boots, ours: a package, not a group (the user,
+# 2026-12-12: "world and system are packages we, the fluffy maintainers,
+# control, and we may add or change their dependencies over time"), which
+# a system's group system holds (a bare root's first upgrade, swbuild
+# deploy).  It replaced the recipes' KEEP=system: each NEED says why the
+# base has it.
+NEEDS=(
+    # root's shell.  A login shell is configuration, which no NEED
+    # says; the packages whose programs run bash (#!/sw/bash/bin/bash)
+    # NEED it for those.
+    bash
+    # the least system boots with it.
+    core-services
+    # a system reaches its worlds' registry with it (swctl upgrade):
+    # its interfaces' addresses, routes and DNS servers from DHCP.
+    dhcpcd
+    # a disk boots with it, and kernel upgrades need it.
+    grub
+    # the system's log, every service's output (nitro connects it to
+    # journald's stream socket) and syslog(3)'s (/dev/log), from the
+    # boot on.
+    journald
+    # the least system boots with it.
+    linux
+    # the least system boots with it, PID 1's supervisor (swmount, PID
+    # 1 at boot, execs it).
+    nitro
+    # its login, which agetty runs once its prompt is answered.
+    shadow
+    # the system's own package manager, so that what it needs can
+    # never be removed from under it.
+    swctl
+    # the least system's device nodes get their groups and modes from
+    # its rules, and its modules are loaded for the devices found (as
+    # systemd's udevd did when systemd was kept).
+    udev
+    # its agetty gives the least system its login prompt.
+    util-linux
+)
+
+BUILD_NEEDS=("${NEEDS[@]}")
