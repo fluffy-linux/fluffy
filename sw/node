@@ -1,0 +1,81 @@
+# Native only: Node.js is one of Unkernel's build tools (its kernel
+# bundle's and data disk's tools are JavaScript: kernel/tools/*.mjs),
+# built by the unkernel phase from the native world (CI,
+# .buildkite/pipeline.yml); no cross build makes it.
+if test -v CROSS
+then
+    echo "sw/node: native only (Unkernel's build tools)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=24.24.0
+
+# Node.js's own release binary, pinned by its sha256 (nodejs.org's
+# SHASUMS256.txt), not built: a named exception to building every source
+# from git (user, 2026-12-13: Zig and Node as pinned binaries, "and we
+# make a note in our notes to do it from Source eventually"; NOTES).
+# Its program interpreter is /lib64/ld-linux-x86-64.so.2
+# (/lib/ld-linux-aarch64.so.1), which Fluffy doesn't have: Fluffy's
+# loader is glibc's, /sw/glibc/lib/<the same name>, and the interpreter's
+# path in the binary has no room for that longer name.  So the binary is
+# libexec/node, and bin/node a script that runs it with the loader.  A
+# known flaw of that: node's process.execPath is the loader (it reads
+# /proc/self/exe), so a program that starts node again by execPath (a
+# worker forked as a process, npm's scripts) fails; Unkernel's build tools
+# don't.  npm, npx and corepack (#!/usr/bin/env node scripts; Fluffy has
+# no /usr/bin/env) and the headers for native modules are not installed.
+case "$HOSTTYPE" in
+x86_64)
+    ARCHIVES=(
+        e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 https://nodejs.org/dist/v$VERSION/node-v$VERSION-linux-x64.tar.xz
+    )
+    loader=ld-linux-x86-64.so.2
+    ;;
+aarch64)
+    ARCHIVES=(
+        1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31 https://nodejs.org/dist/v$VERSION/node-v$VERSION-linux-arm64.tar.xz
+    )
+    loader=ld-linux-aarch64.so.1
+    ;;
+esac
+
+# The binary links libstdc++, libgcc_s and glibc; bin/node is bash's.
+NEEDS=(
+    bash
+    glibc
+    libgcc
+    libstdcpp
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    glibc
+    libgcc
+    libstdcpp
+)
+
+source drop.common
+
+MAKE() {
+    true
+}
+
+# The binary runs with Fluffy's loader and libraries, and says its
+# version.
+CHECK() {
+    test "$(/sw/glibc/lib/$loader bin/node --version)" == "v$VERSION"
+    test "$(/sw/glibc/lib/$loader bin/node -e 'console.log(6 * 7)')" == 42
+}
+
+INSTALL() {
+    install -vDm755 bin/node "$DESTDIR/sw/node/libexec/node"
+    mkdir -p "$DESTDIR/sw/node/bin"
+    printf '%s\n' '#!/sw/bash/bin/bash' "exec /sw/glibc/lib/$loader /sw/node/libexec/node \"\$@\"" > "$DESTDIR/sw/node/bin/node"
+    chmod 755 "$DESTDIR/sw/node/bin/node"
+    install -vDm644 LICENSE "$DESTDIR/sw/node/share/licenses/node/LICENSE"
+    drop_docs $DESTDIR/sw/node
+    drop_debug $DESTDIR/sw/node
+}

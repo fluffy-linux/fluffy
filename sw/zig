@@ -1,0 +1,68 @@
+# Native only: Zig is one of Unkernel's build tools (its emulator, kwemu,
+# and the base's guest programs are Zig and zig cc), built by the
+# unkernel phase from the native world (CI, .buildkite/pipeline.yml); no
+# cross build makes it.
+if test -v CROSS
+then
+    echo "sw/zig: native only (Unkernel's build tools)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=0.16.0
+
+# Zig's own release binary, pinned by its sha256 (ziglang.org's
+# download index), not built: a named exception to building every
+# source from git (user, 2026-12-13: Zig and Node as pinned binaries,
+# "and we make a note in our notes to do it from Source eventually";
+# NOTES).  Bootstrapping Zig from source is its own project (its
+# compiler is written in Zig: zig-bootstrap, by way of a wasm build of
+# an older Zig and LLVM).  The binary is static: it NEEDS nothing.
+case "$HOSTTYPE" in
+x86_64)
+    ARCHIVES=(
+        70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00 https://ziglang.org/download/$VERSION/zig-x86_64-linux-$VERSION.tar.xz
+    )
+    ;;
+aarch64)
+    ARCHIVES=(
+        ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17 https://ziglang.org/download/$VERSION/zig-aarch64-linux-$VERSION.tar.xz
+    )
+    ;;
+esac
+
+NEEDS=()
+
+BUILD_NEEDS=(
+    bash
+    coreutils
+    glibc
+)
+
+source drop.common
+
+MAKE() {
+    true
+}
+
+# The binary runs, says its version, and compiles and links a program
+# with its own libc for this machine (zig cc's: no gcc), which runs.
+# Its caches in the build's tree, not $HOME.
+CHECK() {
+    export ZIG_GLOBAL_CACHE_DIR="$PWD/check-cache" ZIG_LOCAL_CACHE_DIR="$PWD/check-cache"
+    test "$(./zig version)" == "$VERSION"
+    printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("zig cc"); return 0; }' > check.c
+    ./zig cc -target $HOSTTYPE-linux-musl -o check check.c
+    test "$(./check)" == "zig cc"
+}
+
+# The binary in bin, its library (the standard library and libcs' sources
+# it builds from) in lib/zig, where the binary looks for it: lib/zig/std
+# in an ancestor of its own directory.
+INSTALL() {
+    install -vDm755 zig "$DESTDIR/sw/zig/bin/zig"
+    mkdir -p "$DESTDIR/sw/zig/lib"
+    cp -R lib "$DESTDIR/sw/zig/lib/zig"
+    install -vDm644 LICENSE "$DESTDIR/sw/zig/share/licenses/zig/LICENSE"
+    drop_docs $DESTDIR/sw/zig
+}
