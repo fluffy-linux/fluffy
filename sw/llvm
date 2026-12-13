@@ -1,0 +1,107 @@
+# Native only: LLVM's clang is one of Unkernel's build tools (it
+# compiles Unkernel's kernel to wasm64), built by the unkernel phase from
+# the native world (CI, .buildkite/pipeline.yml); no cross build makes it.
+if test -v CROSS
+then
+    echo "sw/llvm: native only (Unkernel's build tools)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=22.1.8
+
+# Built straight from Fluffy's branch (our commits on upstream's
+# llvmorg-22.1.8 tag: Beyond Linux From Scratch 13.1's upstream fix and
+# its two edits, the Python scripts' #! lines and FileCheck installed;
+# wildcard PATH entries, /sw/*/bin, searched by lit and by LLVM's
+# findProgramByName (clang's driver, not); and #! lines on /sw: the
+# tests' sh and bash scripts, scan-build's perl):
+# swbuild fetches the pinned commit with git.  Unkernel's pin too
+# (kernel/build.sh: LLVM_TAG).
+ARCHIVES=(
+    14fbba85fb09230ea9ae82518c94185d0eca5400 https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libffi
+    libgcc
+    libstdcpp
+    zlib
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    cmake
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    glibc
+    grep
+    libffi
+    libgcc
+    libstdcpp
+    linux-headers
+    ninja
+    perl
+    python
+    sed
+    zlib
+)
+
+source drop.common
+
+# BLFS's build, with four differences:
+# - the prefix, /sw/llvm;
+# - WebAssembly, not AMDGPU, beside the host's target: Unkernel's kernel
+#   is wasm64, and AMDGPU's user is Mesa, which Fluffy doesn't have;
+# - no compiler-rt (LLVM_ENABLE_RUNTIMES), and no /etc/clang/clang.cfg
+#   making -fstack-protector-strong clang's default: compiler-rt is built
+#   by the clang just built, for this machine, and clang's driver doesn't
+#   know Fluffy's layout yet (its headers and libraries in /sw/*/include
+#   and /sw/*/lib; gcc's does, by Fluffy's fork): a clang that compiles
+#   for this machine is its own work.  Unkernel's kernel is freestanding
+#   wasm64, with no libc;
+# - zlib explicitly (LLVM_ENABLE_ZLIB=FORCE_ON), and zstd and libxml2
+#   off: LLVM takes each if it finds it, so the build says which.
+MAKE() {
+    cmake -S llvm -B llvm/build -G Ninja \
+        -D CMAKE_INSTALL_PREFIX=/sw/llvm \
+        -D CMAKE_SKIP_INSTALL_RPATH=ON \
+        -D LLVM_ENABLE_FFI=ON \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D LLVM_BUILD_LLVM_DYLIB=ON \
+        -D LLVM_LINK_LLVM_DYLIB=ON \
+        -D LLVM_ENABLE_RTTI=ON \
+        -D LLVM_TARGETS_TO_BUILD="host;WebAssembly" \
+        -D LLVM_ENABLE_PROJECTS=clang \
+        -D LLVM_BINUTILS_INCDIR=/sw/binutils/include \
+        -D LLVM_INCLUDE_BENCHMARKS=OFF \
+        -D CLANG_DEFAULT_PIE_ON_LINUX=ON \
+        -D CLANG_CONFIG_FILE_SYSTEM_DIR=/etc/clang \
+        -D LLVM_ENABLE_ZLIB=FORCE_ON \
+        -D LLVM_ENABLE_ZSTD=OFF \
+        -D LLVM_ENABLE_LIBXML2=OFF \
+        -W no-author
+    ninja -C llvm/build
+}
+
+# BLFS runs check-all; here lit's own tests and LLVM's and clang's
+# suites, each a piece of its own.  Their tests run find, xargs and awk
+# (findutils, gawk) and scan-build's perl.
+CHECKS=(lit llvm clang)
+
+CHECK() {
+    ninja -C llvm/build check-$1
+}
+
+# FileCheck installed: the fork's BLFS commit makes it a tool.
+INSTALL() {
+    DESTDIR=$DESTDIR ninja -C llvm/build install
+    test -x $DESTDIR/sw/llvm/bin/FileCheck
+    drop_docs $DESTDIR/sw/llvm
+    drop_debug $DESTDIR/sw/llvm
+}
