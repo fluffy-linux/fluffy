@@ -1,0 +1,73 @@
+# Native only: CMake is one of Unkernel's build tools (LLVM's and
+# binaryen's build system), built by the unkernel phase from the native
+# world (CI, .buildkite/pipeline.yml); no cross build makes it.
+if test -v CROSS
+then
+    echo "sw/cmake: native only (Unkernel's build tools)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=4.4.2
+
+# Built straight from Fluffy's branch (our commits on upstream's v4.4.2
+# tag: Beyond Linux From Scratch's lib64 edit and its test, and
+# wildcard PATH entries searched, as execvp searches them, and /sw/* as
+# the system's prefixes): swbuild
+# fetches the pinned commit with git.
+ARCHIVES=(
+    c6bc6084693eca4348d164dd0f95a849efd98f4c https://github.com/fluffy-linux/cmake.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    diffutils
+    file
+    findutils
+    gawk
+    gcc
+    glibc
+    grep
+    libgcc
+    libstdcpp
+    linux-headers
+    make
+    sed
+    tar
+)
+
+source config_shell.common
+source drop.common
+
+# BLFS's build, with every library CMake bundles (--no-system-libs: BLFS
+# takes curl, libarchive, libuv and others from the system, which Fluffy
+# doesn't have) and its bundled curl without TLS (CMAKE_USE_OPENSSL=OFF:
+# a build here has no network, and file(DOWNLOAD) of an https URL fails
+# loudly).  bootstrap is a #!/bin/sh script: run by bash.
+MAKE() {
+    config_shell
+    bash ./bootstrap --prefix=/sw/cmake --no-system-libs --parallel=$(nproc) -- -DCMAKE_USE_OPENSSL=OFF
+    make -j$(nproc)
+}
+
+# ctest's suite, less its two tests that reach the network (curl, and
+# CTestTestUpload: open.cdash.org), which a build here hasn't.
+CHECK() {
+    config_shell
+    bin/ctest -j$(nproc) --output-on-failure -E '^(curl|CTestTestUpload)$'
+}
+
+INSTALL() {
+    config_shell
+    make install DESTDIR=$DESTDIR
+    drop_docs $DESTDIR/sw/cmake
+    drop_debug $DESTDIR/sw/cmake
+}
