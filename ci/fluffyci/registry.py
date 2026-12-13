@@ -246,11 +246,22 @@ class Registry:
     def oras(self, args, cwd=None):
         """oras ARGS as fluffy, the token on its stdin, its flags after the
         command's words (one, or two: oras manifest push); True when it
-        worked."""
+        worked.  A failed run is tried again twice, 15 s and then 60 s
+        later: what oras does here (push, tag, manifest push) is addressed
+        by content, so doing it again is safe, and a registry refuses a
+        stream now and then (build 317's converge-perl: ghcr.io's HTTP/2
+        REFUSED_STREAM mid-upload, which oras doesn't retry itself).  An
+        outage still fails the step, after the third try."""
         n = 2 if args[:1] == ["manifest"] else 1
-        with open(self.token_file) as tok:
-            return subprocess.run(["oras", *args[:n], "--password-stdin", "-u", "fluffy", *args[n:]],
-                                  stdin=tok, stdout=subprocess.DEVNULL, cwd=cwd).returncode == 0
+        for wait in (15, 60, None):
+            with open(self.token_file) as tok:
+                if subprocess.run(["oras", *args[:n], "--password-stdin", "-u", "fluffy", *args[n:]],
+                                  stdin=tok, stdout=subprocess.DEVNULL, cwd=cwd).returncode == 0:
+                    return True
+            if wait is None:
+                return False
+            log(f"{self.what}: oras {' '.join(args[:n])} failed; trying again in {wait} s")
+            time.sleep(wait)
 
     def github(self, path, method="GET"):
         """GitHub's API at path, with the token."""
