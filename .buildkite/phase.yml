@@ -17,3 +17,17 @@ steps:
     agents:
       queue: "${FLUFFY_CI_QUEUE}"
     command: "ci/step ${FLUFFY_CI_STEP} sw/world"
+
+  # The scaler told the build is ending (infra's terraform/scaler.tf; the
+  # pipeline's own first step told it the build began), after everything
+  # the step uploads (an upload goes in ahead of what follows it), whatever
+  # became of it.  A trigger step needs no agent.
+  - wait:
+    continue_on_failure: true
+
+  - label: ":rocket: runners"
+    trigger: "scaler"
+    async: true
+    build:
+      env:
+        SCALER_EVENT: "end"

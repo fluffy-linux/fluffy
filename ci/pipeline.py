@@ -95,9 +95,10 @@ recipe checksums are the machine's architecture's: X-Fluffy-Arch).
 Environment: FLUFFY, FLUFFY_CI_ARCH and CROSS, passed on to every step;
 FLUFFY_CI_SEED and FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_STEP, the
 phase's one step (plan, or converge: phase.yml); FLUFFY_CI_QUEUE, the
-queue of every step, and FLUFFY_CI_PROMOTE_QUEUE, of the promote steps
-alone, whose agents hold the world's signing key (unset, the steps name
-no queue, and take the cluster's default); FLUFFY_CI_NATIVE_BUILD, the
+queue of every step (unset, the steps name no queue, and take the
+cluster's default), and FLUFFY_CI_SIGN_QUEUE, of the sign step alone, a
+Buildkite hosted queue whose jobs alone may read the world's signing key
+(publishing; required where a world is published); FLUFFY_CI_NATIVE_BUILD, the
 converge build's native build; BUILDKITE_COMMIT, BUILDKITE_BRANCH,
 BUILDKITE_BUILD_ID and BUILDKITE_BUILD_NUMBER, for the converge build's
 trigger.
@@ -120,6 +121,7 @@ from fluffyci import fatal, world  # noqa: E402
 # both are retried.
 RETRY = {"automatic": [{"exit_status": -1, "limit": 2}]}
 UPLOAD = 500  # steps an upload at most: Buildkite's 500 jobs an upload
+SIGNING_KEY_NAME = "toushun.fstab"  # the world's key, etc/sw/toushun.fstab.pub
 QUOTA = 4000  # jobs a build at most, retries included: Buildkite's
 
 
@@ -152,9 +154,9 @@ class Steps:
         self.arch = os.environ.get("FLUFFY_CI_ARCH", "")
         if self.arch not in world.PLATFORMS:
             fatal(f"{sys.argv[0]}: FLUFFY_CI_ARCH names no architecture ({' '.join(world.PLATFORMS)}): {self.arch!r}")
-        # Its queues: every step's, and promote's (see Environment).
+        # Its queues: every step's, and the sign step's (see Environment).
         self.queue = os.environ.get("FLUFFY_CI_QUEUE")
-        self.promote_queue = os.environ.get("FLUFFY_CI_PROMOTE_QUEUE")
+        self.sign_queue = os.environ.get("FLUFFY_CI_SIGN_QUEUE")
         # The converge build's own (its converge step's) or the plan step's.
         self.converging = os.environ.get("FLUFFY_CI_STEP") == "converge"
         # The targets, as the steps that take them all pass them on.
@@ -255,8 +257,8 @@ class Steps:
             fatal(f"ci/pipeline.py: the converge build's trigger takes {' '.join(missing)}")
         env = {"FLUFFY_CI_STEP": "converge", "FLUFFY_CI_ARCH": self.arch,
                "FLUFFY_CI_QUEUE": self.queue, "FLUFFY_CI_NATIVE_BUILD": need["BUILDKITE_BUILD_ID"]}
-        if self.promote_queue:
-            env["FLUFFY_CI_PROMOTE_QUEUE"] = self.promote_queue
+        if self.sign_queue:
+            env["FLUFFY_CI_SIGN_QUEUE"] = self.sign_queue
         if self.seeded:
             env["FLUFFY_CI_SEEDED"] = "1"
         return {"label": "converge", "key": self.key("converge"), "trigger": "fluffy-phase",
@@ -279,16 +281,14 @@ class Steps:
             # removes world on the running system; the installer installs
             # native worlds.  Then advance vets it and moves the branch's
             # tag: nothing is vetted before all the tests pass.
-            promoters = [self.step("promote", self.cmd + " promote --hold" + self.tq),
-                         self.step("advance", self.cmd + " promote" + self.tq, ["install-test"])]
-            out += [promoters[0],
-                    self.step("install-test", self.cmd + " install-test", ["promote"], timeout_in_minutes=45,
+            # Advance finds the world published already: it vets and moves
+            # the tag, and has nothing to sign.
+            out += self.publishing("--hold")
+            out += [self.step("install-test", self.cmd + " install-test", ["publish"], timeout_in_minutes=45,
                               artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world",
                                               "install-test/*.sh", "install-test/*/*.log",
                                               "install-test/*/grub.cfg"]),
-                    promoters[1]]
-            for s in promoters:
-                self.queued(s, self.promote_queue)
+                    self.step("advance", self.cmd + " promote" + self.tq, ["install-test"])]
             return out
         # Twice, the same steps on two sets: world, and the package system
         # alone (sw/system), the least a system boots with.  Both must reach login: and a running
@@ -309,8 +309,42 @@ class Steps:
         if self.plan["mode"] == "native":
             out.append(self.converge_trigger())
         else:
-            out.append(self.queued(self.step("promote", self.cmd + " promote" + self.tq), self.promote_queue))
+            out += self.publishing("")
         return out
+
+    def publishing(self, hold):
+        """promote [--hold], its world signed by sign, published by publish
+        (ci/promote.py's three steps).  sign runs on the hosted sign queue
+        (FLUFFY_CI_SIGN_QUEUE), whose jobs alone may read the signing key's
+        Buildkite secret: the key is never where a build runs.  With no
+        checkout there, the step carries ci/sign-world as its command."""
+        if not self.sign_queue:
+            fatal(f"{sys.argv[0]}: a world is published by the sign step, on FLUFFY_CI_SIGN_QUEUE, which is unset")
+        with open(os.path.join(fluffyci.REPO, "ci", "sign-world")) as f:
+            signer = f.read()
+        sign = "\n".join([
+            "set -euo pipefail",
+            "buildkite-agent artifact download 'world/*' . --step " + self.key(self.prefix + "promote"),
+            "if test ! -f world/world.fstab; then echo 'sign: nothing to sign'; exit 0; fi",
+            "cat > sign-world <<'SIGN_WORLD'",
+            signer.rstrip("\n"),
+            "SIGN_WORLD",
+            "umask 077",
+            f"printf '%s\\n' \"$FLUFFY_WORLD_SIGNING_KEY\" > {SIGNING_KEY_NAME}.sec",
+            "unset FLUFFY_WORLD_SIGNING_KEY",
+            f"bash sign-world {SIGNING_KEY_NAME}.sec world/world.fstab world/world.fstab.sig",
+            f"rm -f {SIGNING_KEY_NAME}.sec",
+            "buildkite-agent artifact upload world/world.fstab.sig",
+        ])
+        promote = self.step("promote", self.cmd + " promote" + (" " + hold if hold else "") + self.tq,
+                            artifact_paths=["world/*"])
+        sign = {"label": self.prefix + "sign", "key": self.key(self.prefix + "sign"),
+                "depends_on": [self.key(self.prefix + "promote")], "command": literal(sign),
+                "agents": {"queue": self.sign_queue}, "checkout": {"skip": True},
+                "secrets": {"FLUFFY_WORLD_SIGNING_KEY": "WORLD_SIGNING_KEY"},
+                "timeout_in_minutes": 10, "retry": RETRY}
+        publish = self.step("publish", self.cmd + " publish " + self.key(self.prefix + "promote"), ["sign"])
+        return [promote, sign, publish]
 
     def verify(self):
         return [self.step(f"build-{s['pkg']}", f"{self.cmd} build {self.recipe(s['pkg'])}",

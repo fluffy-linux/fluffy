@@ -11,8 +11,9 @@
 # A phase's build takes this one's commit and branch, and from the
 # trigger's env: its one step (FLUFFY_CI_STEP), its architecture
 # (FLUFFY_CI_ARCH, which must be its runners'), its queues (every step's,
-# and promote's, whose agents hold the world manifest's signing key and
-# run nothing else: ci/gha-agent.sh), CROSS for the cross build, and
+# and the sign step's, a Buildkite hosted queue whose jobs alone may read
+# the world manifests' signing key: ci/pipeline.py), CROSS for the cross
+# build, and
 # FLUFFY_VERIFY, a verify build's (see ci/pipeline.py).  The phases share
 # nothing but what the registry holds: the native build pins this
 # commit's cross world (world.<commit>.cross.<arch>, ci/worlds.py), and
@@ -59,7 +60,7 @@ steps:
             FLUFFY_CI_STEP: "plan"
             FLUFFY_CI_ARCH: "x86_64"
             FLUFFY_CI_QUEUE: "gha"
-            FLUFFY_CI_PROMOTE_QUEUE: "gha-promote"
+            FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             CROSS: "1"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
       - label: "native"
@@ -74,7 +75,7 @@ steps:
             FLUFFY_CI_STEP: "plan"
             FLUFFY_CI_ARCH: "x86_64"
             FLUFFY_CI_QUEUE: "gha"
-            FLUFFY_CI_PROMOTE_QUEUE: "gha-promote"
+            FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
 
   - group: "aarch64"
@@ -91,7 +92,7 @@ steps:
             FLUFFY_CI_STEP: "plan"
             FLUFFY_CI_ARCH: "aarch64"
             FLUFFY_CI_QUEUE: "gha-arm64"
-            FLUFFY_CI_PROMOTE_QUEUE: "gha-arm64-promote"
+            FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             CROSS: "1"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
       - label: "native"
@@ -106,7 +107,7 @@ steps:
             FLUFFY_CI_STEP: "plan"
             FLUFFY_CI_ARCH: "aarch64"
             FLUFFY_CI_QUEUE: "gha-arm64"
-            FLUFFY_CI_PROMOTE_QUEUE: "gha-arm64-promote"
+            FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
 
   - wait
@@ -126,7 +127,21 @@ steps:
     continue_on_failure: true
 
   - label: "unlock"
+    key: "unlock"
     command: "true"
     concurrency: 1
     concurrency_group: "fluffy/ci"
     allow_dependency_failure: true
+
+  # The scaler told the build is ending (infra's terraform/scaler.tf; the
+  # pipeline's own first step told it the build began): this build no
+  # longer counts, and the runner runs still queued that nothing else
+  # wants are cancelled.  A trigger step needs no agent.
+  - label: ":rocket: runners"
+    depends_on: "unlock"
+    allow_dependency_failure: true
+    trigger: "scaler"
+    async: true
+    build:
+      env:
+        SCALER_EVENT: "end"

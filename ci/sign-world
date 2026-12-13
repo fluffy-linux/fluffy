@@ -1,0 +1,47 @@
+#!/bin/bash
+# ci/sign-world SECKEY MESSAGE SIG: MESSAGE signed as signify -S signs it,
+# with openssl alone: it runs in CI's sign step (ci/pipeline.py), on a
+# Buildkite hosted agent, which has no signify and no checkout (the step
+# carries this file as its command).  The same bytes as signify's: an
+# Ed25519 signature is the same for the same key and message, and the
+# comment line is the one signify writes.
+#
+# SECKEY is a signify secret key made without a passphrase (signify -G
+# -n), named <name>.sec: its base64 line holds pkalg "Ed", kdfalg "BK",
+# kdfrounds 0, salt (16 bytes), checksum (8), keynum (8) and the Ed25519
+# secret key (64: the seed, then the public key).  SIG is signify's
+# signature file: "untrusted comment: verify with <name>.pub", then the
+# base64 of pkalg "Ed", keynum (8) and the signature (64).
+set -euo pipefail
+if (( $# != 3 ))
+then
+    echo "Usage: $0 SECKEY MESSAGE SIG" >&2
+    exit 2
+fi
+seckey="$1" message="$2" sig="$3"
+tmp="$(mktemp -d)"
+trap 'rm -r -- "$tmp"' EXIT
+sed -n 2p "$seckey" | base64 -d > "$tmp/key.bin"
+if test "$(stat -c %s "$tmp/key.bin")" != 104 || test "$(head -c 4 "$tmp/key.bin")" != EdBK
+then
+    echo "sign-world: $seckey is no Ed25519 signify secret key" >&2
+    exit 1
+fi
+if test "$(od -An -tx1 -j4 -N4 "$tmp/key.bin" | tr -d ' \n')" != 00000000
+then
+    echo "sign-world: $seckey has a passphrase (kdfrounds is not 0)" >&2
+    exit 1
+fi
+# The seed (bytes 41-72) as a PKCS#8 Ed25519 private key, which openssl
+# signs with: the fixed DER prefix, then the 32 bytes.
+{ printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'; tail -c +41 "$tmp/key.bin" | head -c 32; } > "$tmp/key.der"
+openssl pkeyutl -sign -inkey "$tmp/key.der" -keyform DER -rawin -in "$message" -out "$tmp/sig.bin"
+if test "$(stat -c %s "$tmp/sig.bin")" != 64
+then
+    echo "sign-world: openssl made no Ed25519 signature" >&2
+    exit 1
+fi
+# pkalg, the keynum (bytes 33-40), the signature.
+{ printf 'Ed'; tail -c +33 "$tmp/key.bin" | head -c 8; cat "$tmp/sig.bin"; } > "$tmp/sig.struct"
+name="$(basename "$seckey" .sec)"
+{ printf 'untrusted comment: verify with %s.pub\n' "$name"; base64 -w0 "$tmp/sig.struct"; printf '\n'; } > "$sig"

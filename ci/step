@@ -139,9 +139,10 @@
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
 # ci/cache.py (cache) the cache's and FLUFFY_VERIFY; promote the cache's,
-# the build's branch and commit, the world's signing key
-# (FLUFFY_WORLD_KEY_FILE) and FLUFFY_CI_SEEDED (a seeded build's native-1
-# is its seed: ci/promote.py).
+# the build's branch and commit and FLUFFY_CI_SEEDED (a seeded build's
+# native-1 is its seed: ci/promote.py); publish the cache's.  No step here
+# has the world's signing key: the sign step runs on a hosted agent
+# (ci/pipeline.py's publishing).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -890,8 +891,23 @@ promote)
     fi
     worlds
     world_rows
-    sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_CI_SEEDED,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST,FLUFFY_WORLD_KEY_FILE" "${env[@]}" \
-        python3 -I ci/promote.py "${hold[@]}" --rows "$tmp/in" "${wargs[@]}" "$@"
+    # Its world, unsigned, in world/ (the step's artifacts) for the sign
+    # step, when it isn't published yet.
+    rm -rf world
+    sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_CI_SEEDED,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST" "${env[@]}" \
+        python3 -I ci/promote.py "${hold[@]}" --out world --rows "$tmp/in" "${wargs[@]}" "$@"
+    ;;
+publish)
+    if test $# -ne 1
+    then
+        refuse "Usage: ci/step publish PROMOTE-STEP"
+    fi
+    # What PROMOTE-STEP wrote (world.json always: whether there is a world
+    # to publish) and the sign step signed.
+    rm -rf world
+    agent /dev/null /dev/null artifact download "world/*" . --step "$1"
+    sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE" "${env[@]}" \
+        python3 -I ci/promote.py --publish world
     ;;
 join)
     if (( $# == 0 ))

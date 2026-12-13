@@ -58,8 +58,9 @@ A row's image's file name carries its sha256, its blob (format 2; format
 commit's committer date, not the promotion's: a commit's world always says
 the same, and an old commit's world published late is still old, which is
 what the installer's refusal of a world older than the installed one
-needs.  It is signed with signify (FLUFFY_WORLD_KEY_FILE; checked against
-the trusted keys before it is published), and the two files are the
+needs.  It is signed with signify's format, by CI's sign step, and checked
+against the trusted keys before it is published (the steps below), and
+the two files are the
 layers (application/vnd.fluffy.fstab, world.fstab; .signify,
 world.fstab.sig) of an OCI artifact of type application/vnd.fluffy.world.v1,
 whose annotations repeat the header (org.opencontainers.image.revision and
@@ -75,10 +76,25 @@ The branch's name is written as the hex of its UTF-8 bytes (OCI tags are
 [A-Za-z0-9_][A-Za-z0-9._-]{0,127}): main's native world is
 world.branch-6d61696e, its cross world world.branch-6d61696e.cross (🐶's,
 the branch's name until 2026-12-06, world.branch-f09f90b6).  Only a
-build of a branch publishes (BUILDKITE_BRANCH, not a pull request's), only
-with a signing key, and the branch's tag moves only to a descendant of the
-commit it names (or from one this checkout doesn't have: history
-rewritten).
+build of a branch publishes (BUILDKITE_BRANCH, not a pull request's), and
+the branch's tag moves only to a descendant of the commit it names (or
+from one this checkout doesn't have: history rewritten).
+
+The signing key is never where this runs (the user, 2026-12-13: signing
+on a Buildkite hosted agent, so that no GitHub runner is kept for it).
+A world is published in three steps of CI's (ci/pipeline.py):
+  promote --out DIR   the plan vetted (above), and its world, when it
+                      isn't published yet, written unsigned to
+                      DIR/world.fstab, with DIR/world.json, what its
+                      publication needs (its name and tags, its
+                      annotations, --hold); one published already only
+                      has the branch's tag moved (not with --hold)
+  sign                a hosted agent, with the key from a Buildkite secret
+                      its queue alone may read: DIR/world.fstab.sig
+                      (ci/sign-world)
+  --publish DIR       the signature checked against the trusted keys, the
+                      world pushed, and the branch's tag moved (not with
+                      --hold)
 
 ci/promote.py --join ARCH...: the build's last step, once every
 architecture's phases have passed (ci/step join): the commit's native
@@ -100,7 +116,7 @@ branch's build, and with every ARCH's world published.
 
 Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE; CROSS, as for
 the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
-FLUFFY_WORLD_KEY_FILE; FLUFFY_CI_SEEDED=1 in a seeded native build, whose
+FLUFFY_CI_SEEDED=1 in a seeded native build, whose
 native-1 is its own seed (ci/step).
 """
 import hashlib
@@ -175,67 +191,89 @@ def branch_build():
     return branch, commit
 
 
-def publish(reg, packages, the_plan, native, hold):
-    """The publish policy (see the module's doc): the vetted plan's world
-    manifest published, and the branch's tag moved to it (not with hold),
-    only for a build of a branch, with a signing key, of the commit checked
-    out."""
-    key = os.environ.get("FLUFFY_WORLD_KEY_FILE", "")
+def publish(reg, packages, the_plan, native, hold, out):
+    """The publish policy (see the module's doc), for a build of a branch,
+    of the commit checked out: the vetted plan's world, unless it is
+    published already, written unsigned to out for the sign step
+    (world.fstab, and world.json for --publish); one published already
+    has the branch's tag moved to it (not with hold).  native, a native
+    world's NATIVE_KEYS (pinned)."""
+    os.makedirs(out, exist_ok=True)
+    nothing = {"publish": False}
     built = branch_build()
     if not built:
         log("world: no manifest published: not a build of a branch")
+        write_json(os.path.join(out, "world.json"), nothing)
         return
-    if not key:
-        log("world: no manifest published: no signing key (FLUFFY_WORLD_KEY_FILE)")
-        return
-    if not os.access(key, os.R_OK):
-        fatal(f"world: can't read the signing key {key}")
     branch, commit = built
-    mode, arch = the_plan["mode"], world.arch()
+    mode, arch, targets = the_plan["mode"], world.arch(), the_plan["targets"]
     name, btag = world.commit_tag(commit, mode, arch), world.branch_tag(branch, mode, arch)
     section("WORLD")
-    publish_world(reg, name, key, packages, the_plan, commit, branch, native)
-    if hold:
-        log(f"world: {btag} not moved: held for the install test")
-        return
-    advance_branch(reg, btag, name, commit)
-
-
-def publish_world(reg, name, key, packages, the_plan, commit, branch, native):
-    """The world manifest of the plan's packages at commit, on branch,
-    signed with key, checked against the trusted keys and pushed as name,
-    unless name is published already; native, a native world's NATIVE_KEYS
-    (pinned)."""
-    mode, targets = the_plan["mode"], the_plan["targets"]
     if reg.digest(name):
         log(f"world: {name} is published already")
+        write_json(os.path.join(out, "world.json"), nothing)
+        if hold:
+            log(f"world: {btag} not moved: held for the install test")
+            return
+        advance_branch(reg, btag, name, commit)
         return
     created = git("show", "-s", "--format=%cd", "--date=format-local:%Y-%m-%dT%H:%M:%SZ", commit,
                   env={**os.environ, "TZ": "UTC"})
     if created.returncode:
         fatal(f"world: no committer date for {commit}")
     created = created.stdout.strip()
-    with tempfile.TemporaryDirectory() as d:
-        f = os.path.join(d, "world.fstab")
-        world.write(f, packages, commit, created, branch, mode, targets, native)
-        if subprocess.run([world.signify(), "-S", "-s", key, "-m", f, "-x", f + ".sig"]).returncode:
-            fatal(f"world: could not sign {name}")
+    world.write(os.path.join(out, "world.fstab"), packages, commit, created, branch, mode, targets, native)
+    write_json(os.path.join(out, "world.json"),
+               {"publish": True, "name": name, "btag": btag, "commit": commit, "created": created,
+                "mode": mode, "branch": branch, "targets": targets, "native": native or {},
+                "hold": hold, "images": len(packages)})
+    log(f"world: {name} of {created}, {mode}, written for the sign step ({out})")
+
+
+def write_json(path, value):
+    with open(path, "w") as f:
+        json.dump(value, f)
+
+
+def publish_signed(reg, d):
+    """--publish d: the world promote --out wrote to d, which the sign step
+    signed (d/world.fstab.sig), checked against the trusted keys and pushed
+    as its name, unless it is published already; then the branch's tag
+    moved to it (not with --hold)."""
+    f = os.path.join(d, "world.fstab")
+    with open(os.path.join(d, "world.json")) as j:
+        w = json.load(j)
+    if not w["publish"]:
+        log("world: nothing to publish: promote had none to (published already, or not a branch's build)")
+        return
+    name = w["name"]
+    section("WORLD")
+    if reg.digest(name):
+        log(f"world: {name} is published already")
+    else:
+        if not os.path.isfile(f + ".sig"):
+            fatal(f"world: {name} has no signature ({f}.sig): the sign step made none")
         if world.verify(f, f + ".sig") is None:
             fatal(f"world: {name} is not signed by a trusted key ({' '.join(world.keys())})")
-        log(f"world: {name} of {created}, {mode}, signed")
+        log(f"world: {name} of {w['created']}, {w['mode']}, signed")
+        native = w["native"]
         if not reg.oras(["push", "--no-tty", "--artifact-type", "application/vnd.fluffy.world.v1",
-                         "--annotation", f"org.opencontainers.image.revision={commit}",
-                         "--annotation", f"org.opencontainers.image.created={created}",
-                         "--annotation", f"vnd.fluffy.world.mode={mode}",
-                         "--annotation", f"vnd.fluffy.world.branch={branch}",
-                         "--annotation", f"vnd.fluffy.world.targets={' '.join(targets)}",
+                         "--annotation", f"org.opencontainers.image.revision={w['commit']}",
+                         "--annotation", f"org.opencontainers.image.created={w['created']}",
+                         "--annotation", f"vnd.fluffy.world.mode={w['mode']}",
+                         "--annotation", f"vnd.fluffy.world.branch={w['branch']}",
+                         "--annotation", f"vnd.fluffy.world.targets={' '.join(w['targets'])}",
                          *(a for k in ("native-1", "cross") if native
                            for a in ("--annotation", f"vnd.fluffy.world.{k}={native[k]}")),
                          f"{reg.name}:{name}",
                          "world.fstab:application/vnd.fluffy.fstab",
                          "world.fstab.sig:application/vnd.fluffy.signify"], cwd=d):
             fatal(f"cache: could not publish {name}")
-    log(f"world: published {name}, {len(packages)} images")
+        log(f"world: published {name}, {w['images']} images")
+    if w["hold"]:
+        log(f"world: {w['btag']} not moved: held for the install test")
+        return
+    advance_branch(reg, w["btag"], name, w["commit"])
 
 
 def advance_branch(reg, btag, name, commit):
@@ -343,13 +381,18 @@ def main(args):
             fatal(f"Usage: {sys.argv[0]} --join ARCH... (each of {' '.join(world.PLATFORMS)}, once)")
         join(registry_of(), args[1:])
         return
+    if args[:1] == ["--publish"]:
+        if len(args) != 2:
+            fatal(f"Usage: {sys.argv[0]} --publish DIR")
+        publish_signed(registry_of(), args[1])
+        return
     hold = args[:1] == ["--hold"]
     if hold:
         args = args[1:]
-    if len(args) < 3 or args[0] != "--rows":
-        fatal(f"Usage: {sys.argv[0]} [--hold] --rows FILE [--native-1 FSTAB] [--cross FSTAB] <recipe>")
-    rows = args[1]
-    worlds, targets = plan.world_args(args[2:])
+    if len(args) < 5 or args[0] != "--out" or args[2] != "--rows":
+        fatal(f"Usage: {sys.argv[0]} [--hold] --out DIR --rows FILE [--native-1 FSTAB] [--cross FSTAB] <recipe>")
+    out, rows = args[1], args[3]
+    worlds, targets = plan.world_args(args[4:])
     if [os.path.basename(t) for t in targets] != ["world"]:
         fatal(f"promote: only a world is promoted, one recipe named world, not {' '.join(targets)}")
     if not os.path.isfile(rows):
@@ -384,7 +427,7 @@ def main(args):
             fatal(f"cache: could not promote {p['name']}")
     if not hold:
         log(f"promote: {len(todo)} images vetted, {n_vetted} were already, of {len(packages)}")
-    publish(reg, packages, the_plan, native, hold)
+    publish(reg, packages, the_plan, native, hold, out)
 
 
 if __name__ == "__main__":

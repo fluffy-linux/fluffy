@@ -3,26 +3,21 @@
 # testing, deployment, or publication of the software project" of the
 # repository: this builds, tests and publishes Fluffy, and nothing else.
 #
-# Four jobs:
-# - scaler, on a push and every 15 minutes (for a retried job or a build
-#   started in Buildkite), one per branch (its concurrency group, a newer
-#   one replacing the one running, so that a push's scaler, its limits
-#   among them, takes over at once: the one before would run on until the
-#   queues are quiet): it starts agent runs of this workflow while gha or
-#   gha-arm64 (or a promote queue, or mirror) has jobs waiting, at most 19
-#   at once in all, and ends when the queues have been quiet for 5
-#   minutes (ci/gha-scaler.py).  The only job that may start workflows.
-#   (Schedules run on the default branch alone: another branch's scaler
-#   starts on its pushes.)
+# The runs are started by the scaler (the infra repository's
+# terraform/scaler.tf and buildkite/scaler.mjs): a Buildkite build on a
+# Buildkite hosted agent, which every build triggers as it begins and
+# ends, with the scaler GitHub App's token (Actions on this repository
+# alone), not by a job of this workflow: no schedule, no push trigger,
+# and all 20 of GitHub's concurrent jobs left to the runners (the user,
+# 2026-12-13; GitHub ran the old scaler job's "*/15" schedule about twice
+# a day).  Two jobs:
 # - agent, on workflow_dispatch (what the scaler starts): a runner set up
 #   from the infra repository's provision/, taking its queue's jobs back
 #   to back until 15 idle minutes (ci/gha-agent.sh): gha's on an x86_64
 #   runner, gha-arm64's on an aarch64 one (ubuntu-24.04-arm), each
 #   architecture's half of a build on its own.
-# - promote-agent, on workflow_dispatch for gha-promote or
-#   gha-arm64-promote (on its architecture's runner): the same, for one
-#   promote step, the only job given the world manifests' signing key
-#   (the secret FLUFFY_WORLD_SIGNING_KEY); it runs no build.
+#   No runner holds the world manifests' signing key: CI's sign step runs
+#   on a Buildkite hosted agent (ci/pipeline.py).
 # - mirror-agent, on workflow_dispatch for the mirror queue: the mirror
 #   sync's agent (mirror/), the only job given the mirror GitHub App's
 #   key (MIRROR_APP_ID, MIRROR_APP_PRIVATE_KEY and, optionally,
@@ -31,49 +26,20 @@
 #   ends.  No GITHUB_TOKEN permissions: it needs none.
 name: buildkite-agent
 # The scaler tells its agent runs apart by name.
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('agent {0}', inputs.queue || 'gha') || github.workflow }}
+run-name: agent ${{ inputs.queue }}
 
 on:
-  push:
-    branches: ["main"]
   workflow_dispatch:
     inputs:
       queue:
         description: "The Buildkite queue the agent serves"
         type: choice
-        options: [gha, gha-arm64, gha-promote, gha-arm64-promote, mirror]
+        options: [gha, gha-arm64, mirror]
         default: gha
-  # Every 15 minutes, off the quarter hours: GitHub's schedules are best
-  # effort, delayed and at load dropped, worst at the top of the hour, and
-  # "*/15" (on :00, :15, :30, :45) made 33 runs from 2026-11-27 to
-  # 2026-12-13, about 2 a day of 96, so a scheduled gc build waited hours
-  # for a runner (the user, 2026-12-13: try the minutes off the peak first).
-  schedule:
-    - cron: "7,22,37,52 * * * *"
 
 permissions: {}
 
 jobs:
-  scaler:
-    if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 350
-    concurrency:
-      group: scaler-${{ github.ref_name }}
-      cancel-in-progress: true
-    permissions:
-      contents: read
-      actions: write
-    steps:
-      - name: Start agent runs while jobs wait
-        env:
-          BUILDKITE_AGENT_TOKEN: ${{ secrets.BUILDKITE_AGENT_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          curl -fsSL -o /tmp/gha-scaler.py \
-            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/ci/gha-scaler.py"
-          python3 -I /tmp/gha-scaler.py
-
   agent:
     if: github.event_name == 'workflow_dispatch' && (inputs.queue == 'gha' || inputs.queue == 'gha-arm64')
     runs-on: ${{ inputs.queue == 'gha-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
@@ -87,25 +53,6 @@ jobs:
           BUILDKITE_AGENT_TOKEN: ${{ secrets.BUILDKITE_AGENT_TOKEN }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENT_QUEUE: ${{ inputs.queue }}
-        run: |
-          curl -fsSL -o /tmp/gha-agent.sh \
-            "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/ci/gha-agent.sh"
-          bash /tmp/gha-agent.sh
-
-  promote-agent:
-    if: github.event_name == 'workflow_dispatch' && (inputs.queue == 'gha-promote' || inputs.queue == 'gha-arm64-promote')
-    runs-on: ${{ inputs.queue == 'gha-arm64-promote' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: One promote step
-        env:
-          BUILDKITE_AGENT_TOKEN: ${{ secrets.BUILDKITE_AGENT_TOKEN }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          AGENT_QUEUE: ${{ inputs.queue }}
-          FLUFFY_WORLD_SIGNING_KEY: ${{ secrets.FLUFFY_WORLD_SIGNING_KEY }}
         run: |
           curl -fsSL -o /tmp/gha-agent.sh \
             "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/ci/gha-agent.sh"

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ci/gha-agent.sh: make a GitHub-hosted runner a Fluffy CI agent for one
-# queue (AGENT_QUEUE: gha, gha-arm64, gha-promote, gha-arm64-promote or
-# mirror), and run its jobs until it has been idle: 15 minutes on gha and
-# gha-arm64, up to 10 for a promote queue's one job, 2 on mirror.  The
-# -arm64 queues are aarch64's (ubuntu-24.04-arm runners), the others
-# x86_64's: a build's architecture is its runner's (swbuild's recipe
-# checksums name it), so an agent refuses a queue of the other.  The workflow's scaler job (ci/gha-scaler.py) starts these
-# runs.  Called by .github/workflows/buildkite-agent.yml, as the runner's
-# user, which has passwordless sudo.
+# queue (AGENT_QUEUE: gha, gha-arm64 or mirror), and run its jobs until it
+# has been idle: 15 minutes on gha and gha-arm64, 2 on mirror.  The -arm64
+# queue is aarch64's (ubuntu-24.04-arm runners), the others x86_64's: a
+# build's architecture is its runner's (swbuild's recipe checksums name
+# it), so an agent refuses a queue of the other.  The scaler (the infra
+# repository's terraform/scaler.tf) starts these runs.  Called by
+# .github/workflows/buildkite-agent.yml, as the runner's user, which has
+# passwordless sudo.
 #
 # The host is set up by the infra repository's provision/provision.sh (the
 # host tools, ctypes.sh, ORAS, the Buildkite agent package), at
@@ -18,17 +18,12 @@
 #
 # Environment (from the workflow):
 #   BUILDKITE_AGENT_TOKEN   the cluster's agent token (an Actions secret)
-#   GHCR_TOKEN              build and promote queues: the job's GITHUB_TOKEN
+#   GHCR_TOKEN              build queues: the job's GITHUB_TOKEN
 #                           (packages: write), for the binary cache
 #   INFRA_REF               the infra commit to provision from (default main)
 #   AGENT_QUEUE             the queue to take jobs from: gha (the default)
-#                           or gha-arm64; gha-promote or gha-arm64-promote,
-#                           CI's promote steps alone; or mirror, the mirror
-#                           sync's (mirror/)
-#   FLUFFY_WORLD_SIGNING_KEY  promote queues only: the signify secret key the
-#                           world manifests are signed with (an Actions
-#                           secret given to the workflow's promote-agent
-#                           job alone)
+#                           or gha-arm64; or mirror, the mirror sync's
+#                           (mirror/)
 #   MIRROR_APP_ID, MIRROR_APP_PRIVATE_KEY, MIRROR_APP_INSTALLATION_ID
 #                           mirror only: the mirror's GitHub App (its id or
 #                           client id, its private key, and its installation
@@ -37,8 +32,8 @@
 #   GITHUB_REPOSITORY, GITHUB_SHA  (set by Actions) where the mirror's
 #                           token helper and hooks come from
 #
-# A promote agent takes one job and exits: the signing key is never on a
-# runner that runs anything but a promote step, and no build runs there.
+# No runner here has the world manifests' signing key: CI's sign step runs
+# on a Buildkite hosted agent (ci/pipeline.py).
 #
 # A mirror agent runs as a user of its own, fluffy-mirror, without sudo
 # (the runner's user has it, and could read any file), and takes the
@@ -62,12 +57,6 @@ refuse() {
 case "$AGENT_QUEUE" in
     gha|gha-arm64)
         : "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
-        refuse FLUFFY_WORLD_SIGNING_KEY
-        refuse MIRROR_APP_PRIVATE_KEY
-        ;;
-    gha-promote|gha-arm64-promote)
-        : "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
-        : "${FLUFFY_WORLD_SIGNING_KEY:?the signify secret key of the world manifests}"
         refuse MIRROR_APP_PRIVATE_KEY
         ;;
     mirror)
@@ -75,10 +64,9 @@ case "$AGENT_QUEUE" in
         : "${MIRROR_APP_PRIVATE_KEY:?the private key of the mirror App}"
         : "${GITHUB_REPOSITORY:?} ${GITHUB_SHA:?}"
         refuse GHCR_TOKEN
-        refuse FLUFFY_WORLD_SIGNING_KEY
         ;;
     *)
-        echo "AGENT_QUEUE: gha, gha-arm64, gha-promote, gha-arm64-promote or mirror, not $AGENT_QUEUE" >&2
+        echo "AGENT_QUEUE: gha, gha-arm64 or mirror, not $AGENT_QUEUE" >&2
         exit 1
         ;;
 esac
@@ -238,20 +226,6 @@ then
 fi
 HOOK
 sudo chmod 755 /etc/fluffy-ci/hooks/pre-checkout
-# The world's signing key, as the token: root's only, in memory, named
-# .sec so that signify's signatures say "verify with toushun.fstab.pub".
-# Only promote steps sign, with signify (Ubuntu's signify-openbsd, which
-# provisioning installs on every agent).  A promote agent takes its one
-# job, waiting up to 10 minutes for it, and exits.
-if test "${AGENT_QUEUE%-promote}" != "$AGENT_QUEUE"
-then
-    sudo install -m 600 /dev/null /run/fluffy-ci/toushun.fstab.sec
-    printf '%s\n' "$FLUFFY_WORLD_SIGNING_KEY" | sudo tee /run/fluffy-ci/toushun.fstab.sec > /dev/null
-    unset FLUFFY_WORLD_SIGNING_KEY
-    agent_env=(FLUFFY_WORLD_KEY_FILE=/run/fluffy-ci/toushun.fstab.sec)
-    agent_flags=(--disconnect-after-job --disconnect-after-idle-timeout 600)
-fi
-
 echo "--- agent"
 # The agent's own token, in a file only this user can read (the build
 # chroot can't see the host's /run).  The agent itself starts with a clean
