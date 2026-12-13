@@ -52,8 +52,10 @@
 #   converge RECIPE...  natively, round 2, the converge build's first
 #                       step: every package of the native build's plan
 #                       resolved (swbuild resolve) with round 1's world,
-#                       every package's row (world_rows), as --native-1
-#                       and as the fstab resolved against (the cross
+#                       every package's row (world_rows), as --round-1
+#                       (swbuild's native-1, this build's own round 1:
+#                       its build tool too, for every build) and as the
+#                       fstab resolved against (the cross
 #                       world pinned as ever): one whose round-2 recipe
 #                       checksum is round 1's is converged as it is, one
 #                       whose round-2 image is cached must be round 1's
@@ -64,7 +66,7 @@
 #   converge-build RECIPE
 #                       natively, round 2 of one package: ci/cache.py
 #                       converge RECIPE, with round 1's world as the
-#                       store's fstab and as --native-1: every mount round
+#                       store's fstab and as --round-1: every mount round
 #                       1's image, and RECIPE's image must be round 1's
 #   install-test        natively, install-test.sh of this build's world,
 #                       once promoted (held: world.<commit>): swctl's
@@ -776,13 +778,15 @@ converge)
     # As the agent's user, with no root: round 1's world is every
     # package's row, its native-1 too, and round 2 is resolved against
     # them (natively there is no rule 2 then: every mount is native-1's,
-    # so no package of round 2 waits for another).
+    # so no package of round 2 waits for another; --round-1, not
+    # --native-1, so that the build tool is native-1's too, round 1's, not
+    # the special case's built here: swbuild's mount_src).
     worlds
     world_rows
     took rows
     cp "$tmp/in" "$tmp/round-1.fstab"
     cp "$tmp/in" "$tmp/round-2.fstab"
-    wargs=(--native-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
+    wargs=(--round-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
     bash ./swbuild resolve --fstab "$tmp/round-2.fstab" "${wargs[@]}" "$@" > "$tmp/states"
     took resolve
     converges=() cached=() same=0
@@ -826,10 +830,10 @@ converge-build)
     worlds
     world_rows
     took rows
-    # Round 1's world as native-1, in place of the pinned one; the cross
-    # world as pinned.
+    # Round 1's world as native-1 (--round-1, as converge's), in place of
+    # the pinned one; the cross world as pinned.
     cp "$tmp/in" "$tmp/round-1.fstab"
-    wargs=(--native-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
+    wargs=(--round-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
     bootstrap
     took bootstrap
     as_fstab

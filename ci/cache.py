@@ -62,12 +62,13 @@ checked: for a package with CHECKS, once every piece passed (the
 pipeline's check-<pkg> waits for them): its image tagged .checked.
 
 converge (natively): round 2 of a native world, PKG built as build builds
-it, with WORLDS' native-1 round 1's world (this build's own native rows,
-every package's line: ci/step) and the root's fstab the same rows, so
-that every mount is round 1's image.  Converged: PKG's image is the one
-its round-1 line names.  Inputs that came out of round 1 as they went in
-give its round-1 recipe checksum, nothing built; others give another,
-whose image is built (or cached) and published as build publishes it.
+it, with WORLDS' --round-1 round 1's world (swbuild's native-1, this
+build's own native rows, every package's line: ci/step) and the root's
+fstab the same rows, so that every mount is round 1's image, the build
+tool's too.  Converged: PKG's image is the one its round-1 line names.
+Inputs that came out of round 1 as they went in give its round-1 recipe
+checksum, nothing built; others give another, whose image is built (or
+cached) and published as build publishes it.
 Another image: the step fails, the image kept as its artifact (converge/,
 as verify/), a world that needs more than one round to reach its fixed
 point being a failed build (the user, 2026-12-06: "converge failure =
@@ -450,9 +451,9 @@ def round_1_lines(worlds, recipe):
     """converge's: the lines of RECIPE's packages in its native-1, round 1's
     world (own)."""
     files = dict(zip(worlds[::2], worlds[1::2]))
-    if "--native-1" not in files or "CROSS" in os.environ:
-        fatal("converge is native, and takes round 1's world as --native-1")
-    return own(os.path.basename(recipe), files["--native-1"])
+    if "--round-1" not in files or "CROSS" in os.environ:
+        fatal("converge is native, and takes round 1's world as --round-1")
+    return own(os.path.basename(recipe), files["--round-1"])
 
 
 def main(args):
@@ -468,7 +469,7 @@ def main(args):
         return
     worlds, rest = plan.world_args(args[1:])
     if kind not in ("build", "check", "checked", "converge") or not 1 <= len(rest) <= (2 if kind == "check" else 1):
-        fatal(f"Usage: {sys.argv[0]} build|check|checked|converge [--native-1 FSTAB] [--cross FSTAB] <recipe> (check: [<piece>]) "
+        fatal(f"Usage: {sys.argv[0]} build|check|checked|converge [--native-1|--round-1 FSTAB] [--cross FSTAB] <recipe> (check: [<piece>]) "
               "| unsettled PLAN FSTAB PKG... | converged ROUND-1 ROUND-2 PKG...")
     recipe = rest[0]
     name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
