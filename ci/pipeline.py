@@ -343,7 +343,8 @@ class Steps:
                 "agents": {"queue": self.sign_queue}, "checkout": {"skip": True},
                 "secrets": {"FLUFFY_WORLD_SIGNING_KEY": "WORLD_SIGNING_KEY"},
                 "timeout_in_minutes": 10, "retry": RETRY}
-        publish = self.step("publish", self.cmd + " publish " + self.key(self.prefix + "promote"), ["sign"])
+        publish = self.step("publish", self.cmd + " publish " + self.key(self.prefix + "promote") + " "
+                            + self.key(self.prefix + "sign"), ["sign"])
         return [promote, sign, publish]
 
     def verify(self):

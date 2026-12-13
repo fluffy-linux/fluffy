@@ -898,14 +898,19 @@ promote)
         python3 -I ci/promote.py "${hold[@]}" --out world --rows "$tmp/in" "${wargs[@]}" "$@"
     ;;
 publish)
-    if test $# -ne 1
+    if test $# -ne 2
     then
-        refuse "Usage: ci/step publish PROMOTE-STEP"
+        refuse "Usage: ci/step publish PROMOTE-STEP SIGN-STEP"
     fi
     # What PROMOTE-STEP wrote (world.json always: whether there is a world
-    # to publish) and the sign step signed.
+    # to publish; world.fstab when there is one), and SIGN-STEP's signature
+    # of it: each an artifact of the step that made it.
     rm -rf world
     agent /dev/null /dev/null artifact download "world/*" . --step "$1"
+    if test -f world/world.fstab
+    then
+        agent /dev/null /dev/null artifact download world/world.fstab.sig . --step "$2"
+    fi
     sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE" "${env[@]}" \
         python3 -I ci/promote.py --publish world
     ;;
