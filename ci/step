@@ -94,8 +94,10 @@
 # them (seed:fstab:PKG), seed- before the agent's copies.
 #
 # A step's rows are assembled from the packages' own lines (rows): the
-# meta-data keys read once, then the keys needed, 8 at a time, each kept
-# in the agent's state of the build, so that an agent reads each once.
+# keys it needs and its agent hasn't read yet, 8 at a time, each kept in
+# the agent's state of the build, so that an agent reads each once: a
+# build's reads grow with its agents times its packages, not with its
+# steps times its packages.
 # Which packages a step needs comes from the targets' plan, which the
 # plan step stores as the meta-data targets and every agent plans once
 # (plan_kept): a build step, what its build waits for, all the way down
@@ -312,9 +314,8 @@ plan_kept() {
 # read once, one missing fatal, then those needed at once (8 at a time).
 # A key's row is fixed once set, so an agent fetches each once a build.
 fetch_rows() {
-    local pkg key
+    local pkg
     local -a want=()
-    local -A has=()
     kept rows_dir rows
     mkdir -p "$rows_dir"
     for pkg
@@ -328,21 +329,18 @@ fetch_rows() {
     then
         return 0
     fi
-    agent /dev/null "$tmp/keys" meta-data keys "${native_build[@]}"
-    while read -r key
-    do
-        has["$key"]=1
-    done < "$tmp/keys"
-    for pkg in "${want[@]}"
-    do
-        if test -z "${has[${ns}fstab:$pkg]:-}"
-        then
-            echo "ci/step: no row of $pkg (the meta-data ${ns}fstab:$pkg)" >&2
-            exit 1
-        fi
-    done
+    # Each row fetched on its own, 8 at once; one missing is named by its
+    # get's failure.  (Not every key of the build listed first: a step
+    # each listing every package's key made a build's reads grow as the
+    # square of its packages; the user, 2026-12-13.)
     if ! printf '%s\n' "${want[@]}" |
-        xargs -P 8 -I {} bash -c 'agent /dev/null "$3/.$1.$$" meta-data get "${@:4}" "$2$1"; mv -f "$3/.$1.$$" "$3/$1"' \
+        xargs -P 8 -I {} bash -c '
+            if ! buildkite-agent meta-data get "${@:4}" "$2$1" < /dev/null > "$3/.$1.$$"
+            then
+                echo "ci/step: no row of $1 (the meta-data $2$1)" >&2
+                exit 1
+            fi
+            mv -f "$3/.$1.$$" "$3/$1"' \
             _ {} "${ns}fstab:" "$rows_dir" "${native_build[@]}"
     then
         echo "ci/step: could not fetch the rows of ${#want[@]} packages (${want[*]:0:8}${want[8]:+ ...})" >&2
