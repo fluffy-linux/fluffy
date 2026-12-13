@@ -9,7 +9,8 @@
 # fails with its build), all under its one lock.
 #
 # A phase's build takes this one's commit and branch, and from the
-# trigger's env: its one step (FLUFFY_CI_STEP), its architecture
+# trigger's env: its one step (FLUFFY_CI_STEP), its target (FLUFFY_CI_TARGET:
+# a recipe, sw/world, or sw/unkernel beside it), its architecture
 # (FLUFFY_CI_ARCH, which must be its runners'), its queues (every step's,
 # and the sign step's, a Buildkite hosted queue whose jobs alone may read
 # the world manifests' signing key: ci/pipeline.py), CROSS for the cross
@@ -58,6 +59,7 @@ steps:
           message: "x86_64 cross (fluffy #${BUILDKITE_BUILD_NUMBER})"
           env:
             FLUFFY_CI_STEP: "plan"
+            FLUFFY_CI_TARGET: "sw/world"
             FLUFFY_CI_ARCH: "x86_64"
             FLUFFY_CI_QUEUE: "gha"
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
@@ -73,6 +75,7 @@ steps:
           message: "x86_64 native (fluffy #${BUILDKITE_BUILD_NUMBER})"
           env:
             FLUFFY_CI_STEP: "plan"
+            FLUFFY_CI_TARGET: "sw/world"
             FLUFFY_CI_ARCH: "x86_64"
             FLUFFY_CI_QUEUE: "gha"
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
@@ -90,6 +93,7 @@ steps:
           message: "aarch64 cross (fluffy #${BUILDKITE_BUILD_NUMBER})"
           env:
             FLUFFY_CI_STEP: "plan"
+            FLUFFY_CI_TARGET: "sw/world"
             FLUFFY_CI_ARCH: "aarch64"
             FLUFFY_CI_QUEUE: "gha-arm64"
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
@@ -105,6 +109,7 @@ steps:
           message: "aarch64 native (fluffy #${BUILDKITE_BUILD_NUMBER})"
           env:
             FLUFFY_CI_STEP: "plan"
+            FLUFFY_CI_TARGET: "sw/world"
             FLUFFY_CI_ARCH: "aarch64"
             FLUFFY_CI_QUEUE: "gha-arm64"
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
@@ -122,7 +127,37 @@ steps:
     key: "join"
     command: "ci/step join x86_64 aarch64"
 
-  # After the join, whether it passed or not, or ran at all.
+  # Unkernel's pieces (sw/unkernel), a target beside world, not in it
+  # (the user, 2026-12-13: "It shouldn't be in world but it should be a
+  # target sitting beside world that we aim for in a step where once it
+  # completes we have all the built pieces we need"; "Probably on the
+  # arm64 side"): a plan phase of its own, after the join, so that world
+  # is joined whatever becomes of it.  Its plan pins what converge pinned
+  # (ci/worlds.py pin: the branch's native world, this commit's once
+  # advance has moved the tag, and this commit's cross world), so world's
+  # packages are the cache's, and only what world lacks is built and
+  # checked.  No gates: nothing is booted, promoted or joined.  Not in a
+  # verify build, which compares rebuilds with vetted images: nothing
+  # here is vetted.
+  - wait
+
+  - label: "unkernel"
+    key: "unkernel-aarch64"
+    if: build.env("FLUFFY_VERIFY") != "1"
+    trigger: "fluffy-phase"
+    build:
+      commit: "${BUILDKITE_COMMIT}"
+      branch: "${BUILDKITE_BRANCH}"
+      message: "aarch64 unkernel (fluffy #${BUILDKITE_BUILD_NUMBER})"
+      env:
+        FLUFFY_CI_STEP: "plan"
+        FLUFFY_CI_TARGET: "sw/unkernel"
+        FLUFFY_CI_ARCH: "aarch64"
+        FLUFFY_CI_QUEUE: "gha-arm64"
+        FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
+
+  # After the join and Unkernel's phase, whether they passed or not, or
+  # ran at all.
   - wait:
     continue_on_failure: true
 

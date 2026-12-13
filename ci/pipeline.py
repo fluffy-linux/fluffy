@@ -260,6 +260,7 @@ class Steps:
         if missing:
             fatal(f"ci/pipeline.py: the converge build's trigger takes {' '.join(missing)}")
         env = {"FLUFFY_CI_STEP": "converge", "FLUFFY_CI_ARCH": self.arch,
+               "FLUFFY_CI_TARGET": " ".join(self.recipe(t) for t in self.plan["targets"]),
                "FLUFFY_CI_QUEUE": self.queue, "FLUFFY_CI_NATIVE_BUILD": need["BUILDKITE_BUILD_ID"]}
         if self.sign_queue:
             env["FLUFFY_CI_SIGN_QUEUE"] = self.sign_queue
