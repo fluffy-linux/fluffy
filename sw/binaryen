@@ -1,0 +1,73 @@
+# Native only: Binaryen's wasm-opt is one of Unkernel's build tools (it
+# lowers the kernel's wasm64 memory and table to 32 bits:
+# vmlinux32.wasm), built by the unkernel phase from the native world
+# (CI, .buildkite/pipeline.yml); no cross build makes it.
+if test -v CROSS
+then
+    echo "sw/binaryen: native only (Unkernel's build tools)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=133
+
+# Built straight from Fluffy's branch (our commits on upstream's
+# version_133 tag: .gitmodules pointing at our forks): swbuild fetches the
+# pinned commit and its submodules with git (googletest, the unit tests'
+# framework; WebAssembly's spec testsuite, fuzztest and mimalloc, which
+# this build doesn't use).  Unkernel's pin (kernel/build.sh:
+# BINARYEN_VERSION).
+ARCHIVES=(
+    2ea8f9c691d211d794cff24ca8ea41a56245a2ac https://github.com/fluffy-linux/binaryen.git#refs/heads/fluffy/version_$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    glibc
+    grep
+    libgcc
+    libstdcpp
+    linux-headers
+    ninja
+)
+
+source drop.common
+
+# Upstream's build with its defaults (shared libbinaryen, assertions on,
+# the GTest unit tests built, its programs' rpath $ORIGIN/../lib, built
+# and installed alike), less -Werror (ENABLE_WERROR: a newer gcc's new
+# warning would fail a release build).
+MAKE() {
+    cmake -S . -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/sw/binaryen \
+        -DENABLE_WERROR=OFF \
+        -DBUILD_TESTS=ON
+    ninja -C build
+}
+
+# The GTest unit tests (test/gtest; the lit and check.py suites need
+# lit, FileCheck, node and wabt), and the pass Unkernel needs: wasm-opt
+# lowers a module's 64-bit table (--table64-lowering).  (Its help read
+# whole: grep -q would end the pipe early.)
+CHECK() {
+    build/bin/binaryen-unittests
+    build/bin/wasm-opt --help > wasm-opt.help
+    grep -q -e --table64-lowering wasm-opt.help
+}
+
+INSTALL() {
+    DESTDIR=$DESTDIR ninja -C build install
+    drop_docs $DESTDIR/sw/binaryen
+    drop_debug $DESTDIR/sw/binaryen
+}
