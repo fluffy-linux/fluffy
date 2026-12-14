@@ -24,10 +24,10 @@ VERSION=0.3.0
 
 # Built straight from Fluffy's branch of Unkernel, sw/unkernel's (our
 # commits on upstream's commit 8c60aa6, release 0.3.0's line; for this
-# package, a kwbox linked with only some of the tools): swbuild fetches
-# the pinned commit with git.
+# package, a kwbox linked with only some of the tools, and kwbox found
+# on the guest's own PATH): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    1ec48969e89614775924ace57d024c53e6759191 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261211-8c60aa6
+    91a6d0f43abed7de5bf56e89e91f1b4b97f41370 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261211-8c60aa6
 )
 
 NEEDS=(
@@ -79,13 +79,16 @@ CHECK() {
 # kwbox, and kwtty serve as nitro's service kwtty (/sw/*/etc/nitro), which
 # the SDK reaches on vsock: the console (vm.connect), vm.exec, and the
 # commands of mounts and host commands.  It runs whatever user a session
-# asks for; nitro restarts it if it exits.
+# asks for; nitro restarts it if it exits.  Its PATH is Fluffy's, every
+# package's bin, which its sessions take (with the host's commands first),
+# and on which the SDK finds kwbox itself (kw9p's mounts, kwcmd's sync).
 INSTALL() {
     local d=$DESTDIR/sw/unkernel-tools
     install -vDm0755 kwbox $d/bin/kwbox
     mkdir -p $d/etc/nitro/kwtty
     cat > $d/etc/nitro/kwtty/run << 'RUN'
 #!/sw/bash/bin/bash
+export PATH='/sw/*/bin'
 exec /sw/unkernel-tools/bin/kwbox tty serve
 RUN
     chmod 0755 $d/etc/nitro/kwtty/run
