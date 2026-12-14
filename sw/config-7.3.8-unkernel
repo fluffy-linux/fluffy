@@ -1,0 +1,18 @@
+# Fluffy on Unkernel: Unkernel's own kernel configuration (kw_defconfig)
+# and, on top of it, only what Fluffy's boot needs that it lacks.  The
+# kernel mounts the btrfs root itself, with no initramfs, and runs
+# Fluffy's own PID 1 (init=/swmount), as on a machine; kw_defconfig has
+# the rest Fluffy's boot uses (devtmpfs mounted by the kernel, squashfs
+# with zstd and loop devices for swmount, overlayfs, cgroups for nitro).
+# sw/unkernel adds this file to kw_defconfig.
+#
+# / is btrfs, the seed and its sprout (Fluffy is btrfs only: swctl's
+# snapshots); built in, as there is no initramfs to load it from.
+CONFIG_BTRFS_FS=y
+# ACLs on /, as Fluffy's own kernels have them (acl's setfacl, in base's
+# closure, and anything that keeps a file's ACLs).
+CONFIG_BTRFS_FS_POSIX_ACL=y
+# core-services' getty@tty1, which it always starts: without virtual
+# terminals there is no /dev/tty1, and the getty fails and is started
+# again every second or two.
+CONFIG_VT=y

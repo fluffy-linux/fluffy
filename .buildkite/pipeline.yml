@@ -9,9 +9,10 @@
 # fails with its build), all under its one lock.
 #
 # A phase's build takes this one's commit and branch, and from the
-# trigger's env: its one step (FLUFFY_CI_STEP), its target (FLUFFY_CI_TARGET:
-# a recipe, sw/world, or sw/unkernel beside it), its architecture
-# (FLUFFY_CI_ARCH, which must be its runners'), its queues (every step's,
+# trigger's env: its one step (FLUFFY_CI_STEP), its targets
+# (FLUFFY_CI_TARGET: a recipe, sw/world, or sw/unkernel and
+# sw/unkernel-guest beside it), its architecture (FLUFFY_CI_ARCH, which
+# must be its runners'), its queues (every step's,
 # and the sign step's, a Buildkite hosted queue whose jobs alone may read
 # the world manifests' signing key: ci/pipeline.py), CROSS for the cross
 # build, and
@@ -127,7 +128,9 @@ steps:
     key: "join"
     command: "ci/step join x86_64 aarch64"
 
-  # Unkernel's pieces (sw/unkernel), a target beside world, not in it
+  # Unkernel's pieces (sw/unkernel, its kernel; sw/unkernel-guest, the
+  # Fluffy its seed holds, and with it unkernel-tools), targets beside
+  # world, not in it
   # (the user, 2026-12-13: "It shouldn't be in world but it should be a
   # target sitting beside world that we aim for in a step where once it
   # completes we have all the built pieces we need"; "Probably on the
@@ -151,7 +154,7 @@ steps:
       message: "aarch64 unkernel (fluffy #${BUILDKITE_BUILD_NUMBER})"
       env:
         FLUFFY_CI_STEP: "plan"
-        FLUFFY_CI_TARGET: "sw/unkernel"
+        FLUFFY_CI_TARGET: "sw/unkernel sw/unkernel-guest"
         FLUFFY_CI_ARCH: "aarch64"
         FLUFFY_CI_QUEUE: "gha-arm64"
         FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"

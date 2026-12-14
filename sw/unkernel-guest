@@ -1,0 +1,30 @@
+# Fluffy as an Unkernel guest, a package of ours (the user, 2026-12-14:
+# "unkernel-guest"; "Base is ok as long as it's not unkernel specific. If
+# it ends up containing unkernel things that'd be an outer metapackage"):
+# what the seed Unkernel boots holds, base and Unkernel's guest agent;
+# ours, so that swctl upgrade delivers any change to its NEEDS.  Native
+# only, and on aarch64 alone, as unkernel-tools is.
+if test -v CROSS
+then
+    echo "sw/unkernel-guest: native only (Unkernel's guest)" >&2
+    exit 1
+fi
+if test "$HOSTTYPE" != aarch64
+then
+    echo "sw/unkernel-guest: aarch64 only (Unkernel's guest is aarch64)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=1.0
+
+# Each NEED says why.
+NEEDS=(
+    # the least Fluffy on which swctl works.
+    base
+    # the SDK's way in: the console, vm.exec, mounts and host commands
+    # (kwtty serve, a nitro service).
+    unkernel-tools
+)
+
+BUILD_NEEDS=("${NEEDS[@]}")

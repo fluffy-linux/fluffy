@@ -1,0 +1,93 @@
+# Unkernel's guest agent (github.com/pithings/unkernel, guest/src), the
+# package that makes Fluffy an Unkernel guest, as a virtual machine's
+# guest tools are a package of their own (the user, 2026-12-14:
+# "unkernel-tools"): kwbox, the guest's tools as one program, with those
+# the SDK uses on a Fluffy guest (the boot study of 2026-12-14): tty, the
+# console and vm.exec (kwtty serve, nitro's service kwtty here); 9p, the
+# SDK's mounts; cmd, its host commands.  Built against Fluffy's glibc, not
+# Unkernel's static musl, so that its accounts are Fluffy's
+# (/sw/*/etc/passwd: vm.exec as nobody).  Native only, and on aarch64
+# alone: Unkernel's guest is aarch64, and CI's unkernel phase builds it.
+if test -v CROSS
+then
+    echo "sw/unkernel-tools: native only (Unkernel's guest)" >&2
+    exit 1
+fi
+if test "$HOSTTYPE" != aarch64
+then
+    echo "sw/unkernel-tools: aarch64 only (Unkernel's guest is aarch64)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=0.3.0
+
+# Built straight from Fluffy's branch of Unkernel, sw/unkernel's (our
+# commits on upstream's commit 8c60aa6, release 0.3.0's line; for this
+# package, a kwbox linked with only some of the tools): swbuild fetches
+# the pinned commit with git.
+ARCHIVES=(
+    1ec48969e89614775924ace57d024c53e6759191 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261211-8c60aa6
+)
+
+NEEDS=(
+    # its service's run script, and the shell of root's sessions (its
+    # passwd entry) that kwtty starts.
+    bash
+    # kwbox's C library, and the accounts it reads.
+    glibc
+)
+
+# node: CHECK's test of kwbox (test/kwbox.test.ts).
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    gcc
+    glibc
+    libgcc
+    linux-headers
+    node
+)
+
+source drop.common
+
+# As Unkernel's base build links kwbox (guest/base/build.sh): each tool's
+# source an object of its own, its main renamed, linked with kwbox.c; here
+# with Fluffy's gcc and glibc, and only tty, 9p and cmd.
+MAKE() {
+    local t
+    for t in kwtty kw9p kwcmd
+    do
+        gcc -O2 -c -Dmain=${t}_main -o $t.o guest/src/$t.c
+    done
+    gcc -O2 -o kwbox guest/src/kwbox.c kwtty.o kw9p.o kwcmd.o
+}
+
+# Our fork commit's test, kwbox linked with every tool and with tty, 9p
+# and cmd alone (the gcc here: CC); then this kwbox, whose TOOLs are
+# those three.
+CHECK() {
+    CC=gcc node --test test/kwbox.test.ts
+    if ./kwbox 2> kwbox.usage
+    then
+        return 1
+    fi
+    grep -qx 'usage: kwbox TOOL \[ARG...\], TOOL one of tty 9p cmd growfs' kwbox.usage
+}
+
+# kwbox, and kwtty serve as nitro's service kwtty (/sw/*/etc/nitro), which
+# the SDK reaches on vsock: the console (vm.connect), vm.exec, and the
+# commands of mounts and host commands.  It runs whatever user a session
+# asks for; nitro restarts it if it exits.
+INSTALL() {
+    local d=$DESTDIR/sw/unkernel-tools
+    install -vDm0755 kwbox $d/bin/kwbox
+    mkdir -p $d/etc/nitro/kwtty
+    cat > $d/etc/nitro/kwtty/run << 'RUN'
+#!/sw/bash/bin/bash
+exec /sw/unkernel-tools/bin/kwbox tty serve
+RUN
+    chmod 0755 $d/etc/nitro/kwtty/run
+    drop_debug $d
+}
