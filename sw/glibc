@@ -195,6 +195,46 @@ INSTALL() {
     # archive was installed serially: its layout followed the order, and
     # glibc's image never came out the same twice.)
     make -j$(nproc) localedata/install-locale-files
+    # A locale named without its codeset (fr_FR, ISO-8859-1; zh_TW, BIG5)
+    # also as named with it, normalized as glibc looks names up
+    # (fr_FR.iso88591, zh_TW.big5, fr_FR.iso885915@euro): localedef's
+    # archive adds that name beside each such locale's, and directories
+    # have only the one localedef writes, so fr_FR.ISO-8859-1 was found by
+    # no program (bash's tests, build 323).  A link beside the directory,
+    # as locale -a lists both.
+    local line name charset cs link
+    while read -r line
+    do
+        line=${line%% *}
+        if [[ "$line" != */* ]] || [[ "$line" == SUPPORTED-LOCALES=* ]]
+        then
+            continue
+        fi
+        name=${line%/*} charset=${line#*/}
+        if [[ "$name" == *.* ]]
+        then
+            continue
+        fi
+        # glibc's _nl_normalize_codeset: letters and digits, lower-cased;
+        # digits alone get "iso" before them.
+        cs=${charset//[^[:alnum:]]/}
+        cs=${cs,,}
+        if [[ "$cs" =~ ^[0-9]+$ ]]
+        then
+            cs=iso$cs
+        fi
+        if [[ "$name" == *@* ]]
+        then
+            link=${name%@*}.$cs@${name#*@}
+        else
+            link=$name.$cs
+        fi
+        # (A locale SUPPORTED names that way itself stays itself.)
+        if ! test -e $DESTDIR/sw/glibc/lib/locale/$link
+        then
+            ln -sT $name $DESTDIR/sw/glibc/lib/locale/$link
+        fi
+    done < ../localedata/SUPPORTED
     # Every locale but C.UTF-8 into glibc-locales, and glibc's own
     # catalogs (share/locale/<language>[_.@...]/) with them; locale.alias
     # stays.  sw/lang sorts them by language, and fails on a language
