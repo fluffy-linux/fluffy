@@ -5,7 +5,7 @@ else
     source fluffy-build
 fi
 
-VERSION=7.1.8
+VERSION=7.3.8
 
 # The kernel's configuration and the image it boots, per architecture.
 # x86_64's is Fluffy's own.  aarch64's is the kernel's arm64 defconfig
@@ -18,24 +18,29 @@ VERSION=7.1.8
 # 2026-12-12, "let's do the stripping as we talked about").
 case "$HOSTTYPE" in
 x86_64)
-    config=(d95983149ca173db3c855971e4b4a70ba22df3215db5edf10f2dbed3da185fa0 file://config-$VERSION-x86_64)
+    config=(0becd17365636289013f768f474ec47270d0d8b5b8c6bcc94ed32e9d84343a19 file://config-$VERSION-x86_64)
     image=bzImage # make's target, and its file in arch/x86/boot
     image_dir=arch/x86/boot
     ;;
 aarch64)
-    config=(de3d8da5ed78b99adbf13047f112cce044b757c74af58f121e74a81b68607b81 file://config-$VERSION-aarch64)
+    config=(db125c9de6e0ad350e269e79c3ce7841e4fc10f9fd70e332c045b251cc32d40b file://config-$VERSION-aarch64)
     image=Image # uncompressed, as grub's arm64 linux command boots it
     image_dir=arch/arm64/boot
     ;;
 esac
 
-# Built straight from Fluffy's branch (our commits on upstream's v7.1.8
-# tag): swbuild fetches the pinned commit with git.  Each config's
-# CONFIG_MODPROBE_PATH is /sw/kmod/bin/modprobe, since Fluffy has no
-# /sbin: the kernel runs it for its own module requests, in the initial
-# mount namespace, whose /sw is the boot's tree.
+# Built straight from Fluffy's branch (our commits on upstream's v7.3.8
+# tag): swbuild fetches the pinned commit with git.  Not LFS 13.1's
+# 7.1.8: 7.1 is past its end of life upstream, 7.3 is kernel.org's stable
+# series, and Unkernel's kernel is 7.3.8 too, built from this same branch
+# (sw/unkernel; the user, 2026-12-14: "we might as well bump kernel
+# headers if we're bumping the kernel"; NOTES, "The kernel: 7.3.8, not
+# LFS's 7.1.8").  Each config's CONFIG_MODPROBE_PATH is
+# /sw/kmod/bin/modprobe, since Fluffy has no /sbin: the kernel runs it
+# for its own module requests, in the initial mount namespace, whose /sw
+# is the boot's tree.
 ARCHIVES=(
-    e6370f42373f28f172a22707b6a11e46dd25cf23 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v$VERSION
+    cde59cc0a364a731ab85b18fca62681afe5eaffc https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v$VERSION
     "${config[@]}"
 )
 

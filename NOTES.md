@@ -820,6 +820,12 @@ Fixes Fluffy carries that belong upstream, for when there is time:
   commit 9e78c7af on fluffy/glibc-2.44, with intl/tst-gettext-nomem): a
   failed allocation of the conversion spec's names freed uninitialized
   pointers (abort).  Same route as the glob fixes.
+- **Linux, devtmpfs on the initial root's /dev before the root is
+  mounted** (fork commit cde59cc0 on fluffy/v7.3.8, with its QEMU test
+  tools/testing/root-device-paths/run.sh): rootflags' device= then finds
+  a multi-device btrfs root's other devices with no initramfs ("Unkernel
+  boots Fluffy as a machine does").  To the kernel's lists (init/, with
+  btrfs's), as a patch with the test.
 
 ### Idea: parallel mounts (measured 2026-11-27, not planned)
 
@@ -895,6 +901,14 @@ The user: "gradually dynamically build the dag as we go, based on what's rebuilt
 - **Unkernel's wasm-ld patches stay Unkernel's.** Its three lld patches (GNU ld style linker scripts, by Pooya Parsa) come without tests, so they are not fork commits on our llvm (fork commits are tested and covered): `sw/llvm` is BLFS's LLVM, and `sw/unkernel` builds lld alone against it with the patches applied, as Unkernel's toolchain step does.
 - **CMake and lit on Fluffy** needed fork commits, each tested (GLOB.md: search lists take patterns). CMake: wildcard PATH entries for its program searches (`/sw/*/bin`: bootstrap found no compiler or make), `/sw/*` among the system's prefixes for find_path, find_library and find_package (bootstrap's libarchive found no iconv.h), `/sw/*/lib` as the loader's paths where there is no ldconfig (Fluffy has none: GET_RUNTIME_DEPENDENCIES failed), and its test scripts' `#!/bin/sh` on /sw/bash; its whole suite then passes, but its two network tests. LLVM's lit: wildcard PATH entries for its internal shell's commands (856 of check-llvm's tests found no grep, cp or sed). busybox's build scripts and Unkernel's build scripts got Fluffy `#!` lines too. LLVM's clang can't yet compile for the machine itself (its driver doesn't know /sw/*), so no compiler-rt and no SSP clang.cfg: a clang for the machine is its own work.
 - **The cache keeps the pieces three days** (gc's grace, "World manifests and the cache's garbage collector"): nothing vets them, so a quiet branch rebuilds LLVM after that. Fine while the final product is planned; a vetting rule for the target, or roots for it, comes with that plan.
+
+### The kernel: 7.3.8, not LFS's 7.1.8 (2026-12-14, the user)
+
+- **Why:** LFS 13.1 has 7.1.8; the 7.1 series is past its end of life upstream, 7.3 is kernel.org's stable series, and Unkernel's kernel is 7.3.8 (the user: "we might as well bump kernel headers if we're bumping the kernel. Yes I know it's a world rebuild"). A deviation from LFS, the user's call.
+- **One branch, one tip.** `fluffy/v7.3.8` of fluffy-linux/linux, pinned by `sw/linux`, `sw/linux-headers` and `sw/unkernel` alike: upstream's v7.3.8; our build's scripts on `/sw/bash` (59cd7e04, made for Unkernel's kernel); `fluffy/v7.1.8`'s other three, cherry-picked with `-x` (`depmod.sh` looking where the kernel installs the modules, arm64's `kernel-hwcap.h` by `$(CONFIG_SHELL)`, arm64's scripts' `#!`), since 7.1.y's stable branch can't be merged forward into 7.3.8; and devtmpfs before the root is mounted ("Unkernel boots Fluffy as a machine does").
+- **The configurations,** `sw/config-7.3.8-x86_64` and `-aarch64`, are 7.1.8's carried forward by `make olddefconfig`; the 7.1.8 files are gone. Every new option was reviewed (the list in the commit): x86_64's (Fluffy's own) all as their defaults, debugging and hardware Fluffy doesn't target off, the scheduler's cache-aware balancing (`SCHED_CACHE`) and syscall user dispatch on; aarch64's (defconfig with Fluffy's choices) each as 7.3.8's arm64 defconfig has it, which olddefconfig's defaults are but for six set to defconfig's: `ARCH_ASPEED=y`, `HW_RANDOM_HISI_TRNG`, `HW_RANDOM_XILINX` and `HW_RANDOM_QCOM` as modules (crypto's `CRYPTO_DEV_HISI_TRNG`, `CRYPTO_DEV_XILINX_TRNG` and `CRYPTO_DEV_QCOM_RNG`, modules before, moved to hw_random), `PINCTRL_SM6350_LPASS_LPI` and `EC_QCOM_HAMOA` modules. Options gone upstream: `PROC_SYSCTL` (always there now), `CRYPTO_DRBG_MENU` (`CRYPTO_DRBG` is its own option, off as before), and arm64 internals. aarch64's was carried forward with Ubuntu's cross gcc 13.3 (7.1.8's: Ubuntu's gcc 13.3); `sw/linux` runs `olddefconfig` again with Fluffy's gcc.
+- **Proved locally (2026-12-14):** x86_64's `sw/linux` built cross with Fluffy's gcc 16.2 (main's cached images, `linux-headers` left at 7.1.8 so that nothing else rebuilt), its `olddefconfig` output the committed config (built again from it: the same image, byte for byte), and boot-test.sh's boot of `system` with it: `login:` after 5.1 s, running; `linux-headers` 7.3.8 built cross. aarch64's not built (no aarch64 machine here). Plans of world, system and base in both modes on both architectures, and of `sw/unkernel sw/unkernel-guest` natively on aarch64, resolve.
+- **Open (for the user):** arm64's defconfig moved on between 7.1.8 and 7.3.8 for options that exist in both (most Ethernet drivers built in to modules, the `NET_VENDOR_*` menus off, newer Qualcomm clock and pin drivers in), which olddefconfig, keeping 7.1.8's values, doesn't follow: 216 differences from 7.3.8's defconfig, against 43 from 7.1.8's. Regenerating aarch64's as 7.3.8's defconfig with Fluffy's choices on top, as it was first made, would follow it.
 
 ### World manifests and the cache's garbage collector (2026-11-29)
 

@@ -48,7 +48,7 @@ Fluffy elevates POSIX `<glob.h>` and `<fnmatch.h>` in `glibc` into the **single 
 8. **Preserve `glob_t` ABI — no `GLOB_MOUNTS` flag.**
    - `sizeof(glob_t)` and `sizeof(glob64_t)` remain upstream ABI-compatible. Language runtimes with in-process virtual filesystems (e.g., Tcl `//zipfs:/`) check whether a pattern touches a registered non-OS prefix and delegate native OS patterns to `glibc` `glob()`.
 9. **Kernel baseline: host kernel and Fluffy's own kernel only.**
-   - Supported kernels are the bootstrap host's (currently 7.0) and Fluffy's `sw/linux` (currently 7.1.8). No compatibility code for older kernels: `statx(STATX_MNT_ID_UNIQUE)`, `listmount`/`statmount` returning **all descendant mounts** (verified on 7.0), and multigrain timestamps are assumed. Fluffy's kernel additionally carries a small patch exposing the mount-namespace change counter (§4.6).
+   - Supported kernels are the bootstrap host's (currently 7.0) and Fluffy's `sw/linux` (currently 7.3.8). No compatibility code for older kernels: `statx(STATX_MNT_ID_UNIQUE)`, `listmount`/`statmount` returning **all descendant mounts** (verified on 7.0), and multigrain timestamps are assumed. Fluffy's kernel additionally carries a small patch exposing the mount-namespace change counter (§4.6).
 10. **High-bit custom flags, host-environment independence & timestamp-preserving patch hygiene.**
     - Custom `<glob.h>` and `<fnmatch.h>` flags are allocated downward from `(1 << 30)`.
     - All patches preserve upstream file modification timestamps (`TZ=UTC0`, applied with `patch -Z -Np1`).
