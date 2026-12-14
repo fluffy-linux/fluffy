@@ -50,7 +50,7 @@
 #   MEM, SMP      the guest's memory in MiB (default 2048) and CPUs (2)
 #   SERIAL_TAIL   how many of the serial log's last lines to print (30)
 #   ANALYZE_WAIT  after login:, how long to wait for the guest's state
-#                 (and report) (default 60 s)
+#                 (and report) (default 60 s with KVM, 300 s emulated)
 #   GUEST_WAIT    after login:, how long to wait for --guest's script to
 #                 finish (default 300 s)
 #
@@ -137,7 +137,6 @@ if test -z "$INSTALL$IMAGE"
 then
     DEPLOY=1
 fi
-ANALYZE_WAIT="${ANALYZE_WAIT:-60}"
 GUEST_WAIT="${GUEST_WAIT:-300}"
 if test -n "$GUEST"
 then
@@ -223,6 +222,17 @@ accel=tcg
 if test -c /dev/kvm
 then
     accel=kvm
+fi
+# After login:, the guest settles (udev's devices and modules, every
+# service up) before it reports its state.  Emulated, that is many times
+# slower: build 327's aarch64 world (319 packages, on arm64 runners,
+# which have no KVM) had login: at 24 s and udev still loading modules at
+# 88 s, past the 60 s a KVM boot needs.
+if test "$accel" == "kvm"
+then
+    ANALYZE_WAIT="${ANALYZE_WAIT:-60}"
+else
+    ANALYZE_WAIT="${ANALYZE_WAIT:-300}"
 fi
 
 # On Buildkite, each part's output in a collapsed section of its own.
