@@ -58,16 +58,26 @@
 #                       fstab resolved against (the cross
 #                       world pinned as ever): one whose round-2 recipe
 #                       checksum is round 1's is converged as it is, one
-#                       whose round-2 image is cached must be round 1's
-#                       (ci/cache.py converged), and each one left, whose
-#                       image is to be built, a converge-build step
-#                       uploaded (converge-PKG), with the gates after
-#                       them (promote --hold, install-test, advance)
+#                       whose round-2 image is cached is compared with
+#                       round 1's (ci/cache.py converged), and each one
+#                       left, whose image is to be built, a converge-build
+#                       step uploaded (converge-PKG), then converged; or,
+#                       with none to build, the round decided at once, as
+#                       converged decides it
+#   converged RECIPE... natively, once the round's converge-build steps
+#                       have passed: the round resolved again, every
+#                       image cached by now, and decided: each the round
+#                       before's image, converged, the gates uploaded
+#                       (promote --hold, install-test, advance); in round
+#                       2, any other image starts round 3 (below); in
+#                       round 3, it fails the build
 #   converge-build RECIPE
-#                       natively, round 2 of one package: ci/cache.py
-#                       converge RECIPE, with round 1's world as the
-#                       store's fstab and as --round-1: every mount round
-#                       1's image, and RECIPE's image must be round 1's
+#                       natively, round 2 (or 3) of one package:
+#                       ci/cache.py converge RECIPE, with the round
+#                       before's world as the store's fstab and as
+#                       --round-1: every mount that round's image; its
+#                       image published, and in round 3 it must be round
+#                       2's
 #   install-test        natively, install-test.sh of this build's world,
 #                       once promoted (held: world.<commit>): swctl's
 #                       upgrade, add world and remove world, each
@@ -97,7 +107,8 @@
 # its native build, then its converge build, each a Buildkite build of its
 # own (ci/pipeline.py, Phases); then the join.  So a phase's meta-data keys
 # are its build's own; a native build's seed's alone have seed: before
-# them (seed:fstab:PKG), seed- before the agent's copies.
+# them (seed:fstab:PKG), seed- before the agent's copies, and the
+# converge build's round 2's, round-2: (round-2:fstab:PKG, round-2-).
 #
 # A step's rows are assembled from the packages' own lines (rows): the
 # keys it needs and its agent hasn't read yet, 8 at a time, each kept in
@@ -137,6 +148,21 @@
 # takes as its native-1): what it promotes
 # is built by a native toolchain, and converge checks its fixed point.
 #
+# Round 3 (the user, 2026-12-14: "Round 3 iff round 2 didn't converge",
+# GCC's three-stage comparison, paid only when needed): when round 2
+# gives any image but round 1's, the converge build's step that finds it
+# (converge, or converged) stores round 2's rows of each package of the
+# recipes it changed (round-2:fstab:PKG, the converge build's own
+# meta-data, and the list, round-2:changed) and resolves round 3 with round
+# 2's world (round 1's rows, but those) as --round-1: early cutoff builds
+# only what round 2 changed, and what mounts it.  Every step it uploads
+# carries FLUFFY_CI_ROUND=3 (its keys round-3-: ci/pipeline.py), and takes
+# round 2's world as the world (world_rows): round 3's converge-build
+# steps and converged, whose images must be round 2's; the checks of the
+# recipes changed, on their round-2 images, which the world now holds and
+# no check has passed yet; the boot tests, again; and the gates, which
+# promote round 2's world.
+#
 # A verify build (FLUFFY_VERIFY=1; see ci/pipeline.py) pins the commit's
 # own world instead (ci/worlds.py own: the world verified, and natively
 # the two its build was pinned to), and each build step takes that
@@ -144,7 +170,7 @@
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
-# ci/cache.py (cache) the cache's and FLUFFY_VERIFY; promote the cache's,
+# ci/cache.py (cache) the cache's, FLUFFY_VERIFY and FLUFFY_CI_ROUND; promote the cache's,
 # the build's branch and commit and FLUFFY_CI_SEEDED (a seeded build's
 # native-1 is its seed: ci/promote.py); publish the cache's.  No step here
 # has the world's signing key: the sign step runs on a hosted agent
@@ -159,7 +185,7 @@ refuse() {
     exit 2
 }
 
-kind="${1:?Usage: ci/step plan|build|check|checked|converge|converge-build|boot-test|install-test|promote|join ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|install-test|promote|join ARG...}"
 shift
 # The phase's architecture: this machine's, for every step but the join,
 # which has none.
@@ -177,7 +203,7 @@ if test -v CROSS
 then
     env+=("CROSS=$CROSS")
 fi
-cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY
+cache=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY,FLUFFY_CI_ROUND
 verify=""
 if test "${FLUFFY_VERIFY:-}" == "1"
 then
@@ -213,6 +239,17 @@ seeded=""
 if test "${FLUFFY_CI_SEEDED:-}" == "1"
 then
     seeded=1
+fi
+# The converge build's round 3 (FLUFFY_CI_ROUND=3), whose world is round
+# 2's (world_rows); none (round 2's, or no converge build) otherwise.
+round=""
+if test -n "${FLUFFY_CI_ROUND:-}"
+then
+    if test "$FLUFFY_CI_ROUND" != 3 || test -z "${native_build[*]}"
+    then
+        refuse "ci/step: FLUFFY_CI_ROUND is 3, in a converge build, or unset, not $FLUFFY_CI_ROUND"
+    fi
+    round=3
 fi
 worlds_kept="$here/${ns//:/-}worlds"
 plan_file="" targets_file="" rows_dir=""
@@ -486,11 +523,64 @@ seed_world() {
 # every package's of the targets' plan (natively a world is every package
 # of the plan; a cross plan is the targets' builds and all they wait for).
 # The boot tests take them too, and swbuild deploy picks the targets and
-# all they NEED.  Natively after worlds.
+# all they NEED.  Natively after worlds.  In the converge build's round 3,
+# round 2's world: round 1's rows, but round 2's (round_2) of each
+# package of the meta-data round-2:changed, a package a line, every
+# package of each recipe whose round-2 image is another (converge).
 world_rows() {
+    local pkg dir
+    local -A two=()
+    local -a one=() changed=()
     plan_kept
     mapfile -t pkgs < <(python3 -I ci/rows.py --every "$plan_file")
-    rows "${pkgs[@]}"
+    if test -z "$round"
+    then
+        rows "${pkgs[@]}"
+        return 0
+    fi
+    agent /dev/null "$tmp/changed.got" meta-data get "round-2:changed"
+    while IFS= read -r pkg
+    do
+        if test -n "$pkg"
+        then
+            changed+=("$pkg") two["$pkg"]=1
+        fi
+    done < "$tmp/changed.got"
+    for pkg in "${pkgs[@]}"
+    do
+        if ! test -v "two[$pkg]"
+        then
+            one+=("$pkg")
+        fi
+    done
+    if (( ${#changed[@]} == 0 || ${#one[@]} + ${#changed[@]} != ${#pkgs[@]} ))
+    then
+        echo "ci/step: round-2:changed names ${changed[*]:-nothing}, not packages of the plan" >&2
+        exit 1
+    fi
+    echo "ci/step: round 2's world: round 1's rows of ${#one[@]} packages, round 2's of ${#changed[@]}: ${changed[*]:0:8}${changed[8]:+ ...}"
+    fetch_rows "${one[@]}"
+    dir="$rows_dir"
+    round_2 fetch_rows "${changed[@]}"
+    python3 -I ci/rows.py "$tmp/in" "${one[@]/#/$dir/}" "${changed[@]/#/$rows_dir/}"
+}
+
+# round_1_world FILE: round 1's world, every package's row (world_rows,
+# not in round 3), as the file FILE: what round 2's builds took as
+# --round-1, which a check of a round-2 image takes again.
+round_1_world() {
+    local round=""
+    world_rows
+    cp "$tmp/in" "$1"
+}
+
+# round_2 CMD ARG...: CMD with round 2's rows: the meta-data's round-2:
+# keys (round-2:fstab:PKG), the converge build's own (no --build), kept
+# apart from round 1's (round-2-rows).
+round_2() {
+    local ns="round-2:"
+    local -a native_build=()
+    "$@"
 }
 
 # A step can land on a fresh agent: bootstrap its root first
@@ -533,9 +623,11 @@ upload() {
     done
 }
 
-# held: into held, the jobs this build holds already: those its earlier
-# uploads reserved (a seeded build's seed's, the meta-data seed:jobs:
-# ci/pipeline.py's count), for this upload's to be counted against
+# held KEY: into held, the jobs this build holds already: those its
+# earlier uploads reserved (a seeded build's seed's, the meta-data
+# seed:jobs; the converge build's converge and converged steps', jobs,
+# converged:jobs and round-3-converged:jobs: ci/pipeline.py's count), but
+# KEY's, this upload's own, for this upload's to be counted against
 # Buildkite's 4,000 a build.
 held() {
     local key
@@ -543,7 +635,7 @@ held() {
     agent /dev/null "$tmp/keys" meta-data keys
     while read -r key
     do
-        if [[ "$key" == @(jobs|seed:jobs) ]] && test "$key" != "${ns}jobs"
+        if [[ "$key" == @(jobs|seed:jobs|converged:jobs|round-3-converged:jobs) ]] && test "$key" != "$1"
         then
             agent /dev/null "$tmp/held" meta-data get "$key"
             held=$(( held + $(< "$tmp/held") ))
@@ -607,7 +699,8 @@ plan)
     # an ordinary build is never seeded (main's at 637fc46: 0 of 106).
     # The seed is stage 1 of gcc's three (built with what came from cross),
     # the seeded build stage 2 (built from the seed's world alone), converge
-    # stage 3 (built from stage 2, and the same): so a seeded plan that
+    # stage 3 (built from stage 2, and the same; or, when it isn't, its
+    # round 3 stage 4, the same as stage 3): so a seeded plan that
     # still takes anything from cross is a stage 2 built with stage 0, and
     # fails.
     if test -z "$verify" && ! test -v CROSS
@@ -681,7 +774,7 @@ plan)
     fi
     # The jobs: refused before any upload if the build could pass 4,000
     # (ci/pipeline.py), and reserved, for an upload of the same build after this (a seed's seeded plan).
-    held
+    held "${ns}jobs"
     mkdir "$tmp/up"
     python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --gates "${cone[@]}" "${checks[@]}" "$tmp/up" "$@" > "$tmp/count"
     read -r jobs uploads reserved < "$tmp/count"
@@ -754,9 +847,19 @@ check|checked)
     recipe="$1"
     enter_build
     worlds
-    needs "${recipe##*/}"
     own "${recipe##*/}"
-    rows "${made[@]}" "${pkgs[@]}"
+    if test -n "$round"
+    then
+        # The converge build's round 3: RECIPE's round-2 images, which
+        # round 2's world takes, checked as they were built, every mount
+        # round 1's (--round-1: no rule 2), its own lines round 2's.
+        round_1_world "$tmp/round-1.fstab"
+        round_2 rows "${made[@]}"
+        wargs=(--round-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
+    else
+        needs "${recipe##*/}"
+        rows "${made[@]}" "${pkgs[@]}"
+    fi
     took rows
     bootstrap
     took bootstrap
@@ -766,52 +869,118 @@ check|checked)
     took cache.py
     echo "ci/step: $spent"
     ;;
-converge)
+converge|converged)
     if (( $# == 0 ))
     then
-        refuse "Usage: ci/step converge RECIPE..."
+        refuse "Usage: ci/step $kind RECIPE..."
     fi
     if test -v CROSS
     then
-        refuse "ci/step: converge is native"
+        refuse "ci/step: $kind is native"
     fi
-    # As the agent's user, with no root: round 1's world is every
-    # package's row, its native-1 too, and round 2 is resolved against
-    # them (natively there is no rule 2 then: every mount is native-1's,
-    # so no package of round 2 waits for another; --round-1, not
-    # --native-1, so that the build tool is native-1's too, round 1's, not
+    # As the agent's user, with no root: the round before's world is
+    # every package's row (world_rows: round 1's, or in round 3 round
+    # 2's), its native-1 too, and the round is resolved against them
+    # (natively there is no rule 2 then: every mount is native-1's, so no
+    # package of the round waits for another; --round-1, not --native-1,
+    # so that the build tool is native-1's too, the round before's, not
     # the special case's built here: swbuild's mount_src).
     worlds
     world_rows
     took rows
-    cp "$tmp/in" "$tmp/round-1.fstab"
-    cp "$tmp/in" "$tmp/round-2.fstab"
-    wargs=(--round-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
-    bash ./swbuild resolve --fstab "$tmp/round-2.fstab" "${wargs[@]}" "$@" > "$tmp/states"
-    took resolve
-    converges=() cached=() same=0
-    while read -r pkg state _
-    do
-        case "$state" in
-            line) same=$(( same + 1 )) ;;
-            vetted|built) cached+=("$pkg") ;;
-            build) converges+=(--converge "$pkg") ;;
-            *) echo "ci/step: converge: $pkg is $state in round 2, where every mount is round 1's" >&2; exit 1 ;;
-        esac
-    done < "$tmp/states"
-    echo "ci/step: converge: $same as they were, ${#cached[@]} cached, $(( ${#converges[@]} / 2 )) to build"
-    if (( ${#cached[@]} > 0 ))
+    # This step's jobs, reserved under its own key: the converge step's
+    # as the plan step's, a converged step's by its own key (held).
+    jobs_key=jobs
+    if test "$kind" == converged
     then
-        python3 -I ci/cache.py converged "$tmp/round-1.fstab" "$tmp/round-2.fstab" "${cached[@]}"
+        jobs_key="${round:+round-3-}converged:jobs"
     fi
-    # Its steps and its gates (promote --hold, the install test, advance),
-    # refused before any upload if they could pass the build's 4,000.
-    held
+    # Round 2, then, if it gives any image but round 1's, round 3 (once:
+    # started is the round this step started in).
+    started="${round:-2}" steps=() waited=0
+    while true
+    do
+        cp "$tmp/in" "$tmp/before.fstab"
+        cp "$tmp/in" "$tmp/after.fstab"
+        wargs=(--round-1 "$tmp/before.fstab" --cross "$tmp/worlds/cross.fstab")
+        bash ./swbuild resolve --fstab "$tmp/after.fstab" "${wargs[@]}" "$@" > "$tmp/states"
+        took "resolve (round ${round:-2})"
+        converges=() cached=() same=0
+        while read -r pkg state _
+        do
+            case "$state" in
+                line) same=$(( same + 1 )) ;;
+                vetted|built) cached+=("$pkg") ;;
+                build) converges+=(--converge "$pkg") ;;
+                *) echo "ci/step: $kind: $pkg is $state in round ${round:-2}, where every mount is round $(( ${round:-2} - 1 ))'s" >&2; exit 1 ;;
+            esac
+        done < "$tmp/states"
+        echo "ci/step: round ${round:-2}: $same as they were, ${#cached[@]} cached, $(( ${#converges[@]} / 2 )) to build"
+        # Images to build: their converge-build steps, then converged,
+        # which decides the round once they have passed.  A converged
+        # step's own round has none left: its steps published them all.
+        if (( ${#converges[@]} > 0 ))
+        then
+            if test "$kind" == converged && test "${round:-2}" == "$started"
+            then
+                # Published moments ago: the registry can answer a lookup
+                # made right after a push as if the tag weren't there yet
+                # (build 321: ci/cache.py's BUILT_WAIT), so asked again,
+                # every 5 s, for as long as a check waits for its .built.
+                if (( waited < 120 ))
+                then
+                    sleep 5
+                    waited=$(( waited + 5 ))
+                    continue
+                fi
+                echo "ci/step: converged: round ${round:-2}'s converge-build steps have passed, but ${converges[*]} still to build, $waited s after" >&2
+                exit 1
+            fi
+            steps+=("${converges[@]}" --converged)
+            break
+        fi
+        # Every image cached: each compared with the round before's
+        # (ci/cache.py converged, which fails round 3 if any differs, and
+        # prints round 2's changed, every package of each recipe).
+        : > "$tmp/changed"
+        if (( ${#cached[@]} > 0 ))
+        then
+            python3 -I ci/cache.py converged "$plan_file" "$tmp/before.fstab" "$tmp/after.fstab" "${cached[@]}" > "$tmp/changed"
+        fi
+        if ! test -s "$tmp/changed"
+        then
+            echo "ci/step: CONVERGED in round ${round:-2}"
+            steps+=(--gates)
+            break
+        fi
+        # Round 2 changed: its rows of the recipes changed stored, and the
+        # list, for every step of round 3 to make round 2's world
+        # (world_rows); the checks of those recipes' round-2 images, not
+        # vetted or .checked yet (ci/cache.py unsettled, as the plan
+        # step's), and the boot tests, again, uploaded with round 3.
+        mapfile -t changed < "$tmp/changed"
+        echo "ci/step: round 2 changed ${#changed[@]} packages: round 3, with round 2's world as native-1"
+        round_2 store_rows "$tmp/after.fstab" "${changed[@]}"
+        agent "$tmp/changed" /dev/null meta-data set "round-2:changed"
+        python3 -I ci/cache.py unsettled "$plan_file" "$tmp/after.fstab" "${changed[@]}" > "$tmp/unsettled"
+        while read -r pkg
+        do
+            steps+=(--check "$pkg")
+        done < "$tmp/unsettled"
+        steps+=(--boot-tests)
+        round=3
+        export FLUFFY_CI_ROUND=3
+        world_rows
+        took "round 2's world"
+    done
+    # Its steps, refused before any upload if they could pass the
+    # build's 4,000.
+    held "$jobs_key"
     mkdir "$tmp/up"
-    python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --gates "${converges[@]}" "$tmp/up" "$@" > "$tmp/count"
+    python3 -I ci/pipeline.py steps "$plan_file" --held "$held" "${steps[@]}" "$tmp/up" "$@" > "$tmp/count"
     read -r jobs uploads reserved < "$tmp/count"
     printf '%s\n' "$reserved" > "$tmp/reserved"
-    agent "$tmp/reserved" /dev/null meta-data set "jobs"
+    agent "$tmp/reserved" /dev/null meta-data set "$jobs_key"
     upload "$tmp/up"
     took upload
     echo "ci/step: $spent"
@@ -830,10 +999,10 @@ converge-build)
     worlds
     world_rows
     took rows
-    # Round 1's world as native-1 (--round-1, as converge's), in place of
-    # the pinned one; the cross world as pinned.
-    cp "$tmp/in" "$tmp/round-1.fstab"
-    wargs=(--round-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
+    # The round before's world as native-1 (--round-1, as converge's), in
+    # place of the pinned one; the cross world as pinned.
+    cp "$tmp/in" "$tmp/before.fstab"
+    wargs=(--round-1 "$tmp/before.fstab" --cross "$tmp/worlds/cross.fstab")
     bootstrap
     took bootstrap
     as_fstab

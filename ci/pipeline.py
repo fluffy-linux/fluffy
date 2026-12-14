@@ -8,9 +8,10 @@ a phase's of an architecture's (see Phases).  PLAN is the records of
 RECIPE..., the targets, recipe files' paths, as swbuild takes them, all in
 one directory, where every package's recipe is.
 
-steps PLAN [--held N] [--gates] [--build PKG]... [--check PKG]...
-[--check-builds] [--converge PKG]... DIR RECIPE...: the steps of the work
-the plan step (or the converge step) found, as pipelines DIR/1.json,
+steps PLAN [--held N] [--gates|--converged] [--build PKG]... [--check PKG]...
+[--check-builds] [--converge PKG]... [--boot-tests] DIR RECIPE...: the
+steps of the work the plan step (or a converge build's converge or
+converged step) found, as pipelines DIR/1.json,
 DIR/2.json, ..., each of at most UPLOAD steps (Buildkite takes 500 jobs an
 upload), a package's steps never split, uploaded in that order: an upload
 goes right after the step that makes it, so each later one lands ahead of
@@ -35,9 +36,13 @@ written: a phase that outgrows its build fails loudly before it starts.
                 all, which marks it checked; one whose image is vetted or
                 .checked by then does nothing (ci/cache.py)
   converge-<pkg>
-                --converge (the converge build's): round 2's image of it
-                to build, with round 1's world as native-1, which must be
-                round 1's image (ci/step converge-build)
+                --converge (the converge build's): its image of this round
+                (2, or 3: FLUFFY_CI_ROUND) to build, with the round
+                before's world as native-1, compared with that world's
+                image (ci/step converge-build)
+  boot-test, boot-test-system
+                --boot-tests (the converge build's round 3): the boot
+                tests of the gates below, on round 2's world
 
 A step is a recipe's: a part's package (PARTS: the plan's part-of=) named
 by --build, --check or --converge is its recipe's, whose one build step
@@ -59,13 +64,17 @@ and, for the cross build:
 and, for the native build:
   converge      the converge build, triggered, and waited for (async:
                 false): round 2, every package resolved again with round
-                1's world as native-1; a world that doesn't reach its
-                fixed point in one round fails the build (the user,
-                2026-12-06: "converge failure = build failure").  It reads
-                this build's meta-data (its rows, worlds, targets and
-                seed), by this build's id (FLUFFY_CI_NATIVE_BUILD).
-The converge build's (its converge step's, after its converge-<pkg>
-steps):
+                1's world as native-1, and round 3, with round 2's, only
+                when round 2 didn't converge; a world that doesn't reach
+                its fixed point by round 3 fails the build (the user,
+                2026-12-06: "converge failure = build failure"; 2026-12-14,
+                "Round 3 iff round 2 didn't converge").  It reads this
+                build's meta-data (its rows, worlds, targets and seed), by
+                this build's id (FLUFFY_CI_NATIVE_BUILD).
+The converge build's: --converged, after its converge-<pkg> steps, a
+wait and the round decided once they have passed (ci/step converged);
+--gates, from the step that finds the world converged (its converge
+step's, or a converged step's), after its steps:
   (a wait)
   promote       --hold: the whole plan checked for vetting, and the world
                 published as world.<commit>.<arch> alone, nothing vetted,
@@ -78,6 +87,14 @@ steps):
                 --hold: the plan vetted, the branch's tag moved
 A seed's gate is its seeded-plan, after the wait (see Steps).  No
 pipeline is written when there is no step.
+
+The converge build's round 3 (FLUFFY_CI_ROUND=3: round 2 changed an
+image, ci/step converge), whose steps' keys have round-3- before them
+(its converge-<pkg> steps would meet round 2's): its converge-<pkg> steps
+and converged step, and from the step that starts it, the checks
+(--check) of each recipe whose round-2 image the world now takes and the
+boot tests (--boot-tests) of round 2's world; then its gates, which
+promote round 2's world (ci/step world_rows).
 
 verify PLAN RECIPE...: a verify build's pipeline (FLUFFY_VERIFY=1), of a
 commit already promoted, static: its build steps alone, none waiting for
@@ -97,7 +114,9 @@ build-gcc, promote.  A phase runs on its architecture's runners (swbuild's
 recipe checksums are the machine's architecture's: X-Fluffy-Arch).
 
 Environment: FLUFFY, FLUFFY_CI_ARCH and CROSS, passed on to every step;
-FLUFFY_CI_SEED and FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_STEP, the
+FLUFFY_CI_SEED and FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_ROUND, 3 in
+the converge build's round 3, passed on to every step uploaded then;
+FLUFFY_CI_STEP, the
 phase's one step (plan, or converge: phase.yml); FLUFFY_CI_QUEUE, the
 queue of every step (unset, the steps name no queue, and take the
 cluster's default), and FLUFFY_CI_SIGN_QUEUE, of the sign step alone, a
@@ -188,10 +207,18 @@ class Steps:
             env += "FLUFFY_CI_SEED=1 "
         elif os.environ.get("FLUFFY_CI_SEEDED") == "1":
             env += "FLUFFY_CI_SEEDED=1 "
+        # The converge build's round 3 (see the module's doc), its steps' own.
+        self.round = os.environ.get("FLUFFY_CI_ROUND", "")
+        if self.round not in ("", "3") or (self.round and not self.converging):
+            fatal(f"{sys.argv[0]}: FLUFFY_CI_ROUND is the converge build's (FLUFFY_CI_STEP=converge), and 3: "
+                  f"{self.round!r}, in a build whose step is {os.environ.get('FLUFFY_CI_STEP')!r}")
+        if self.round:
+            env += "FLUFFY_CI_ROUND=3 "
         self.cmd = env + "ci/step"
         # The seed's keys are its own (seed-): the seeded plan runs in the
-        # same build after them, under the plain keys.
-        self.prefix = "seed-" if self.seed else ""
+        # same build after them, under the plain keys; so are round 3's
+        # (round-3-), after round 2's in the converge build.
+        self.prefix = "seed-" if self.seed else "round-3-" if self.round else ""
 
     def recipe(self, pkg):
         """pkg's recipe, in the targets' directory, quoted."""
@@ -263,6 +290,31 @@ class Steps:
         return [self.step(f"converge-{pkg}", f"{self.cmd} converge-build {self.recipe(pkg)}",
                           artifact_paths=["converge/*.squashfs"], **self.long(pkg))]
 
+    def converged(self):
+        """The wait, then converged: the converge build's round decided,
+        its converge-<pkg> steps passed (ci/step converged)."""
+        return [{"wait": None}, self.step("converged", self.cmd + " converged" + self.tq, timeout_in_minutes=30)]
+
+    def boot_tests(self):
+        """The boot tests, world's alone: twice, the same steps on two
+        sets: world, and the package system alone (sw/system), the least
+        a system boots with.  Both must reach login: and a running state
+        (nitro's services settled, none failed); world's also sends a
+        report of the boot (--analyze).  Each takes the world's lines (ci/step
+        world_rows) and deploys its targets and all they NEED (swbuild
+        deploy, which adds the package system to any targets, each set in
+        its group: system, default).  A short limit, so that a wedged boot
+        cannot hold an agent (boot-test.sh's own limit for the boot is 3
+        minutes)."""
+        if self.plan["targets"] != ["world"]:
+            return []
+        tests = {"boot-test": " --analyze" + self.tq,
+                 "boot-test-system": ""}
+        return [self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
+                          artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
+                                          "boot-test/boot-analyze.txt"])
+                for label, args in tests.items()]
+
     def converge_trigger(self):
         """The native build's last gate: its converge build (see --gates),
         triggered and waited for, its environment this build's, and this
@@ -308,21 +360,7 @@ class Steps:
                                               "install-test/*/grub.cfg"]),
                     self.step("advance", self.cmd + " promote" + self.tq, ["install-test"])]
             return out
-        # Twice, the same steps on two sets: world, and the package system
-        # alone (sw/system), the least a system boots with.  Both must reach login: and a running
-        # state (nitro's services settled, none failed); world's also
-        # sends a report of the boot (--analyze).  Each takes the world's lines
-        # (ci/step world_rows) and deploys its targets and all they NEED
-        # (swbuild deploy, which adds the package system to any targets,
-        # each set in its group: system, default).  A
-        # short limit, so that a wedged boot cannot hold an agent
-        # (boot-test.sh's own limit for the boot is 3 minutes).
-        tests = {"boot-test": " --analyze" + self.tq,
-                 "boot-test-system": ""}
-        for label, args in tests.items():
-            out.append(self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
-                                 artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
-                                                 "boot-test/boot-analyze.txt"]))
+        out += self.boot_tests()
         out.append({"wait": None})
         if self.plan["mode"] == "native":
             out.append(self.converge_trigger())
@@ -402,7 +440,9 @@ def write(steps, args):
             units.append(steps.check(p, p in built))
         if p in asked["converge"]:
             units.append(steps.converge(p))
-    gates = steps.gates() if args.gates else []
+    if args.boot_tests:
+        units.append(steps.boot_tests())
+    gates = steps.gates() if args.gates else steps.converged() if args.converged else []
     jobs = sum(1 for u in units + [gates] for s in u if "key" in s)
     reserved = jobs * (1 + RETRY["automatic"][0]["limit"])
     if args.held + reserved > QUOTA:
@@ -425,8 +465,8 @@ def write(steps, args):
 
 
 def main(args):
-    usage = (f"Usage: {sys.argv[0]} steps PLAN [--held N] [--gates] [--build PKG]... [--check PKG]... [--check-builds] "
-             "[--converge PKG]... "
+    usage = (f"Usage: {sys.argv[0]} steps PLAN [--held N] [--gates|--converged] [--build PKG]... [--check PKG]... "
+             "[--check-builds] [--converge PKG]... [--boot-tests] "
              "DIR <recipe...> | verify PLAN <recipe...>")
     if len(args) < 2 or args[0] not in ("steps", "verify"):
         fatal(usage)
@@ -437,8 +477,11 @@ def main(args):
     else:
         p = argparse.ArgumentParser(prog=f"{sys.argv[0]} steps PLAN", usage=usage)
         p.add_argument("--held", type=int, default=0)
-        p.add_argument("--gates", action="store_true")
+        g = p.add_mutually_exclusive_group()
+        g.add_argument("--gates", action="store_true")
+        g.add_argument("--converged", action="store_true")
         p.add_argument("--check-builds", action="store_true")
+        p.add_argument("--boot-tests", action="store_true")
         for kind in ("build", "check", "converge"):
             p.add_argument("--" + kind, action="append", default=[])
         p.add_argument("dir")

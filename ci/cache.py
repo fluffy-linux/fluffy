@@ -61,18 +61,22 @@ tags nothing.
 checked: for a package with CHECKS, once every piece passed (the
 pipeline's check-<pkg> waits for them): its image tagged .checked.
 
-converge (natively): round 2 of a native world, PKG built as build builds
-it, with WORLDS' --round-1 round 1's world (swbuild's native-1, this
-build's own native rows, every package's line: ci/step) and the root's
-fstab the same rows, so that every mount is round 1's image, the build
-tool's too.  Converged: PKG's image is the one its round-1 line names.
-Inputs that came out of round 1 as they went in give its round-1 recipe
-checksum, nothing built; others give another, whose image is built (or
-cached) and published as build publishes it.
-Another image: the step fails, the image kept as its artifact (converge/,
-as verify/), a world that needs more than one round to reach its fixed
-point being a failed build (the user, 2026-12-06: "converge failure =
-build failure").
+converge (natively): round 2 of a native world (round 3 with
+FLUFFY_CI_ROUND=3), PKG built as build builds it, with WORLDS' --round-1
+the round before's world (swbuild's native-1, this build's own: round 1's,
+its native rows, every package's line; or round 2's: ci/step world_rows)
+and the root's fstab the same rows, so that every mount is that round's
+image, the build tool's too.  Converged: PKG's images are the ones its
+lines there name.  Inputs that came out of the round before as they went
+in give its recipe checksum there, nothing built; others give another,
+whose images are built (or cached) and published as build publishes them.
+Another image: in round 2, published all the same, round 3 to decide
+(ci/step converged: round 2's world takes it, and round 3 must give it
+again); in round 3, the step fails, the image kept as its artifact
+(converge/, as verify/), a world that hasn't reached its fixed point by
+round 3 being a failed build (the user, 2026-12-06:
+"converge failure = build failure"; 2026-12-14, "Round 3 iff round 2
+didn't converge").
 
 unsettled PLAN FSTAB PKG...: the plan step's: of PKGs, those with a CHECK or
 CHECKS (by PLAN, swbuild plan's records in a file) whose image, by their
@@ -81,10 +85,14 @@ ask), printed a line each: their checks are still to run.  Read
 anonymously, with no memo (it runs as the agent's user, at times with no
 root), all at once.
 
-converged ROUND-1 ROUND-2 PKG...: the converge step's: each PKG whose
-round-2 image is cached (its line in ROUND-2, swbuild resolve's) checked
-against its line in ROUND-1, round 1's world: the same image, converged;
-another, NOT CONVERGED, fatal once all are checked.
+converged PLAN BEFORE AFTER PKG...: the converge build's converge and
+converged steps': each PKG whose image of this round (2, or 3 with
+FLUFFY_CI_ROUND=3) is cached (its line in AFTER, swbuild resolve's)
+checked against its line in BEFORE, the round before's world: the same
+image, converged; another, in round 2, every package of its recipe (by
+PLAN: PARTS, a recipe's packages a set) printed a line each, for round 2's
+world to take its round-2 lines; in round 3, NOT CONVERGED, fatal once all
+are checked.
 
 Tags found are remembered for the build in the store's cache-seen
 (work/sw), one line "TAG DIGEST" each, swbuild's too (the build step's
@@ -104,7 +112,8 @@ REPRODUCED.  Another: the step fails, the image built kept as its artifact
 (verify/, in the checkout, the agent's user's) for its files to be
 compared with the vetted image's.
 
-Environment: FLUFFY, CROSS, FLUFFY_VERIFY; FLUFFY_CACHE_REGISTRY and a
+Environment: FLUFFY, CROSS, FLUFFY_VERIFY, FLUFFY_CI_ROUND (converge,
+converged); FLUFFY_CACHE_REGISTRY and a
 readable FLUFFY_CACHE_TOKEN_FILE.  Run as root; unsettled and converged
 as anyone, with no token.
 """
@@ -131,6 +140,8 @@ FSTAB = os.path.join(STORE, "fstab")
 SEEN = os.path.join(STORE, "cache-seen")
 LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")
 VERIFY = os.environ.get("FLUFFY_VERIFY") == "1"
+# The converge build's round: 2, or 3, the last (ci/step).
+ROUND = 3 if os.environ.get("FLUFFY_CI_ROUND") == "3" else 2
 POOL = 8  # registry requests at once, for a recipe's images (lang's 210 packs)
 
 
@@ -254,9 +265,9 @@ def found(cache, l, tag):
     return bool(d)
 
 
-def build(cache, worlds, recipe, round_1=None):
-    """round_1, converge's: the lines of PKG's packages in round 1's world
-    (own), which their images must be."""
+def build(cache, worlds, recipe, before=None):
+    """before, converge's: the lines of PKG's packages in the round
+    before's world (own), which their images must be."""
     name = os.path.basename(recipe)
     swbuild("build", "--defer-check", "--resolve-unvetted", *(["--rebuild"] if VERIFY else []), *worlds, recipe)
     lines = own(name)
@@ -264,17 +275,18 @@ def build(cache, worlds, recipe, round_1=None):
     if VERIFY:
         verify(cache, name, lines)
         return
-    if round_1:
-        if sorted(round_1) != sorted(lines):
-            fatal(f"NOT CONVERGED: {name} made {' '.join(sorted(lines))} in round 2, but {' '.join(sorted(round_1))} in round 1")
-        bad = [p for p in lines if lines[p]["image"] != round_1[p]["image"]]
-        if bad:
+    if before:
+        if sorted(before) != sorted(lines):
+            fatal(f"NOT CONVERGED: {name} made {' '.join(sorted(lines))} in round {ROUND}, "
+                  f"but {' '.join(sorted(before))} in round {ROUND - 1}")
+        bad = [p for p in lines if lines[p]["image"] != before[p]["image"]]
+        if bad and ROUND == 3:
             if os.path.exists(TREE):
                 os.remove(TREE)
-            fatal("\n".join(not_converged(p, lines[p], round_1[p]) + f"; the image built is {keep(lines[p], 'converge')}"
-                            for p in bad))
-        if l["recipe"] == round_1[name]["recipe"]:
-            log(f"CONVERGED: {name}'s inputs came out of round 1 as they went in")
+            fatal("\n".join("NOT CONVERGED: " + differs(p, lines[p], before[p]) +
+                            f"; the image built is {keep(lines[p], 'converge')}" for p in bad))
+        if l["recipe"] == before[name]["recipe"]:
+            log(f"CONVERGED: {name}'s inputs came out of round {ROUND - 1} as they went in")
             if os.path.exists(TREE):
                 os.remove(TREE)
             return
@@ -299,15 +311,19 @@ def build(cache, worlds, recipe, round_1=None):
              lines.items())
     if os.path.exists(TREE):
         os.remove(TREE)
-    if round_1:
+    if before:
         for p, x in lines.items():
-            log(f"CONVERGED: {p} built in round 2 as round 1's image, {x['image']}")
+            if x["image"] == before[p]["image"]:
+                log(f"CONVERGED: {p} built in round {ROUND} as round {ROUND - 1}'s image, {x['image']}")
+            else:
+                log(f"ROUND 2 DIFFERS: {differs(p, x, before[p])}; published, round 3 decides")
 
 
-def not_converged(name, l, round_1):
-    """The failure of name's round 2, its line l, against round_1's."""
-    return (f"NOT CONVERGED: {name} built in round 2 (recipe {l['recipe']}) as {l['image']}, "
-            f"but round 1 (recipe {round_1['recipe']}) as {round_1['image']}")
+def differs(name, l, before):
+    """How name's image of this round, its line l, differs from the round
+    before's, its line before."""
+    return (f"{name} built in round {ROUND} (recipe {l['recipe']}) as {l['image']}, "
+            f"but round {ROUND - 1} (recipe {before['recipe']}) as {before['image']}")
 
 
 def keep(l, d):
@@ -449,26 +465,35 @@ def unsettled(name, plan_file, lines, pkgs):
             print(n)
 
 
-def converged(round_1, round_2, pkgs):
-    one, two = fstab.by_package(round_1), fstab.by_package(round_2)
-    bad = []
+def converged(plan_file, before, after, pkgs):
+    the_plan = plan.read(plan_file)
+    recipe_of, packages = plan.recipe_of(the_plan), plan.packages_of(the_plan)
+    one, two = fstab.by_package(before), fstab.by_package(after)
+    bad, changed = [], []
     for n in pkgs:
+        if n not in recipe_of:
+            fatal(f"converged: no package {n} in {plan_file}")
         if n not in one or n not in two:
-            fatal(f"converged: no line of {n}'s image in {round_1 if n not in one else round_2}")
+            fatal(f"converged: no line of {n}'s image in {before if n not in one else after}")
         if two[n]["image"] == one[n]["image"]:
-            log(f"CONVERGED: {n} cached in round 2 as round 1's image, {one[n]['image']}")
-        else:
-            bad.append(not_converged(n, two[n], one[n]) + "; round 2's is in the cache, by its recipe")
-    if bad:
-        fatal("\n".join(bad))
+            log(f"CONVERGED: {n} cached in round {ROUND} as round {ROUND - 1}'s image, {one[n]['image']}")
+            continue
+        bad.append(differs(n, two[n], one[n]) + f"; round {ROUND}'s is in the cache, by its recipe")
+        if recipe_of[n] not in changed:
+            changed.append(recipe_of[n])
+    if bad and ROUND == 3:
+        fatal("\n".join("NOT CONVERGED: " + b for b in bad))
+    for b in bad:
+        log(f"ROUND 2 DIFFERS: {b}; round 3 decides")
+    print("".join(p + "\n" for r in changed for p in packages[r]), end="")
 
 
-def round_1_lines(worlds, recipe):
-    """converge's: the lines of RECIPE's packages in its native-1, round 1's
-    world (own)."""
+def before_lines(worlds, recipe):
+    """converge's: the lines of RECIPE's packages in its native-1, the
+    round before's world (own)."""
     files = dict(zip(worlds[::2], worlds[1::2]))
     if "--round-1" not in files or "CROSS" in os.environ:
-        fatal("converge is native, and takes round 1's world as --round-1")
+        fatal("converge is native, and takes the round before's world as --round-1")
     return own(os.path.basename(recipe), files["--round-1"])
 
 
@@ -480,13 +505,13 @@ def main(args):
             fatal("unsettled reads the cache: FLUFFY_CACHE_REGISTRY is not set")
         unsettled(name, args[1], args[2], args[3:])
         return
-    if kind == "converged" and len(args) >= 3:
-        converged(args[1], args[2], args[3:])
+    if kind == "converged" and len(args) >= 5:
+        converged(args[1], args[2], args[3], args[4:])
         return
     worlds, rest = plan.world_args(args[1:])
     if kind not in ("build", "check", "checked", "converge") or not 1 <= len(rest) <= (2 if kind == "check" else 1):
         fatal(f"Usage: {sys.argv[0]} build|check|checked|converge [--native-1|--round-1 FSTAB] [--cross FSTAB] <recipe> (check: [<piece>]) "
-              "| unsettled PLAN FSTAB PKG... | converged ROUND-1 ROUND-2 PKG...")
+              "| unsettled PLAN FSTAB PKG... | converged PLAN BEFORE AFTER PKG...")
     recipe = rest[0]
     name, token_file = os.environ.get("FLUFFY_CACHE_REGISTRY"), os.environ.get("FLUFFY_CACHE_TOKEN_FILE")
     if not name or not token_file or not os.access(token_file, os.R_OK):
@@ -496,7 +521,7 @@ def main(args):
     if kind == "check":
         check(cache, worlds, *rest)
     elif kind == "converge":
-        build(cache, worlds, recipe, round_1_lines(worlds, recipe))
+        build(cache, worlds, recipe, before_lines(worlds, recipe))
     elif kind == "build":
         build(cache, worlds, recipe)
     else:
