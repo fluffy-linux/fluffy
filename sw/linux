@@ -7,23 +7,23 @@ fi
 
 VERSION=7.3.8
 
-# The kernel's configuration and the image it boots, per architecture.
-# x86_64's is Fluffy's own.  aarch64's is the kernel's arm64 defconfig
-# with x86_64's choices beyond x86_64's defconfig made on top (btrfs,
-# squashfs with zstd, overlayfs, NVMe, the framebuffer console and its
-# font, memory cgroups, PSI and the rest), since every arm64 machine
-# needs its own SoC's drivers and defconfig has them; and, as x86_64's,
-# without debug information (CONFIG_DEBUG_INFO_NONE; defconfig's took the
-# package from 31 MiB to 87, nearly all in its modules: user,
-# 2026-12-12, "let's do the stripping as we talked about").
+# The kernel's configuration: the kernel's own defconfig for the
+# architecture with Fluffy's needs on top, each line saying what needs it,
+# config-$VERSION (both architectures') and config-$VERSION-ARCH (the
+# user, 2026-12-14: "redo make defconfig on x64/arm64 preserving our
+# needs (btrfs integrated, squashfs integrated, zstd...)"): made here at
+# every build, so it follows defconfig, and nothing else of it is
+# Fluffy's to keep.  And the image it boots, per architecture.
 case "$HOSTTYPE" in
 x86_64)
-    config=(0becd17365636289013f768f474ec47270d0d8b5b8c6bcc94ed32e9d84343a19 file://config-$VERSION-x86_64)
+    config=(138229e85e177ce824be858187795c84352131eeff20c12ce86aac1ca28e7f3b file://config-$VERSION-x86_64)
+    defconfig=arch/x86/configs/x86_64_defconfig
     image=bzImage # make's target, and its file in arch/x86/boot
     image_dir=arch/x86/boot
     ;;
 aarch64)
-    config=(db125c9de6e0ad350e269e79c3ce7841e4fc10f9fd70e332c045b251cc32d40b file://config-$VERSION-aarch64)
+    config=(a609518ce6c97f252dce8ff3997923692bc9ac5cccbe70260f132c7698329d98 file://config-$VERSION-aarch64)
+    defconfig=arch/arm64/configs/defconfig
     image=Image # uncompressed, as grub's arm64 linux command boots it
     image_dir=arch/arm64/boot
     ;;
@@ -35,12 +35,10 @@ esac
 # series, and Unkernel's kernel is 7.3.8 too, built from this same branch
 # (sw/unkernel; the user, 2026-12-14: "we might as well bump kernel
 # headers if we're bumping the kernel"; NOTES, "The kernel: 7.3.8, not
-# LFS's 7.1.8").  Each config's CONFIG_MODPROBE_PATH is
-# /sw/kmod/bin/modprobe, since Fluffy has no /sbin: the kernel runs it
-# for its own module requests, in the initial mount namespace, whose /sw
-# is the boot's tree.
+# LFS's 7.1.8").
 ARCHIVES=(
     cde59cc0a364a731ab85b18fca62681afe5eaffc https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v$VERSION
+    67fee7fc6ae2d00912f4764fbbbdb512f56a66347946d8d8de3fb7c48a206fdf file://config-$VERSION
     "${config[@]}"
 )
 
@@ -122,9 +120,22 @@ MAKE() {
     export KBUILD_BUILD_HOST=fluffy
     export KBUILD_BUILD_TIMESTAMP="$(date -u -d @$SOURCE_DATE_EPOCH)"
 
-    cp -v ../config-$VERSION-$HOSTTYPE .config
+    # defconfig and Fluffy's lines as one defconfig of the tree's, whose
+    # later lines win; then every line of Fluffy's must be in .config as
+    # written (Kconfig drops an option whose dependencies are not met,
+    # without a word).
+    cat $defconfig ../config-$VERSION ../config-$VERSION-$HOSTTYPE > ${defconfig%/*}/fluffy_defconfig
+    make -j$(nproc) fluffy_defconfig
+    local line
+    while read -r line
+    do
+        if ! grep -qxF "$line" .config
+        then
+            echo "linux: .config lacks $line" >&2
+            return 1
+        fi
+    done < <(grep -h -E '^CONFIG_|^# CONFIG_.* is not set$' ../config-$VERSION ../config-$VERSION-$HOSTTYPE)
 
-    make -j$(nproc) olddefconfig
     make -j$(nproc) $image modules
 }
 

@@ -1,0 +1,80 @@
+# Fluffy's kernel: the kernel's own defconfig for the machine (x86_64's,
+# arm64's) with this on top, and then the architecture's own lines
+# (config-7.3.8-x86_64, config-7.3.8-aarch64).  sw/linux adds them to the
+# defconfig and checks that every line here is in the .config it makes.
+# Each says what in Fluffy needs it; some defconfig has already, written
+# here so that what Fluffy relies on is said.
+#
+# No initramfs: the kernel itself mounts / (btrfs), /dev, and the root
+# disk's driver must be built in, and swmount, PID 1, mounts the
+# packages (squashfs on loop devices) before any module can load.
+#
+# / is btrfs (Fluffy is btrfs only: swctl's snapshots).
+CONFIG_BTRFS_FS=y
+# ACLs on / (acl's setfacl, in base's closure).
+CONFIG_BTRFS_FS_POSIX_ACL=y
+# Every package is a squashfs image, compressed with zstd (swbuild's
+# mksquashfs), mounted read-only on a loop device of swmount's.
+CONFIG_SQUASHFS=y
+CONFIG_SQUASHFS_ZSTD=y
+CONFIG_SQUASHFS_XATTR=y
+CONFIG_SQUASHFS_FILE_DIRECT=y
+CONFIG_SQUASHFS_COMPILE_DECOMP_MULTI=y
+CONFIG_SQUASHFS_MOUNT_DECOMP_THREADS=y
+CONFIG_SQUASHFS_ZLIB=y
+CONFIG_SQUASHFS_XZ=y
+CONFIG_BLK_DEV_LOOP=y
+# The kernel's devtmpfs, mounted on /dev before /swmount runs.
+CONFIG_DEVTMPFS=y
+CONFIG_DEVTMPFS_MOUNT=y
+# swmount's /sw tree and /run, nitro's and core-services' /tmp.
+CONFIG_TMPFS=y
+# swmount's snapshot boot (/ on an overlay) and swctl's check (an overlay
+# on /etc holding the new fstab).
+CONFIG_OVERLAY_FS=y
+# nitro's service cgroups (cgroup2, cgroup.kill), journald's labels.
+CONFIG_CGROUPS=y
+CONFIG_MEMCG=y
+CONFIG_PSI=y
+# swctl's generations (a mount namespace each, always there) and
+# swbuild's phases without a network (a network namespace).
+CONFIG_NAMESPACES=y
+CONFIG_NET_NS=y
+# journald's sockets and udev's device events.
+CONFIG_UNIX=y
+CONFIG_INOTIFY_USER=y
+CONFIG_FHANDLE=y
+# Virtual machines, the boot and install tests': the root disk
+# (virtio-blk, built in), the network (dhcpcd on virtio-net) and the
+# boot test's virtio consoles; a VM's generation ID reseeds the random
+# number generator when a VM is cloned or restored.
+CONFIG_VIRTIO_PCI=y
+CONFIG_VIRTIO_BLK=y
+CONFIG_VIRTIO_NET=y
+CONFIG_VIRTIO_CONSOLE=y
+CONFIG_VIRT_DRIVERS=y
+CONFIG_VMGENID=y
+# A machine's NVMe disk as its root, built in.
+CONFIG_BLK_DEV_NVME=y
+# The screen: core-services' getty@tty1 on a virtual terminal, on the
+# firmware's framebuffer (simpledrm) with a font for a 4K screen
+# (Terminus 16x32), the VGA font's 8x16 left out.
+CONFIG_VT=y
+CONFIG_VT_HW_CONSOLE_BINDING=y
+CONFIG_DRM=y
+CONFIG_DRM_SIMPLEDRM=y
+CONFIG_DRM_FBDEV_EMULATION=y
+CONFIG_SYSFB_SIMPLEFB=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_FONTS=y
+CONFIG_FONT_TER16x32=y
+# CONFIG_FONT_8x16 is not set
+# The kernel's own module requests run kmod's modprobe, which Fluffy has
+# in /sw (no /sbin), in the initial mount namespace (the boot's /sw).
+CONFIG_MODPROBE_PATH="/sw/kmod/bin/modprobe"
+# No debug information (the user, 2026-12-12: stripped, as LFS strips).
+CONFIG_DEBUG_INFO_NONE=y
+# No TIOCSTI: a program can't push input into another's terminal.
+# CONFIG_LEGACY_TIOCSTI is not set
+# Warnings aren't errors: Fluffy's gcc is newer than the kernel's.
+# CONFIG_WERROR is not set
