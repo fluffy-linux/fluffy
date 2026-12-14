@@ -128,8 +128,9 @@ UPLOAD = 500  # steps an upload at most: Buildkite's 500 jobs an upload
 SIGNING_KEY_NAME = "toushun.fstab"  # the world's key, etc/sw/toushun.fstab.pub
 QUOTA = 4000  # jobs a build at most, retries included: Buildkite's
 # A step's time, 120 minutes, but for the recipes named here, whose build
-# or a piece of whose CHECKS runs longer on a runner: llvm (LLVM with
-# clang, built and its suites run on the 4 vCPUs of an arm64 runner).  Less
+# (and converge's rebuild) runs longer on a runner: llvm (LLVM with clang,
+# 4,331 compile steps, on the 4 vCPUs of an arm64 runner; its CHECKS'
+# pieces took 21 s, 4.9 and 6.4 minutes on 8 cores, inside 120).  Less
 # than the runner job's own 350 (.github/workflows/buildkite-agent.yml): a
 # runner stopped under a step loses its agent, and the step is retried
 # (RETRY) on another.
@@ -246,7 +247,7 @@ class Steps:
             if s["kind"] == "check":
                 piece = " " + shlex.quote(s["piece"]) if "piece" in s else ""
                 out.append(self.step(key, f"{self.cmd} check {self.recipe(pkg)}{piece}",
-                                     [f"build-{pkg}"] if built else [], **self.long(pkg)))
+                                     [f"build-{pkg}"] if built else []))
             elif s["kind"] == "checked":
                 out.append(self.step(key, f"{self.cmd} checked {self.recipe(pkg)}",
                                      [a.replace(":", "-", 1) for a in s["after"]]))
