@@ -102,14 +102,10 @@ else
     )
 fi
 
-# Its translations: one part a language, coreutils-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    af ar be bg ca cs da de el eo es et eu fi fr ga gl hr hu ia id it ja
-    ka kk ko lg lt ms nb nl pl pt ro ru sk sl sr sv ta tr uk vi zh
-)
-source lang-parts.common
-lang_parts coreutils
+# Its translations, share/locale, in the build-only part coreutils-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 # Bootstrapped with the autotools coreutils' release tarball was made
 # with: an autoconf development snapshot and automake 1.18.1.  bootstrap
@@ -140,7 +136,8 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
-    lang_parts_install $DESTDIR/sw/coreutils
+    mkdir -p $LANG_DESTDIR/sw/coreutils-lang/share
+    mv $DESTDIR/sw/coreutils/share/locale $LANG_DESTDIR/sw/coreutils-lang/share
     drop_docs $DESTDIR/sw/coreutils
     drop_debug $DESTDIR/sw/coreutils
     drop_la $DESTDIR/sw/coreutils

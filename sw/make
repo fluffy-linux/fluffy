@@ -73,14 +73,10 @@ else
     )
 fi
 
-# Its translations: one part a language, make-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    be bg cs da de es fi fr ga gl he hr id it ja ko lt nl pl pt ro ru sr
-    sv tr uk vi zh
-)
-source lang-parts.common
-lang_parts make
+# Its translations, share/locale, in the build-only part make-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 # Bootstrapped with the autotools make's release tarball was made with.
 # bootstrap runs autopoint, the build xgettext, msgmerge and msgfmt (the
@@ -116,7 +112,8 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
-    lang_parts_install $DESTDIR/sw/make
+    mkdir -p $LANG_DESTDIR/sw/make-lang/share
+    mv $DESTDIR/sw/make/share/locale $LANG_DESTDIR/sw/make-lang/share
     drop_docs $DESTDIR/sw/make
     drop_debug $DESTDIR/sw/make
 }

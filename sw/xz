@@ -78,13 +78,10 @@ else
     )
 fi
 
-# Its translations: one part a language, xz-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ca cs da de eo es fi fr hr hu it ka ko nl pl pt ro sr sv tr uk vi zh
-)
-source lang-parts.common
-lang_parts xz
+# Its translations, share/locale, in the build-only part xz-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source autoconf.common
 source automake.common
@@ -113,7 +110,8 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
-    lang_parts_install $DESTDIR/sw/xz
+    mkdir -p $LANG_DESTDIR/sw/xz-lang/share
+    mv $DESTDIR/sw/xz/share/locale $LANG_DESTDIR/sw/xz-lang/share
     drop_docs $DESTDIR/sw/xz
     drop_debug $DESTDIR/sw/xz
     drop_la $DESTDIR/sw/xz

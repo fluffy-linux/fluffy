@@ -113,14 +113,10 @@ else
     )
 fi
 
-# Its translations: one part a language, binutils-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ar bg ca da de eo es fi fr ga hr hu id it ja ka ms nl pt ro ru rw sk
-    sr sv tr uk vi zh
-)
-source lang-parts.common
-lang_parts binutils
+# Its translations, share/locale, in the build-only part binutils-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -177,7 +173,8 @@ INSTALL() {
     cd build
     make tooldir=/sw/binutils install
     rm -rfv $DESTDIR/sw/binutils/lib/lib{bfd,ctf,ctf-nobfd,gprofng,opcodes,sframe}.a
-    lang_parts_install $DESTDIR/sw/binutils
+    mkdir -p $LANG_DESTDIR/sw/binutils-lang/share
+    mv $DESTDIR/sw/binutils/share/locale $LANG_DESTDIR/sw/binutils-lang/share
     drop_docs $DESTDIR/sw/binutils
     drop_debug $DESTDIR/sw/binutils
     drop_la $DESTDIR/sw/binutils

@@ -79,15 +79,10 @@ else
     )
 fi
 
-# Its translations: one part a language, p11-kit-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ar as ast az bg bn ca cs cy da de el en eo es et eu fa fi fo fr fur
-    ga gl gu he hi hr hu ia id it ja ka kk kn ko lt lv ml mr ms nb nl nn
-    oc or pa pl pt ro ru si sk sl sq sr sv ta te th tr uk vi wa zh
-)
-source lang-parts.common
-lang_parts p11-kit
+# Its translations, share/locale, in the build-only part p11-kit-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -118,7 +113,8 @@ INSTALL() {
     ln -sfv ../libexec/p11-kit/trust-extract-compat \
         $DESTDIR/sw/p11-kit/bin/update-ca-certificates
     ln -sfv ./pkcs11/p11-kit-trust.so $DESTDIR/sw/p11-kit/lib/libnssckbi.so
-    lang_parts_install $DESTDIR/sw/p11-kit
+    mkdir -p $LANG_DESTDIR/sw/p11-kit-lang/share
+    mv $DESTDIR/sw/p11-kit/share/locale $LANG_DESTDIR/sw/p11-kit-lang/share
     drop_docs $DESTDIR/sw/p11-kit
     drop_debug $DESTDIR/sw/p11-kit
     drop_la $DESTDIR/sw/p11-kit

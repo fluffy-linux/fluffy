@@ -130,7 +130,7 @@ FSTAB = os.path.join(STORE, "fstab")
 SEEN = os.path.join(STORE, "cache-seen")
 LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")
 VERIFY = os.environ.get("FLUFFY_VERIFY") == "1"
-POOL = 8  # registry requests at once, for a recipe's images (glibc's 200 parts)
+POOL = 8  # registry requests at once, for a recipe's images (lang's 210 packs)
 
 
 def each(f, items):

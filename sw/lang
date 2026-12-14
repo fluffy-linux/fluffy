@@ -8,17 +8,25 @@ fi
 VERSION=1.0
 
 # The language packs: lang-<language>, one a language of
-# sw/languages.common, each a part of this recipe, joining that language's
-# pieces from every package that has some, each package's own part,
-# which the recipe BUILD_NEEDS: glibc's compiled locales and catalogs
-# (glibc-locale-<language>), and every package's catalogs
-# (<pkg>-lang-<language>, lang-parts.common), a package's all by its meta
-# part <pkg>-lang, whose NEEDS they are; nothing else NEEDS them.  A pack
-# NEEDS glibc, which reads its locales (in every /sw/*/lib/locale) and
-# catalogs (in every /sw/*/share/locale).  lang itself is a meta package,
-# its content its NEEDS, every pack: world NEEDS it, all languages, and
-# system NEEDS lang-en alone, English (the user, 2026-12-13).
+# sw/languages.common, each a part of this recipe, holding that
+# language's pieces from every package that has some.  Each package
+# keeps its translations in one build-only part of its own: glibc its
+# compiled locales and catalogs in glibc-locales, every other its
+# share/locale in <pkg>-lang.  lang BUILD_NEEDS them all (nothing else
+# NEEDS them) and sorts each locale and catalog directory into its
+# language's pack.  A pack NEEDS glibc, which reads its locales (in every
+# /sw/*/lib/locale) and catalogs (in every /sw/*/share/locale).  lang
+# itself is a meta package, its content its NEEDS, every pack: world
+# NEEDS it, all languages, and system NEEDS lang-en alone, English (the
+# user, 2026-12-13).
 source languages.common
+# The packages with translations, each with its part <pkg>-lang: a
+# recipe that gains translations is added here.
+TRANSLATED=(
+    acl attr bash binutils bison coreutils diffutils e2fsprogs findutils
+    flex gawk gcc gdbm gettext git grep grub kbd libstdcpp m4 make p11-kit
+    procps-ng psmisc sed shadow tar texinfo util-linux xz
+)
 PARTS=()
 NEEDS=()
 if test -v CROSS
@@ -31,70 +39,69 @@ else
         coreutils
     )
 fi
-# Every package with translations (lang-parts.common): a recipe that
-# makes them is added here too.
-BUILD_NEEDS+=(
-    acl-lang
-    attr-lang
-    bash-lang
-    binutils-lang
-    bison-lang
-    coreutils-lang
-    diffutils-lang
-    e2fsprogs-lang
-    findutils-lang
-    flex-lang
-    gawk-lang
-    gcc-lang
-    gdbm-lang
-    gettext-lang
-    git-lang
-    grep-lang
-    grub-lang
-    kbd-lang
-    libstdcpp-lang
-    m4-lang
-    make-lang
-    p11-kit-lang
-    procps-ng-lang
-    psmisc-lang
-    sed-lang
-    shadow-lang
-    tar-lang
-    texinfo-lang
-    util-linux-lang
-    xz-lang
-)
+BUILD_NEEDS+=(glibc-locales)
+for p in "${TRANSLATED[@]}"
+do
+    BUILD_NEEDS+=("$p-lang")
+done
+unset p
 for l in "${LANGUAGES[@]}"
 do
     PARTS+=("$l")
     NEEDS+=("lang-$l")
-    BUILD_NEEDS+=("glibc-locale-$l")
     declare -n n="${l^^}_NEEDS"
     n=(glibc)
     unset -n n
 done
 unset l
 
-# Each pack: its language's locales, as glibc's part has them, and its
-# catalogs, those of glibc's part and of every package's part of that
-# language, each share/locale's as it is.  Two packages' catalogs of one
-# name fail the build (cp's --update=none-fail), where one would be
-# lost.
+# lang_sort PART SUB: each directory in /sw/PART/SUB (a locale's, or a
+# catalog's: de_DE.utf8, pt_BR) copied into its language's pack, at SUB
+# beneath it.  A language is the name up to the first _, . or @ (pt and
+# pt_BR are pt, sr@latin sr, en@quot en), as sw/languages.common's are.
+# An entry of a language the list lacks, or of none (a file like
+# locale.alias), fails the build, as do two packages' files of one name
+# (cp's --update=none-fail), where one would be lost.
+lang_sort() {
+    local entry language destdir
+    if ! test -d /sw/$1/$2
+    then
+        echo "lang: $1 has no $2" >&2
+        return 1
+    fi
+    for entry in /sw/$1/$2/*
+    do
+        language=${entry##*/}
+        language=${language%%[_.@]*}
+        destdir=${language^^}_DESTDIR
+        if ! test -d "$entry" || ! test -v "$destdir"
+        then
+            echo "lang: $1's $2/${entry##*/} is in $language, which sw/languages.common lacks" >&2
+            return 1
+        fi
+        mkdir -p ${!destdir}/sw/lang-$language/$2
+        cp -R --update=none-fail "$entry" ${!destdir}/sw/lang-$language/$2
+    done
+}
+
+# Each pack: its language's locales, as glibc-locales has them, and its
+# catalogs, glibc's and every package's; a language of the list with no
+# locale fails the build (glibc and the list have drifted).
 INSTALL() {
-    local language destdir part
+    local p language destdir
+    lang_sort glibc-locales lib/locale
     for language in "${LANGUAGES[@]}"
     do
         destdir=${language^^}_DESTDIR
-        mkdir -p ${!destdir}/sw/lang-$language/lib/locale
-        cp -R /sw/glibc-locale-$language/lib/locale/. ${!destdir}/sw/lang-$language/lib/locale
-        for part in /sw/glibc-locale-$language /sw/*-lang-$language
-        do
-            if test -d $part/share/locale
-            then
-                mkdir -p ${!destdir}/sw/lang-$language/share/locale
-                cp -R --update=none-fail $part/share/locale/. ${!destdir}/sw/lang-$language/share/locale
-            fi
-        done
+        if ! test -d ${!destdir}/sw/lang-$language/lib/locale
+        then
+            echo "lang: sw/languages.common has $language, which no locale of glibc-locales is in" >&2
+            return 1
+        fi
+    done
+    lang_sort glibc-locales share/locale
+    for p in "${TRANSLATED[@]}"
+    do
+        lang_sort $p-lang share/locale
     done
 }

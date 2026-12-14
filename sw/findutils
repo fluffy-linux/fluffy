@@ -86,14 +86,10 @@ else
     )
 fi
 
-# Its translations: one part a language, findutils-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ar be bg ca cs da de el eo es et fi fr ga gl hr hu id it ja ka ko lg
-    lt ms nb nl pl pt ro ru sk sl sr sv tr uk vi zh
-)
-source lang-parts.common
-lang_parts findutils
+# Its translations, share/locale, in the build-only part findutils-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 # Bootstrapped with the autotools findutils' release tarball was made
 # with.  bootstrap runs autopoint, bison and gzip, the build gperf
@@ -139,7 +135,8 @@ INSTALL() {
     config_shell
     make install localstatedir=/sw/findutils/var/locate
     rm -rf $DESTDIR/sw/findutils/var
-    lang_parts_install $DESTDIR/sw/findutils
+    mkdir -p $LANG_DESTDIR/sw/findutils-lang/share
+    mv $DESTDIR/sw/findutils/share/locale $LANG_DESTDIR/sw/findutils-lang/share
     drop_docs $DESTDIR/sw/findutils
     drop_debug $DESTDIR/sw/findutils
 }

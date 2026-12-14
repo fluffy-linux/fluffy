@@ -91,13 +91,13 @@ else
     )
 fi
 
-# One part a language (sw/languages.common), glibc-locale-<language>:
-# that language's compiled locales and glibc's own catalogs, which
-# INSTALL moves there; C.UTF-8 stays in glibc.  Build-only: no system
-# NEEDS them, and the language packs (sw/lang) BUILD_NEEDS them all, each
-# pack joining its language's pieces from every package.  Each NEEDS
-# glibc, which reads its locales and catalogs (in every /sw/*/lib/locale
-# and /sw/*/share/locale: the branch's default search lists).
+# glibc-locales (part locales): every compiled locale but C.UTF-8, and
+# glibc's own catalogs (libc.mo), which INSTALL moves there.  Build-only:
+# no system NEEDS it; the language packs (sw/lang) BUILD_NEED it and sort
+# its locales and catalogs by language, each into its language's pack.
+# It NEEDS glibc, which reads locales and catalogs (in every
+# /sw/*/lib/locale and /sw/*/share/locale: the branch's default search
+# lists).
 #
 # And glibc-i18n (part i18n, Fedora's glibc-locale-source): share/i18n,
 # the locales' and charmaps' sources (~16 MB), which only localedef
@@ -106,17 +106,9 @@ fi
 # localedef finds the sources in every /sw/*/share/i18n (the branch's
 # default search lists; I18NPATH is looked in first), and reads the
 # charmaps, which glibc installs gzipped, through gzip (posix_spawnp).
-source languages.common
-PARTS=(i18n)
+PARTS=(locales i18n)
+LOCALES_NEEDS=(glibc)
 I18N_NEEDS=(glibc gzip)
-for l in "${LANGUAGES[@]}"
-do
-    PARTS+=("locale-$l")
-    declare -n n="LOCALE_${l^^}_NEEDS"
-    n=(glibc)
-    unset -n n
-done
-unset l
 
 source config_shell.common
 source drop.common
@@ -196,62 +188,29 @@ INSTALL() {
     # The locales as directories, one a locale (install-locale-files,
     # localedef --no-archive), where LFS makes the one locale-archive
     # (install-locales): glibc reads one archive file, which can't be
-    # split, and Fluffy packages them by language, each language's a part
-    # (PARTS, above).  In parallel: each locale is a directory of its own,
+    # split, and Fluffy's language packs take each language's (glibc-locales,
+    # PARTS, above).  In parallel: each locale is a directory of its own,
     # written by its own localedef, with no hard links to another's
     # (--no-hard-links), so they come out the same in any order.  (The
     # archive was installed serially: its layout followed the order, and
     # glibc's image never came out the same twice.)
     make -j$(nproc) localedata/install-locale-files
-    # Each locale moved into its language's part, C.UTF-8 left; a locale
-    # of a language languages.common lacks, or a language there with no
-    # locale, fails the build: the list is the PARTS, and must be
-    # SUPPORTED's.
-    local locale language destdir
+    # Every locale but C.UTF-8 into glibc-locales, and glibc's own
+    # catalogs (share/locale/<language>[_.@...]/) with them; locale.alias
+    # stays.  sw/lang sorts them by language, and fails on a language
+    # sw/languages.common lacks, or one there with no locale.
+    local locale language
+    mkdir -p $LOCALES_DESTDIR/sw/glibc-locales/lib/locale $LOCALES_DESTDIR/sw/glibc-locales/share/locale
     for locale in $DESTDIR/sw/glibc/lib/locale/*
     do
         language=${locale##*/}
         language=${language%%[_.@]*}
-        if test "$language" == "C"
+        if test "$language" != "C"
         then
-            continue
-        fi
-        destdir=LOCALE_${language^^}_DESTDIR
-        if ! test -v "$destdir"
-        then
-            echo "glibc: ${locale##*/} is in $language, which sw/languages.common lacks" >&2
-            return 1
-        fi
-        mkdir -p ${!destdir}/sw/glibc-locale-$language/lib/locale
-        mv $locale ${!destdir}/sw/glibc-locale-$language/lib/locale
-    done
-    for language in "${LANGUAGES[@]}"
-    do
-        destdir=LOCALE_${language^^}_DESTDIR
-        if ! test -d ${!destdir}/sw/glibc-locale-$language/lib/locale
-        then
-            echo "glibc: sw/languages.common has $language, which no locale built is in" >&2
-            return 1
+            mv $locale $LOCALES_DESTDIR/sw/glibc-locales/lib/locale
         fi
     done
-    # glibc's own catalogs (share/locale/<language>[_.@...]/), each
-    # language's into its part, as its locales; locale.alias, every
-    # language's, stays.  A catalog of a language languages.common
-    # lacks fails the build, as a locale's does.
-    for locale in $DESTDIR/sw/glibc/share/locale/*/
-    do
-        locale=${locale%/}
-        language=${locale##*/}
-        language=${language%%[_.@]*}
-        destdir=LOCALE_${language^^}_DESTDIR
-        if ! test -v "$destdir"
-        then
-            echo "glibc: share/locale/${locale##*/} is in $language, which sw/languages.common lacks" >&2
-            return 1
-        fi
-        mkdir -p ${!destdir}/sw/glibc-locale-$language/share/locale
-        mv $locale ${!destdir}/sw/glibc-locale-$language/share/locale
-    done
+    mv $DESTDIR/sw/glibc/share/locale/*/ $LOCALES_DESTDIR/sw/glibc-locales/share/locale
     # The sources, into glibc-i18n (PARTS, above).
     mkdir -p $I18N_DESTDIR/sw/glibc-i18n/share
     mv $DESTDIR/sw/glibc/share/i18n $I18N_DESTDIR/sw/glibc-i18n/share

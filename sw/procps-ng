@@ -78,13 +78,10 @@ else
     )
 fi
 
-# Its translations: one part a language, procps-ng-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    de es fr ka ko pl pt ro sv uk vi zh
-)
-source lang-parts.common
-lang_parts procps-ng
+# Its translations, share/locale, in the build-only part procps-ng-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source autoconf.common
 source automake.common
@@ -125,7 +122,8 @@ CHECK() {
 INSTALL() {
     config_shell
     make SHELL=/sw/bash/bin/bash install
-    lang_parts_install $DESTDIR/sw/procps-ng
+    mkdir -p $LANG_DESTDIR/sw/procps-ng-lang/share
+    mv $DESTDIR/sw/procps-ng/share/locale $LANG_DESTDIR/sw/procps-ng-lang/share
     drop_docs $DESTDIR/sw/procps-ng
     drop_debug $DESTDIR/sw/procps-ng
     drop_la $DESTDIR/sw/procps-ng

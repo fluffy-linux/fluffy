@@ -111,13 +111,10 @@ else
     )
 fi
 
-# Its translations: one part a language, gcc-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    be ca da de el eo es fi fr hr id ja ka nl pt ro ru sr sv tr uk vi zh
-)
-source lang-parts.common
-lang_parts gcc
+# Its translations, share/locale, in the build-only part gcc-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -209,7 +206,8 @@ INSTALL() {
     ln -sfvr $DESTDIR/sw/gcc/libexec/gcc/*/$VERSION/liblto_plugin.so $DESTDIR/sw/gcc/lib/bfd-plugins/
 
     rm -fv $DESTDIR/sw/gcc/lib/libgcc_s.so*
-    lang_parts_install $DESTDIR/sw/gcc
+    mkdir -p $LANG_DESTDIR/sw/gcc-lang/share
+    mv $DESTDIR/sw/gcc/share/locale $LANG_DESTDIR/sw/gcc-lang/share
     drop_docs $DESTDIR/sw/gcc
     drop_debug $DESTDIR/sw/gcc
     drop_la $DESTDIR/sw/gcc

@@ -76,13 +76,10 @@ else
     )
 fi
 
-# Its translations: one part a language, gawk-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ar bg de es fr he id it ka ko nl pl pt ro sr sv tr uk zh
-)
-source lang-parts.common
-lang_parts gawk
+# Its translations, share/locale, in the build-only part gawk-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -102,7 +99,8 @@ CHECK() {
 INSTALL() {
     config_shell
     make INSTALL="/sw/coreutils/bin/install -c" install
-    lang_parts_install $DESTDIR/sw/gawk
+    mkdir -p $LANG_DESTDIR/sw/gawk-lang/share
+    mv $DESTDIR/sw/gawk/share/locale $LANG_DESTDIR/sw/gawk-lang/share
     drop_docs $DESTDIR/sw/gawk
     drop_debug $DESTDIR/sw/gawk
     drop_la $DESTDIR/sw/gawk

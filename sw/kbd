@@ -85,14 +85,10 @@ else
     )
 fi
 
-# Its translations: one part a language, kbd-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ar cs da de el eo es fr hu id it ka kk nl pl pt ro ru sq sr sv tr uk
-    vi zh
-)
-source lang-parts.common
-lang_parts kbd
+# Its translations, share/locale, in the build-only part kbd-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source autoconf.common
 source automake.common
@@ -121,7 +117,8 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
-    lang_parts_install $DESTDIR/sw/kbd
+    mkdir -p $LANG_DESTDIR/sw/kbd-lang/share
+    mv $DESTDIR/sw/kbd/share/locale $LANG_DESTDIR/sw/kbd-lang/share
     drop_docs $DESTDIR/sw/kbd
     drop_debug $DESTDIR/sw/kbd
 }

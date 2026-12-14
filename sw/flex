@@ -77,13 +77,10 @@ else
     )
 fi
 
-# Its translations: one part a language, flex-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ca da de en eo es fi fr ga hr ko nl pl pt ro ru sr sv tr vi zh
-)
-source lang-parts.common
-lang_parts flex
+# Its translations, share/locale, in the build-only part flex-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source autoconf.common
 source automake.common
@@ -116,7 +113,8 @@ INSTALL() {
     config_shell
     make $NO_DOCS install
     ln -sv flex $DESTDIR/sw/flex/bin/lex
-    lang_parts_install $DESTDIR/sw/flex
+    mkdir -p $LANG_DESTDIR/sw/flex-lang/share
+    mv $DESTDIR/sw/flex/share/locale $LANG_DESTDIR/sw/flex-lang/share
     drop_docs $DESTDIR/sw/flex
     drop_debug $DESTDIR/sw/flex
     drop_la $DESTDIR/sw/flex

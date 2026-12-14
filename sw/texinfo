@@ -78,14 +78,10 @@ else
     )
 fi
 
-# Its translations: one part a language, texinfo-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ca cs da de el eo es fi fr he hr hu id it ja ka nb nl pl pt ro ru rw
-    sk sl sr sv tr uk vi zh
-)
-source lang-parts.common
-lang_parts texinfo
+# Its translations, share/locale, in the build-only part texinfo-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source autoconf.common
 source automake.common
@@ -115,7 +111,8 @@ CHECK() {
 INSTALL() {
     config_shell
     make $NO_DOCS install
-    lang_parts_install $DESTDIR/sw/texinfo
+    mkdir -p $LANG_DESTDIR/sw/texinfo-lang/share
+    mv $DESTDIR/sw/texinfo/share/locale $LANG_DESTDIR/sw/texinfo-lang/share
     drop_docs $DESTDIR/sw/texinfo
     drop_debug $DESTDIR/sw/texinfo
     drop_la $DESTDIR/sw/texinfo

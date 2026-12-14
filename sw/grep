@@ -78,14 +78,10 @@ else
     )
 fi
 
-# Its translations: one part a language, grep-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    af be bg ca cs da de el eo es et eu fi fr ga gl he hr hu id it ja ka
-    ko ky lt nb nl pa pl pt ro ru sk sl sr sv ta th tr uk vi zh
-)
-source lang-parts.common
-lang_parts grep
+# Its translations, share/locale, in the build-only part grep-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 # Bootstrapped with the autotools grep's release tarball was made with:
 # development snapshots of autoconf and automake.  gettext gives
@@ -115,7 +111,8 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
-    lang_parts_install $DESTDIR/sw/grep
+    mkdir -p $LANG_DESTDIR/sw/grep-lang/share
+    mv $DESTDIR/sw/grep/share/locale $LANG_DESTDIR/sw/grep-lang/share
     drop_docs $DESTDIR/sw/grep
     drop_debug $DESTDIR/sw/grep
 }

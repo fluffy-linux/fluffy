@@ -93,14 +93,10 @@ else
     )
 fi
 
-# Its translations: one part a language, gettext-lang-<language>, its
-# catalogs, which lang's packs join (lang-parts.common).
-LANG_PARTS=(
-    ast be bg ca cs da de el eo es et eu fi fr ga gl hr hu id it ja ka
-    ko nb nl nn pa pl pt ro ru sk sl sr sv tr uk vi zh
-)
-source lang-parts.common
-lang_parts gettext
+# Its translations, share/locale, in the build-only part gettext-lang,
+# which sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 # From git the build also runs bison (the grammars), gperf (gnulib's
 # lookup tables) and makeinfo (the manuals), which the release tarball
@@ -146,7 +142,8 @@ INSTALL() {
     make $NO_DOCS install
     chmod -v 0755 $DESTDIR/sw/gettext/lib/preloadable_libintl.so
     rm -v $DESTDIR/sw/gettext/bin/spit
-    lang_parts_install $DESTDIR/sw/gettext
+    mkdir -p $LANG_DESTDIR/sw/gettext-lang/share
+    mv $DESTDIR/sw/gettext/share/locale $LANG_DESTDIR/sw/gettext-lang/share
     drop_docs $DESTDIR/sw/gettext
     drop_debug $DESTDIR/sw/gettext
     drop_la $DESTDIR/sw/gettext
