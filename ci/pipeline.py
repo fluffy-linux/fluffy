@@ -146,14 +146,6 @@ RETRY = {"automatic": [{"exit_status": -1, "limit": 2}]}
 UPLOAD = 500  # steps an upload at most: Buildkite's 500 jobs an upload
 SIGNING_KEY_NAME = "toushun.fstab"  # the world's key, etc/sw/toushun.fstab.pub
 QUOTA = 4000  # jobs a build at most, retries included: Buildkite's
-# A step's time, 120 minutes, but for the recipes named here, whose build
-# (and converge's rebuild) runs longer on a runner: llvm (LLVM with clang,
-# 4,331 compile steps, on the 4 vCPUs of an arm64 runner; its CHECKS'
-# pieces took 21 s, 4.9 and 6.4 minutes on 8 cores, inside 120).  Less
-# than the runner job's own 350 (.github/workflows/buildkite-agent.yml): a
-# runner stopped under a step loses its agent, and the step is retried
-# (RETRY) on another.
-LONG_STEPS = {"llvm": 330}
 
 
 def literal(s):
@@ -253,12 +245,7 @@ class Steps:
 
     def build(self, pkg, deps):
         """build-PKG, after the build steps of deps."""
-        return [self.step(f"build-{pkg}", f"{self.cmd} build {self.recipe(pkg)}", [f"build-{d}" for d in deps],
-                          **self.long(pkg))]
-
-    def long(self, pkg):
-        """A step's time for pkg, when LONG_STEPS names it."""
-        return {"timeout_in_minutes": LONG_STEPS[pkg]} if pkg in LONG_STEPS else {}
+        return [self.step(f"build-{pkg}", f"{self.cmd} build {self.recipe(pkg)}", [f"build-{d}" for d in deps])]
 
     def check(self, pkg, built):
         """pkg's check steps, by the plan's: a step a piece of its CHECKS
@@ -288,7 +275,7 @@ class Steps:
         if self.plan["mode"] != "native":
             fatal("ci/pipeline.py: converge is native")
         return [self.step(f"converge-{pkg}", f"{self.cmd} converge-build {self.recipe(pkg)}",
-                          artifact_paths=["converge/*.squashfs"], **self.long(pkg))]
+                          artifact_paths=["converge/*.squashfs"])]
 
     def converged(self):
         """The wait, then converged: the converge build's round decided,
