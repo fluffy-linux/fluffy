@@ -12,7 +12,7 @@ VERSION=1.0
 # journald, which every service's output goes to) and getty@ (a getty,
 # its login program nsenter).
 ARCHIVES=(
-    314bb67d51ac9b30f5bb22f576e35edfcb1e78109b9b47da15598086f3e3d7b1 file://core-services.nitro-setup
+    f2917f05c75b4b9ea9aa993fdf3767a79b7fe1ab885e2b51d8273f609849bf6d file://core-services.nitro-setup
     77de52a5fa4aaee29c862ab8cfe7ca7bdf65b30fda50442dabff6bcf29f880b4 file://core-services.nitro-getty
 )
 
@@ -43,9 +43,9 @@ fi
 
 # Read-only here, where nitro finds them (/sw/*/etc/nitro).  getty@TTY,
 # the gettys, each login in PID 1's mount namespace, so that it starts
-# on the newest generation: getty@tty1, the screen's, a directory of that
-# name (nitro runs the template's run with tty1); SYS/setup starts one on
-# each serial console.  A getty is stopped with a hangup, as a terminal's
+# on the newest generation: SYS/setup starts one on each serial console,
+# and the screen's, getty@tty1, where the kernel has virtual terminals
+# (/dev/tty1; none on a headless kernel, Unkernel's).  A getty is stopped with a hangup, as a terminal's
 # line dropping: after a login, the getty's process is the session's
 # shell (login, without PAM, execs it), which ignores TERM (nitro kills
 # it 7 s later regardless).  What a session leaves running when it ends
@@ -59,5 +59,4 @@ INSTALL() {
     install -Dm0755 core-services.nitro-getty $d/getty@/run
     echo h > $d/getty@/down-signal
     true > $d/getty@/keep-leftovers
-    mkdir -v $d/getty@tty1
 }

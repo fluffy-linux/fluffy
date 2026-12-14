@@ -72,8 +72,14 @@ done
 
 # A getty on each serial console the kernel was given (console=ttyS0 and
 # the like: /sys/class/tty/console/active), as on every virtual machine
-# and server with no screen.  The screen's own, getty@tty1, is a
-# directory of core-services' (it is always there); a serial port is not.
+# and server with no screen.  And the screen's, getty@tty1, where the
+# kernel has virtual terminals (/dev/tty1): a kernel without them (a
+# headless one, Unkernel's) has no tty1, where a getty would fail and be
+# started again every second or two.
+if test -c /dev/tty1
+then
+    nitroctl up getty@tty1
+fi
 read -r -a consoles < /sys/class/tty/console/active
 for c in "${consoles[@]}"
 do
