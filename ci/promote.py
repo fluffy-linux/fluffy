@@ -36,7 +36,18 @@ vetted tag, the last, says the whole recipe is (ci/gc.py).
 
 The world manifest is the plan's fstab, written through libmount
 (fluffyci.fstab), one row per package in plan order, after a header of
-"# KEY VALUE" lines, its intro comment:
+"# KEY VALUE" lines, its intro comment.  A native world leaves out the
+build-only parts (world_rows: the user, 2026-12-13, "those are only for
+lang pack aggregation and never make the final world manifest"): every
+part outside the NEEDS closure of the targets, glibc-locales and each
+<pkg>-lang, which only lang's build mounts.  They stay packages of the
+plan, vetted above, and the cache keeps them by their recipe's row
+(ci/gc.py); the next native build, not finding them in its native-1,
+takes them from their recipes' builds (rule A's (2), cache hits when
+nothing changed).  A cross world keeps every row: it is the native
+plan's rule (3), and at bootstrap (no native-1) lang's build takes
+glibc-locales and every <pkg>-lang from it, as a build takes the
+-passN packages, which no NEEDS closure has either.
 
   # fluffy-world 2
   # commit <the commit built, in full>
@@ -228,12 +239,33 @@ def publish(reg, packages, the_plan, native, hold, out):
     if created.returncode:
         fatal(f"world: no committer date for {commit}")
     created = created.stdout.strip()
-    world.write(os.path.join(out, "world.fstab"), packages, commit, created, branch, mode, targets, native)
+    rows = world_rows(packages, targets) if mode == "native" else packages
+    world.write(os.path.join(out, "world.fstab"), rows, commit, created, branch, mode, targets, native)
     write_json(os.path.join(out, "world.json"),
                {"publish": True, "name": name, "btag": btag, "commit": commit, "created": created,
                 "mode": mode, "branch": branch, "targets": targets, "native": native or {},
-                "hold": hold, "images": len(packages)})
-    log(f"world: {name} of {created}, {mode}, written for the sign step ({out})")
+                "hold": hold, "images": len(rows)})
+    log(f"world: {name} of {created}, {mode}, {len(rows)} rows ({len(packages) - len(rows)} build-only parts "
+        f"left out), written for the sign step ({out})")
+
+
+def world_rows(packages, targets):
+    """A native world's rows: packages (plan_rows), in order, but a part
+    outside the NEEDS closure of targets (the rows' X-fluffy.needs), a
+    build-only part, which nothing a system installs NEEDS.  Every other
+    package stays, a part NEEDed or not: so the manifest is closed under
+    NEEDS, as a system installs it."""
+    by = {p["name"]: p for p in packages}
+    closure, todo = set(), list(targets)
+    while todo:
+        n = todo.pop()
+        if n in closure:
+            continue
+        if n not in by:
+            fatal(f"promote: the plan's packages NEED {n}, which has no row")
+        closure.add(n)
+        todo.extend(by[n]["needs"])
+    return [p for p in packages if p["part"] is None or p["name"] in closure]
 
 
 def write_json(path, value):

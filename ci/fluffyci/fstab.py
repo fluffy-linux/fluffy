@@ -111,9 +111,10 @@ def read(path):
     """The fstab path: (its intro comment, the comment lines before its
     first line up to a blank one, as the file has them, "" without one;
     its lines, in order, each {"source", "target", "fstype", "options",
-    "freq", "passno", "recipe", "package", "image"}: recipe its
+    "freq", "passno", "recipe", "package", "image", "needs"}: recipe its
     X-fluffy.recipe-checksum, package and image the package and sha256 its
-    image's name carries (image_parts), each None without one)."""
+    image's name carries (image_parts), each None without one; needs the
+    packages its X-fluffy.needs names, a list)."""
     bad = []
     errcb = _ERRCB(lambda tb, filename, line: bad.append(line) or -1)
     tb = _table()
@@ -129,8 +130,10 @@ def read(path):
             line = {k: _text(getattr(_lib, "mnt_fs_get_" + k)(fs)) for k in _STR}
             line.update({k: getattr(_lib, "mnt_fs_get_" + k)(fs) for k in _INT})
             parts = image_parts(line["source"] or "")
+            needs = _option(fs, "X-fluffy.needs")
             out.append({**line, "recipe": _checksum(path, fs, "X-fluffy.recipe-checksum"),
-                        "package": parts[0] if parts else None, "image": parts[2] if parts else None})
+                        "package": parts[0] if parts else None, "image": parts[2] if parts else None,
+                        "needs": needs.split(",") if needs else []})
     finally:
         if it:
             _lib.mnt_free_iter(it)
