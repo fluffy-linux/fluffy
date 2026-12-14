@@ -2040,46 +2040,19 @@ plan_load() {
         root_nodes+=("build:$recipe_name")
     done
 
-    # A recipe's packages are one set: one of them needed to run, its
-    # recipe is built, and every one of them is a package of the plan, so
-    # each runs, its NEEDS with it (a world is every line its NEEDS name).
-    # So once a package runs, its recipe's others do too: roots after the
-    # targets', until none is new.  (A recipe without parts adds none.)
-    local -a pin_files=() pin_sums=() pin_of=() more=() extra=()
-    local node q
-    local -A runs=()
-    while true
-    do
-        dfs ${plan_native:+-s} order build_step "${root_nodes[@]}" "${extra[@]}"
-        runs=() more=()
-        for node in "${order[@]}"
-        do
-            if [[ "$node" == run:* ]]
-            then
-                runs["${node#run:}"]=1
-            fi
-        done
-        for node in "${order[@]}"
-        do
-            if ! [[ "$node" == run:* ]]
-            then
-                continue
-            fi
-            for q in "${pkg_recipe[${node#run:}]}" ${pkg_parts[${pkg_recipe[${node#run:}]}]:-}
-            do
-                if test -z "${runs[$q]:-}"
-                then
-                    runs["$q"]=1
-                    more+=("run:$q")
-                fi
-            done
-        done
-        if (( ${#more[@]} == 0 ))
-        then
-            break
-        fi
-        extra+=("${more[@]}")
-    done
+    # One walk, from the targets.  A recipe's parts are packages of the
+    # plan whenever it is built (with_parts, below: its build makes them),
+    # but their NEEDS are walked only where something runs them.  Walking
+    # them for every build of their recipe (the first PARTS, 2026-12-13)
+    # put glibc-i18n's NEEDS, gzip, and everything translated after it,
+    # into the plan of every build that mounts glibc: zlib's step planned
+    # 119 packages, readline among them, and failed for want of rows CI
+    # gives only for what a build mounts (build 321).  A world names what
+    # it holds by its own NEEDS (world NEEDS glibc-i18n, lang, gzip), so
+    # it is closed without the walk.
+    local -a pin_files=() pin_sums=() pin_of=()
+    local node
+    dfs ${plan_native:+-s} order build_step "${root_nodes[@]}"
     if (( ${#pin_files[@]} > 0 ))
     then
         local i sum
