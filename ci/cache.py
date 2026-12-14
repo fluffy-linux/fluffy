@@ -115,6 +115,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -354,13 +355,28 @@ def settled(cache, l):
     return False
 
 
+# How long a check step waits for its build's .built tag to show: the
+# build step published it before the check could start (the check waits on
+# it), but the registry can answer a lookup made moments after the push
+# as if it weren't there yet.  Build 321's x86_64 check-libgcc asked 0.5 s
+# after build-libgcc's push, which itself had looked the tag up and missed
+# it minutes before, and was told there was none.
+BUILT_WAIT = 120  # seconds, at most
+BUILT_EVERY = 5  # seconds between lookups
+
+
 def need_built(cache, l, name, what):
     """l's image's .built tag, which what (check, checked) of name needs:
-    fatal unless the cache has it."""
+    fatal unless the cache has it within BUILT_WAIT seconds."""
     built = registry.recipe_tag(l["recipe"], "built")
-    if not found(cache, l, built):
-        fatal(f"{what} {name}: the cache has no {built} (build-{name} publishes it)")
-    return built
+    for waited in range(0, BUILT_WAIT + 1, BUILT_EVERY):
+        if found(cache, l, built):
+            if waited:
+                log(f"{what} {name}: {built} showed after {waited} s")
+            return built
+        if waited < BUILT_WAIT:
+            time.sleep(BUILT_EVERY)
+    fatal(f"{what} {name}: the cache has no {built} (build-{name} publishes it), {BUILT_WAIT} s after asking")
 
 
 def check(cache, worlds, recipe, piece=None):
