@@ -43,6 +43,9 @@ else
     )
 fi
 
+# gettext (-pass1): msgfmt, which makes glibc's own catalogs (po/*.mo,
+# libc.mo); without it the po install makes their directories and
+# nothing in them.  (Natively it was there anyway, bison's NEED.)
 if test -v CROSS
 then
     BUILD_NEEDS=(
@@ -54,6 +57,7 @@ then
         findutils-pass1
         gawk-pass1
         gcc-pass2
+        gettext-pass1
         grep-pass1
         gzip-pass1
         libgcc
@@ -74,6 +78,7 @@ else
         findutils
         gawk
         gcc
+        gettext
         grep
         gzip
         libgcc
@@ -87,16 +92,19 @@ else
 fi
 
 # One part a language (sw/languages.common), glibc-locale-<language>:
-# that language's compiled locales, which INSTALL moves there; C.UTF-8
-# stays in glibc.  Build-only: no system NEEDS them, and the language
-# packs (sw/lang) BUILD_NEEDS them all, each pack joining its language's
-# pieces from every package.  Each NEEDS glibc, which reads its locales
-# (in every /sw/*/lib/locale: the branch's default search list).
+# that language's compiled locales and glibc's own catalogs, which
+# INSTALL moves there; C.UTF-8 stays in glibc.  Build-only: no system
+# NEEDS them, and the language packs (sw/lang) BUILD_NEEDS them all, each
+# pack joining its language's pieces from every package.  Each NEEDS
+# glibc, which reads its locales and catalogs (in every /sw/*/lib/locale
+# and /sw/*/share/locale: the branch's default search lists).
 #
 # And glibc-i18n (part i18n, Fedora's glibc-locale-source): share/i18n,
 # the locales' and charmaps' sources (~16 MB), which only localedef
 # reads, to compile a locale that isn't shipped compiled; every locale of
 # SUPPORTED is, in its language's pack.  world NEEDS it; system doesn't.
+# localedef finds the sources in every /sw/*/share/i18n (the branch's
+# default search lists; I18NPATH is looked in first).
 source languages.common
 PARTS=(i18n)
 I18N_NEEDS=(glibc)
@@ -224,6 +232,24 @@ INSTALL() {
             echo "glibc: sw/languages.common has $language, which no locale built is in" >&2
             return 1
         fi
+    done
+    # glibc's own catalogs (share/locale/<language>[_.@...]/), each
+    # language's into its part, as its locales; locale.alias, every
+    # language's, stays.  A catalog of a language languages.common
+    # lacks fails the build, as a locale's does.
+    for locale in $DESTDIR/sw/glibc/share/locale/*/
+    do
+        locale=${locale%/}
+        language=${locale##*/}
+        language=${language%%[_.@]*}
+        destdir=LOCALE_${language^^}_DESTDIR
+        if ! test -v "$destdir"
+        then
+            echo "glibc: share/locale/${locale##*/} is in $language, which sw/languages.common lacks" >&2
+            return 1
+        fi
+        mkdir -p ${!destdir}/sw/glibc-locale-$language/share/locale
+        mv $locale ${!destdir}/sw/glibc-locale-$language/share/locale
     done
     # The sources, into glibc-i18n (PARTS, above).
     mkdir -p $I18N_DESTDIR/sw/glibc-i18n/share
