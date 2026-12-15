@@ -916,15 +916,22 @@ reg_curl() {
 
 # reg_manifest TAG VAR: into VAR, the tag's manifest; 0 found, 1 not
 # there, 2 on failure.  A tag naming an OCI image index (a world joined
-# for every architecture CI builds, as a multi-architecture container
-# image is: ci/promote.py --join) gives the manifest of this machine's
-# architecture's world, the one its entry's platform names (linux/amd64
-# for HOSTTYPE x86_64, linux/arm64 for aarch64), fetched by its digest;
-# 1 when the index names none.  The index is read entry by entry, each a
-# JSON object of objects (its platform) within its array; the world
-# chosen is signed (swctl checks it), the index isn't.
+# for every platform CI builds, as a multi-architecture container image
+# is: ci/promote.py --join) gives the manifest of this system's platform's
+# world, the one its entry's platform names, fetched by its digest; 1 when
+# the index names none.  The kernel decides (the user, 2026-12-15:
+# "Kernel deciding sounds nice"): on Unkernel's kernel, whose release
+# names it (uname -r ending -unkernel, or -unkernel+: sw/config-7.3.8-
+# unkernel), Unkernel's world, linux/arm64 with the variant unkernel;
+# else the machine's, linux/amd64 for HOSTTYPE x86_64 and linux/arm64,
+# with no variant, for aarch64.  So swctl working on a root (FLUFFY) takes
+# the platform of the kernel it runs on, not the root's: a root made for
+# another (ci/unkernel-seed's) names its platform's own tag.  The index is
+# read entry by entry, each a JSON object of objects (its platform)
+# within its array; the world chosen is signed (swctl checks it), the
+# index isn't.
 reg_manifest() {
-    local out code rest entry platform digest=""
+    local out code rest entry platform variant="" release digest=""
     local -n __manifest_out="$2"
     if ! reg_auth
     then
@@ -958,6 +965,11 @@ reg_manifest() {
         aarch64) platform=arm64 ;;
         *) log "registry: no world is built for $HOSTTYPE"; return 1 ;;
     esac
+    release="$(uname -r)"
+    if [[ "$release" == *-unkernel?(+) ]]
+    then
+        variant=unkernel
+    fi
     rest="${out#*\"manifests\"*\[}"
     while [[ "$rest" =~ ^[[:space:],]*(\{([^{}]|\{[^{}]*\})*\}) ]]
     do
@@ -965,6 +977,7 @@ reg_manifest() {
         rest="${rest#*"$entry"}"
         if [[ "$entry" =~ \"architecture\"[[:space:]]*:[[:space:]]*\"$platform\" ]] &&
             [[ "$entry" =~ \"os\"[[:space:]]*:[[:space:]]*\"linux\" ]] &&
+            entry_variant "$entry" "$variant" &&
             [[ "$entry" =~ \"digest\"[[:space:]]*:[[:space:]]*\"(sha256:[0-9a-f]{64})\" ]]
         then
             digest="${BASH_REMATCH[1]}"
@@ -973,10 +986,21 @@ reg_manifest() {
     done
     if test -z "$digest"
     then
-        log "registry: $1 names no world of linux/$platform"
+        log "registry: $1 names no world of linux/$platform${variant:+/$variant} (kernel $release)"
         return 1
     fi
     reg_manifest "$digest" "$2"
+}
+
+# entry_variant ENTRY VARIANT: 0 when the index entry ENTRY's platform
+# has the variant VARIANT, or, VARIANT empty, none.
+entry_variant() {
+    if [[ "$1" =~ \"variant\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]]
+    then
+        test "${BASH_REMATCH[1]}" == "$2"
+    else
+        test -z "$2"
+    fi
 }
 
 # reg_image_digests VAR DIR TAG...: into the associative array VAR, by
