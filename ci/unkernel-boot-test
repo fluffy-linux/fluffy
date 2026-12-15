@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# ci/unkernel-boot-test OUT: unkernel-world's boot test, CI's
+# unkernel-boot-test step (ci/step), on the store's lines (work/sw/fstab:
+# the world's rows, as the boot tests take them), as root.
+#
+# Usage: sudo ci/unkernel-boot-test OUT
+#
+# The seed of unkernel-system, made from those lines (ci/unkernel-seed
+# --rows) into OUT/seed, and kept there (the step's artifacts: the seed
+# and its data disk's template, what the seed's scheduled job publishes),
+# then booted under Node as the page boots it (ci/unkernel-boot.mjs, its
+# console OUT/console.log), with the kernel and the SDK the page serves
+# (unkernel-page's site: vmlinux32.wasm and sdk, links to unkernel's and
+# unkernel-sdk's) and Fluffy's node, all of the build's own (the user,
+# 2026-12-15: "One does a plain arm64 boot check as today and one does a
+# unkernel boot check").  Node runs in a Fluffy root of its own,
+# OUT/root: swbuild deploy of unkernel-page and node (and, as deploy puts
+# in any root, the package system), bootstrap.sh, and the root's own
+# /swmount, which mounts its packages and execs node, as boot-test.sh's
+# in_root runs a root's grub-install; the seed's directory bound in it at
+# /run/unkernel-boot, the test's script copied to its /tmp.  Every mount
+# in a mount namespace of its own, gone when it ends; OUT/root removed
+# once findmnt shows nothing mounted under it.  OUT is given back to the
+# user who ran sudo.
+#
+# Environment: FLUFFY_CACHE_REGISTRY, the registry the images are
+# fetched from; FLUFFY, swbuild's build root (deploy runs there).
+set -euo pipefail
+
+die() { echo "unkernel-boot-test: $*" >&2; exit 1; }
+say() { echo "unkernel-boot-test: $*" >&2; }
+
+if test $# -ne 1
+then
+    sed -n '/^# Usage:/{s/^# //; p}' "$0" >&2
+    exit 2
+fi
+if test "$(id -u)" != "0"
+then
+    die "must run as root (sudo)"
+fi
+REPO="$(dirname "$(dirname "$(realpath "$0")")")"
+OUT="$(realpath -m "$1")"
+root="$OUT/root"
+if test -e "$OUT"
+then
+    if findmnt -rn -o TARGET | grep -qF -- "$OUT"
+    then
+        die "something is mounted under $OUT: left as it is"
+    fi
+    rm -rf -- "$OUT"
+fi
+mkdir -p "$root"
+
+# However it ends: the root removed when nothing is mounted under it, and
+# OUT given back.
+cleanup() {
+    if findmnt -rn -o TARGET | grep -qF -- "$root"
+    then
+        say "something is still mounted under $root: left as it is"
+    else
+        rm -rf -- "$root"
+    fi
+    if test -n "${SUDO_UID:-}" && test -n "${SUDO_GID:-}"
+    then
+        chown -R "$SUDO_UID:$SUDO_GID" "$OUT" 2> /dev/null || true
+    fi
+}
+trap cleanup EXIT
+
+cd "$REPO"
+say "the seed, from the store's lines"
+./ci/unkernel-seed --rows work/sw/fstab "$OUT/seed"
+
+say "node, unkernel-page's kernel and SDK, in a root of their own"
+if ! bash ./swbuild deploy "$root" sw/node sw/unkernel-page > "$OUT/deploy.log" 2>&1
+then
+    cat "$OUT/deploy.log" >&2
+    die "swbuild deploy failed"
+fi
+# (bootstrap.sh wants a mount point: the root bound on itself, in a
+# namespace that takes the mount with it.)
+if ! unshare -m --propagation private bash -c 'mount --bind "$1" "$1" && FLUFFY="$1" ./bootstrap.sh' \
+    bash "$root" > "$OUT/bootstrap.log" 2>&1
+then
+    cat "$OUT/bootstrap.log" >&2
+    die "bootstrap.sh failed on the root"
+fi
+cp ci/unkernel-boot.mjs "$root/tmp/unkernel-boot.mjs"
+mkdir -p "$root/run/unkernel-boot"
+
+say "the seed booted under Node"
+site=/sw/unkernel-page/share/unkernel-page
+rc=0
+timeout 900 unshare -m --propagation private bash -c '
+    mount --bind "$1" "$1" &&
+    mount --rbind /dev "$1/dev" &&
+    mount -t proc proc "$1/proc" &&
+    mount -t sysfs sysfs "$1/sys" &&
+    mount --bind "$2" "$1/run/unkernel-boot" &&
+    exec chroot "$1" /swmount "${@:3}"' \
+    bash "$root" "$OUT/seed" /sw/node/bin/node /tmp/unkernel-boot.mjs \
+    "$site/sdk" "$site/vmlinux32.wasm" /run/unkernel-boot > "$OUT/console.log" || rc=$?
+if test "$rc" != 0
+then
+    tail -n 30 "$OUT/console.log" >&2
+    die "the seed's boot failed ($rc)"
+fi
+say "PASS: $(sed -n 's/.*"packages": //p' "$OUT/seed/seed.json") packages, booted on Unkernel's kernel"

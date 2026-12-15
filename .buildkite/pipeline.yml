@@ -1,6 +1,8 @@
 # A commit's build: for each architecture, in parallel, its cross build,
 # then its native build, which triggers its converge build; then the join
-# of the architectures' native worlds.  Each phase is a build of its own,
+# of the platforms' native worlds: x86_64's, aarch64's, and Unkernel's,
+# aarch64's native build's second end state (the user, 2026-12-15: "arm64
+# has two 'end' states - world and unkernel-world").  Each phase is a build of its own,
 # of the fluffy-phase pipeline (.buildkite/phase.yml), with Buildkite's
 # 4,000 jobs a build to itself (the user, 2026-12-11: "we split the jobs
 # up to give us plenty of room not to hit buildkite limits as we add more
@@ -10,16 +12,17 @@
 #
 # A phase's build takes this one's commit and branch, and from the
 # trigger's env: its one step (FLUFFY_CI_STEP), its targets
-# (FLUFFY_CI_TARGET: a recipe, sw/world, or Unkernel's sw/unkernel,
-# sw/unkernel-page and sw/unkernel-system beside it), its architecture (FLUFFY_CI_ARCH, which
-# must be its runners'), its queues (every step's,
+# (FLUFFY_CI_TARGET: world recipes, each an end state, its own promote and
+# boot test: sw/world, and natively on aarch64 sw/unkernel-world too,
+# planned together, their steps shared), its architecture (FLUFFY_CI_ARCH,
+# which must be its runners'), its queues (every step's,
 # and the sign step's, a Buildkite hosted queue whose jobs alone may read
 # the world manifests' signing key: ci/pipeline.py), CROSS for the cross
 # build, and
 # FLUFFY_VERIFY, a verify build's (see ci/pipeline.py).  The phases share
 # nothing but what the registry holds: the native build pins this
-# commit's cross world (world.<commit>.cross.<arch>, ci/worlds.py), and
-# the join takes the native worlds (world.<commit>.<arch>).
+# commit's cross world (commit-<commit>.<arch>.cross, ci/worlds.py), and
+# the join takes the native worlds (commit-<commit>.<platform>).
 
 # lock, unlock and the join, which build nothing.
 agents:
@@ -110,7 +113,7 @@ steps:
           message: "aarch64 native (fluffy #${BUILDKITE_BUILD_NUMBER})"
           env:
             FLUFFY_CI_STEP: "plan"
-            FLUFFY_CI_TARGET: "sw/world"
+            FLUFFY_CI_TARGET: "sw/world sw/unkernel-world"
             FLUFFY_CI_ARCH: "aarch64"
             FLUFFY_CI_QUEUE: "gha-arm64"
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
@@ -118,50 +121,21 @@ steps:
 
   - wait
 
-  # The join: the architectures' native worlds, world.<commit>.ARCH each,
-  # published by their converge builds' promote, as one OCI image index,
-  # world.<commit>, each with its platform (linux/amd64, linux/arm64), and
-  # the branch's tag moved to it (ci/promote.py --join): what a system's
-  # swctl follows, taking its own architecture's world from it.  The
-  # architectures named, as the groups above build them.
+  # The join: the platforms' native worlds, commit-<commit>.<platform>
+  # each, published by their converge builds' promotes, as one OCI image
+  # index, commit-<commit>, each with its platform (linux/amd64,
+  # linux/arm64, and Unkernel's linux/arm64 with the variant unkernel),
+  # and the branch's tag (<branch>: main) moved to it (ci/promote.py
+  # --join): what a system's swctl follows, taking its own platform's
+  # world from it, the kernel deciding (the user, 2026-12-15: "All three
+  # worlds converge into a single published multi-document manifest like
+  # a docker multi arch one").  The platforms named, as the groups above
+  # build them.
   - label: "join"
     key: "join"
-    command: "ci/step join x86_64 aarch64"
+    command: "ci/step join x86_64 aarch64 unkernel"
 
-  # Unkernel's pieces (sw/unkernel, its kernel, and its part unkernel-sdk;
-  # sw/unkernel-page, the page that boots it in a browser;
-  # sw/unkernel-system, the Fluffy its seed holds, and with it
-  # unkernel-tools), targets beside world, not in it
-  # (the user, 2026-12-13: "It shouldn't be in world but it should be a
-  # target sitting beside world that we aim for in a step where once it
-  # completes we have all the built pieces we need"; "Probably on the
-  # arm64 side"): a plan phase of its own, after the join, so that world
-  # is joined whatever becomes of it.  Its plan pins what converge pinned
-  # (ci/worlds.py pin: the branch's native world, this commit's once
-  # advance has moved the tag, and this commit's cross world), so world's
-  # packages are the cache's, and only what world lacks is built and
-  # checked.  No gates: nothing is booted, promoted or joined.  Not in a
-  # verify build, which compares rebuilds with vetted images: nothing
-  # here is vetted.
-  - wait
-
-  - label: "unkernel"
-    key: "unkernel-aarch64"
-    if: build.env("FLUFFY_VERIFY") != "1"
-    trigger: "fluffy-phase"
-    build:
-      commit: "${BUILDKITE_COMMIT}"
-      branch: "${BUILDKITE_BRANCH}"
-      message: "aarch64 unkernel (fluffy #${BUILDKITE_BUILD_NUMBER})"
-      env:
-        FLUFFY_CI_STEP: "plan"
-        FLUFFY_CI_TARGET: "sw/unkernel sw/unkernel-page sw/unkernel-system"
-        FLUFFY_CI_ARCH: "aarch64"
-        FLUFFY_CI_QUEUE: "gha-arm64"
-        FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
-
-  # After the join and Unkernel's phase, whether they passed or not, or
-  # ran at all.
+  # After the join, whether it passed or not, or ran at all.
   - wait:
     continue_on_failure: true
 

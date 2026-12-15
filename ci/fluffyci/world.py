@@ -1,11 +1,11 @@
 """World manifests: the signed fstab of a promoted plan (see ci/promote.py),
 written (write), read (verify), fetched from the registry and verified
-(get, fetch), and their tags (commit_tag, branch_tag, TAG), each an
-architecture's (PLATFORMS, arch).  A manifest
-is read and written through libmount (fluffyci.fstab), its header as the
-intro comment; only signify reads its bytes, to check the signature.
-Trusted keys are /etc/sw/<source>.fstab.pub, or on a system with none (a
-CI agent) the checkout's etc/sw/*.fstab.pub."""
+(get, fetch), and their tags (commit_tag, branch_tag, TAG), each a
+platform's (PLATFORMS, platform), built on a machine (ARCHES, arch).  A
+manifest is read and written through libmount (fluffyci.fstab), its header
+as the intro comment; only signify reads its bytes, to check the
+signature.  Trusted keys are /etc/sw/<source>.fstab.pub, or on a system
+with none (a CI agent) the checkout's etc/sw/*.fstab.pub."""
 import glob
 import os
 import re
@@ -22,14 +22,40 @@ from . import REPO, fatal, fstab
 FORMAT = "# fluffy-world 2"
 KEYS = ("commit", "created", "branch", "mode", "targets")
 NATIVE_KEYS = ("native-1", "cross", "from-native-1", "from-here", "from-cross")
-# The architectures a world is built for, as swbuild names them (bash's
-# HOSTTYPE, which its recipe checksums carry: X-Fluffy-Arch), each with
-# its OCI platform's architecture (the joined world's index: commit_tag).
-PLATFORMS = {"x86_64": "amd64", "aarch64": "arm64"}
-# A world's tag, as commit_tag and branch_tag make it: an architecture's
-# world (group 3, its architecture), or with none the index joining a
-# commit's native worlds, one an architecture.
-TAG = re.compile(r"world\.([0-9a-f]{40}|branch-[0-9a-f]+)(\.cross)?(?:\.(" + "|".join(PLATFORMS) + r"))?")
+# The machines CI builds on, as swbuild names them (bash's HOSTTYPE,
+# which its recipe checksums carry: X-Fluffy-Arch), each its own runners.
+ARCHES = ("x86_64", "aarch64")
+# The platforms a world is published for, each: its world recipe, the
+# machine it is built on, and its OCI platform, its entry in the index
+# that joins a commit's native worlds (ci/promote.py --join), which a
+# system's swctl picks its own from (common.sh's reg_manifest).  A
+# machine's world, world, its machine's; Unkernel's, unkernel-world,
+# built on aarch64 (its guest's user mode is arm64: Unkernel's kernel
+# reports aarch64), an entry of arm64's with the variant unkernel, which
+# swctl takes on Unkernel's kernel alone (the user, 2026-12-15: "Kernel
+# deciding sounds nice").  (OCI's variant is a CPU's, v8 for arm64; an
+# unknown one keeps generic clients, containerd's matcher, off the entry
+# for plain linux/arm64, which os.features, closer in meaning, wouldn't:
+# they ignore it on Linux.)
+PLATFORMS = {
+    "x86_64": ("world", "x86_64", {"architecture": "amd64", "os": "linux"}),
+    "aarch64": ("world", "aarch64", {"architecture": "arm64", "os": "linux"}),
+    "unkernel": ("unkernel-world", "aarch64", {"architecture": "arm64", "os": "linux", "variant": "unkernel"}),
+}
+# The world recipes, each an end state of its machine's native build.
+RECIPES = ("world", "unkernel-world")
+# A branch CI builds (the user, 2026-12-15: "we need to keep our release
+# branches [a-z][a-z0-9]*", "I'm ok capping at 32"): its name is its
+# tags' (branch_tag), as OCI tags allow it ([A-Za-z0-9_][A-Za-z0-9._-]
+# {0,127}) and apart from the cache's (64 hex digits, a recipe
+# checksum's, and a commit's, commit-<id>).
+BRANCH = re.compile(r"[a-z][a-z0-9]{0,31}")
+# A world's tag, as commit_tag and branch_tag make it: a platform's world
+# (its platform the group platform, a cross world's with .cross after it),
+# or with none the index joining a commit's or a branch's native worlds
+# (group name: commit-<id>, or the branch).
+TAG = re.compile(r"(?P<name>commit-[0-9a-f]{40}|" + BRANCH.pattern + r")"
+                 r"(?:\.(?P<platform>" + "|".join(PLATFORMS) + r")(?P<cross>\.cross)?)?")
 
 
 def write(path, rows, commit, created, branch, mode, targets, native=None):
@@ -47,25 +73,46 @@ def arch():
     uname -m): the one whose worlds a CI step here builds, pins and
     promotes."""
     a = os.uname().machine
-    if a not in PLATFORMS:
-        fatal(f"world: no world is built for {a} (only {' '.join(PLATFORMS)})")
+    if a not in ARCHES:
+        fatal(f"world: no world is built for {a} (only {' '.join(ARCHES)})")
     return a
 
 
-def commit_tag(commit, mode, arch=None):
-    """A commit's world's tag: world.<commit>, with .cross for a cross
-    world, and .<arch> for arch's (each built on its own runners, its
-    recipe checksums its own); without arch, the index of the commit's
-    native worlds, joined once every architecture's is promoted
+def platform(recipe):
+    """The platform whose world the world recipe recipe's plan is, built
+    on this machine: world, this machine's; unkernel-world, unkernel,
+    on aarch64 alone."""
+    a = arch()
+    for p, (r, m, _) in PLATFORMS.items():
+        if r == recipe and m == a:
+            return p
+    fatal(f"world: {recipe} is no world built on {a} ({', '.join(f'{r} on {m}' for r, m, _ in PLATFORMS.values())})")
+
+
+def commit_tag(commit, mode, platform=None):
+    """A commit's world's tag: commit-<commit>, then .<platform> for a
+    platform's (each its own recipe checksums: its machine's), and .cross
+    after it for a cross world; without a platform, the index of the
+    commit's native worlds, joined once every platform's is promoted
     (ci/promote.py --join), which a system's swctl reads its own
-    architecture's from."""
-    return "world." + commit + (".cross" if mode == "cross" else "") + ("." + arch if arch else "")
+    platform's from.  The prefix keeps a commit's tags apart from the
+    cache's, bare 64-digit recipe checksums, whether git's ids are SHA-1's
+    or SHA-256's."""
+    return tag("commit-" + commit, mode, platform)
 
 
-def branch_tag(branch, mode, arch=None):
-    """The branch's moving tag: world.branch-<hex of its UTF-8 bytes> (OCI
-    tags can't hold every branch name), as commit_tag goes on."""
-    return commit_tag("branch-" + branch.encode().hex(), mode, arch)
+def branch_tag(branch, mode, platform=None):
+    """The branch's moving tag, its name (BRANCH: fatal on any other)
+    as commit_tag goes on."""
+    if not BRANCH.fullmatch(branch):
+        fatal(f"world: {branch!r} is no branch CI builds: its name must be {BRANCH.pattern} (its tags')")
+    return tag(branch, mode, platform)
+
+
+def tag(name, mode, platform):
+    if not platform and mode == "cross":
+        fatal("world: an index joins native worlds alone")
+    return name + ("." + platform if platform else "") + (".cross" if mode == "cross" else "")
 
 
 def signify():

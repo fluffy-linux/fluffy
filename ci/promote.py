@@ -1,23 +1,30 @@
 #!/usr/bin/env python3
 """ci/promote.py [--hold] --rows FILE [WORLDS] RECIPE: the last step of a
-phase of a CI build (an architecture's cross or native world, on that
-architecture's runners), after every check step and the boot test passed: every image of the
+phase of a CI build (a platform's cross or native world, on its
+machine's runners), after every check step and the boot test passed: every image of the
 plan of RECIPE (a recipe file's path, as swbuild takes it) is vetted, all
 at once (a commit is all or nothing), then the world's manifest is
-published.  RECIPE must be a recipe named world, alone: a world's tags
-mean the whole world, so nothing else is promoted.  WORLDS, natively:
+published.  RECIPE must be a world recipe (fluffyci.world.RECIPES: world,
+a machine's; unkernel-world, Unkernel's, on aarch64), alone: a world's
+tags mean the whole world, so nothing else is promoted.  The rows may be
+more than its plan's (aarch64's native build plans world and
+unkernel-world together, each its own promote): its plan's are taken.
+WORLDS, natively:
 --native-1 FSTAB (not at bootstrap) --cross FSTAB, the build's pinned
 worlds (ci/worlds.py), whose plan it is.
 
 --hold (a native world's, before its install test, which installs it by
 its commit's tag): every image checked as for vetting, and the world's
-manifest published as world.<commit> alone; nothing vetted, the branch's
-tag not moved.  Nothing follows a commit's tag but that build's own
+manifest published as commit-<commit>.<platform> alone; nothing vetted,
+the branch's tag not moved.  Nothing follows a commit's tag but that build's own
 install test, so a world whose install test fails is never anyone's: the
 same promote without --hold, once the install test has passed, vets it
-and moves the branch's tag (its world.<commit> published already).  So
-nothing of a phase of a build is vetted until all of that phase's tests
-have passed (the user, 2026-12-06: no torn world).
+and moves the branch's tag (its commit-<commit>.<platform> published
+already).  So nothing of a phase of a build is vetted until all of that
+phase's tests have passed (the user, 2026-12-06: no torn world): in
+aarch64's native build, whose end states are world and unkernel-world,
+neither is advanced until both are held and world's install test has
+passed (ci/pipeline.py).
 
 The rows (FILE: the world's every line, its packages' rows, see ci/step)
 name each image: each package of the plan (swbuild plan) has the row
@@ -81,17 +88,19 @@ layers (application/vnd.fluffy.fstab, world.fstab; .signify,
 world.fstab.sig) of an OCI artifact of type application/vnd.fluffy.world.v1,
 whose annotations repeat the header (org.opencontainers.image.revision and
 .created, vnd.fluffy.world.mode, .branch, .targets; a native world's
-vnd.fluffy.world.native-1 and .cross), under two tags, the machine's
-architecture's (ARCH: x86_64 or aarch64, fluffyci.world.arch; the
-header doesn't name it, and needn't: every recipe checksum does):
+vnd.fluffy.world.native-1 and .cross), under two tags, its platform's
+(PLATFORM: x86_64 or aarch64 for world, the machine's, fluffyci.world.arch;
+unkernel for unkernel-world: fluffyci.world.platform; the header doesn't
+name it, and needn't: its targets and every recipe checksum do):
 
-  world.<commit>[.cross].<ARCH>       this commit's world; never moved
-  world.branch-<hex>[.cross].<ARCH>   the branch's newest world; moved forward
+  commit-<commit>.<PLATFORM>[.cross]  this commit's world; never moved
+  <branch>.<PLATFORM>[.cross]         the branch's newest world; moved forward
 
-The branch's name is written as the hex of its UTF-8 bytes (OCI tags are
-[A-Za-z0-9_][A-Za-z0-9._-]{0,127}): main's native world is
-world.branch-6d61696e, its cross world world.branch-6d61696e.cross (🐶's,
-the branch's name until 2026-12-06, world.branch-f09f90b6).  Only a
+The branch's name is the tags' as it is (the user, 2026-12-15:
+"ghcr.io/fluffy-linux/sw:main"), so a branch CI builds is named
+[a-z][a-z0-9]{0,31} (fluffyci.world.BRANCH; any other refused by the
+plan step); commit- keeps a commit's tags apart from the cache's, bare
+64-digit recipe checksums.  Only a
 build of a branch publishes (BUILDKITE_BRANCH, not a pull request's), and
 the branch's tag moves only to a descendant of the commit it names (or
 from one this checkout doesn't have: history rewritten).
@@ -112,23 +121,26 @@ A world is published in three steps of CI's (ci/pipeline.py):
                       world pushed, and the branch's tag moved (not with
                       --hold)
 
-ci/promote.py --join ARCH...: the build's last step, once every
+ci/promote.py --join PLATFORM...: the build's last step, once every
 architecture's phases have passed (ci/step join): the commit's native
-worlds, world.<commit>.<ARCH> each, joined as one OCI image index, each
-manifest with its platform (linux/amd64, linux/arm64: PLATFORMS), as a
-multi-architecture container image is, under the tags without an
-architecture:
+worlds, commit-<commit>.<PLATFORM> each, joined as one OCI image index,
+each manifest with its platform (linux/amd64, linux/arm64, and
+Unkernel's linux/arm64 with the variant unkernel: PLATFORMS), as a
+multi-architecture container image is (the user, 2026-12-15: "All three
+worlds converge into a single published multi-document manifest like a
+docker multi arch one"), under the tags without a platform:
 
-  world.<commit>                   the index of this build's worlds
-  world.branch-<hex>               the branch's newest index; moved forward
+  commit-<commit>                  the index of this build's worlds
+  <branch>                         the branch's newest index; moved forward
 
 which a system follows (etc/sw/toushun.fstab.image), its swctl taking its
-own architecture's manifest from it (common.sh's reg_manifest).  The
+own platform's manifest from it, the kernel deciding (common.sh's
+reg_manifest).  The
 index is no more than its manifests, each signed: it names, and isn't
-signed.  A later build of the same commit with other architectures (a
-branch fast-forwarded to it) makes world.<commit> again, of its own; the
-branch's tag moves as an architecture's does.  The same policy: only a
-branch's build, and with every ARCH's world published.
+signed.  A later build of the same commit with other platforms (a
+branch fast-forwarded to it) makes commit-<commit> again, of its own; the
+branch's tag moves as a platform's does.  The same policy: only a
+branch's build, and with every PLATFORM's world published.
 
 Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE; CROSS, as for
 the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
@@ -202,9 +214,8 @@ def branch_build():
     bc = os.environ.get("BUILDKITE_COMMIT", "")
     if re.fullmatch(r"[0-9a-f]{40,64}", bc) and bc != commit:
         fatal(f"world: the checkout is at {commit}, the build at {bc}")
-    # (The longest: a cross world's, with the longest architecture's.)
-    if len(world.branch_tag(branch, "cross", max(world.PLATFORMS, key=len))) > 128:
-        fatal(f"world: branch {branch}'s tag would be longer than 128 characters")
+    # (Its name, its tags': world.BRANCH, or fatal.)
+    world.branch_tag(branch, "native")
     return branch, commit
 
 
@@ -223,8 +234,9 @@ def publish(reg, packages, the_plan, native, hold, out):
         write_json(os.path.join(out, "world.json"), nothing)
         return
     branch, commit = built
-    mode, arch, targets = the_plan["mode"], world.arch(), the_plan["targets"]
-    name, btag = world.commit_tag(commit, mode, arch), world.branch_tag(branch, mode, arch)
+    mode, targets = the_plan["mode"], the_plan["targets"]
+    platform = world.platform(targets[0])
+    name, btag = world.commit_tag(commit, mode, platform), world.branch_tag(branch, mode, platform)
     section("WORLD")
     if reg.digest(name):
         log(f"world: {name} is published already")
@@ -338,18 +350,18 @@ def advance_branch(reg, btag, name, commit):
     log(f"world: {btag} is now {name}" + (f" (was {cur[:12]})" if cur else ""))
 
 
-def join(reg, arches):
-    """--join (see the module's doc): world.<commit>, the index of the
-    commit's native worlds of arches, each world.<commit>.<arch>, and the
-    branch's tag moved to it."""
+def join(reg, platforms):
+    """--join (see the module's doc): commit-<commit>, the index of the
+    commit's native worlds of platforms, each commit-<commit>.<platform>,
+    and the branch's tag moved to it."""
     built = branch_build()
     if not built:
         log("world: nothing joined: not a build of a branch")
         return
     branch, commit = built
     entries, created = [], None
-    for a in arches:
-        tag = world.commit_tag(commit, "native", a)
+    for p in platforms:
+        tag = world.commit_tag(commit, "native", p)
         status, _, body = reg.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
         if status != 200:
             fatal(f"world: no {tag} to join (HTTP {status})")
@@ -360,10 +372,12 @@ def join(reg, arches):
             fatal(f"world: {tag} is not {commit[:12]}'s native world")
         created = created or ann.get("org.opencontainers.image.created")
         # The manifest's very bytes' digest and size, as the index names it.
+        platform = world.PLATFORMS[p][2]
         entries.append({"mediaType": "application/vnd.oci.image.manifest.v1+json",
                         "digest": "sha256:" + hashlib.sha256(body).hexdigest(), "size": len(body),
-                        "platform": {"architecture": world.PLATFORMS[a], "os": "linux"}})
-        log(f"world: {tag} is linux/{world.PLATFORMS[a]}'s, {entries[-1]['digest']}")
+                        "platform": dict(platform)})
+        log(f"world: {tag} is {'/'.join(platform[k] for k in ('os', 'architecture', 'variant') if k in platform)}'s, "
+            f"{entries[-1]['digest']}")
     index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
              "artifactType": "application/vnd.fluffy.world.v1", "manifests": entries,
              "annotations": {"org.opencontainers.image.revision": commit,
@@ -383,7 +397,7 @@ def join(reg, arches):
             if not reg.oras(["manifest", "push", "--media-type", "application/vnd.oci.image.index.v1+json",
                              f"{reg.name}:{name}", f]):
                 fatal(f"cache: could not publish {name}")
-        log(f"world: published {name}, the index of {' '.join(arches)}")
+        log(f"world: published {name}, the index of {' '.join(platforms)}")
     advance_branch(reg, btag, name, commit)
 
 
@@ -418,7 +432,7 @@ def registry_of():
 def main(args):
     if args[:1] == ["--join"]:
         if len(args) < 2 or any(a not in world.PLATFORMS for a in args[1:]) or len(set(args[1:])) != len(args) - 1:
-            fatal(f"Usage: {sys.argv[0]} --join ARCH... (each of {' '.join(world.PLATFORMS)}, once)")
+            fatal(f"Usage: {sys.argv[0]} --join PLATFORM... (each of {' '.join(world.PLATFORMS)}, once)")
         join(registry_of(), args[1:])
         return
     if args[:1] == ["--publish"]:
@@ -433,8 +447,8 @@ def main(args):
         fatal(f"Usage: {sys.argv[0]} [--hold] --out DIR --rows FILE [--native-1 FSTAB] [--cross FSTAB] <recipe>")
     out, rows = args[1], args[3]
     worlds, targets = plan.world_args(args[4:])
-    if [os.path.basename(t) for t in targets] != ["world"]:
-        fatal(f"promote: only a world is promoted, one recipe named world, not {' '.join(targets)}")
+    if len(targets) != 1 or os.path.basename(targets[0]) not in world.RECIPES:
+        fatal(f"promote: only a world is promoted, one recipe named {' or '.join(world.RECIPES)}, not {' '.join(targets)}")
     if not os.path.isfile(rows):
         fatal(f"promote: no file {rows}")
     reg = registry_of()

@@ -43,7 +43,7 @@ written: a phase that outgrows its build fails loudly before it starts.
                 steps of the packages it waits for (PLAN's after=, the
                 round's: swbuild plan --round-1, its cross ancestors) that
                 are converged here too (--converge), as build-<pkg>'s
-  boot-test, boot-test-system
+  boot-test, boot-test-system, unkernel-boot-test
                 --boot-tests (the converge build's round 3): the boot
                 tests of the gates below, on round 2's world
 
@@ -52,17 +52,29 @@ by --build, --check or --converge is its recipe's, whose one build step
 makes all its packages, and whose check steps check that one build.
 
 --gates: after the steps, a wait, then CI's own policy, which the plan
-doesn't carry, for world's recipe alone (promote.py promotes it alone, and
-refuses anything else).  The cross and native builds' (the plan step's):
+doesn't carry, for world recipes alone, each an end state (promote.py
+promotes them alone, one at a time, and refuses anything else:
+fluffyci.world.RECIPES): world, a machine's; and natively on aarch64
+unkernel-world too, Unkernel's (the user, 2026-12-15: "arm64 has two
+'end' states - world and unkernel-world. They are smooshed in the same
+workflow and share step dependencies but end up in different end
+states"), its gates' keys unkernel- before them.  Targets that aren't
+all world recipes have no gates.  The cross and native builds' (the plan
+step's), each end state's boot tests:
   boot-test     world's images booted (boot-test.sh: under QEMU, with
                 KVM where the runner has it)
   boot-test-system
                 the same, for the package system alone (sw/system:
                 the base a system boots)
+  unkernel-boot-test
+                unkernel-world's: the seed of unkernel-system made from
+                the world's rows (ci/unkernel-seed --rows) and booted
+                under Node, on Unkernel's kernel, through its SDK, as
+                the page boots it (ci/unkernel-boot.mjs)
   (a wait)
 and, for the cross build:
   promote       the whole plan vetted at once, and the world's manifest
-                published (world.<commit>.cross.<arch>, which the native
+                published (commit-<commit>.<arch>.cross, which the native
                 build pins)
 and, for the native build:
   converge      the converge build, triggered, and waited for (async:
@@ -79,15 +91,17 @@ wait and the round decided once they have passed (ci/step converged);
 --gates, from the step that finds the world converged (its converge
 step's, or a converged step's), after its steps:
   (a wait)
-  promote       --hold: the whole plan checked for vetting, and the world
-                published as world.<commit>.<arch> alone, nothing vetted,
-                the branch's tag not moved (a commit is all or nothing)
-  install-test  once promote has passed: swctl installs the world on a
-                bare VM (natively, the branch's last world first, upgraded
-                to this one by its own swctl), adds world and removes it,
-                each booted
-  advance       once the install test has passed: promote again, without
-                --hold: the plan vetted, the branch's tag moved
+  promote       each end state's, --hold: its plan checked for vetting,
+                and its world published as commit-<commit>.<platform>
+                alone, nothing vetted, the branch's tag not moved (a
+                commit is all or nothing)
+  install-test  once world's promote has passed: swctl installs the world
+                on a bare VM (natively, the branch's last world first,
+                upgraded to this one by its own swctl), adds world and
+                removes it, each booted
+  advance       each end state's, once every end state's promote and the
+                install test have passed: promote again, without --hold:
+                the plan vetted, the branch's tag moved
 A seed's gate is its seeded-plan, after the wait (see Steps).  No
 pipeline is written when there is no step.
 
@@ -107,7 +121,7 @@ ci/cache.py), keeping the image that differs as an artifact (verify/);
 no check, boot test or promote.
 
 Phases.  A commit's build (.buildkite/pipeline.yml) is, for each
-architecture (fluffyci.world.PLATFORMS: x86_64, aarch64), in parallel, its
+architecture (fluffyci.world.ARCHES: x86_64, aarch64), in parallel, its
 cross build, then its native build, which triggers its converge build,
 each a build of its own (the fluffy-phase pipeline: .buildkite/phase.yml),
 with Buildkite's QUOTA jobs a build to itself (the user, 2026-12-11: "we
@@ -178,8 +192,8 @@ class Steps:
             fatal(f"{sys.argv[0]}: the recipes are not all in one directory")
         self.plan, self.recipes = plan, recipes
         self.arch = os.environ.get("FLUFFY_CI_ARCH", "")
-        if self.arch not in world.PLATFORMS:
-            fatal(f"{sys.argv[0]}: FLUFFY_CI_ARCH names no architecture ({' '.join(world.PLATFORMS)}): {self.arch!r}")
+        if self.arch not in world.ARCHES:
+            fatal(f"{sys.argv[0]}: FLUFFY_CI_ARCH names no architecture ({' '.join(world.ARCHES)}): {self.arch!r}")
         # Its queues: every step's, and the sign step's (see Environment).
         self.queue = os.environ.get("FLUFFY_CI_QUEUE")
         self.sign_queue = os.environ.get("FLUFFY_CI_SIGN_QUEUE")
@@ -286,25 +300,47 @@ class Steps:
         its converge-<pkg> steps passed (ci/step converged)."""
         return [{"wait": None}, self.step("converged", self.cmd + " converged" + self.tq, timeout_in_minutes=30)]
 
+    def ends(self):
+        """The end states: the targets, when each is a world recipe
+        (fluffyci.world.RECIPES), in the plan's order; else none, and no
+        gates."""
+        t = self.plan["targets"]
+        return t if all(x in world.RECIPES for x in t) else []
+
+    def end_key(self, end, name):
+        """The key of an end state's gate NAME: world's NAME, another's
+        with its name before it (unkernel-world's unkernel-NAME)."""
+        return name if end == "world" else end.removesuffix("-world") + "-" + name
+
     def boot_tests(self):
-        """The boot tests, world's alone: twice, the same steps on two
-        sets: world, and the package system alone (sw/system), the least
-        a system boots with.  Both must reach login: and a running state
-        (nitro's services settled, none failed); world's also sends a
-        report of the boot (--analyze).  Each takes the world's lines (ci/step
-        world_rows) and deploys its targets and all they NEED (swbuild
-        deploy, which adds the package system to any targets, each set in
-        its group: system, default).  A short limit, so that a wedged boot
-        cannot hold an agent (boot-test.sh's own limit for the boot is 3
-        minutes)."""
-        if self.plan["targets"] != ["world"]:
-            return []
-        tests = {"boot-test": " --analyze" + self.tq,
-                 "boot-test-system": ""}
-        return [self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
-                          artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
-                                          "boot-test/boot-analyze.txt"])
-                for label, args in tests.items()]
+        """The boot tests, each end state's.  world's, twice, the same
+        steps on two sets: world, and the package system alone
+        (sw/system), the least a system boots with.  Both must reach
+        login: and a running state (nitro's services settled, none
+        failed); world's also sends a report of the boot (--analyze).
+        Each takes the world's lines (ci/step world_rows) and deploys its
+        targets and all they NEED (swbuild deploy, which adds the package
+        system to any targets, each set in its group: system, default).
+        A short limit, so that a wedged boot cannot hold an agent
+        (boot-test.sh's own limit for the boot is 3 minutes).
+        unkernel-world's, once: the seed of unkernel-system from the
+        world's lines, booted under Node (ci/step unkernel-boot-test),
+        the seed and its data disk's template kept as artifacts (what the
+        seed's scheduled job publishes)."""
+        out = []
+        for end in self.ends():
+            if end == "world":
+                tests = {"boot-test": " --analyze " + self.recipe("world"),
+                         "boot-test-system": ""}
+                out += [self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
+                                  artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
+                                                  "boot-test/boot-analyze.txt"])
+                        for label, args in tests.items()]
+            else:
+                out.append(self.step(self.end_key(end, "boot-test"), self.cmd + " unkernel-boot-test",
+                                     timeout_in_minutes=20,
+                                     artifact_paths=["unkernel-boot-test/*.log", "unkernel-boot-test/seed/*"]))
+        return out
 
     def converge_trigger(self):
         """The native build's last gate: its converge build (see --gates),
@@ -328,50 +364,63 @@ class Steps:
                           "env": {k: literal(v) for k, v in env.items()}}}
 
     def gates(self):
-        """The wait and CI's gates after it, world's alone (see above)."""
+        """The wait and CI's gates after it, the end states' alone (see
+        above)."""
         if self.seed:
             return [{"wait": None}, self.plan_step("seeded-plan", "FLUFFY_CI_SEEDED=1 ", [])]
-        if self.plan["targets"] != ["world"]:
+        ends = self.ends()
+        if not ends:
             return []
         out = [{"wait": None}]
         if self.converging:
-            # The converge build's: promote holds (--hold: world.<commit>
-            # published alone) for the install test, which installs it by
-            # that tag: swctl installs it on a bare VM (the package
-            # system, its group's), adds world, removes it, each booted, then adds and
-            # removes world on the running system; the installer installs
-            # native worlds.  Then advance vets it and moves the branch's
-            # tag: nothing is vetted before all the tests pass.
-            # Advance finds the world published already: it vets and moves
-            # the tag, and has nothing to sign.
-            out += self.publishing("--hold")
-            out += [self.step("install-test", self.cmd + " install-test", ["publish"], timeout_in_minutes=45,
-                              artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world",
-                                              "install-test/*.sh", "install-test/*/*.log",
-                                              "install-test/*/grub.cfg"]),
-                    self.step("advance", self.cmd + " promote" + self.tq, ["install-test"])]
+            # The converge build's: each end state's promote holds
+            # (--hold: commit-<commit>.<platform> published alone), world's
+            # for the install test, which installs it by that tag: swctl
+            # installs it on a bare VM (the package system, its group's),
+            # adds world, removes it, each booted, then adds and removes
+            # world on the running system; the installer installs native
+            # worlds.  Then each advance vets its world and moves its
+            # branch's tag, once every end state is held and the install
+            # test has passed: nothing is vetted before all the tests
+            # pass.  Advance finds the world published already: it vets
+            # and moves the tag, and has nothing to sign.
+            for end in ends:
+                out += self.publishing("--hold", end)
+            # Every advance after the same: the install test (after
+            # world's publish) and every other end state's publish.
+            after = [self.end_key(end, "publish") for end in ends if end != "world"]
+            if "world" in ends:
+                out.append(self.step("install-test", self.cmd + " install-test", ["publish"], timeout_in_minutes=45,
+                                     artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world",
+                                                     "install-test/*.sh", "install-test/*/*.log",
+                                                     "install-test/*/grub.cfg"]))
+                after.insert(0, "install-test")
+            out += [self.step(self.end_key(end, "advance"), self.cmd + " promote " + self.recipe(end), after)
+                    for end in ends]
             return out
         out += self.boot_tests()
         out.append({"wait": None})
         if self.plan["mode"] == "native":
             out.append(self.converge_trigger())
         else:
-            out += self.publishing("")
+            out += self.publishing("", "world")
         return out
 
-    def publishing(self, hold):
-        """promote [--hold], its world signed by sign, published by publish
-        (ci/promote.py's three steps).  sign runs on the hosted sign queue
-        (FLUFFY_CI_SIGN_QUEUE), whose jobs alone may read the signing key's
-        Buildkite secret: the key is never where a build runs.  With no
-        checkout there, the step carries ci/sign-world as its command."""
+    def publishing(self, hold, end):
+        """END's promote [--hold], its world signed by sign, published by
+        publish (ci/promote.py's three steps).  sign runs on the hosted
+        sign queue (FLUFFY_CI_SIGN_QUEUE), whose jobs alone may read the
+        signing key's Buildkite secret: the key is never where a build
+        runs.  With no checkout there, the step carries ci/sign-world as
+        its command."""
         if not self.sign_queue:
             fatal(f"{sys.argv[0]}: a world is published by the sign step, on FLUFFY_CI_SIGN_QUEUE, which is unset")
         with open(os.path.join(fluffyci.REPO, "ci", "sign-world")) as f:
             signer = f.read()
+        promote_key, sign_key, publish_key = (self.end_key(end, k) for k in ("promote", "sign", "publish"))
         sign = "\n".join([
             "set -euo pipefail",
-            "buildkite-agent artifact download 'world/*' . --step " + self.key(self.prefix + "promote"),
+            "buildkite-agent artifact download 'world/*' . --step " + self.key(self.prefix + promote_key),
             "if test ! -f world/world.fstab; then echo 'sign: nothing to sign'; exit 0; fi",
             "cat > sign-world <<'SIGN_WORLD'",
             signer.rstrip("\n"),
@@ -383,15 +432,15 @@ class Steps:
             f"rm -f {SIGNING_KEY_NAME}.sec",
             "buildkite-agent artifact upload world/world.fstab.sig",
         ])
-        promote = self.step("promote", self.cmd + " promote" + (" " + hold if hold else "") + self.tq,
+        promote = self.step(promote_key, self.cmd + " promote" + (" " + hold if hold else "") + " " + self.recipe(end),
                             artifact_paths=["world/*"])
-        sign = {"label": self.prefix + "sign", "key": self.key(self.prefix + "sign"),
-                "depends_on": [self.key(self.prefix + "promote")], "command": literal(sign),
+        sign = {"label": self.prefix + sign_key, "key": self.key(self.prefix + sign_key),
+                "depends_on": [self.key(self.prefix + promote_key)], "command": literal(sign),
                 "agents": {"queue": self.sign_queue}, "checkout": {"skip": True},
                 "secrets": {"FLUFFY_WORLD_SIGNING_KEY": "WORLD_SIGNING_KEY"},
                 "timeout_in_minutes": 10, "retry": RETRY}
-        publish = self.step("publish", self.cmd + " publish " + self.key(self.prefix + "promote") + " "
-                            + self.key(self.prefix + "sign"), ["sign"])
+        publish = self.step(publish_key, self.cmd + " publish " + self.key(self.prefix + promote_key) + " "
+                            + self.key(self.prefix + sign_key), [sign_key])
         return [promote, sign, publish]
 
     def verify(self):

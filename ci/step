@@ -17,8 +17,10 @@
 # is made once too, since one that landed and lost its answer can't be
 # made again (its keys are used).
 #
-#   plan RECIPE...      every recipe's users and groups checked (mkuid.sh
-#                       --check); the targets' plan (swbuild plan),
+#   plan RECIPE...      the build's branch checked, its name one CI builds
+#                       (ci/worlds.py branch: [a-z][a-z0-9]{0,31}, its
+#                       tags'); every recipe's users and groups checked
+#                       (mkuid.sh --check); the targets' plan (swbuild plan),
 #                       resolved (swbuild resolve, from nothing) against
 #                       the cache: the row of each package cached (vetted
 #                       or .built) set, and the steps of the rest, the
@@ -49,6 +51,12 @@
 #                       here (--analyze: with the guest's report of the
 #                       boot, its settling time and nitroctl list), its
 #                       annotation posted pass or fail
+#   unkernel-boot-test  unkernel-world's boot test (ci/unkernel-boot-test):
+#                       the seed of unkernel-system made from the world's
+#                       rows (world_rows), booted under Node by Unkernel's
+#                       kernel and SDK as the page serves them, all of the
+#                       build's own; the seed and the data disk's
+#                       template kept (unkernel-boot-test/)
 #   converge RECIPE...  natively, round 2, the converge build's first
 #                       step: every package of the native build's plan
 #                       resolved (swbuild resolve) with round 1's world,
@@ -87,20 +95,21 @@
 #                       (round-2:fstab:PKG, round-3:fstab:PKG), for the
 #                       converge-build steps after it
 #   install-test        natively, install-test.sh of this build's world,
-#                       once promoted (held: world.<commit>): swctl's
+#                       once promoted (held: commit-<commit>.<arch>): swctl's
 #                       upgrade, add world and remove world, each
 #                       booted; each boot's annotation posted
-#   promote [--hold] RECIPE...
+#   promote [--hold] RECIPE
 #                       ci/promote.py, with the world's rows (a file, not
 #                       the fstab: promote builds nothing, and uses no
-#                       root); it promotes world's recipe alone; --hold,
-#                       world.<commit>.<arch> published alone, for the
-#                       install test
-#   join ARCH...        the commit's build's last step, of no
+#                       root); it promotes a world recipe alone, an end
+#                       state of the build (world, or unkernel-world);
+#                       --hold, commit-<commit>.<platform> published
+#                       alone, for the install test
+#   join PLATFORM...    the commit's build's last step, of no
 #                       architecture: once every phase's build has
-#                       passed, ci/promote.py --join of the ARCHs
+#                       passed, ci/promote.py --join of the PLATFORMs
 #                       .buildkite/pipeline.yml built, their worlds joined
-#                       as one index, world.<commit>; a verify build's
+#                       as one index, commit-<commit>; a verify build's
 #                       joins nothing
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
@@ -206,7 +215,7 @@ refuse() {
     exit 2
 }
 
-kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|install-test|promote|join ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|unkernel-boot-test|install-test|promote|join ARG...}"
 shift
 # The phase's architecture: this machine's, for every step but the join,
 # which has none.
@@ -716,6 +725,9 @@ plan)
     then
         refuse "Usage: ci/step plan RECIPE..."
     fi
+    # The branch, first: its name is its worlds' tags', so a build of one
+    # CI can't name is refused before anything is built.
+    python3 -I ci/worlds.py branch
     # Every sw/*.passwd and sw/*.group: the ranges, systemd's foreign
     # range, no duplicate, no member without its group (milliseconds).
     ./mkuid.sh --check
@@ -743,7 +755,30 @@ plan)
             world_args
         fi
     fi
-    bash ./swbuild plan "${wargs[@]}" "$@" > "$tmp/plan"
+    # A branch's first native build (no native-1 pinned) is seeded
+    # (below), and its seed is the machine's world's alone (the target
+    # named world): a package only another end state has is native only
+    # (unkernel-world's: llvm, unkernel), with no image to seed it from,
+    # neither native-1's nor the cross world's; the seeded plan builds it
+    # from the seed's world (rule A's (2)), as every later build does from
+    # native-1, world's.
+    planned=("$@")
+    if test -z "$verify" && ! test -v CROSS && test -z "$seeded" && ! test -e "$tmp/worlds/native-1.fstab"
+    then
+        planned=()
+        for t
+        do
+            if test "${t##*/}" == world
+            then
+                planned+=("$t")
+            fi
+        done
+        if (( ${#planned[@]} == 0 ))
+        then
+            planned=("$@")
+        fi
+    fi
+    bash ./swbuild plan "${wargs[@]}" "${planned[@]}" > "$tmp/plan"
     # Natively, a plan that takes any mount from the cross world (the
     # branch's first native world, with no native-1; or a package whose
     # native-1 line no longer has its recipe's NEEDS) is seeded first: its
@@ -788,13 +823,13 @@ plan)
     fi
     # The targets, for every later step's plan (plan_kept), stored first.
     kept targets_file targets
-    printf '%s\n' "$@" > "$targets_file.$$"
+    printf '%s\n' "${planned[@]}" > "$targets_file.$$"
     mv -f "$targets_file.$$" "$targets_file"
     agent "$targets_file" /dev/null meta-data set "${ns}targets"
     # Every package resolved from nothing: each cached one's row set, the
     # rest the affected cone (to build, or waiting for what is).
     : > "$tmp/resolved"
-    bash ./swbuild resolve --fstab "$tmp/resolved" "${wargs[@]}" "$@" > "$tmp/states"
+    bash ./swbuild resolve --fstab "$tmp/resolved" "${wargs[@]}" "${planned[@]}" > "$tmp/states"
     took resolve
     cached=() built=() cone=() vetted=0
     while read -r pkg state _
@@ -1121,6 +1156,21 @@ boot-test)
     as_fstab
     sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./boot-test.sh --out boot-test "${analyze[@]}" "$@"
     ;;
+unkernel-boot-test)
+    if test $# -ne 0
+    then
+        refuse "Usage: ci/step unkernel-boot-test"
+    fi
+    # The world's rows, as the boot tests take them, the store's fstab:
+    # the seed's packages (unkernel-system and all it NEEDS) and those
+    # that boot it (node, unkernel-page's kernel and SDK) taken by their
+    # lines, their images fetched.
+    worlds
+    world_rows
+    bootstrap
+    as_fstab
+    sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./ci/unkernel-boot-test unkernel-boot-test
+    ;;
 install-test)
     if test $# -ne 0
     then
@@ -1130,7 +1180,7 @@ install-test)
     then
         refuse "ci/step: install-test is native"
     fi
-    tag="world.${BUILDKITE_COMMIT:?}.$arch"
+    tag="commit-${BUILDKITE_COMMIT:?}.$arch"
     # From the branch's last native world (the build's pinned native-1,
     # its line of the native build's meta-data worlds; none at bootstrap, or
     # seeded), upgraded to this one by its own swctl, as users' are.
@@ -1193,15 +1243,16 @@ publish)
 join)
     if (( $# == 0 ))
     then
-        refuse "Usage: ci/step join ARCH..."
+        refuse "Usage: ci/step join PLATFORM..."
     fi
     if test -n "$verify"
     then
         echo "ci/step: a verify build publishes nothing: nothing to join"
         exit 0
     fi
-    # The architectures .buildkite/pipeline.yml built, every one of whose
-    # builds has passed by now: the join comes after them all.
+    # The platforms .buildkite/pipeline.yml built (aarch64's native build
+    # makes two: aarch64 and unkernel), every one of whose builds has
+    # passed by now: the join comes after them all.
     sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST" \
         python3 -I ci/promote.py --join "$@"
     ;;

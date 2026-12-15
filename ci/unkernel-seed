@@ -2,19 +2,31 @@
 # ci/unkernel-seed: the seed of Fluffy on Unkernel, and its data disk's
 # template, from a world (NOTES, "Unkernel in the browser: the seed").
 #
-# Usage: sudo ci/unkernel-seed [--world TAG] [--extra FSTAB] [--size SIZE] OUT
+# Usage: sudo ci/unkernel-seed [--world TAG | --rows FSTAB] [--size SIZE] OUT
 #
 # The seed is what an installed system starts as (boot-test.sh's
 # --install): a root made by bootstrap.sh, its group system holding
 # unkernel-system alone (the user, 2026-12-14: "the only packages present
 # on an unkernel system on initial boot"), and swctl upgrade run on it from
-# the world TAG (default: main's aarch64 native world, the branch's tag),
-# which puts in what unkernel-system needs, its images, /var/sw/fstab and
-# /swmount, as on any root.  Then the root's source is pointed back where
-# bootstrap.sh points a new one (the joined world, whose aarch64 manifest
-# an Unkernel guest takes), and the root is made a btrfs file system of
-# its own size, every file root's, with the seeding flag (btrfstune -S 1):
-# the read-only first disk Unkernel's kernel is given, /dev/wda.
+# the world TAG (default: main's Unkernel world, main.unkernel, the
+# branch's tag), which puts in what unkernel-system needs, its images,
+# /var/sw/fstab and /swmount, as on any root.  TAG is a platform's own,
+# not the index: here, on a machine, swctl would take the machine's
+# world from it (its kernel decides: common.sh's reg_manifest).  Then
+# the root's source is pointed back where bootstrap.sh points a new one
+# (the joined world, whose Unkernel entry the guest's swctl takes, on
+# Unkernel's kernel), and the root is made a btrfs file system of its own
+# size, every file root's, with the seeding flag (btrfstune -S 1): the
+# read-only first disk Unkernel's kernel is given, /dev/wda.
+#
+# --rows FSTAB, instead of a world (CI's boot test: ci/unkernel-boot-test,
+# on a build's own unkernel-world before it is promoted, as the boot tests
+# take a world's rows): the lines of FSTAB, a world's every line, of
+# unkernel-system and all it NEEDS, as swbuild deploy puts a root's in
+# (each image fetched by its sha256 from the registry into /var/sw, and a
+# line naming it there; bootstrap.sh then puts in /swmount), but with the
+# group system holding unkernel-system.  No world installed
+# (/var/sw/fstab): the guest's swctl add wants its swctl upgrade first.
 #
 # The data disk's template: a sparse disk of SIZE (default 4G; a sprout's
 # size is fixed when it is made) made the seed's sprout, as the kernel's
@@ -26,19 +38,12 @@
 # copies into the browser's storage the first time (openDataDisk).  A
 # data disk is its seed's alone: the sprout names the seed's file system.
 #
-# --extra FSTAB: lines for packages the world lacks, each image beside
-# FSTAB, put in the root as installed lines before the upgrade (swctl
-# keeps a line the world lacks that a group needs, "as installed").  For
-# now unkernel-system and unkernel-tools: no world names them until
-# Unkernel's own world exists (NOTES, "Unkernel boots Fluffy as a machine
-# does"); with it, TAG alone.
-#
 # Outputs, in OUT, named by their content, so that the page can tell a
 # new seed (and starts a new data disk): seed-<sha256>.btrfs,
 # data-<sha256>.kwsparse.gz, and seed.json, which names both (with their
-# sizes and sha256s, the disk's size, the world and its commit); the only
-# file whose name says nothing of its content, the one the page reads
-# first.
+# sizes and sha256s, the disk's size, the world and its commit, null from
+# --rows); the only file whose name says nothing of its content, the one
+# the page reads first.
 #
 # As root (sudo): bootstrap.sh and swctl's /swmount mount squashfs
 # images, every file of the seed is root's, and the sprout needs loop
@@ -46,7 +51,7 @@
 # script's own, and undone however it ends; OUT is given back to the
 # user who ran sudo.
 #
-# Environment: FLUFFY_CACHE_REGISTRY, the registry of TAG and of its
+# Environment: FLUFFY_CACHE_REGISTRY, the registry of TAG or FSTAB's
 # images (default ghcr.io/fluffy-linux/sw), read anonymously.
 set -euo pipefail
 
@@ -55,25 +60,28 @@ say() { echo "unkernel-seed: $*" >&2; }
 usage() { sed -n '/^# Usage:/{s/^# //; p}' "$0" >&2; exit 2; }
 
 REGISTRY="${FLUFFY_CACHE_REGISTRY:-ghcr.io/fluffy-linux/sw}"
-# main's native world for aarch64, Unkernel's guest's architecture: the
-# branch's moving tag (world.branch-<hex of "main">), as ci/worlds.py names it.
-TAG="world.branch-$(printf main | od -An -tx1 | tr -d ' \n').aarch64"
-EXTRA=""
+TAG="" ROWS=""
 SIZE=4G
 while test $# -gt 0
 do
     case "$1" in
         --world) TAG="${2:?}"; shift 2 ;;
-        --extra) EXTRA="$(realpath "${2:?}")"; shift 2 ;;
+        --rows) ROWS="$(realpath "${2:?}")"; shift 2 ;;
         --size) SIZE="${2:?}"; shift 2 ;;
         -h|--help) usage ;;
         -*) usage ;;
         *) break ;;
     esac
 done
-if test $# -ne 1
+if test $# -ne 1 || { test -n "$TAG" && test -n "$ROWS"; }
 then
     usage
+fi
+# main's Unkernel world, unless --rows: the branch's moving tag of the
+# platform unkernel (<branch>.<platform>, as ci/fluffyci/world.py names it).
+if test -z "$ROWS" && test -z "$TAG"
+then
+    TAG=main.unkernel
 fi
 if test "$(id -u)" != "0"
 then
@@ -135,42 +143,59 @@ then
     die "bootstrap.sh failed"
 fi
 
-# The group system holding unkernel-system alone, and the installed lines
-# of --extra's packages, their images beside them in /var/sw.
+# The group system holding unkernel-system alone, then what it NEEDS:
+# swctl upgrade from TAG, then the source as bootstrap.sh left it; or
+# FSTAB's lines and their images, and bootstrap.sh again for /swmount.
 t=""
 table_new t
 table_add_group "$t" system unkernel-system
-if test -n "$EXTRA"
+if test -z "$ROWS"
 then
-    x=""
-    table_load x "$EXTRA"
-    add_extra() {
-        local fs src sum
-        dlcall -r string -n src mnt_fs_get_source "$1"
-        src="${src#string:}"
-        if ! image_sum sum "$src" || ! check_sha256 "$(dirname "$EXTRA")/${src##*/}" "$sum"
+    table_save "$t" "$tree/etc/sw/fstab"
+    dlcall mnt_free_table "$t"
+    f=""
+    source_file "$tree" f
+    was="$(< "$f")"
+    printf '%s:%s\n' "$REGISTRY" "$TAG" > "$f"
+    say "swctl upgrade from $REGISTRY:$TAG"
+    FLUFFY="$tree" bash "$REPO/swctl" upgrade 2>&1 | tee "$work/swctl.log" >&2
+    printf '%s\n' "$was" > "$f"
+    world="$(sed -n 's/^# commit //p' "$tree/var/sw/fstab")"
+    from="$REGISTRY:$TAG, $world"
+    world_json="{ \"tag\": \"$TAG\", \"commit\": \"$world\" }"
+else
+    say "unkernel-system's lines from $ROWS, their images from $REGISTRY"
+    rows="" src="" sum="" fs=""
+    declare -a set=() get=()
+    declare -A lines=()
+    table_load rows "$ROWS"
+    needs_closure set lines "$rows" -f unkernel-system
+    mkdir -p "$tree/var/sw"
+    for name in "${set[@]}"
+    do
+        fs_str "${lines[$name]}" source src
+        if ! image_sum sum "$src"
         then
-            die "--extra: no image ${src##*/} beside $EXTRA, or not its sha256"
+            die "--rows: $name's line names no image by its sha256: $src"
         fi
-        mkdir -p "$tree/var/sw"
-        cp "$(dirname "$EXTRA")/${src##*/}" "$tree/var/sw/"
-        table_add fs "$t" "$1"
-    }
-    table_each "$x" add_extra
-    dlcall mnt_free_table "$x"
+        get+=("$tree/var/sw/${src##*/}" "$sum")
+        table_add_system fs "$t" "${lines[$name]}"
+        call mnt_fs_set_source "$fs" "string:/var/sw/${src##*/}"
+    done
+    registry_use "$REGISTRY"
+    reg_get "${get[@]}"
+    table_save "$t" "$tree/etc/sw/fstab"
+    dlcall mnt_free_table "$t"
+    dlcall mnt_free_table "$rows"
+    if ! unshare -m --propagation private bash -c 'mount --bind "$1" "$1" && cd "$2" && FLUFFY="$1" ./bootstrap.sh' \
+        bash "$tree" "$REPO" >> "$work/bootstrap.log" 2>&1
+    then
+        cat "$work/bootstrap.log" >&2
+        die "bootstrap.sh failed, with unkernel-system's lines"
+    fi
+    from="$ROWS"
+    world_json=null
 fi
-table_save "$t" "$tree/etc/sw/fstab"
-dlcall mnt_free_table "$t"
-
-# swctl upgrade from TAG, then the source as bootstrap.sh left it.
-f=""
-source_file "$tree" f
-was="$(< "$f")"
-printf '%s:%s\n' "$REGISTRY" "$TAG" > "$f"
-say "swctl upgrade from $REGISTRY:$TAG"
-FLUFFY="$tree" bash "$REPO/swctl" upgrade 2>&1 | tee "$work/swctl.log" >&2
-printf '%s\n' "$was" > "$f"
-world="$(sed -n 's/^# commit //p' "$tree/var/sw/fstab")"
 packages="$(grep -c '^/var/sw/' "$tree/etc/sw/fstab")"
 
 # The seed: the root as a btrfs file system, every file root's (this
@@ -178,7 +203,7 @@ packages="$(grep -c '^/var/sw/' "$tree/etc/sw/fstab")"
 # metadata single, not mkfs's DUP: a second copy guards a disk's sectors,
 # and the seed is a file checked by its sha256 (157 MiB with DUP, 85
 # without, 2026-12-14's: the sprout's new metadata goes single too).
-say "the seed: $packages packages, world $world"
+say "the seed: $packages packages, from $from"
 true > "$seed"
 mkfs.btrfs -q -L fluffy -m single -r "$tree" --shrink "$seed"
 btrfstune -S 1 "$seed"
@@ -235,7 +260,7 @@ cat > "$OUT/seed.json" << JSON
 {
 	"seed": { "file": "seed-$s.btrfs", "size": $(stat -c %s "$OUT/seed-$s.btrfs"), "sha256": "$s" },
 	"data": { "file": "data-$d.kwsparse.gz", "size": $(stat -c %s "$OUT/data-$d.kwsparse.gz"), "sha256": "$d", "disk": $(stat -c %s "$data") },
-	"world": { "tag": "$TAG", "commit": "$world" },
+	"world": $world_json,
 	"packages": $packages
 }
 JSON

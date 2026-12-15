@@ -6,8 +6,10 @@
 // from the template (its sprout) the second, on the kernel's line the
 // page gives it.  Then, once the console says "login:": Fluffy's own
 // PID 1 (/swmount's exec of nitro) on the two-device root, the group
-// system holding unkernel-system alone, and kwtty up (the SDK's vm.exec
-// works: these checks are its); nitro's poweroff, and the kernel's exit.
+// system holding unkernel-system alone, kwtty up (the SDK's vm.exec
+// works: these checks are its), and the kernel's release naming it
+// Unkernel's (-unkernel: what swctl picks Unkernel's world by, common.sh's
+// reg_manifest); nitro's poweroff, and the kernel's exit.
 // The seed job's boot test (NOTES, "Unkernel boots Fluffy as a machine
 // does": a recipe's CHECK has its packages only as mounts, not as a
 // seed).  Exits 0 when every check passed; the console goes to stdout.
@@ -72,6 +74,8 @@ try {
 	// (The kernel's view: base has no btrfs-progs.)
 	check(await sh("ls /sys/fs/btrfs/*/devices | sort | tr '\\n' ' '") === "wda wdb", "the root is the seed and its sprout");
 	check(await sh("awk '$1 == \"none\"' /etc/sw/fstab") === 'none system none X-fluffy.needs="unkernel-system" 0 0', "the group system holds unkernel-system alone");
+	const release = await sh("uname -r");
+	check(/-unkernel\+?$/.test(release), `the kernel's release names it Unkernel's, swctl's pick (${release})`);
 	// (nitro starts it with the rest; up within seconds.  Read here:
 	// base has no grep.)
 	let list = "";
