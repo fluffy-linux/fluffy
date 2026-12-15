@@ -665,7 +665,7 @@ The goal (the user): the user decides when new versions take effect, and no proc
   3. the images the new selection names put in `/var/sw`: downloaded aside, sha256 checked, synced, renamed into place;
   4. the new world, if any, renamed into place;
   5. the new `/swmount` renamed into place;
-  6. the check: in a private throwaway mount namespace, with an overlay on `/etc` whose tmpfs upper layer holds the new fstab, the new `/swmount` mounts the whole new tree once, every image from its file;
+  6. the check: in a private throwaway mount namespace, with an overlay on `/etc` whose tmpfs upper layer holds the new fstab, the new `/swmount` mounts the whole new tree once, every image from its file (*since 2026-12-15* common.sh's `swmount_lines`, the one way a table becomes swmount's `/etc/sw/fstab` in a namespace, which swbuild's `mount_pkgs` shares);
   7. the commit: the new fstab, written aside and synced with the rest, renamed over `/etc/sw/fstab`, then its directory synced;
   8. grub.cfg rewritten and synced (it lags the selection for this moment, which is accepted);
   9. going live (below);

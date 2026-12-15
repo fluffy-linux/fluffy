@@ -484,25 +484,24 @@ swmount_to_root() {
 }
 
 # check_tree: the new fstab's tree mounted once by the new /swmount,
-# before anything commits, fatal if it doesn't mount.  It runs in a
-# private throwaway mount namespace, where an overlay on /etc, whose
-# upper layer is a tmpfs, holds the new fstab as /etc/sw/fstab.  The
-# running tree is detached there first, so every image is mounted from
-# its file, as at boot.
+# before anything commits, fatal if it doesn't mount, in a private
+# throwaway mount namespace of a subshell's own (common.sh's
+# swmount_lines, as swbuild's builds mount theirs).  The running tree is
+# detached there first, so every image is mounted from its file, as at
+# boot.
 check_tree() {
-    local out
-    if ! out="$(unshare -m --propagation private bash -c '
-        mount -t tmpfs tmpfs /run &&
-        mkdir -p /run/etc/sw /run/work &&
-        cp -- "$1" /run/etc/sw/fstab &&
-        mount -t overlay overlay -o lowerdir=/etc,upperdir=/run/etc,workdir=/run/work /etc &&
-        umount -l /sw &&
-        exec /swmount' bash "$new_fstab" 2>&1)"
+    local t
+    table_load t "$new_fstab"
+    if ! (
+        call unshare "int:$(( CLONE_NEWNS ))"
+        call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+        call umount2 string:/sw "int:$MNT_DETACH"
+        swmount_lines /swmount "$t"
+    )
     then
-        printf '%s\n' "$out" >&2
         fatal "swctl: the new tree doesn't mount (above): nothing changed"
     fi
-    printf '%s\n' "$out" >&2
+    dlcall mnt_free_table "$t"
 }
 
 # commit: the new fstab made the selection.  Everything written before it

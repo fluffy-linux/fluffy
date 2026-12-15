@@ -553,6 +553,33 @@ install_swmount() {
     log "$1/swmount replaced by ${2##*/}'s bin/swmount"
 }
 
+# swmount_lines SWMOUNT TABLE: TABLE's lines mounted by the swmount
+# binary SWMOUNT (sw/swmount.c), with the boot's own mounting code, in
+# this process's mount namespace, which the caller has made its own:
+# swctl's check of a change's tree and each of swbuild's builds
+# (mount_pkgs).  swmount reads /etc/sw/fstab and nothing else, so TABLE
+# becomes that file in this namespace alone: an overlay on /etc whose
+# upper layer is a tmpfs on /run, both taken away once swmount has
+# mounted the tree.  Nothing is written to the root or the host.  Through
+# the C library alone (a build's /sw may hold no mkdir); fatal unless
+# swmount mounts them all.
+swmount_lines() {
+    local d
+    call mount string:tmpfs string:/run string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
+    for d in /run/etc /run/etc/sw /run/work
+    do
+        call mkdir "string:$d" "int:$(( 8#755 ))"
+    done
+    call mnt_table_replace_file "$2" string:/run/etc/sw/fstab
+    call mount string:overlay string:/etc string:overlay ulong:0 string:lowerdir=/etc,upperdir=/run/etc,workdir=/run/work
+    if ! "$1"
+    then
+        fatal "$1 did not mount the packages (above)"
+    fi
+    call umount2 string:/etc int:0
+    call umount2 string:/run int:0
+}
+
 # A package's image is /var/sw/PKG-VERSION.SHA256.squashfs, its sha256
 # in its name (the user: "squashfs's contain their sha256sum in the
 # filename": two builds of a version never share a file, and no line

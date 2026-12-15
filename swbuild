@@ -997,12 +997,8 @@ fstab_register() {
 # inputs (native_inputs), one per mount point, each NEED read as its
 # mount point's (a cross image's -pass1 NEEDS are finals' there).
 #
-# swbuild chooses the lines and swmount (swmount_bin) mounts them, with
-# the boot's own mounting code.  swmount reads /etc/sw/fstab and nothing
-# else, so the lines become that file in this namespace alone: an
-# overlay on /etc whose upper layer is a tmpfs on /run, both taken away
-# once swmount has mounted the tree.  Nothing is written to the root or
-# the host.
+# swbuild chooses the lines and swmount (swmount_bin) mounts them
+# (common.sh's swmount_lines, as swctl's check does).
 mount_pkgs() {
     local -a order=()
     local -A lines=()
@@ -1082,18 +1078,8 @@ mount_pkgs() {
         log "mounting $src on $tgt"
     done
     dlcall mnt_free_table "$t"
-    call mount string:tmpfs string:/run string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
-    make_dirs /run/etc/sw
-    make_dirs /run/work
-    call mnt_table_replace_file "$out" string:/run/etc/sw/fstab
+    swmount_lines "$swmount_bin" "$out"
     dlcall mnt_free_table "$out"
-    call mount string:overlay string:/etc string:overlay ulong:0 string:lowerdir=/etc,upperdir=/run/etc,workdir=/run/work
-    if ! "$swmount_bin"
-    then
-        fatal "$swmount_bin did not mount the packages (above)"
-    fi
-    call umount2 string:/etc int:0
-    call umount2 string:/run int:0
 }
 
 # swmount_bin: the swmount mount_pkgs runs.  The checkout's, which
