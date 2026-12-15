@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci/pages [--world TAG] [--push REMOTE] OUT: Fluffy in the browser's
+"""ci/pages [--world TAG] [--push REMOTE --sign KEY] OUT: Fluffy in the browser's
 site, for GitHub Pages (NOTES, "Unkernel in the browser: GitHub Pages"):
 the fluffy repository's Pages, served from its orphan branch pages
 (https://fluffy-linux.github.io/fluffy/; the infra repo's pages.tf, the
@@ -16,10 +16,14 @@ source's registry, read anonymously, and unpacked (unsquashfs).  Plus
 the site is of ({"tag", "commit"}).  The seed is not the site's: the
 page reads it from Hugging Face (ci/unkernel-seed).
 
---push REMOTE: then the site committed as the one commit of a new orphan
-branch, pushed over REMOTE's pages (forced: no history, so the
-repository never grows by the kernel each week), with the git SSH
-command in the environment (GIT_SSH_COMMAND: the pipeline's deploy key).
+--push REMOTE --sign KEY: then the site committed as the one commit of a
+new orphan branch, signed with the SSH key in the file KEY (git's SSH
+signing: the pipeline's deploy key, which the user added to the account
+as a signing key, so that the commit is signed like every other of
+Fluffy's: the user, 2026-12-15, "sign with the deploy key"), and pushed
+over REMOTE's pages (forced: no history, so the repository never grows
+by the kernel each week), with the git SSH command in the environment
+(GIT_SSH_COMMAND: the same key).
 
 Needs: unsquashfs (squashfs-tools), signify (signify-openbsd), git.
 """
@@ -94,16 +98,20 @@ def run(*cmd, cwd=None):
 
 
 def main(args):
-    tag = push = None
+    tag = push = sign = None
+    usage = f"Usage: {sys.argv[0]} [--world TAG] [--push REMOTE --sign KEY] OUT"
     while args and args[0].startswith("--"):
         if args[0] == "--world" and len(args) > 1:
             tag, args = args[1], args[2:]
         elif args[0] == "--push" and len(args) > 1:
             push, args = args[1], args[2:]
+        elif args[0] == "--sign" and len(args) > 1:
+            sign, args = args[1], args[2:]
         else:
-            fatal(f"Usage: {sys.argv[0]} [--world TAG] [--push REMOTE] OUT")
-    if len(args) != 1:
-        fatal(f"Usage: {sys.argv[0]} [--world TAG] [--push REMOTE] OUT")
+            fatal(usage)
+    # A push is of a signed commit, and a key is for a push.
+    if len(args) != 1 or bool(push) != bool(sign):
+        fatal(usage)
     out = args[0]
     if os.path.exists(out):
         fatal(f"pages: {out} exists")
@@ -129,13 +137,14 @@ def main(args):
     log(f"pages: the site of {tag} ({head['commit']}) in {out}")
     if push:
         # One commit, no history: an orphan branch each time, pushed over
-        # pages.  The project's identity (NOTES, "Fork commit identity");
-        # unsigned: CI holds no signing key.
+        # pages.  The project's identity (NOTES, "Fork commit identity"),
+        # signed with KEY by git's SSH signing.
         msg = f"pages: Fluffy in the browser, from {tag} ({head['commit']})"
         run("git", "init", "-q", "-b", "pages", cwd=out)
         run("git", "add", "-A", cwd=out)
         run("git", "-c", "user.name=Toushun", "-c", "user.email=toushun@hare.here",
-            "commit", "-q", "--no-gpg-sign", "-m", msg, cwd=out)
+            "-c", "gpg.format=ssh", "-c", f"user.signingkey={os.path.abspath(sign)}",
+            "commit", "-q", "-S", "-m", msg, cwd=out)
         run("git", "push", "-q", "--force", push, "pages:refs/heads/pages", cwd=out)
         shutil.rmtree(os.path.join(out, ".git"))
         log(f"pages: pushed to {push}'s pages")

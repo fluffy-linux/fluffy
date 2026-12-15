@@ -5,7 +5,8 @@
 # (ci/pages; NOTES, "Unkernel in the browser: GitHub Pages").  It pushes
 # with the pipeline's deploy key (the cluster secret PAGES_DEPLOY_KEY,
 # readable by this pipeline's gha jobs alone), which a ruleset keeps to
-# pages.  GitHub's SSH host key pinned: the one GitHub publishes
+# pages, and signs the commit with (git's SSH signing; the user added it
+# to the account as a signing key).  GitHub's SSH host key pinned: the one GitHub publishes
 # (docs.github.com, "GitHub's SSH key fingerprints").
 steps:
   - label: ":globe_with_meridians: pages"
@@ -24,4 +25,4 @@ steps:
       printf '%s\n' "$$PAGES_DEPLOY_KEY" > "$$key"
       echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$$hosts"
       export GIT_SSH_COMMAND="ssh -i $$key -o IdentitiesOnly=yes -o UserKnownHostsFile=$$hosts -o StrictHostKeyChecking=yes"
-      python3 -I ci/pages --push git@github.com:fluffy-linux/fluffy.git "$$(mktemp -d)/site"
+      python3 -I ci/pages --push git@github.com:fluffy-linux/fluffy.git --sign "$$key" "$$(mktemp -d)/site"
