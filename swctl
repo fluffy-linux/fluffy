@@ -572,34 +572,33 @@ go_live() {
     fi
 }
 
-# backing_name VAR DIR: into VAR, the file name of the image mounted on
-# DIR (its loop device's backing file, less the " (deleted)" a deleted
-# file gets); empty if DIR is no package's mount.
-backing_name() {
-    local -n name_out="$1"
+# backing_file VAR DIR: into VAR, the image mounted on DIR (its loop
+# device's backing file, less the " (deleted)" a deleted file gets); empty
+# if DIR is no package's mount.
+backing_file() {
+    local -n file_out="$1"
     local dev
-    name_out=""
+    file_out=""
     dev="$(stat -L -c '%Hd:%Ld' "$2" 2> /dev/null || true)"
     if test -r "/sys/dev/block/$dev/loop/backing_file"
     then
-        name_out="$(< "/sys/dev/block/$dev/loop/backing_file")"
-        name_out="${name_out% (deleted)}"
-        name_out="${name_out##*/}"
+        file_out="$(< "/sys/dev/block/$dev/loop/backing_file")"
+        file_out="${file_out% (deleted)}"
     fi
 }
 
 # tree_is FSTAB: whether PID 1's tree mounts FSTAB's lines, each package
-# by its mount point and its image's file name (backing_name), which is
+# by its mount point and its image's file name (backing_file's), which is
 # its sha256.  The running system is the record of what is live.
 tree_is() {
     local d name t
     local -a have=() want=()
     for d in /proc/1/root/sw/*
     do
-        backing_name name "$d"
+        backing_file name "$d"
         if test -n "$name"
         then
-            have+=("$name /sw/${d##*/}")
+            have+=("${name##*/} /sw/${d##*/}")
         fi
     done
     tree_line() {
@@ -659,19 +658,15 @@ kmsg() {
 
 # linux_next VAR: into VAR, "linux OLD → NEW at the next boot" when the
 # image the running kernel booted from (the one behind
-# /run/kernel/modules, which swmount bound at boot) is not the one
-# /etc/sw/fstab's /sw/linux names, which grub boots next; else nothing.
+# /run/kernel/modules, which swmount bound at boot: backing_file) is not
+# the one /etc/sw/fstab's /sw/linux names, which grub boots next; else
+# nothing.
 linux_next() {
     local -n next_out="$1"
-    local want have="" dev
+    local want have
     next_out=""
     fstab_source want /etc/sw/fstab /sw/linux
-    dev="$(stat -c '%Hd:%Ld' /run/kernel/modules 2> /dev/null || true)"
-    if test -r "/sys/dev/block/$dev/loop/backing_file"
-    then
-        have="$(< "/sys/dev/block/$dev/loop/backing_file")"
-        have="${have% (deleted)}"
-    fi
+    backing_file have /run/kernel/modules
     if test -n "$have" && test "$have" != "$want"
     then
         next_out="linux $have → ${want:-none} at the next boot"
