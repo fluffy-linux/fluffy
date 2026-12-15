@@ -3122,13 +3122,43 @@ plan_native_from() {
     then
         exit 1
     fi
+    local -a crossed=()
     while read -r r a
     do
+        if test -z "$r"
+        then
+            continue
+        fi
+        crossed+=("$r")
         for x in $a
         do
             cross_before["$r $x"]=1
         done
     done <<< "$out"
+    # A native-only recipe (none in the cross plan: it refuses CROSS)
+    # comes after the whole cross plan: its build mounts this round's image
+    # of every recipe the cross plan has, as if each were its cross
+    # ancestor.  Acyclic: a native-only recipe is no one's cross ancestor,
+    # so nothing in the cross plan waits for one.
+    # Without it, every mount of its build was the previous round's, and a
+    # toolchain change reached it (llvm, Unkernel's) only in round 2, so
+    # cost a round 3.
+    local -A in_cross=()
+    for r in "${crossed[@]}"
+    do
+        in_cross["$r"]=1
+    done
+    for pkg in "${order[@]}"
+    do
+        if test "${pkg_recipe[$pkg]}" != "$pkg" || test -n "${in_cross[$pkg]:-}"
+        then
+            continue
+        fi
+        for r in "${crossed[@]}"
+        do
+            cross_before["$pkg $r"]=1
+        done
+    done
     # Each package's mount point's name, once.
     local -A at=()
     for pkg in "${order[@]}"
