@@ -883,6 +883,25 @@ registry_use() {
     reg_v2="https://$reg_host/v2/$reg_repo"
 }
 
+# The registry's HTTP is curl's, as ci/'s is (ci/fluffyci/registry.py's
+# request: NOTES, "HTTP: curl, everywhere"), its policy written once:
+# http_curl CONFIG ARG..., curl with ARGs and CONFIG, its config, read
+# from stdin, where every header goes, a token among them, never on a
+# command line (/proc) or in the environment.  A connection gets 30 s,
+# and a transfer that moves nothing for a minute is cut (--speed-limit 1
+# --speed-time 60): a stalled download never hangs an upgrade or a build.
+# A request is tried http_tries times in all on any error but an HTTP
+# answer (a connection refused, lost or stalled, a body cut short) and on
+# HTTP 408, 429 and 5xx; any other answer, a 404, at once.  curl's own
+# --retry tries the requests whose body is kept whole (http_retry); a
+# blob's tries are reg_fetch's, each resuming where the last left off.
+http_tries=6 # tries of a request in all, as ci/fluffyci/registry.py's TRIES
+http_retry=(--retry "$(( http_tries - 1 ))" --retry-all-errors) # curl's tries of a request
+http_curl() {
+    printf '%s' "$1" | curl --config - --silent --show-error --location \
+        --connect-timeout 30 --speed-limit 1 --speed-time 60 "${@:2}"
+}
+
 # reg_auth: a bearer token for pulling from the registry, once, as the
 # token file's user or anonymously; 1 without one.
 reg_auth() {
@@ -890,28 +909,112 @@ reg_auth() {
     then
         return 0
     fi
-    local json
+    local out code
     local auth=""
     if test -n "$reg_token_file" && test -r "$reg_token_file"
     then
-        auth="user = \"fluffy:$(< "$reg_token_file")\""
+        auth="user = \"fluffy:$(< "$reg_token_file")\""$'\n'
     fi
-    if ! json="$(printf '%s\n' "$auth" | curl -fsS --retry 3 --retry-all-errors -K - \
-        "https://$reg_host/token?scope=repository:$reg_repo:pull&service=$reg_host")"
+    out="$(http_curl "$auth" "${http_retry[@]}" --write-out '\n%{http_code}' \
+        --url "https://$reg_host/token?scope=repository:$reg_repo:pull&service=$reg_host")" || true
+    code="${out##*$'\n'}"
+    if test "$code" != 200
     then
+        log "registry: no token from $reg_host (HTTP ${code:-000})"
         return 1
     fi
-    if ! [[ "$json" =~ \"token\":\"([^\"]+)\" ]]
+    if ! [[ "$out" =~ \"token\":\"([^\"]+)\" ]]
     then
         return 1
     fi
     reg_bearer="${BASH_REMATCH[1]}"
 }
 
-# reg_curl CONFIG ARG...: curl with ARGs, the bearer token and CONFIG
-# read from stdin, so the token is never in a command line (/proc).
-reg_curl() {
-    printf 'header = "Authorization: Bearer %s"\n%s' "$reg_bearer" "$1" | curl -K - "${@:2}"
+# reg_fetch VAR KIND REF FILE...: each REF of the registry's repository,
+# of KIND, manifests (a tag or a digest) or blobs (sha256:SUM), fetched
+# into its FILE, every transfer started at once (curl's parallel
+# transfers, up to 300: one big image is the wait, and must not queue
+# behind small ones), with the bearer token (reg_auth), got again once if
+# the registry answers 401 (it has expired); into the associative array
+# VAR, by FILE, the HTTP status of each, 000 for none (curl failed every
+# try), and into reg_bytes the bytes read.  A manifest, an image's or an
+# index's, is each answer's body, whatever its status, tried by curl
+# (http_retry).  A blob is kept only whole (--fail: no body but a 2xx's)
+# and tried here, each try resuming where FILE ends (--continue-at -;
+# curl's 33, a server that won't, starts it again), so that a big image
+# cut short is not fetched again from its first byte.  1 without a token.
+reg_bytes=0
+reg_manifest_types="application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" # a manifest is either
+reg_fetch() {
+    local -n codes_out="$1"
+    local kind="$2" tries=0 renewed="" renew wait code rc bytes file get config n
+    local -A todo=()
+    local -a how=("${http_retry[@]}")
+    case "$kind" in
+        manifests) how+=(--header "Accept: $reg_manifest_types") ;;
+        blobs) how=(--fail --continue-at -) ;;
+        *) fatal "reg_fetch: no such kind: $kind" ;;
+    esac
+    shift 2
+    while (( $# > 0 ))
+    do
+        todo["$2"]="$1"
+        shift 2
+    done
+    codes_out=() reg_bytes=0
+    while (( ${#todo[@]} > 0 ))
+    do
+        if ! reg_auth
+        then
+            return 1
+        fi
+        tries=$(( tries + 1 ))
+        config="header = \"Authorization: Bearer $reg_bearer\""$'\n'
+        for file in "${!todo[@]}"
+        do
+            printf -v get 'url = "%s/%s/%s"\noutput = "%s"\n' "$reg_v2" "$kind" "${todo[$file]}" "$file"
+            config+="$get"
+        done
+        n="${#todo[@]}"
+        if (( n > 300 ))
+        then
+            n=300
+        fi
+        renew="" wait=""
+        while read -r code rc bytes file
+        do
+            reg_bytes=$(( reg_bytes + bytes ))
+            # (An answer whose body curl didn't take whole is none.)
+            if test "$rc" != 0 && (( 10#$code < 400 ))
+            then
+                code=000
+            fi
+            codes_out["$file"]="$code"
+            if test "$code" == 401 && test -z "$renewed"
+            then
+                renew=1
+            elif test "$kind" == blobs && (( tries < http_tries )) && [[ "$code" == @(000|408|429|5??) ]]
+            then
+                if test "$rc" == 33
+                then
+                    rm -f -- "$file"
+                fi
+                log "registry: GET $kind/${todo[$file]}: curl $rc, HTTP $code: again in $(( 1 << tries )) s, from byte $(stat -c %s -- "$file" 2> /dev/null || echo 0)"
+                wait=1
+            else
+                unset 'todo[$file]'
+            fi
+        done < <(http_curl "$config" "${how[@]}" --parallel --parallel-max "$n" \
+            --write-out '%{http_code} %{exitcode} %{size_download} %{filename_effective}\n')
+        if test -n "$renew"
+        then
+            reg_bearer="" renewed=1
+        fi
+        if test -n "$wait"
+        then
+            sleep "$(( 1 << tries ))"
+        fi
+    done
 }
 
 # reg_manifest TAG VAR: into VAR, the tag's manifest; 0 found, 1 not
@@ -931,23 +1034,24 @@ reg_curl() {
 # within its array; the world chosen is signed (swctl checks it), the
 # index isn't.
 reg_manifest() {
-    local out code rest entry platform variant="" release digest=""
+    local out file code rest entry platform variant="" release digest=""
     local -n __manifest_out="$2"
-    if ! reg_auth
+    local -A codes=()
+    file="$(mktemp)"
+    if ! reg_fetch codes manifests "$1" "$file"
     then
+        rm -f -- "$file"
         log "registry: no registry token"
         return 2
     fi
-    out="$(reg_curl "" -sS --retry 3 --retry-all-errors -w '\n%{http_code}' \
-        -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" \
-        "$reg_v2/manifests/$1")" || out=$'\n000'
-    code="${out##*$'\n'}"
+    out="$(< "$file")"
+    rm -f -- "$file"
+    code="${codes[$file]}"
     case "$code" in
         200) ;;
         404) return 1 ;;
         *) log "registry: GET manifest $1: HTTP $code"; return 2 ;;
     esac
-    out="${out%$'\n'*}"
     if ! [[ "$out" =~ \"mediaType\"[[:space:]]*:[[:space:]]*\"application/vnd\.oci\.image\.index\.v1\+json\" ]]
     then
         __manifest_out="$out"
@@ -1005,27 +1109,28 @@ entry_variant() {
 
 # reg_image_digests VAR DIR TAG...: into the associative array VAR, by
 # tag, the image each TAG names (its manifest's one layer), the tags not
-# there left out, all looked up at once (curl's parallel transfers, their
-# manifests written into DIR, an empty directory, and removed); fatal on
-# any other answer.
+# there left out, all looked up at once (reg_fetch, their manifests
+# written into DIR, an empty directory, and removed); fatal on any other
+# answer.
 reg_image_digests() {
     local -n __rid="$1"
-    local dir="$2" tag code file m get config="" n=0 seen=0
-    local -a tags=()
+    local dir="$2" tag file m n=0
+    local -a tags=() get=()
+    local -A codes=()
     shift 2
-    if ! reg_auth
+    for tag
+    do
+        get+=("$tag" "$dir/$n")
+        tags[n]="$tag" n=$(( n + 1 ))
+    done
+    if ! reg_fetch codes manifests "${get[@]}"
     then
         fatal "registry: no registry token"
     fi
-    for tag
+    for (( n = 0; n < ${#tags[@]}; n++ ))
     do
-        printf -v get 'url = "%s/manifests/%s"\noutput = "%s/%d"\n' "$reg_v2" "$tag" "$dir" "$n"
-        config+="$get" tags[n]="$tag" n=$(( n + 1 ))
-    done
-    while read -r code file
-    do
-        tag="${tags[${file##*/}]}" seen=$(( seen + 1 ))
-        case "$code" in
+        tag="${tags[n]}" file="$dir/$n"
+        case "${codes[$file]}" in
             200)
                 m="$(< "$file")"
                 m="${m#*\"layers\"}"
@@ -1036,15 +1141,10 @@ reg_image_digests() {
                 __rid["$tag"]="${BASH_REMATCH[1]}"
                 ;;
             404) ;;
-            *) fatal "registry: GET manifest $tag: HTTP $code" ;;
+            *) fatal "registry: GET manifest $tag: HTTP ${codes[$file]}" ;;
         esac
         rm -f -- "$file"
-    done < <(reg_curl "$config" -sS --retry 3 --retry-all-errors --parallel --parallel-max 50 \
-        -H "Accept: application/vnd.oci.image.manifest.v1+json" -w '%{http_code} %{filename_effective}\n')
-    if test "$seen" != "$n"
-    then
-        fatal "registry: $seen answers to $n lookups"
-    fi
+    done
 }
 
 # reg_layer MANIFEST MEDIATYPE VAR: into VAR, the checksum of MANIFEST's
@@ -1059,17 +1159,19 @@ reg_layer() {
     __layer_out="${BASH_REMATCH[1]}"
 }
 
-# reg_get FILE SHA256...: each FILE, unless here, fetched by its SHA256,
-# every transfer started at once (up to curl's 300: one big image is the
-# wait, and must not queue behind small ones), each checked and given its
-# xattr; fatal on any that fails or isn't its image.
+# reg_get FILE SHA256...: each FILE, unless here, fetched by its SHA256
+# (reg_fetch's blobs, all at once), each checked and given its xattr;
+# fatal on any that fails or isn't its image.
 reg_get() {
-    local -A want=()
+    local -A want=() codes=()
+    local -a get=()
     while (( $# > 0 ))
     do
         if ! check_sha256 "$1" "$2"
         then
             want["$1.new"]="$2"
+            get+=("sha256:$2" "$1.new")
+            rm -f -- "$1.new"
         fi
         shift 2
     done
@@ -1077,25 +1179,12 @@ reg_get() {
     then
         return 0
     fi
-    if ! reg_auth
+    local file start="${EPOCHREALTIME/./}"
+    if ! reg_fetch codes blobs "${get[@]}"
     then
         fatal "registry: no registry token"
     fi
-    local file get config=""
-    for file in "${!want[@]}"
-    do
-        rm -f "$file"
-        printf -v get 'url = "%s/blobs/sha256:%s"\noutput = "%s"\n' "$reg_v2" "${want[$file]}" "$file"
-        config+="$get"
-    done
-    local n="${#want[@]}" start="${EPOCHREALTIME/./}" bytes
-    if ! (( n <= 300 ))
-    then
-        n=300
-    fi
-    bytes="$(reg_curl "$config" -sS -L --fail --retry 3 --retry-all-errors --parallel --parallel-max "$n" \
-        -w '%{size_download}\n' | awk '{ b += $1 } END { print b + 0 }')" || true
-    log "registry: ${#want[@]} images, $(( ${bytes:-0} >> 20 )) MiB, in $(( (${EPOCHREALTIME/./} - start) / 1000 )) ms"
+    log "registry: ${#want[@]} images, $(( reg_bytes >> 20 )) MiB, in $(( (${EPOCHREALTIME/./} - start) / 1000 )) ms"
     local sum
     local -a good=()
     while read -r sum file

@@ -1531,9 +1531,10 @@ fetch_archive() {
     then
         url="file://$recipe_dir/${url#file://}"
     fi
-    # Retried as the cache's requests are: release downloads time out.
-    curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
-        --proto '=https,http,file' --output "$file.part.$$" -- "$url"
+    # By the registry's HTTP policy (common.sh's http_curl): release
+    # downloads time out, and stall.  (--fail: an answer but a 2xx is
+    # tried again too.)
+    http_curl "" "${http_retry[@]}" --fail --proto '=https,http,file' --output "$file.part.$$" --url "$url"
     sha256_hash "$file.part.$$" got
     if test "$got" != "$sum"
     then
