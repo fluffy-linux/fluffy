@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""ci/pages [--world TAG] [--push REMOTE] OUT: Fluffy in the browser's
+site, for GitHub Pages (NOTES, "Unkernel in the browser: GitHub Pages"):
+the fluffy repository's Pages, served from its orphan branch pages
+(https://fluffy-linux.github.io/fluffy/; the infra repo's pages.tf, the
+house, this the furniture: the user, 2026-12-15).
+
+The site is unkernel-page's (/sw/unkernel-page/share/unkernel-page: the
+page, and links to the kernel, sw/unkernel's vmlinux32.wasm, and the SDK,
+its part unkernel-sdk), from the signed world TAG (default: the Unkernel
+world of the branch the root's source follows, main.unkernel for main:
+world.branch_tag), each link followed, as `cp -rL` would on a Fluffy that
+has them, from those packages' images: fetched by their sha256 from the
+source's registry, read anonymously, and unpacked (unsquashfs).  Plus
+.nojekyll (Pages serves the files as they are) and world.json, the world
+the site is of ({"tag", "commit"}).  The seed is not the site's: the
+page reads it from Hugging Face (ci/unkernel-seed).
+
+--push REMOTE: then the site committed as the one commit of a new orphan
+branch, pushed over REMOTE's pages (forced: no history, so the
+repository never grows by the kernel each week), with the git SSH
+command in the environment (GIT_SSH_COMMAND: the pipeline's deploy key).
+
+Needs: unsquashfs (squashfs-tools), signify (signify-openbsd), git.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from fluffyci import REPO, fatal, log  # noqa: E402
+from fluffyci import fstab, registry, world  # noqa: E402
+
+PAGE = "unkernel-page"
+SITE = "share/unkernel-page"
+
+
+def source():
+    """The root's source (etc/sw/<source>.fstab.image, the checkout's, as
+    bootstrap.sh gives a root): its registry and the branch its tag
+    names."""
+    files = [f for f in os.listdir(os.path.join(REPO, "etc/sw")) if f.endswith(".fstab.image")]
+    if len(files) != 1:
+        fatal(f"pages: not one source in etc/sw: {files}")
+    ref = open(os.path.join(REPO, "etc/sw", files[0])).read().strip()
+    name, _, branch = ref.rpartition(":")
+    return name, branch
+
+
+def closure(lines, root):
+    """root and every package it NEEDS, by the world's lines."""
+    out, todo = [], [root]
+    while todo:
+        p = todo.pop()
+        if p in out:
+            continue
+        if p not in lines:
+            fatal(f"pages: the world has no {p}")
+        out.append(p)
+        todo += lines[p]["needs"]
+    return out
+
+
+def follow(src, dst, unpacked):
+    """src copied to dst, every symbolic link followed: a link to
+    /sw/PKG/PATH to PATH of PKG's unpacked image, any other as the file
+    system has it (a link out of /sw is fatal: Pages serves no links)."""
+    if os.path.islink(src):
+        target = os.readlink(src)
+        if os.path.isabs(target):
+            parts = target.split("/")
+            if len(parts) < 3 or parts[1] != "sw" or parts[2] not in unpacked:
+                fatal(f"pages: {src} links to {target}, in no package of the page")
+            src = os.path.join(unpacked[parts[2]], *parts[3:])
+        else:
+            src = os.path.join(os.path.dirname(src), target)
+        return follow(src, dst, unpacked)
+    if os.path.isdir(src):
+        os.makedirs(dst, exist_ok=True)
+        for n in sorted(os.listdir(src)):
+            follow(os.path.join(src, n), os.path.join(dst, n), unpacked)
+    elif os.path.isfile(src):
+        shutil.copyfile(src, dst)
+    else:
+        fatal(f"pages: {src}: neither a file nor a directory")
+
+
+def run(*cmd, cwd=None):
+    if subprocess.run(cmd, cwd=cwd).returncode != 0:
+        fatal(f"pages: {' '.join(cmd)} failed")
+
+
+def main(args):
+    tag = push = None
+    while args and args[0].startswith("--"):
+        if args[0] == "--world" and len(args) > 1:
+            tag, args = args[1], args[2:]
+        elif args[0] == "--push" and len(args) > 1:
+            push, args = args[1], args[2:]
+        else:
+            fatal(f"Usage: {sys.argv[0]} [--world TAG] [--push REMOTE] OUT")
+    if len(args) != 1:
+        fatal(f"Usage: {sys.argv[0]} [--world TAG] [--push REMOTE] OUT")
+    out = args[0]
+    if os.path.exists(out):
+        fatal(f"pages: {out} exists")
+    name, branch = source()
+    tag = tag or world.branch_tag(branch, "native", "unkernel")
+    reg = registry.Registry(name, None, what="pages")
+    with tempfile.TemporaryDirectory(prefix="pages.") as tmp:
+        wf = os.path.join(tmp, "world.fstab")
+        _, head = world.fetch(reg, tag, wf, {"mode": "native"})
+        lines = fstab.by_package(wf)
+        unpacked = {}
+        for p in closure(lines, PAGE):
+            img = os.path.join(tmp, p + ".squashfs")
+            log(f"pages: {p}, {lines[p]['source'].rsplit('/', 1)[-1]}")
+            reg.blob("sha256:" + lines[p]["image"], img)
+            unpacked[p] = os.path.join(tmp, p)
+            run("unsquashfs", "-q", "-n", "-d", unpacked[p], img)
+        follow(os.path.join(unpacked[PAGE], SITE), out, unpacked)
+    open(os.path.join(out, ".nojekyll"), "w").close()
+    with open(os.path.join(out, "world.json"), "w") as f:
+        json.dump({"tag": tag, "commit": head["commit"]}, f)
+        f.write("\n")
+    log(f"pages: the site of {tag} ({head['commit']}) in {out}")
+    if push:
+        # One commit, no history: an orphan branch each time, pushed over
+        # pages.  The project's identity (NOTES, "Fork commit identity");
+        # unsigned: CI holds no signing key.
+        msg = f"pages: Fluffy in the browser, from {tag} ({head['commit']})"
+        run("git", "init", "-q", "-b", "pages", cwd=out)
+        run("git", "add", "-A", cwd=out)
+        run("git", "-c", "user.name=Toushun", "-c", "user.email=toushun@hare.here",
+            "commit", "-q", "--no-gpg-sign", "-m", msg, cwd=out)
+        run("git", "push", "-q", "--force", push, "pages:refs/heads/pages", cwd=out)
+        shutil.rmtree(os.path.join(out, ".git"))
+        log(f"pages: pushed to {push}'s pages")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

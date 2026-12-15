@@ -1,0 +1,27 @@
+# The pages pipeline (the infra repo's pages.tf: by hand, and weekly after
+# the seed's job), uploaded by its own step on the gha queue: Fluffy in the
+# browser's site made from the signed world main.unkernel and pushed over
+# the fluffy repository's orphan branch pages, which GitHub Pages serves
+# (ci/pages; NOTES, "Unkernel in the browser: GitHub Pages").  It pushes
+# with the pipeline's deploy key (the cluster secret PAGES_DEPLOY_KEY,
+# readable by this pipeline's gha jobs alone), which a ruleset keeps to
+# pages.  GitHub's SSH host key pinned: the one GitHub publishes
+# (docs.github.com, "GitHub's SSH key fingerprints").
+steps:
+  - label: ":globe_with_meridians: pages"
+    concurrency: 1
+    concurrency_group: "fluffy/pages"
+    agents:
+      queue: "gha"
+    secrets:
+      - PAGES_DEPLOY_KEY
+    command: |
+      set -euo pipefail
+      sudo apt-get update -qq > /dev/null
+      sudo apt-get install -y -qq squashfs-tools signify-openbsd > /dev/null
+      key="$$(mktemp)" hosts="$$(mktemp)"
+      trap 'rm -f "$$key" "$$hosts"' EXIT
+      printf '%s\n' "$$PAGES_DEPLOY_KEY" > "$$key"
+      echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$$hosts"
+      export GIT_SSH_COMMAND="ssh -i $$key -o IdentitiesOnly=yes -o UserKnownHostsFile=$$hosts -o StrictHostKeyChecking=yes"
+      python3 -I ci/pages --push git@github.com:fluffy-linux/fluffy.git "$$(mktemp -d)/site"
