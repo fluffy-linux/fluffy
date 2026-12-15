@@ -228,7 +228,8 @@ world_has() {
 }
 
 # on_root SCRIPT: the bash SCRIPT run with the image's root mounted, its
-# path as $1, in a mount namespace of its own.
+# path as $1 (and the checkout's as $2, for its common.sh), in a mount
+# namespace of its own.
 on_root() {
     unshare -m --propagation private bash -s "$REPO" "$IMG" "$1" << "EOF"
 set -euo pipefail
@@ -249,7 +250,7 @@ cleanup() {
 trap cleanup EXIT
 attach_image loop "$img"
 mount -o subvol=@ "${loop}p2" "$mnt"
-bash -c "$script" bash "$mnt"
+bash -c "$script" bash "$mnt" "$repo"
 EOF
 }
 
@@ -1375,7 +1376,8 @@ say "9: an image /etc/sw/fstab names spoiled: swmount halts"
 # and grub's default the selection again; the boot must stop at
 # swmount's halt, which names the way out; then the image mended.
 on_root 'set -e
-src="$(sed -n "s|^\(/var/sw/vim-[^ ]*\) /sw/vim .*|\1|p" "$1/etc/sw/fstab")"
+source "$2/common.sh"
+fstab_source src "$1/etc/sw/fstab" /sw/vim
 dd if="$1$src" of="$1/root/install-test-vim-head" bs=4096 count=1 status=none
 dd if=/dev/zero of="$1$src" bs=4096 count=1 conv=notrunc status=none
 sed -i "s/set default=1/set default=0/" "$1/etc/sw/grub.head" "$1/boot/grub/grub.cfg"'
@@ -1389,7 +1391,8 @@ then
     die "the boot with vim's image spoiled didn't halt at swmount, saying to boot a snapshot (9-halt/serial.log)"
 fi
 on_root 'set -e
-src="$(sed -n "s|^\(/var/sw/vim-[^ ]*\) /sw/vim .*|\1|p" "$1/etc/sw/fstab")"
+source "$2/common.sh"
+fstab_source src "$1/etc/sw/fstab" /sw/vim
 dd if="$1/root/install-test-vim-head" of="$1$src" bs=4096 count=1 conv=notrunc status=none
 rm "$1/root/install-test-vim-head"'
 
