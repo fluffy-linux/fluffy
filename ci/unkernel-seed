@@ -8,14 +8,15 @@
 # --install): a root made by bootstrap.sh, its group system holding
 # unkernel-system alone (the user, 2026-12-14: "the only packages present
 # on an unkernel system on initial boot"), and swctl upgrade run on it from
-# the world TAG (default: main's Unkernel world, main.unkernel, the
-# branch's tag), which puts in what unkernel-system needs, its images,
+# the world TAG of the root's source's registry (default: the Unkernel
+# world of the branch the source follows, main.unkernel for main: ci/worlds.py
+# tag), which puts in what unkernel-system needs, its images,
 # /var/sw/fstab and /swmount, as on any root.  TAG is a platform's own,
 # not the index: here, on a machine, swctl would take the machine's
 # world from it (its kernel decides: common.sh's reg_manifest).  Then
 # the root's source is pointed back where bootstrap.sh points a new one
-# (the joined world, whose Unkernel entry the guest's swctl takes, on
-# Unkernel's kernel), and the root is made a btrfs file system of its own
+# (common.sh's source_point: the joined world, whose Unkernel entry the
+# guest's swctl takes, on Unkernel's kernel), and the root is made a btrfs file system of its own
 # size, every file root's, with the seeding flag (btrfstune -S 1): the
 # read-only first disk Unkernel's kernel is given, /dev/wda.
 #
@@ -51,16 +52,13 @@
 # script's own, and undone however it ends; OUT is given back to the
 # user who ran sudo.
 #
-# Environment: FLUFFY_CACHE_REGISTRY, the registry of TAG (default
-# ghcr.io/fluffy-linux/sw), read anonymously, and with --deploy swbuild's
-# cache.
+# Environment: with --deploy, FLUFFY_CACHE_REGISTRY, swbuild's cache.
 set -euo pipefail
 
 die() { echo "unkernel-seed: $*" >&2; exit 1; }
 say() { echo "unkernel-seed: $*" >&2; }
 usage() { sed -n '/^# Usage:/{s/^# //; p}' "$0" >&2; exit 2; }
 
-REGISTRY="${FLUFFY_CACHE_REGISTRY:-ghcr.io/fluffy-linux/sw}"
 TAG="" DEPLOY=""
 SIZE=4G
 while test $# -gt 0
@@ -77,12 +75,6 @@ done
 if test $# -ne 1 || { test -n "$TAG" && test -n "$DEPLOY"; }
 then
     usage
-fi
-# main's Unkernel world, unless --deploy: the branch's moving tag of the
-# platform unkernel (<branch>.<platform>, as ci/fluffyci/world.py names it).
-if test -z "$DEPLOY" && test -z "$TAG"
-then
-    TAG=main.unkernel
 fi
 if test "$(id -u)" != "0"
 then
@@ -150,23 +142,34 @@ bootstrap() {
 
 # The group system holding unkernel-system alone, and what it NEEDS: the
 # root bootstrapped, its fstab that group alone (common.sh's
-# system_fstab, as swctl writes it), swctl upgrade from TAG, then the
-# source as bootstrap.sh left it; or swbuild deploy's, then bootstrap.sh.
+# system_fstab, as swctl writes it), swctl upgrade from TAG (by default
+# the Unkernel world of the branch its source follows), then the source
+# as bootstrap.sh left it (source_point); or swbuild deploy's, then
+# bootstrap.sh.
 if test -z "$DEPLOY"
 then
     bootstrap
-    declare -A groups=([system]=unkernel-system) lines=()
+    declare -A groups=([system]=unkernel-system) lines=() head=()
     system_fstab "$tree/etc/sw/fstab" groups lines
-    f=""
+    f="" ref="" t=""
     source_file "$tree" f
-    was="$(< "$f")"
-    printf '%s:%s\n' "$REGISTRY" "$TAG" > "$f"
-    say "swctl upgrade from $REGISTRY:$TAG"
+    ref="$(< "$f")"
+    if test -z "$TAG"
+    then
+        TAG="$(python3 -I "$REPO/ci/worlds.py" tag branch "${ref##*:}" unkernel)"
+    fi
+    source_point "$tree" "$TAG"
+    say "swctl upgrade from ${ref%:*}:$TAG"
     FLUFFY="$tree" bash "$REPO/swctl" upgrade 2>&1 | tee "$work/swctl.log" >&2
-    printf '%s\n' "$was" > "$f"
-    world="$(sed -n 's/^# commit //p' "$tree/var/sw/fstab")"
-    from="$REGISTRY:$TAG, $world"
-    world_json="{ \"tag\": \"$TAG\", \"commit\": \"$world\" }"
+    source_point "$tree" "${ref##*:}"
+    table_load t "$tree/var/sw/fstab"
+    if ! world_header "$t" head
+    then
+        die "$tree/var/sw/fstab is no world manifest"
+    fi
+    dlcall mnt_free_table "$t"
+    from="${ref%:*}:$TAG, ${head[commit]}"
+    world_json="{ \"tag\": \"$TAG\", \"commit\": \"${head[commit]}\" }"
 else
     say "unkernel-system and all it NEEDS, deployed from the store's lines"
     if ! (cd "$REPO" && bash ./swbuild deploy "$tree" --system unkernel-system) > "$work/deploy.log" 2>&1
@@ -178,7 +181,13 @@ else
     from="the store's lines"
     world_json=null
 fi
-packages="$(grep -c '^/var/sw/' "$tree/etc/sw/fstab")"
+# (Its packages, the fstab's lines that aren't groups', by libmount.)
+t=""
+declare -A installed=()
+table_load t "$tree/etc/sw/fstab"
+table_names installed "$t"
+dlcall mnt_free_table "$t"
+packages="${#installed[@]}"
 
 # No machine-id in the seed: each browser's first boot makes its own
 # (core-services' SYS/setup, its one place); one here would be every

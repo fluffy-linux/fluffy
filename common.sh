@@ -903,6 +903,45 @@ write_grub() {
     mv -f "$cfg.new" "$cfg"
 }
 
+# A world manifest's first line (ci/fluffyci/world.py writes it).
+world_format="# fluffy-world 2"
+
+# world_header TABLE VAR: into the associative array VAR, the header of
+# the world manifest TABLE, libmount's intro comment ("# KEY VALUE" lines
+# after its first), as ci/fluffyci/world.py reads it; 1 unless it is one
+# of this format: a commit (SHA-1), a creation time (ISO 8601, UTC), a
+# branch and a mode (cross or native), as world.py's verify checks it:
+# swctl's, and ci/unkernel-seed's for its world's commit.
+world_header() {
+    local -n __wh="$2"
+    local p ic line
+    __wh=()
+    dlcall -r pointer -n p mnt_table_get_intro_comment "$1"
+    if test "$p" == "$NULL"
+    then
+        return 1
+    fi
+    dlcall -r string -n ic mnt_table_get_intro_comment "$1"
+    {
+        if ! IFS= read -r line || test "$line" != "$world_format"
+        then
+            return 1
+        fi
+        while IFS= read -r line
+        do
+            if ! [[ "$line" =~ ^\#\ ([a-z0-9-]+)\ (.*)$ ]]
+            then
+                continue
+            fi
+            __wh["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+        done
+    } <<< "${ic#string:}"
+    [[ "${__wh[commit]:-}" =~ ^[0-9a-f]{40}$ ]] &&
+        [[ "${__wh[created]:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+        [[ "${__wh[mode]:-}" == @(cross|native) ]] &&
+        test -n "${__wh[branch]:-}"
+}
+
 # source_file ROOT VAR: into VAR, ROOT's one source's file,
 # /etc/sw/<source>.fstab.image, which names where its newest world is
 # (REGISTRY:TAG); fatal on none, or more than one (several sources are an
