@@ -1,0 +1,84 @@
+# Fluffy in the browser: the page that boots Fluffy's seed on Unkernel's
+# kernel, with a console on hvc0 (NOTES, "Unkernel in the browser").  A
+# site: index.html (unkernel-page.html, beside this recipe, Fluffy's own,
+# no upstream source), the kernel (sw/unkernel's vmlinux32.wasm) and the
+# SDK (its part unkernel-sdk) beside it, as links to their packages, so
+# that the site is /sw/unkernel-page/share/unkernel-page on Fluffy, and a
+# copy with the links followed (cp -rL) anywhere else: GitHub Pages
+# (fluffy-linux.github.io).  The seed and its data disk's template are
+# not the page's: CI makes them (ci/unkernel-seed) and Hugging Face
+# serves them, and the page reads them from there (or ?seed=URL).
+# Native only, and on aarch64 alone, as the rest of Unkernel's pieces:
+# CI's unkernel phase builds it.
+if test -v CROSS
+then
+    echo "sw/unkernel-page: native only (Unkernel's)" >&2
+    exit 1
+fi
+if test "$HOSTTYPE" != aarch64
+then
+    echo "sw/unkernel-page: aarch64 only (Unkernel's phase is aarch64)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=1.0
+
+ARCHIVES=(
+    460b9def66073a1545221b89624144ac40e3f345cedfc2a12d5e4fdce622649b file://unkernel-page.html
+)
+
+# What the site serves beside the page.
+NEEDS=(
+    # the kernel the page boots (vmlinux32.wasm).
+    unkernel
+    # the SDK it boots it with (sdk/js/web.js and the modules it imports).
+    unkernel-sdk
+)
+
+# node: CHECK's (the page's imports, loaded); unkernel and unkernel-sdk:
+# what CHECK finds where the page looks.
+BUILD_NEEDS=(
+    bash
+    coreutils
+    glibc
+    libgcc
+    libstdcpp
+    node
+    unkernel
+    unkernel-sdk
+)
+
+MAKE() {
+    true
+}
+
+# What the page takes from its site is there: every name its module
+# imports from sdk/js/web.js is that module's export, a function or a
+# class (the module loaded under node, as the SDK's web entry loads
+# anywhere: nothing of a browser's at its top level), and the kernel it
+# fetches, vmlinux32.wasm, is sw/unkernel's.
+CHECK() {
+    node --input-type=module - unkernel-page.html << 'JS'
+import fs from "node:fs";
+const html = fs.readFileSync(process.argv[2], "utf8");
+const m = /import \{([^}]*)\} from "\.\/sdk\/(js\/web\.js)";/.exec(html);
+if (!m)
+	throw new Error("the page imports nothing from ./sdk/js/web.js");
+const sdk = await import(`/sw/unkernel-sdk/share/unkernel-sdk/${m[2]}`);
+for (const name of m[1].split(",").map((n) => n.trim()).filter(Boolean))
+	if (typeof sdk[name] !== "function")
+		throw new Error(`the page imports ${name}, which sdk/${m[2]} doesn't export`);
+if (!html.includes('new URL("./vmlinux32.wasm", location.href)') || !fs.existsSync("/sw/unkernel/share/unkernel/vmlinux32.wasm"))
+	throw new Error("the page's kernel, ./vmlinux32.wasm, is not sw/unkernel's");
+console.log(`unkernel-page: ${m[1].trim()} from sdk/${m[2]}; the kernel from sw/unkernel`);
+JS
+}
+
+# The site: the page, and links to the kernel and the SDK.
+INSTALL() {
+    local d=$DESTDIR/sw/unkernel-page/share/unkernel-page
+    install -vDm644 unkernel-page.html $d/index.html
+    ln -sv /sw/unkernel-sdk/share/unkernel-sdk $d/sdk
+    ln -sv /sw/unkernel/share/unkernel/vmlinux32.wasm $d/vmlinux32.wasm
+}
