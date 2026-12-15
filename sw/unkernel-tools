@@ -65,10 +65,12 @@ MAKE() {
 }
 
 # Our fork commit's test, kwbox linked with every tool and with tty, 9p
-# and cmd alone (the gcc here: CC); then this kwbox, whose TOOLs are
-# those three.
+# and cmd alone (the gcc here: CC), in node's own process
+# (--test-isolation=none: its test runner starts a file's process by
+# process.execPath, which is Fluffy's loader, not node: sw/node); then
+# this kwbox, whose TOOLs are those three.
 CHECK() {
-    CC=gcc node --test test/kwbox.test.ts
+    CC=gcc node --test --test-isolation=none test/kwbox.test.ts
     if ./kwbox 2> kwbox.usage
     then
         return 1
