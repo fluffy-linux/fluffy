@@ -121,9 +121,10 @@ A world is published in three steps of CI's (ci/pipeline.py):
                       world pushed, and the branch's tag moved (not with
                       --hold)
 
-ci/promote.py --join PLATFORM...: the build's last step, once every
-architecture's phases have passed (ci/step join): the commit's native
-worlds, commit-<commit>.<PLATFORM> each, joined as one OCI image index,
+ci/promote.py --join: the build's last step, once every architecture's
+phases have passed (ci/step join): the commit's native worlds,
+commit-<commit>.<PLATFORM> each, of every PLATFORM (fluffyci.world.PLATFORMS:
+a world missing is fatal), joined as one OCI image index,
 each manifest with its platform (linux/amd64, linux/arm64, and
 Unkernel's linux/arm64 with the variant unkernel: PLATFORMS), as a
 multi-architecture container image is (the user, 2026-12-15: "All three
@@ -140,7 +141,7 @@ index is no more than its manifests, each signed: it names, and isn't
 signed.  A later build of the same commit with other platforms (a
 branch fast-forwarded to it) makes commit-<commit> again, of its own; the
 branch's tag moves as a platform's does.  The same policy: only a
-branch's build, and with every PLATFORM's world published.
+branch's build, and with every platform's world published.
 
 Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE; CROSS, as for
 the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
@@ -350,10 +351,11 @@ def advance_branch(reg, btag, name, commit):
     log(f"world: {btag} is now {name}" + (f" (was {cur[:12]})" if cur else ""))
 
 
-def join(reg, platforms):
+def join(reg):
     """--join (see the module's doc): commit-<commit>, the index of the
-    commit's native worlds of platforms, each commit-<commit>.<platform>,
-    and the branch's tag moved to it."""
+    commit's native worlds of every platform, each
+    commit-<commit>.<platform>, and the branch's tag moved to it."""
+    platforms = list(world.PLATFORMS)
     built = branch_build()
     if not built:
         log("world: nothing joined: not a build of a branch")
@@ -431,9 +433,9 @@ def registry_of():
 
 def main(args):
     if args[:1] == ["--join"]:
-        if len(args) < 2 or any(a not in world.PLATFORMS for a in args[1:]) or len(set(args[1:])) != len(args) - 1:
-            fatal(f"Usage: {sys.argv[0]} --join PLATFORM... (each of {' '.join(world.PLATFORMS)}, once)")
-        join(registry_of(), args[1:])
+        if len(args) != 1:
+            fatal(f"Usage: {sys.argv[0]} --join (every platform's: {' '.join(world.PLATFORMS)})")
+        join(registry_of())
         return
     if args[:1] == ["--publish"]:
         if len(args) != 2:

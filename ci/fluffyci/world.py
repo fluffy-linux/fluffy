@@ -43,7 +43,12 @@ PLATFORMS = {
     "unkernel": ("unkernel-world", "aarch64", {"architecture": "arm64", "os": "linux", "variant": "unkernel"}),
 }
 # The world recipes, each an end state of its machine's native build.
-RECIPES = ("world", "unkernel-world")
+RECIPES = tuple(dict.fromkeys(r for r, _, _ in PLATFORMS.values()))
+# The worlds a commit's build publishes, (mode, platform) each: a cross
+# world of each machine's own world (a cross build plans world alone:
+# .buildkite/pipeline.yml), then every platform's native world.
+WORLDS = tuple([("cross", p) for p, (r, _, _) in PLATFORMS.items() if r == "world"] +
+               [("native", p) for p in PLATFORMS])
 # A branch CI builds (the user, 2026-12-15: "we need to keep our release
 # branches [a-z][a-z0-9]*", "I'm ok capping at 32"): its name is its
 # tags' (branch_tag), as OCI tags allow it ([A-Za-z0-9_][A-Za-z0-9._-]

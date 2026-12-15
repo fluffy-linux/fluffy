@@ -105,12 +105,12 @@
 #                       state of the build (world, or unkernel-world);
 #                       --hold, commit-<commit>.<platform> published
 #                       alone, for the install test
-#   join PLATFORM...    the commit's build's last step, of no
+#   join                the commit's build's last step, of no
 #                       architecture: once every phase's build has
-#                       passed, ci/promote.py --join of the PLATFORMs
-#                       .buildkite/pipeline.yml built, their worlds joined
-#                       as one index, commit-<commit>; a verify build's
-#                       joins nothing
+#                       passed, ci/promote.py --join, every platform's
+#                       world (fluffyci.world.PLATFORMS) joined as one
+#                       index, commit-<commit>; a verify build's joins
+#                       nothing
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
 # name (the file's), names the meta-data: PKG's row is fstab:PKG.  A
@@ -1241,20 +1241,20 @@ publish)
         python3 -I ci/promote.py --publish world
     ;;
 join)
-    if (( $# == 0 ))
+    if test $# -ne 0
     then
-        refuse "Usage: ci/step join PLATFORM..."
+        refuse "Usage: ci/step join"
     fi
     if test -n "$verify"
     then
         echo "ci/step: a verify build publishes nothing: nothing to join"
         exit 0
     fi
-    # The platforms .buildkite/pipeline.yml built (aarch64's native build
-    # makes two: aarch64 and unkernel), every one of whose builds has
-    # passed by now: the join comes after them all.
+    # Every platform's world (aarch64's native build makes two: aarch64
+    # and unkernel), every one of whose builds has passed by now: the
+    # join comes after them all.
     sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST" \
-        python3 -I ci/promote.py --join "$@"
+        python3 -I ci/promote.py --join
     ;;
 *)
     echo "ci/step: no such step: $kind" >&2

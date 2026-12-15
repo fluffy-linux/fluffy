@@ -3,8 +3,8 @@
          [--max-minutes M]
 
 The binary cache's garbage collector.  It keeps:
-  - the roots: for each mode (cross, native) and platform (x86_64,
-    aarch64, unkernel: fluffyci.world.PLATFORMS), the N (10) newest vetted
+  - the roots: for each world a build publishes (fluffyci.world.WORLDS:
+    cross and native x86_64 and aarch64, native unkernel), the N (10) newest vetted
     world manifests of the branch (main), each tagged
     commit-<commit>.<platform>[.cross], and the one its moving tag
     (<branch>.<platform>[.cross]) names, with every image their rows
@@ -218,7 +218,7 @@ def roots_of(reg, vers, manifests, tmp, branch, keep):
     tags_of = {digest: ts for _, digest, _, ts in vers}
     vetted = {m.group(1) for _, _, _, ts in vers for t in ts
               if (m := RECIPE_TAG.fullmatch(t)) and not m.group(2) and not m.group(3)}
-    kinds = [(mode, p) for mode in ("cross", "native") for p in world.PLATFORMS]
+    kinds = world.WORLDS
     moving_tag = {world.branch_tag(branch, *k): k for k in kinds}
     moving = {}
     for _, digest, _, ts in vers:
@@ -228,7 +228,7 @@ def roots_of(reg, vers, manifests, tmp, branch, keep):
     roots, kind_n, unvetted = {}, {}, {}
     for digest, created, mode, wbranch, rev, f in sorted(
             worlds(reg, vers, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
-        k = next(((mode, p) for p in world.PLATFORMS if world.commit_tag(rev, mode, p) in tags_of.get(digest, [])), None)
+        k = next(((m, p) for m, p in kinds if m == mode and world.commit_tag(rev, mode, p) in tags_of.get(digest, [])), None)
         if not k:
             continue
         if moving.get(k) == digest:
@@ -241,9 +241,6 @@ def roots_of(reg, vers, manifests, tmp, branch, keep):
         roots[digest] = (mode, rev, f)
         kind_n[k] = kind_n.get(k, 0) + 1
     for k in kinds:
-        # (Unkernel's world is native alone.)
-        if k == ("cross", "unkernel"):
-            continue
         t = ", and the one its tag names" if moving.get(k) else ""
         u = f"; {unvetted[k]} not vetted, passed over" if unvetted.get(k) else ""
         log(f"gc: {branch}'s {k[0]} {k[1]} worlds kept: {kind_n.get(k, 0)}{t}{u}")
