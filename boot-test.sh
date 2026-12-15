@@ -586,13 +586,23 @@ timeout --kill-after=5 "$limit" \
     < /dev/null > "$OUT/qemu.log" 2>&1 &
 QEMU_PID=$!
 
+# swmount's dead end, said whole: its message, then the kernel's
+# "reboot: System halted" once swmount has halted.  Install-test's spoiled
+# image reads both; build 330 caught the message alone, QEMU killed
+# between the two lines by a poll that came in the gap.
+swmount_halted() {
+    grep -aq "swmount: this system can't start" "$LOG" 2>/dev/null &&
+        grep -aq "reboot: System halted" "$LOG" 2>/dev/null
+}
+
 result="" qemu_rc=""
 while test -z "$result"
 do
     if grep -aq 'login:' "$LOG" 2>/dev/null
     then
         result=pass
-    elif grep -aqE "Kernel panic|swmount: this system can't start|Failed to boot both default and fallback" "$LOG" 2>/dev/null
+    elif grep -aqE "Kernel panic|Failed to boot both default and fallback" "$LOG" 2>/dev/null ||
+        swmount_halted
     then
         # Dead ends that never reach a getty: fail now, not at the timeout.
         result=stuck
