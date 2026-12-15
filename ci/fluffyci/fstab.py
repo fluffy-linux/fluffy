@@ -174,11 +174,16 @@ def write(path, rows, intro=""):
 
 def by_package(path):
     """The lines of the fstab path that name a package's image and carry
-    its recipe checksum, by package: the first of a package's, as swbuild
-    takes it (table_names), so ci/ reads the line swbuild
-    would."""
-    out = {}
+    its recipe checksum, by package.  A second line of a package's image
+    is fatal, as in swbuild's table_names, so that ci/ and swbuild never
+    take different lines of one package."""
+    out, seen = {}, {}
     for l in lines(path):
-        if l["package"] and l["recipe"] and l["image"]:
-            out.setdefault(l["package"], l)
+        if not l["package"]:
+            continue
+        if l["package"] in seen:
+            fatal(f"fstab: {path}: two lines of {l['package']}: {seen[l['package']]} and {l['source']}")
+        seen[l["package"]] = l["source"]
+        if l["recipe"] and l["image"]:
+            out[l["package"]] = l
     return out

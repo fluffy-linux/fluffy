@@ -267,17 +267,25 @@ get_fs_opt() {
 }
 
 # table_names VAR TABLE: into the associative array VAR, by package, the
-# first line of TABLE whose image is the package's, of any VERSION.
+# line of TABLE whose image is the package's, of any VERSION; fatal on a
+# second line of one package (as ci/fluffyci/fstab.py's by_package): which
+# would be taken is no choice to make.
 table_names() {
     local -n __tn="$1"
     __tn=()
     table_names_line() {
-        local src pkg ver
+        local src pkg ver other
         fs_str "$1" source src
-        if image_parts "$src" pkg ver && test -z "${__tn[$pkg]+x}"
+        if ! image_parts "$src" pkg ver
         then
-            __tn["$pkg"]="$1"
+            return 0
         fi
+        if test -n "${__tn[$pkg]+x}"
+        then
+            fs_str "${__tn[$pkg]}" source other
+            fatal "two lines of $pkg: $other and $src"
+        fi
+        __tn["$pkg"]="$1"
     }
     table_each "$2" table_names_line
 }
