@@ -205,7 +205,9 @@ MAKE() {
 # device (block, opfs-disk, net-policy, 9p, tty, http, ws, output, simd,
 # serial-host, bluetooth-host, usb-host, audio, display; kpatch needs
 # kernel/tools, which import js/'s sources), their ../js/*.ts imports made
-# ../js/*.js, beside a link to sdk/js.  In one process
+# ../js/*.js, beside a link to sdk/js; but simd's test of its embedded
+# module against simd.zig on the sources (build 331: it reads
+# js/core/simd.ts).  In one process
 # (--test-isolation=none): node's test runner starts a file's process by
 # process.execPath, which is Fluffy's loader, not node (sw/node).
 CHECK() {
@@ -250,7 +252,11 @@ CHECK() {
     do
         tests+=("test/$t.test.ts")
     done
-    (cd sdk-test && node --test --test-isolation=none "${tests[@]}")
+    (cd sdk-test && node --test --test-isolation=none --test-skip-pattern='^the embedded module' "${tests[@]}")
+    # simd's embedded Wasm module is what Zig makes of simd.zig, by the
+    # build command in simd.ts's comment: a test of the sources (the
+    # TypeScript and simd.zig beside it), run on them, as node runs .ts.
+    node --test --test-isolation=none --test-name-pattern='^the embedded module' test/simd.test.ts
 }
 
 # The kernel, and the SDK (its modules and package.json) where the page
