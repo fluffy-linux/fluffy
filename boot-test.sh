@@ -159,7 +159,7 @@ then
 fi
 
 REPO="$(dirname "$(realpath "$0")")"
-# (common.sh: attach_image, source_point.)
+# (common.sh: attach_image, source_point, in_root.)
 source "$REPO/common.sh"
 OUT="$(realpath -m "$OUT")"
 SIZE="${SIZE:-5G}"
@@ -188,7 +188,7 @@ x86_64)
     serial=ttyS0
     grub_partition=(-n 1:0:+1M -t 1:ef02 -c 1:bios)
     grub_install() {
-        in_root grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
+        in_root "$MNT" grub-install --target=i386-pc --boot-directory=/boot "$LOOP"
     }
     machine=(qemu-system-x86_64 -machine q35)
     ;;
@@ -206,7 +206,7 @@ aarch64)
         mkfs.vfat -F 32 -n ESP "${LOOP}p1" &&
             mkdir -p "$MNT/boot/efi" &&
             mount "${LOOP}p1" "$MNT/boot/efi" &&
-            in_root grub-install --target=arm64-efi --efi-directory=/boot/efi \
+            in_root "$MNT" grub-install --target=arm64-efi --efi-directory=/boot/efi \
                 --boot-directory=/boot --removable --no-nvram &&
             umount "$MNT/boot/efi"
     }
@@ -466,16 +466,8 @@ else
     fi
 fi
 say "installing Fluffy's grub on $LOOP"
-# in_root COMMAND...: COMMAND run in the image's root, in a mount
-# namespace of its own: the host's /dev (swmount's loop devices,
-# grub-install's $LOOP), /proc and /sys in the image's root, where
-# swmount mounts none (a system's own are core-services'), then its
-# packages, by its /swmount, and COMMAND run there.
-in_root() {
-    unshare -m bash -c 'mount --rbind /dev "$1/dev" && mount -t proc proc "$1/proc" &&
-        mount -t sysfs sysfs "$1/sys" && exec chroot "$1" /swmount "${@:2}"' \
-        bash "$MNT" "$@"
-}
+# (grub-install run in the image's root by its own /swmount: common.sh's
+# in_root.)
 if ! grub_install > "$OUT/grub-install.log" 2>&1
 then
     cat "$OUT/grub-install.log" >&2

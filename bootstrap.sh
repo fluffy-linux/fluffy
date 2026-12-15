@@ -15,11 +15,7 @@ then
     exit 2
 fi
 
-if ! mountpoint -q "$FLUFFY"
-then
-    mount "$FLUFFY"
-fi
-
+# (Any directory: none needs to be a mount point.)
 mkdir -pv "$FLUFFY/sw" "$FLUFFY/var/sw"
 mkdir -pv "$FLUFFY/etc"
 mkdir -pv "$FLUFFY/root"

@@ -588,6 +588,18 @@ swmount_lines() {
     call umount2 string:/run int:0
 }
 
+# in_root ROOT COMMAND...: COMMAND run in the Fluffy root ROOT through its
+# own /swmount, which mounts its packages (sw/swmount.c) and runs it, in
+# a mount namespace of its own (swmount mounts in its caller's): the
+# host's /dev (swmount's loop devices, a command's disks), /proc and /sys
+# in the root first, which swmount mounts none of (a system's own are
+# core-services').  boot-test.sh's grub-install, ci/unkernel-boot-test's
+# node.
+in_root() {
+    unshare -m --propagation private bash -c 'mount --rbind /dev "$1/dev" && mount -t proc proc "$1/proc" &&
+        mount -t sysfs sysfs "$1/sys" && exec chroot "$1" /swmount "${@:2}"' bash "$@"
+}
+
 # A package's image is /var/sw/PKG-VERSION.SHA256.squashfs, its sha256
 # in its name (the user: "squashfs's contain their sha256sum in the
 # filename": two builds of a version never share a file, and no line

@@ -16,12 +16,12 @@
 # unkernel boot check").  Node runs in a Fluffy root of its own,
 # OUT/root: swbuild deploy of unkernel-page and node (and, as deploy puts
 # in any root, the package system), bootstrap.sh, and the root's own
-# /swmount, which mounts its packages and execs node, as boot-test.sh's
-# in_root runs a root's grub-install; the seed's directory bound in it at
-# /run/unkernel-boot, the test's script copied to its /tmp.  Every mount
-# in a mount namespace of its own, gone when it ends; OUT/root removed
-# once findmnt shows nothing mounted under it.  OUT is given back to the
-# user who ran sudo.
+# /swmount, which mounts its packages and execs node (common.sh's
+# in_root, as boot-test.sh runs a root's grub-install); the seed's
+# directory bound in it at /run/unkernel-boot, the test's script copied
+# to its /tmp.  Every mount in a mount namespace of its own, gone when it
+# ends; OUT/root removed once findmnt shows nothing mounted under it.  OUT
+# is given back to the user who ran sudo.
 #
 # Environment: FLUFFY_CACHE_REGISTRY, the registry the images are
 # fetched from; FLUFFY, swbuild's build root (deploy runs there).
@@ -78,10 +78,7 @@ then
     cat "$OUT/deploy.log" >&2
     die "swbuild deploy failed"
 fi
-# (bootstrap.sh wants a mount point: the root bound on itself, in a
-# namespace that takes the mount with it.)
-if ! unshare -m --propagation private bash -c 'mount --bind "$1" "$1" && FLUFFY="$1" ./bootstrap.sh' \
-    bash "$root" > "$OUT/bootstrap.log" 2>&1
+if ! FLUFFY="$root" ./bootstrap.sh > "$OUT/bootstrap.log" 2>&1
 then
     cat "$OUT/bootstrap.log" >&2
     die "bootstrap.sh failed on the root"
@@ -92,14 +89,13 @@ mkdir -p "$root/run/unkernel-boot"
 say "the seed booted under Node"
 site=/sw/unkernel-page/share/unkernel-page
 rc=0
+# (The seed bound in a namespace of the test's own, which in_root's
+# copies.)
 timeout 900 unshare -m --propagation private bash -c '
-    mount --bind "$1" "$1" &&
-    mount --rbind /dev "$1/dev" &&
-    mount -t proc proc "$1/proc" &&
-    mount -t sysfs sysfs "$1/sys" &&
-    mount --bind "$2" "$1/run/unkernel-boot" &&
-    exec chroot "$1" /swmount "${@:3}"' \
-    bash "$root" "$OUT/seed" /sw/node/bin/node /tmp/unkernel-boot.mjs \
+    source "$1/common.sh" &&
+    mount --bind "$2" "$3/run/unkernel-boot" &&
+    in_root "$3" "${@:4}"' \
+    bash "$REPO" "$OUT/seed" "$root" /sw/node/bin/node /tmp/unkernel-boot.mjs \
     "$site/sdk" "$site/vmlinux32.wasm" /run/unkernel-boot > "$OUT/console.log" || rc=$?
 if test "$rc" != 0
 then

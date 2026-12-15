@@ -124,16 +124,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# bootstrap: the root as bootstrap.sh makes a new one (which wants a
-# mount point: the tree bound on itself, in a namespace that takes the
-# mount with it): the mount points, root locked, the trust (the
-# checkout's key and source), and /swmount from its fstab's swmount; no
-# machine-id, which each browser's first boot makes on its own data disk
-# (core-services' SYS/setup).
+# bootstrap: the root as bootstrap.sh makes a new one: the mount points,
+# root locked, the trust (the checkout's key and source), and /swmount
+# from its fstab's swmount; no machine-id, which each browser's first
+# boot makes on its own data disk (core-services' SYS/setup).
 bootstrap() {
     say "bootstrap.sh on the root"
-    if ! unshare -m --propagation private bash -c 'mount --bind "$1" "$1" && cd "$2" && FLUFFY="$1" ./bootstrap.sh' \
-        bash "$tree" "$REPO" >> "$work/bootstrap.log" 2>&1
+    if ! (cd "$REPO" && FLUFFY="$tree" ./bootstrap.sh) >> "$work/bootstrap.log" 2>&1
     then
         cat "$work/bootstrap.log" >&2
         die "bootstrap.sh failed"
