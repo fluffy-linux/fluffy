@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci/worlds.py pin DIR | own DIR | fetch DIR | branch: a native build's
+"""ci/worlds.py pin DIR | own DIR | fetch DIR | branch | tag KIND NAME PLATFORM: a native build's
 two worlds, pinned once by its plan step, before any step runs, and the
 same for every step after it (see NOTES, "Native builds and dependency
 cycles": rule A, pinned at plan time); or, for a verify build
@@ -40,6 +40,13 @@ digests, fetched and verified again into DIR, as pin or own leaves them.
 branch: the build's branch (BUILDKITE_BRANCH), refused unless its name
 is one CI builds (fluffyci.world.BRANCH, its tags' name): the plan
 step's first check, before anything is built.
+
+tag commit COMMIT PLATFORM | tag branch BRANCH PLATFORM: the tag of the
+native world of PLATFORM (fluffyci.world.PLATFORMS) of the commit
+COMMIT (commit-<commit>.<platform>, which never moves) or of the branch
+BRANCH (<branch>.<platform>, its newest), printed: world.py names every
+world's tag, for the scripts that ask one (ci/step's install test,
+ci/unkernel-seed).
 
 Environment: FLUFFY_CACHE_REGISTRY, read anonymously (the step runs
 without sudo, and the token file is root's); BUILDKITE_BRANCH and
@@ -167,12 +174,27 @@ def branch():
     world.branch_tag(b, "native")
     log(f"worlds: {b}, a branch CI builds")
 
+def tag(kind, name, platform):
+    if platform not in world.PLATFORMS:
+        fatal(f"worlds: no platform {platform} (only {' '.join(world.PLATFORMS)})")
+    if kind == "commit":
+        if not re.fullmatch(r"[0-9a-f]{40}", name):
+            fatal(f"worlds: {name!r} is no commit (a SHA-1)")
+        return world.commit_tag(name, "native", platform)
+    return world.branch_tag(name, "native", platform)
+
+
 def main(args):
     if args == ["branch"]:
         branch()
         return
+    if args[:1] == ["tag"]:
+        if len(args) != 4 or args[1] not in ("commit", "branch"):
+            fatal(f"Usage: {sys.argv[0]} tag commit|branch <name> <platform>")
+        print(tag(*args[1:]))
+        return
     if len(args) != 2 or args[0] not in ("pin", "own", "fetch") or not os.path.isdir(args[1]):
-        fatal(f"Usage: {sys.argv[0]} pin|own|fetch <directory> | branch")
+        fatal(f"Usage: {sys.argv[0]} pin|own|fetch <directory> | branch | tag commit|branch <name> <platform>")
     name = os.environ.get("FLUFFY_CACHE_REGISTRY")
     if not name:
         fatal("worlds: FLUFFY_CACHE_REGISTRY names no cache")
