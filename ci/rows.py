@@ -22,7 +22,9 @@ those wait for, all the way down (cross, all they mount; natively, what
 they mount from this build: the cross ancestors', rule (2)'s, the build
 tool's), PKGs' own left out.  rows.py --own PLAN PKG: PKG's recipe's
 packages, its own and its parts' (PARTS), a line each: what its build
-step makes.  rows.py --every PLAN: every package of PLAN, a line each."""
+step makes.  rows.py --every PLAN: every package of PLAN, a line each.
+rows.py --from-cross PLAN: the mount points PLAN's builds take from the
+cross world, MOUNT:cross, a line each (fluffyci.plan.from_cross)."""
 import os
 import sys
 
@@ -82,7 +84,7 @@ def own(plan_file, pkg):
 
 def main(args):
     usage = (f"Usage: {sys.argv[0]} OUT FSTAB... | --split FSTAB DIR PKG... | --over OUT BASE FSTAB... "
-             "| --of PLAN PKG... | --own PLAN PKG | --every PLAN")
+             "| --of PLAN PKG... | --own PLAN PKG | --every PLAN | --from-cross PLAN")
     if args[:1] == ["--split"] and len(args) >= 3:
         split(args[1], args[2], args[3:])
     elif args[:1] == ["--over"] and len(args) >= 4:
@@ -93,6 +95,8 @@ def main(args):
         own(args[1], args[2])
     elif args[:1] == ["--every"] and len(args) == 2:
         print("".join(p["name"] + "\n" for p in plan.read(args[1])["packages"]), end="")
+    elif args[:1] == ["--from-cross"] and len(args) == 2:
+        print("".join(f + "\n" for f in plan.from_cross(plan.read(args[1]))), end="")
     elif args and not args[0].startswith("--"):
         merge(args[0], args[1:])
     else:

@@ -77,6 +77,12 @@ def after(plan):
     return {s["pkg"]: [a.split(":", 1)[1] for a in s["after"]] for s in plan["steps"] if s["kind"] == "build"}
 
 
+def from_cross(plan):
+    """The mount points a native plan's builds take from the cross world,
+    MOUNT:cross each (its packages' from=), once each, sorted."""
+    return sorted({f for p in plan["packages"] for f in p.get("from", []) if f.split(":", 1)[1:] == ["cross"]})
+
+
 def recipe_of(plan):
     """{package: its recipe's package}: a part's (part-of), and a recipe's
     own package, itself (PARTS: one recipe, several packages, built by its
