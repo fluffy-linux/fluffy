@@ -267,13 +267,18 @@ def world_rows(packages, targets):
     outside the NEEDS closure of targets (the rows' X-fluffy.needs), a
     build-only part, which nothing a system installs NEEDS.  Every other
     package stays, a part NEEDed or not: so the manifest is closed under
-    NEEDS, as a system installs it."""
+    NEEDS, as a system installs it.  A mirror of common.sh's needs_closure
+    (NOTES, "One closure, in common.sh") for a native plan alone, which
+    has no -passN build: a -passN NEED (a cross plan's, which needs_closure
+    -f reads as its final) is refused, not read some other way."""
     by = {p["name"]: p for p in packages}
     closure, todo = set(), list(targets)
     while todo:
         n = todo.pop()
         if n in closure:
             continue
+        if re.search(r"-pass[0-9]+$", n):
+            fatal(f"promote: the plan's packages NEED {n}, a -passN build: a native world has none")
         if n not in by:
             fatal(f"promote: the plan's packages NEED {n}, which has no row")
         closure.add(n)
