@@ -756,7 +756,10 @@ has_id() {
 # what a build needs that the root lacks: its users and groups, and hosts,
 # protocols and services, which glibc reads at those paths (libstdc++'s
 # resolver tests look up localhost/http).  A system's own come from
-# /sw/*/etc; a build's /sw holds only its BUILD_NEEDS.
+# /sw/*/etc; a build's /sw holds only its BUILD_NEEDS.  And the host's
+# resolv.conf, a copy, whatever the root's is: PREPARE fetches the
+# sources in the root (build_in_root), on the host's network (a phase
+# after it has none: sandbox_ns).
 mount_chroot_etc() {
     local chroot_etc="$FLUFFY/run/.chroot-etc"
     mkdir "$chroot_etc"
@@ -846,45 +849,17 @@ https           443/udp
 EOF
     fi
 
+    if test -f /etc/resolv.conf
+    then
+        rm -f -- "$chroot_etc/resolv.conf"
+        cp -L -- /etc/resolv.conf "$chroot_etc/resolv.conf"
+    fi
+
     call mount "string:$chroot_etc" "string:$FLUFFY/etc" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
 
-# mount_chroot_resolv: the host's resolv.conf bound at resolved's stub in
-# the root and wherever the root's /etc/resolv.conf leads (a link to the
-# stub made if it has none).  Bound, not copied into /etc: Fluffy's
-# /etc/resolv.conf is a link to resolved's stub, which the root keeps.
-mount_chroot_resolv() {
-    local stub="$FLUFFY/run/systemd/resolve/stub-resolv.conf" dst="$FLUFFY/etc/resolv.conf"
-    if ! test -f /etc/resolv.conf
-    then
-        return 0
-    fi
-    mkdir -p "${stub%/*}"
-    touch "$stub"
-    call mount string:/etc/resolv.conf "string:$stub" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
-    if test ! -L "$dst" && test ! -s "$dst"
-    then
-        ln -snf ../run/systemd/resolve/stub-resolv.conf "$dst"
-    fi
-    if test -L "$dst"
-    then
-        dst="$(link_in_root /etc/resolv.conf)"
-        if test "$dst" == "$stub"
-        then
-            return 0
-        fi
-        if test -L "$dst"
-        then
-            fatal "refusing to follow nested symlink for resolv.conf target: $dst"
-        fi
-        mkdir -p "${dst%/*}"
-        touch "$dst"
-    fi
-    call mount string:/etc/resolv.conf "string:$dst" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
-}
-
 # root_mounts: FLUFFY's root made ready to chroot into: its API file
-# systems, /dev/shm, its own /etc and resolv.conf, the checkout at its
+# systems, /dev/shm, its own /etc (resolv.conf the host's), the checkout at its
 # own path, and the store over its /var/sw (setup's: the lines' paths
 # hold in the root as outside it).  root_enter: chroot, and to the
 # root's /.
@@ -899,7 +874,6 @@ root_mounts() {
     call mount string:tmpfs "string:$FLUFFY/var/tmp" string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=1777
     mount_chroot_shm
     mount_chroot_etc
-    mount_chroot_resolv
     call mount "string:$checkout" "string:$FLUFFY$checkout" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     call mount string:/var/sw "string:$FLUFFY/var/sw" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
