@@ -1,0 +1,89 @@
+// ci/unkernel-boot.mjs SDK KERNEL SEEDDIR: the seed ci/unkernel-seed made
+// in SEEDDIR (its seed.json), booted as the page boots it, under Node:
+// Unkernel's kernel KERNEL (vmlinux32.wasm, sw/unkernel's) through the
+// SDK at SDK (sw/unkernel's part unkernel-sdk: SDK/js/node.js), with no
+// initramfs, the seed the first disk, read-only, and a data disk made
+// from the template (its sprout) the second, on the kernel's line the
+// page gives it.  Then, once the console says "login:": Fluffy's own
+// PID 1 (/swmount's exec of nitro) on the two-device root, the group
+// system holding unkernel-system alone, and kwtty up (the SDK's vm.exec
+// works: these checks are its); nitro's poweroff, and the kernel's exit.
+// The seed job's boot test (NOTES, "Unkernel boots Fluffy as a machine
+// does": a recipe's CHECK has its packages only as mounts, not as a
+// seed).  Exits 0 when every check passed; the console goes to stdout.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const [sdk, kernel, dir] = process.argv.slice(2);
+if (!sdk || !kernel || !dir) {
+	console.error("usage: node ci/unkernel-boot.mjs SDK KERNEL SEEDDIR");
+	process.exit(2);
+}
+// The page's line (sw/unkernel-page.html): the seed /dev/wda, its sprout
+// /dev/wdb, mounted by the kernel as one root; Fluffy's PID 1.
+const CMDLINE = "console=hvc0 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb rw init=/swmount";
+const { createKernel, openDisk, createImageFromKwsparse } = await import(path.resolve(sdk, "js/node.js"));
+const man = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unkernel-boot-"));
+const data = path.join(tmp, "data.img");
+await createImageFromKwsparse(data, fs.readFileSync(path.join(dir, man.data.file)));
+
+const t0 = performance.now();
+const s = () => ((performance.now() - t0) / 1000).toFixed(1) + " s";
+const say = (m) => console.error(`unkernel-boot: ${m} (${s()})`);
+let out = "";
+let failed = 0;
+const check = (ok, what) => {
+	say(`${ok ? "ok" : "FAIL"}: ${what}`);
+	if (!ok) failed++;
+};
+const vm = await createKernel({
+	kernel, initrd: null, cmdline: CMDLINE, memoryMiB: 1024,
+	disks: [await openDisk(path.join(dir, man.seed.file), { readOnly: true }), await openDisk(data)],
+	log: (m) => console.error(`[host] ${m}`),
+});
+vm.onOutput((b) => {
+	const t = Buffer.from(b).toString();
+	out += t;
+	process.stdout.write(t);
+});
+const until = (re, secs) => new Promise((resolve, reject) => {
+	const t = setInterval(() => {
+		if (re.test(out)) {
+			clearInterval(t);
+			resolve();
+		}
+	}, 20);
+	setTimeout(() => {
+		clearInterval(t);
+		reject(new Error(`no ${re} on the console in ${secs} s`));
+	}, secs * 1000);
+});
+const sh = async (cmd) => {
+	const r = await vm.exec("/sw/bash/bin/bash", ["-c", `export PATH='/sw/*/bin'; ${cmd}`], { user: "root", timeout: 60000 });
+	return Buffer.from(r.stdout).toString().trim();
+};
+try {
+	await until(/login: $/m, 300);
+	say("login: on the console");
+	check(/^\/sw\/nitro\/bin\/nitro /.test(await sh("tr '\\0' ' ' < /proc/1/cmdline")), "PID 1 is nitro (exec'd by /swmount)");
+	check(await sh("findmnt -no FSTYPE /") === "btrfs", "the root is btrfs");
+	// (The kernel's view: base has no btrfs-progs.)
+	check(await sh("ls /sys/fs/btrfs/*/devices | sort | tr '\\n' ' '") === "wda wdb", "the root is the seed and its sprout");
+	check(await sh("awk '$1 == \"none\"' /etc/sw/fstab") === 'none system none X-fluffy.needs="unkernel-system" 0 0', "the group system holds unkernel-system alone");
+	// (nitro starts it with the rest; up within seconds.  Read here:
+	// base has no grep.)
+	let list = "";
+	for (let i = 0; i < 30 && !/^UP kwtty /m.test(list); i++)
+		list = await sh("sleep 1; nitroctl list");
+	check(/^UP kwtty /m.test(list), "kwtty is up");
+	vm.exec("/sw/nitro/bin/poweroff", [], { user: "root" }).catch(() => {});
+	const x = await Promise.race([vm.exited, new Promise((r) => setTimeout(() => r("timeout"), 60000))]);
+	check(x !== "timeout", `the kernel exited after nitro's poweroff (${JSON.stringify(x)})`);
+} catch (e) {
+	check(false, e.message);
+}
+fs.rmSync(tmp, { recursive: true, force: true });
+say(failed ? `${failed} check(s) failed` : "every check passed");
+process.exit(failed ? 1 : 0);
