@@ -754,12 +754,13 @@ root_of() {
 }
 
 # grub.cfg's, the user's own: grub_head, put at its top as it is (video
-# mode, fonts, a serial terminal, the timeout), grub_cmdline, kernel
+# mode, fonts, a serial terminal, the default and the timeout; bootstrap.sh
+# gives a root the checkout's), grub_cmdline, kernel
 # options added to every entry (a serial console), and grub_tail, put at
 # its end as it is (the user's own entries: another OS), and
 # grub_entries, more entries for the system as it is, each line NAME
 # OPTIONS (libvirt root=/dev/sda1: the kernel's last root= is the one it
-# takes), after the first; each optional.  Where swctl's snapshots are
+# takes), after the first; each optional but the head.  Where swctl's snapshots are
 # (snapshots), each booted by an entry of its own.
 grub_head=/etc/sw/grub.head
 grub_cmdline=/etc/sw/cmdline
@@ -859,6 +860,12 @@ write_grub() {
         log "grub: no /sw/linux in $root/etc/sw/fstab: $cfg left as it is"
         return 0
     fi
+    # (The head's one source is bootstrap.sh's copy of the checkout's
+    # boot/grub/grub.head: none is a loud error, before any image goes.)
+    if ! test -f "$root$grub_head"
+    then
+        fatal "grub: no $root$grub_head (bootstrap.sh gives a root boot/grub/grub.head): $cfg left as it is"
+    fi
     if test -f "$root$grub_cmdline"
     then
         opts="$(< "$root$grub_cmdline")"
@@ -867,12 +874,7 @@ write_grub() {
     mkdir -p "$root/boot/grub"
     {
         echo "# generated from /etc/sw/fstab (write_grub): edit $grub_head, $grub_cmdline, $grub_entries and $grub_tail, not this"
-        if test -f "$root$grub_head"
-        then
-            cat "$root$grub_head"
-        else
-            printf 'set default=0\nset timeout=5\n'
-        fi
+        cat "$root$grub_head"
         printf '\ninsmod btrfs\ninsmod part_gpt\nsearch --no-floppy --fs-uuid --set=root %s\n\n' "${r[uuid]}"
         if ! image_parts "$linux" pkg s
         then
