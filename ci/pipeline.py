@@ -68,7 +68,7 @@ step's), each end state's boot tests:
                 the base a system boots)
   unkernel-boot-test
                 unkernel-world's: the seed of unkernel-system made from
-                the world's rows (ci/unkernel-seed --rows) and booted
+                the world's rows (ci/unkernel-seed --deploy) and booted
                 under Node, on Unkernel's kernel, through its SDK, as
                 the page boots it (ci/unkernel-boot.mjs)
   (a wait)
