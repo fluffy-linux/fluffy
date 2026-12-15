@@ -39,7 +39,10 @@ written: a phase that outgrows its build fails loudly before it starts.
                 --converge (the converge build's): its image of this round
                 (2, or 3: FLUFFY_CI_ROUND) to build, with the round
                 before's world as native-1, compared with that world's
-                image (ci/step converge-build)
+                image (ci/step converge-build); after the converge-<pkg>
+                steps of the packages it waits for (PLAN's after=, the
+                round's: swbuild plan --round-1, its cross ancestors) that
+                are converged here too (--converge), as build-<pkg>'s
   boot-test, boot-test-system
                 --boot-tests (the converge build's round 3): the boot
                 tests of the gates below, on round 2's world
@@ -271,11 +274,12 @@ class Steps:
             fatal(f"ci/pipeline.py: {pkg} has no check in the plan")
         return out
 
-    def converge(self, pkg):
+    def converge(self, pkg, deps):
+        """converge-PKG, after the converge steps of deps."""
         if self.plan["mode"] != "native":
             fatal("ci/pipeline.py: converge is native")
         return [self.step(f"converge-{pkg}", f"{self.cmd} converge-build {self.recipe(pkg)}",
-                          artifact_paths=["converge/*.squashfs"])]
+                          [f"converge-{d}" for d in deps], artifact_paths=["converge/*.squashfs"])]
 
     def converged(self):
         """The wait, then converged: the converge build's round decided,
@@ -413,20 +417,22 @@ def write(steps, args):
                 fatal(f"ci/pipeline.py: no package {pkg} in the plan")
         asked[kind] = {recipe[p] for p in getattr(args, kind)}
     built, after = asked["build"], fluffyci.plan.after(steps.plan)
+    cone = built | asked["converge"]
     checks = {p["name"]: p for p in steps.plan["packages"]}
-    # What each build here waits for, all the way down, within the cone:
-    # a build step depends on those of its own that none of the others
-    # already waits for (fewer keys, the same order).
+    # What each build (or converge) here waits for, all the way down,
+    # within the cone: its step depends on those of its own that none of
+    # the others already waits for (fewer keys, the same order).
     below, units = {}, []
     for p in (p["name"] for p in steps.plan["packages"] if "part-of" not in p):
-        direct = [d for d in after[p] if d in built]
+        direct = [d for d in after[p] if d in cone]
         below[p] = set(direct).union(*(below[d] for d in direct))
+        deps = [d for d in direct if not any(d in below[e] for e in direct)]
         if p in built:
-            units.append(steps.build(p, [d for d in direct if not any(d in below[e] for e in direct)]))
+            units.append(steps.build(p, deps))
         if p in asked["check"] or (args.check_builds and p in built and (checks[p]["check"] or checks[p]["checks"])):
             units.append(steps.check(p, p in built))
         if p in asked["converge"]:
-            units.append(steps.converge(p))
+            units.append(steps.converge(p, deps))
     if args.boot_tests:
         units.append(steps.boot_tests())
     gates = steps.gates() if args.gates else steps.converged() if args.converged else []

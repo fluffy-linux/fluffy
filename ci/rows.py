@@ -10,11 +10,17 @@ rows.py --split FSTAB DIR PKG...: each PKG's line in FSTAB (the one
 naming its image: fluffyci.fstab.by_package) as the fstab DIR/PKG,
 alone: the row CI stores for it.
 
+rows.py --over OUT BASE FSTAB...: BASE's lines, but each package's line
+in the FSTABs (by_package) in place of BASE's, as merged lines are (a
+converge-build step's: the round before's world, but this round's rows
+of the cross ancestors its build mounts).
+
 rows.py --of PLAN PKG...: the packages whose lines PKGs' builds take,
 printed a line each: every package of the recipes each build step waits
 for in PLAN (swbuild plan's records in a file: its after=), and of what
-those wait for, all the way down (cross, all they mount; natively, rule
-(2)'s alone), PKGs' own left out.  rows.py --own PLAN PKG: PKG's recipe's
+those wait for, all the way down (cross, all they mount; natively, what
+they mount from this build: the cross ancestors', rule (2)'s, the build
+tool's), PKGs' own left out.  rows.py --own PLAN PKG: PKG's recipe's
 packages, its own and its parts' (PARTS), a line each: what its build
 step makes.  rows.py --every PLAN: every package of PLAN, a line each."""
 import os
@@ -25,13 +31,22 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, fstab, plan  # noqa: E402
 
 
-def merge(out, paths):
+def merge(out, paths, rows=()):
+    """The lines of the fstabs paths, and rows, each once, as out."""
     by_file = {}
-    for path in paths:
-        for row in fstab.lines(path):
-            if by_file.setdefault(row["source"], row) != row:
-                fatal(f"rows: two lines of {row['source']} ({path})")
+    for path, row in [(p, r) for p in paths for r in fstab.lines(p)] + [("", r) for r in rows]:
+        if by_file.setdefault(row["source"], row) != row:
+            fatal(f"rows: two lines of {row['source']} ({path or 'over'})")
     fstab.write(out, [by_file[s] for s in sorted(by_file)])
+
+
+def over(out, base, paths):
+    new = {}
+    for path in paths:
+        new.update(fstab.by_package(path))
+    old = fstab.by_package(base)
+    gone = [old[p] for p in new if p in old]
+    merge(out, [], [r for r in fstab.lines(base) if r not in gone] + list(new.values()))
 
 
 def split(lines, d, pkgs):
@@ -66,9 +81,12 @@ def own(plan_file, pkg):
 
 
 def main(args):
-    usage = f"Usage: {sys.argv[0]} OUT FSTAB... | --split FSTAB DIR PKG... | --of PLAN PKG... | --own PLAN PKG | --every PLAN"
+    usage = (f"Usage: {sys.argv[0]} OUT FSTAB... | --split FSTAB DIR PKG... | --over OUT BASE FSTAB... "
+             "| --of PLAN PKG... | --own PLAN PKG | --every PLAN")
     if args[:1] == ["--split"] and len(args) >= 3:
         split(args[1], args[2], args[3:])
+    elif args[:1] == ["--over"] and len(args) >= 4:
+        over(args[1], args[2], args[3:])
     elif args[:1] == ["--of"] and len(args) >= 3:
         of(args[1], args[2:])
     elif args[:1] == ["--own"] and len(args) == 3:

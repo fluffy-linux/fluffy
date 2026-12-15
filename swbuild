@@ -1815,15 +1815,18 @@ format_recipe_mime() {
 # for one built here (pkg_img_chk's); the build tool, swbuild, is the one
 # mount point taken otherwise by some builds (mount_src).  round_2: the
 # native-1 given is this build's own round 1 (--round-1, converge's).
-# The order skips cycles: no build waits on what it mounts but by rule 2
-# and the build tool's special case.
+# cross_before: by "RECIPE ANCESTOR", the native order taken from the
+# cross plan (cross_order): a build mounts this round's image of each
+# cross ancestor (mount_src).  The order skips cycles: no build waits on
+# what it mounts but by the cross order, rule 2 and the build tool's
+# special case.
 plan_native="" native_1="" cross_world="" round_2=""
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=() pkg_checks=()
 declare -A pkg_recipe=() pkg_parts=()
 declare -A pkg_mounts=() bneeds_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=() cache_tag=()
-declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=()
+declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=() cross_before=()
 
 # with_parts VAR RECIPE...: into VAR, RECIPEs' packages, each recipe's
 # own then its parts' (pkg_parts), in RECIPEs' order.
@@ -2326,9 +2329,10 @@ root_recipes() {
 # .built tag counts too.  --defer-check [--rebuild]: build_deferred.
 #
 # Natively, swbuild build [--native-1 FSTAB] --cross FSTAB RECIPE...: only
-# RECIPEs' packages, and those built here by rule 2 that they mount
-# (native_targets); every other mount is taken as rule A says
-# (plan_native_from), by the build's own lines (native_inputs).  Converge's
+# RECIPEs' packages, and those they mount from this build, recursively
+# (native_targets: their cross ancestors, rule 2's); every other mount is
+# taken as rule A says (plan_native_from), by the build's own lines
+# (native_inputs).  Converge's
 # round 2 gives --round-1 FSTAB for --native-1 FSTAB (world_opts).
 cmd_build() {
     local rebuild=""
@@ -2428,14 +2432,36 @@ cmd_build() {
 # own round 1: its swbuild is this build's already, and every mount,
 # the tool's too, is native-1's, as converge's comparison needs.
 #
+# The native order (the user, 2026-12-15: "Let's order native like
+# cross"; NOTES, "Native builds and dependency cycles"): a native build
+# mounts this round's image of each package whose final is a cross
+# ancestor of its own (cross_before: its cross build waits for that
+# package's, all the way down), so that a change goes as far in one
+# round as cross takes it in one build; the previous round's of the rest
+# (round 1: rule A, mount_from; round N: round N-1's world, --round-1).
+# A build of the round so waits for the build of each cross ancestor it
+# mounts; acyclic, as the cross plan is.  Not swbuild's own build: it
+# takes every mount from the previous round, the build tool's with them
+# (above), since every other build waits for it (its cross ancestors
+# glibc, xz, ... would wait for it in turn: a cycle), and its image,
+# the checkout's files, doesn't depend on what it mounts.
+#
 # mount_src VAR PKG M: into VAR, where PKG's build takes its mount M from:
-# mount_from's (rule A), but for the build tool (above), this build's.
+# this build's when M's recipe is a cross ancestor of PKG's, else
+# mount_from's (rule A); and for the build tool (above), this build's.
 mount_src() {
     local -n __ms="$1"
     __ms="${mount_from[$3]}"
-    if test "$3" == swbuild && test "${pkg_recipe[$2]}" != swbuild && test -z "$round_2"
+    if test "${pkg_recipe[$2]}" == swbuild
+    then
+        return 0
+    fi
+    if test "$3" == swbuild && test -z "$round_2"
     then
         __ms="swbuild:build:swbuild"
+    elif test -n "${cross_before[${pkg_recipe[$2]} ${pkg_recipe[$3]}]:-}"
+    then
+        __ms="${__ms%%:*}:build:$3"
     fi
 }
 
@@ -2474,9 +2500,9 @@ built_here_step() {
 }
 
 # native_targets CMD: natively, the packages to build (or check): the
-# targets' recipes, and those built here by rule 2 that they mount,
-# recursively, each with its parts; every other package of the plan an
-# input (plan_state).
+# targets' recipes, and those they mount from this build (mount_src: their
+# cross ancestors, rule 2's, the build tool), recursively, each with its
+# parts; every other package of the plan an input (plan_state).
 native_targets() {
     local pkg
     local -a want_l=()
@@ -2992,14 +3018,64 @@ world_finals() {
     done
 }
 
+# cross_order: natively, the cross plan of the native plan's recipes the
+# cross world has a final of (world_cross: what the cross build built; a
+# native-only recipe, which refuses CROSS, has none, and so no cross
+# ancestor: every mount of its build is the previous round's), a line a
+# recipe of that plan: the recipe, then the recipes its cross build waits
+# for, all the way down (the recipes of what it mounts, and theirs).  Run
+# in a subshell, the cross plan's arrays its own.
+cross_order() (
+    local pkg name r m d x
+    local -a paths=()
+    local -A anc=() u=()
+    for pkg in "${order[@]}"
+    do
+        mount_name name "$pkg"
+        if test "${pkg_recipe[$pkg]}" == "$pkg" && test -n "${world_cross[$name]:-}"
+        then
+            paths+=("${pkg_dir[$pkg]}/$pkg")
+        fi
+    done
+    if (( ${#paths[@]} == 0 ))
+    then
+        return 0
+    fi
+    export CROSS=1
+    plan_native="" pkg_mounts=() bneeds_mounts=() plan_run=()
+    plan_pkgs "${paths[@]}"
+    # (The cross plan's order puts each recipe after what it mounts.)
+    for r in "${order[@]}"
+    do
+        if test "${pkg_recipe[$r]}" != "$r"
+        then
+            continue
+        fi
+        plan_mounts "$r"
+        u=()
+        for m in ${pkg_mounts[$r]}
+        do
+            d="${pkg_recipe[$m]}"
+            u["$d"]=1
+            for x in ${anc[$d]:-}
+            do
+                u["$x"]=1
+            done
+        done
+        anc["$r"]="${!u[*]}"
+        printf '%s %s\n' "$r" "${anc[$r]}"
+    done
+)
+
 # plan_native_from CMD: natively, each mount point a build of the plan
 # mounts taken by rule A (NOTES, "Native builds and dependency cycles")
 # from (1) native-1, the last native world (none, or empty: bootstrap),
 # (2) else this build, if its package builds natively (every mount point
 # its build mounts is in native-1 or so built itself: the least such set),
 # (3) else the cross world; else fatal.  Into mount_from and pkg_in_chk;
-# the order made to build (2)'s packages, and the build tool (mount_src),
-# before what mounts them.
+# the cross order into cross_before (cross_order); the order made to
+# build each package before what mounts it from this build (mount_src:
+# its cross ancestors, (2)'s packages, the build tool).
 plan_native_from() {
     local pkg m name chk grew=1
     local -A built=()
@@ -3040,6 +3116,19 @@ plan_native_from() {
         done
     fi
     world_finals world_cross "$cross_world"
+    # The cross order: each recipe's cross ancestors, by pair.
+    local out r a x
+    if ! out="$(cross_order)"
+    then
+        exit 1
+    fi
+    while read -r r a
+    do
+        for x in $a
+        do
+            cross_before["$r $x"]=1
+        done
+    done <<< "$out"
     # Each package's mount point's name, once.
     local -A at=()
     for pkg in "${order[@]}"
@@ -3111,8 +3200,8 @@ plan_native_from() {
             done
         done
     fi
-    # Each package after what it mounts from this build: each recipe
-    # after the recipes of those, its parts after it (with_parts).
+    # Each package after what it mounts from this build (mount_src): each
+    # recipe after the recipes of those, its parts after it (with_parts).
     local was="${order[*]}"
     local -a recipes=()
     for pkg in "${order[@]}"
@@ -3160,11 +3249,14 @@ plan_native_from() {
 # none, and a build waits for the build step of the recipe of each
 # package it mounts.
 #
-# Natively, swbuild plan [--native-1 FSTAB] --cross FSTAB RECIPE...: every
-# package builds once, its build's mounts taken by rule A
-# (plan_native_from) and the build tool's special case (mount_src);
-# from= says where, per mount point MOUNT: MOUNT:native-1,
-# MOUNT:build:PKG or MOUNT:cross; only builds here order steps.
+# Natively, swbuild plan [--native-1|--round-1 FSTAB] --cross FSTAB
+# RECIPE...: every package builds once, its build's mounts taken in the
+# native order (mount_src: a cross ancestor's this round's, the rest by
+# rule A, plan_native_from) and the build tool's special case; from= says
+# where, per mount point MOUNT: MOUNT:build:PKG, this build's (this
+# round's), or the previous round's, MOUNT:native-1 (with --round-1, the
+# round before's world) or MOUNT:cross; only builds here order steps,
+# and how many mounts each way is said once (stderr).
 cmd_plan() {
     world_opts "$@"
     shift "$world_n"
@@ -3186,6 +3278,7 @@ cmd_plan() {
         plan_native_from plan
     fi
     printf 'plan\t1\tmode=%s\ttargets=%s\n' "$mode" "${t// /,}"
+    local here=0 before=0
     for pkg in "${order[@]}"
     do
         plan_mounts "$pkg"
@@ -3202,8 +3295,10 @@ cmd_plan() {
                 f+=",$from"
                 if ! [[ "$from" == *:build:* ]]
                 then
+                    before=$(( before + 1 ))
                     continue
                 fi
+                here=$(( here + 1 ))
             fi
             if test -z "${after[${pkg_recipe[$x]}]:-}"
             then
@@ -3240,6 +3335,15 @@ cmd_plan() {
         fi
     done
     printf '%s\n' "${steps[@]}"
+    if test -n "$plan_native"
+    then
+        local was="native-1"
+        if test -n "$round_2"
+        then
+            was="native-1, the round before's world"
+        fi
+        log "plan: $here mounts of builds in this one, $before of the previous round's ($was, or cross): from="
+    fi
 }
 
 # swbuild resolve --fstab FILE RECIPE... (CI's plan and converge steps):

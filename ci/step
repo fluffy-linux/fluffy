@@ -60,10 +60,14 @@
 #                       checksum is round 1's is converged as it is, one
 #                       whose round-2 image is cached is compared with
 #                       round 1's (ci/cache.py converged), and each one
-#                       left, whose image is to be built, a converge-build
-#                       step uploaded (converge-PKG), then converged; or,
-#                       with none to build, the round decided at once, as
-#                       converged decides it
+#                       left, whose image is to be built or which waits
+#                       for one (a cross ancestor it mounts: swbuild's
+#                       native order), a converge-build step uploaded
+#                       (converge-PKG), each after those of the cross
+#                       ancestors it mounts, with the round's rows of
+#                       every package resolved (round-2:fstab:PKG), then
+#                       converged; or, with none to build, the round
+#                       decided at once, as converged decides it
 #   converged RECIPE... natively, once the round's converge-build steps
 #                       have passed: the round resolved again, every
 #                       image cached by now, and decided: each the round
@@ -74,10 +78,14 @@
 #   converge-build RECIPE
 #                       natively, round 2 (or 3) of one package:
 #                       ci/cache.py converge RECIPE, with the round
-#                       before's world as the store's fstab and as
-#                       --round-1: every mount that round's image; its
-#                       image published, and in round 3 it must be round
-#                       2's
+#                       before's world as --round-1, and as the store's
+#                       fstab but for the round's rows of the cross
+#                       ancestors its build mounts, all the way down: every
+#                       mount that round's image, but theirs, this
+#                       round's; its image published, and in round 3 it
+#                       must be round 2's; its rows of the round stored
+#                       (round-2:fstab:PKG, round-3:fstab:PKG), for the
+#                       converge-build steps after it
 #   install-test        natively, install-test.sh of this build's world,
 #                       once promoted (held: world.<commit>): swctl's
 #                       upgrade, add world and remove world, each
@@ -108,7 +116,8 @@
 # own (ci/pipeline.py, Phases); then the join.  So a phase's meta-data keys
 # are its build's own; a native build's seed's alone have seed: before
 # them (seed:fstab:PKG), seed- before the agent's copies, and the
-# converge build's round 2's, round-2: (round-2:fstab:PKG, round-2-).
+# converge build's rounds', round-2: and round-3: (round-2:fstab:PKG;
+# round-2- and round-3- before the agent's copies).
 #
 # A step's rows are assembled from the packages' own lines (rows): the
 # keys it needs and its agent hasn't read yet, 8 at a time, each kept in
@@ -151,17 +160,29 @@
 # Round 3 (the user, 2026-12-14: "Round 3 iff round 2 didn't converge",
 # GCC's three-stage comparison, paid only when needed): when round 2
 # gives any image but round 1's, the converge build's step that finds it
-# (converge, or converged) stores round 2's rows of each package of the
-# recipes it changed (round-2:fstab:PKG, the converge build's own
-# meta-data, and the list, round-2:changed) and resolves round 3 with round
-# 2's world (round 1's rows, but those) as --round-1: early cutoff builds
-# only what round 2 changed, and what mounts it.  Every step it uploads
+# (converge, or converged) stores round 2's rows of every package
+# (round-2:fstab:PKG, the converge build's own meta-data) and the list of
+# each package of the recipes it changed, round-2:changed, and resolves
+# round 3 with round 2's world (round 1's rows, but those of the packages
+# changed) as --round-1: early cutoff builds only what round 2 changed,
+# and what mounts it.  Every step it uploads
 # carries FLUFFY_CI_ROUND=3 (its keys round-3-: ci/pipeline.py), and takes
 # round 2's world as the world (world_rows): round 3's converge-build
 # steps and converged, whose images must be round 2's; the checks of the
 # recipes changed, on their round-2 images, which the world now holds and
 # no check has passed yet; the boot tests, again; and the gates, which
 # promote round 2's world.
+#
+# The rounds' order (the user, 2026-12-15: "Let's order native like
+# cross"): a native build mounts this round's image of each cross
+# ancestor (swbuild's native order: the plan's after=), the round before's
+# of the rest.  In round 1, the native build, a build step waits for the
+# build steps of those, as for rule (2)'s.  In rounds 2 and 3 (the round's
+# plan: round_plan) a converge-build step waits for those of the cross
+# ancestors its build mounts (ci/pipeline.py), and takes their rows of the
+# round (round-2:fstab:PKG, round-3:fstab:PKG: set by their own steps, or,
+# for one the round resolved, by the step that uploaded the round), as a
+# build step of round 1 takes fstab:PKG.
 #
 # A verify build (FLUFFY_VERIFY=1; see ci/pipeline.py) pins the commit's
 # own world instead (ci/worlds.py own: the world verified, and natively
@@ -252,7 +273,7 @@ then
     round=3
 fi
 worlds_kept="$here/${ns//:/-}worlds"
-plan_file="" targets_file="" rows_dir=""
+plan_file="" targets_file="" rows_dir="" round_plan_file="" targets=()
 tmp="$(mktemp -d)"
 rows_batch=10 # rows a meta-data set-batch request sets: the most Buildkite takes ("Too many items (maximum 10)", build 264; its documentation gives no limit)
 
@@ -260,7 +281,7 @@ rows_batch=10 # rows a meta-data set-batch request sets: the most Buildkite take
 # written.  (What it wrote as root in the checkout, the agent's
 # pre-checkout hook gives back to the agent's user: ci/gha-agent.sh.)
 cleanup() {
-    rm -rf "$tmp" "$worlds_kept.$$" "${plan_file:+$plan_file.$$}" "${targets_file:+$targets_file.$$}"
+    rm -rf "$tmp" "$worlds_kept.$$" "${plan_file:+$plan_file.$$}" "${targets_file:+$targets_file.$$}" "${round_plan_file:+$round_plan_file.$$}"
 }
 trap cleanup EXIT
 
@@ -321,10 +342,10 @@ agent() {
 export -f agent
 
 # plan_kept: into plan_file, the agent's plan of the build's targets (the
-# meta-data ${ns}targets, kept too): swbuild plan, with the worlds (wargs:
-# worlds first, natively), once an agent.
+# meta-data ${ns}targets, kept too, and read into targets): swbuild plan,
+# with the worlds (wargs: worlds first, natively), once an agent.
 plan_kept() {
-    local -a targets=()
+    local t
     kept targets_file targets
     kept plan_file plan
     if ! test -e "$targets_file"
@@ -332,24 +353,44 @@ plan_kept() {
         agent /dev/null "$targets_file.$$" meta-data get "${native_build[@]}" "${ns}targets"
         mv -f "$targets_file.$$" "$targets_file"
     fi
+    # (One a line; an empty line is none: buildkite-agent's meta-data get
+    # adds a newline of its own to the value, build 265.)
+    targets=()
+    while IFS= read -r t
+    do
+        if test -n "$t"
+        then
+            targets+=("$t")
+        fi
+    done < "$targets_file"
     if ! test -e "$plan_file"
     then
-        # (One a line; an empty line is none: buildkite-agent's meta-data
-        # get adds a newline of its own to the value, build 265.)
-        local t
-        while IFS= read -r t
-        do
-            if test -n "$t"
-            then
-                targets+=("$t")
-            fi
-        done < "$targets_file"
         if ! bash ./swbuild plan "${wargs[@]}" "${targets[@]}" > "$plan_file.$$"
         then
             echo "ci/step: swbuild plan of ${targets[*]} failed: no plan kept" >&2
             exit 1
         fi
         mv -f "$plan_file.$$" "$plan_file"
+    fi
+}
+
+# round_plan FILE: into round_plan_file, the plan of the converge build's
+# rounds: the targets' (plan_kept), with FILE, the round before's world,
+# as --round-1 (swbuild plan): a build waits for (after=) the builds of
+# the cross ancestors it mounts, this round's, and takes every other
+# mount from FILE.  The same plan whichever round's world FILE is (each
+# has every package's line), so kept once an agent, as plan_kept's.
+round_plan() {
+    plan_kept
+    kept round_plan_file round-plan
+    if ! test -e "$round_plan_file"
+    then
+        if ! bash ./swbuild plan --round-1 "$1" --cross "$tmp/worlds/cross.fstab" "${targets[@]}" > "$round_plan_file.$$"
+        then
+            echo "ci/step: swbuild plan of the rounds of ${targets[*]} failed: no plan kept" >&2
+            exit 1
+        fi
+        mv -f "$round_plan_file.$$" "$round_plan_file"
     fi
 }
 
@@ -405,6 +446,15 @@ rows() {
 needs() {
     plan_kept
     mapfile -t pkgs < <(python3 -I ci/rows.py --of "$plan_file" "$@")
+}
+
+# round_needs FILE PKG: into pkgs, what PKG's build waits for in the
+# converge build's rounds, all the way down (rows.py --of), by their plan
+# (round_plan FILE): the cross ancestors it mounts, this round's.
+round_needs() {
+    round_plan "$1"
+    python3 -I ci/rows.py --of "$round_plan_file" "$2" > "$tmp/needs"
+    mapfile -t pkgs < "$tmp/needs"
 }
 
 # own PKG: into made, the packages PKG's build makes, its own and its
@@ -576,9 +626,15 @@ round_1_world() {
 
 # round_2 CMD ARG...: CMD with round 2's rows: the meta-data's round-2:
 # keys (round-2:fstab:PKG), the converge build's own (no --build), kept
-# apart from round 1's (round-2-rows).
+# apart from round 1's (round-2-rows).  this_round CMD ARG...: the same,
+# with the rows of the round the step is of, 2 or 3 (round-3:, round-3-).
 round_2() {
     local ns="round-2:"
+    local -a native_build=()
+    "$@"
+}
+this_round() {
+    local ns="round-${round:-2}:"
     local -a native_build=()
     "$@"
 }
@@ -851,10 +907,13 @@ check|checked)
     if test -n "$round"
     then
         # The converge build's round 3: RECIPE's round-2 images, which
-        # round 2's world takes, checked as they were built, every mount
-        # round 1's (--round-1: no rule 2), its own lines round 2's.
+        # round 2's world takes, checked as they were built: its own
+        # lines round 2's, and those of the cross ancestors its build
+        # mounts (the round's plan, rows.py --of), every other mount
+        # round 1's (--round-1).
         round_1_world "$tmp/round-1.fstab"
-        round_2 rows "${made[@]}"
+        round_needs "$tmp/round-1.fstab" "${recipe##*/}"
+        round_2 rows "${made[@]}" "${pkgs[@]}"
         wargs=(--round-1 "$tmp/round-1.fstab" --cross "$tmp/worlds/cross.fstab")
     else
         needs "${recipe##*/}"
@@ -881,10 +940,11 @@ converge|converged)
     # As the agent's user, with no root: the round before's world is
     # every package's row (world_rows: round 1's, or in round 3 round
     # 2's), its native-1 too, and the round is resolved against them
-    # (natively there is no rule 2 then: every mount is native-1's, so no
-    # package of the round waits for another; --round-1, not --native-1,
-    # so that the build tool is native-1's too, the round before's, not
-    # the special case's built here: swbuild's mount_src).
+    # (natively there is no rule 2 then: every mount is native-1's but a
+    # cross ancestor's, this round's, so a package of the round waits only
+    # for those: swbuild's native order, the round's plan; --round-1, not
+    # --native-1, so that the build tool is native-1's too, the round
+    # before's, not the special case's built here: swbuild's mount_src).
     worlds
     world_rows
     took rows
@@ -903,16 +963,18 @@ converge|converged)
         cp "$tmp/in" "$tmp/before.fstab"
         cp "$tmp/in" "$tmp/after.fstab"
         wargs=(--round-1 "$tmp/before.fstab" --cross "$tmp/worlds/cross.fstab")
+        round_plan "$tmp/before.fstab"
         bash ./swbuild resolve --fstab "$tmp/after.fstab" "${wargs[@]}" "$@" > "$tmp/states"
         took "resolve (round ${round:-2})"
-        converges=() cached=() same=0
+        # (wait: a cross ancestor it mounts is to be built this round.)
+        converges=() cached=() resolved=() same=0
         while read -r pkg state _
         do
             case "$state" in
-                line) same=$(( same + 1 )) ;;
-                vetted|built) cached+=("$pkg") ;;
-                build) converges+=(--converge "$pkg") ;;
-                *) echo "ci/step: $kind: $pkg is $state in round ${round:-2}, where every mount is round $(( ${round:-2} - 1 ))'s" >&2; exit 1 ;;
+                line) same=$(( same + 1 )) resolved+=("$pkg") ;;
+                vetted|built) cached+=("$pkg") resolved+=("$pkg") ;;
+                build|wait) converges+=(--converge "$pkg") ;;
+                *) echo "ci/step: $kind: $pkg is $state in round ${round:-2}" >&2; exit 1 ;;
             esac
         done < "$tmp/states"
         echo "ci/step: round ${round:-2}: $same as they were, ${#cached[@]} cached, $(( ${#converges[@]} / 2 )) to build"
@@ -936,6 +998,12 @@ converge|converged)
                 echo "ci/step: converged: round ${round:-2}'s converge-build steps have passed, but ${converges[*]} still to build, $waited s after" >&2
                 exit 1
             fi
+            # The round's rows of every package it resolved, for the
+            # converge-build steps of those that mount them.
+            if (( ${#resolved[@]} > 0 ))
+            then
+                this_round store_rows "$tmp/after.fstab" "${resolved[@]}"
+            fi
             steps+=("${converges[@]}" --converged)
             break
         fi
@@ -953,14 +1021,17 @@ converge|converged)
             steps+=(--gates)
             break
         fi
-        # Round 2 changed: its rows of the recipes changed stored, and the
-        # list, for every step of round 3 to make round 2's world
-        # (world_rows); the checks of those recipes' round-2 images, not
+        # Round 2 changed: its rows stored, every package's (resolved by
+        # now), and the list of the recipes changed, for every step of
+        # round 3 to make round 2's world (world_rows: round 1's rows but
+        # theirs) and for the checks of those recipes' round-2 images, not
         # vetted or .checked yet (ci/cache.py unsettled, as the plan
-        # step's), and the boot tests, again, uploaded with round 3.
+        # step's), which take round 2's rows of what their builds mounted
+        # this round; the checks and the boot tests, again, uploaded with
+        # round 3.
         mapfile -t changed < "$tmp/changed"
         echo "ci/step: round 2 changed ${#changed[@]} packages: round 3, with round 2's world as native-1"
-        round_2 store_rows "$tmp/after.fstab" "${changed[@]}"
+        round_2 store_rows "$tmp/after.fstab" "${resolved[@]}"
         agent "$tmp/changed" /dev/null meta-data set "round-2:changed"
         python3 -I ci/cache.py unsettled "$plan_file" "$tmp/after.fstab" "${changed[@]}" > "$tmp/unsettled"
         while read -r pkg
@@ -977,7 +1048,7 @@ converge|converged)
     # build's 4,000.
     held "$jobs_key"
     mkdir "$tmp/up"
-    python3 -I ci/pipeline.py steps "$plan_file" --held "$held" "${steps[@]}" "$tmp/up" "$@" > "$tmp/count"
+    python3 -I ci/pipeline.py steps "$round_plan_file" --held "$held" "${steps[@]}" "$tmp/up" "$@" > "$tmp/count"
     read -r jobs uploads reserved < "$tmp/count"
     printf '%s\n' "$reserved" > "$tmp/reserved"
     agent "$tmp/reserved" /dev/null meta-data set "$jobs_key"
@@ -998,17 +1069,35 @@ converge-build)
     enter_build
     worlds
     world_rows
-    took rows
+    took world
     # The round before's world as native-1 (--round-1, as converge's), in
     # place of the pinned one; the cross world as pinned.
     cp "$tmp/in" "$tmp/before.fstab"
     wargs=(--round-1 "$tmp/before.fstab" --cross "$tmp/worlds/cross.fstab")
+    # The store's fstab: that world, but this round's rows of the cross
+    # ancestors its build mounts, all the way down (the round's plan:
+    # rows.py --of), each built by its own step before this one or
+    # resolved by the step that uploaded the round: as a build step of
+    # round 1 takes the rows of what its build waits for.
+    round_needs "$tmp/before.fstab" "${recipe##*/}"
+    if (( ${#pkgs[@]} > 0 ))
+    then
+        this_round rows "${pkgs[@]}"
+        python3 -I ci/rows.py --over "$tmp/store.fstab" "$tmp/before.fstab" "$tmp/in"
+        mv -f "$tmp/store.fstab" "$tmp/in"
+    fi
+    took rows
     bootstrap
     took bootstrap
     as_fstab
     took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py converge "${wargs[@]}" "$recipe"
     took cache.py
+    # Its rows of this round, its own and its parts', for the steps of
+    # the round that mount them.
+    own "${recipe##*/}"
+    this_round store_rows "$fstab" "${made[@]}"
+    took "meta-data set"
     echo "ci/step: $spent"
     ;;
 boot-test)
