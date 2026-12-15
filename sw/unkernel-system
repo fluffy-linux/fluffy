@@ -33,4 +33,15 @@ NEEDS=(
     unkernel-tools
 )
 
-BUILD_NEEDS=("${NEEDS[@]}")
+# coreutils: INSTALL's install.
+BUILD_NEEDS=("${NEEDS[@]}" coreutils)
+
+# The page's console, hvc0, logged in as root with no password (the user,
+# 2026-12-15: "Auto root login, yes"): the seed's root is locked, as
+# bootstrap leaves every root, and the machine is a browser tab's.
+# core-services' getty@ reads it (/sw/*/etc/getty/TTY.autologin); an
+# empty /etc/getty/hvc0.autologin turns it off.
+INSTALL() {
+    install -vdm0755 $DESTDIR/sw/unkernel-system/etc/getty
+    echo root > $DESTDIR/sw/unkernel-system/etc/getty/hvc0.autologin
+}

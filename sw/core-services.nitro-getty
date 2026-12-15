@@ -10,7 +10,30 @@
 # newest /sw, whole (a generation's tree never changes), and keeps it
 # until it logs out.  Every other mount is shared both ways with the
 # system's (core-services' SYS/setup).
+#
+# A console logged in with no password where a package says so: the user
+# in TTY.autologin, /etc/getty's first, else a package's
+# (/sw/*/etc/getty), as the system's other fragments are found; an empty
+# one at /etc/getty turns a package's off.  unkernel-system's hvc0: root,
+# Fluffy in a browser tab (the user, 2026-12-15: "Auto root login, yes").
+# base has none: no console of a machine logs in by itself.
 export PATH='/sw/*/bin'
+# agetty adds login's -f (no password asked) to the command line it makes
+# itself, not to ours (--login-options), so it is said there too.
+auto=() login='login --'
+for f in /etc/getty/"$1".autologin /sw/*/etc/getty/"$1".autologin
+do
+    if test -f "$f"
+    then
+        read -r user < "$f" || true
+        if test -n "${user:-}"
+        then
+            auto=(--autologin "$user")
+            login='login -f --'
+        fi
+        break
+    fi
+done
 case "$1" in
 tty[0-9]*)
     line=("$1" linux)
@@ -20,5 +43,5 @@ tty[0-9]*)
     ;;
 esac
 exec agetty --login-program /sw/util-linux/bin/nsenter \
-    --login-options '--mount=/proc/1/ns/mnt -- login -- \u' \
-    --noreset --noclear "${line[@]}"
+    --login-options "--mount=/proc/1/ns/mnt -- $login \\u" \
+    --noreset --noclear "${auto[@]}" "${line[@]}"

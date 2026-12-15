@@ -4,7 +4,11 @@
 // SDK at SDK (sw/unkernel's part unkernel-sdk: SDK/js/node.js), with no
 // initramfs, the seed the first disk, read-only, and a data disk made
 // from the template (its sprout) the second, on the kernel's line the
-// page gives it.  Then, once the console says "login:": Fluffy's own
+// page gives it.  Then, once the console has logged root in by itself
+// (unkernel-system's hvc0.autologin, the user's "Auto root login, yes":
+// agetty's "login: root (automatic login)", and root's shell on hvc0),
+// the machine's own ID, made by that first boot (the seed has none:
+// core-services' SYS/setup is its one place): Fluffy's own
 // PID 1 (/swmount's exec of nitro) on the two-device root, the group
 // system holding unkernel-system alone, kwtty up (the SDK's vm.exec
 // works: these checks are its), and the kernel's release naming it
@@ -67,8 +71,14 @@ const sh = async (cmd) => {
 	return Buffer.from(r.stdout).toString().trim();
 };
 try {
-	await until(/login: $/m, 300);
-	say("login: on the console");
+	await until(/login: root \(automatic login\)/, 300);
+	say("root logged in on the console by itself");
+	// root's shell on hvc0: the processes whose input is the console.
+	let shells = "";
+	for (let i = 0; i < 30 && !/^0 -?bash$/m.test(shells); i++)
+		shells = await sh("sleep 1; for p in /proc/[0-9]*; do if test \"$(readlink $p/fd/0)\" == /dev/hvc0; then echo \"$(stat -c %u $p) $(cat $p/comm)\"; fi; done");
+	check(/^0 -?bash$/m.test(shells), `root's shell on hvc0 (${shells.replace(/\n/g, ", ")})`);
+	check(/^[0-9a-f]{32}$/.test(await sh("cat /etc/machine-id")), "the machine's ID, made at its first boot");
 	check(/^\/sw\/nitro\/bin\/nitro /.test(await sh("tr '\\0' ' ' < /proc/1/cmdline")), "PID 1 is nitro (exec'd by /swmount)");
 	check(await sh("findmnt -no FSTYPE /") === "btrfs", "the root is btrfs");
 	// (The kernel's view: base has no btrfs-progs.)

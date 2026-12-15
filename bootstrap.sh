@@ -35,10 +35,10 @@ mkdir -pv "$FLUFFY/var/log"
 # core-services' SYS/setup (/proc, /sys) mount too.
 mkdir -pv "$FLUFFY"/{dev,proc,sys,run}
 
-if test ! -f "$FLUFFY/etc/machine-id"
-then
-    tr -d '-' < /proc/sys/kernel/random/uuid > "$FLUFFY/etc/machine-id"
-fi
+# No machine-id: core-services' SYS/setup makes it, its one place, at the
+# root's first boot (the user, 2026-12-15: "there should be one place for
+# it and setup makes the most sense"), so that a root copied before it
+# boots (Unkernel's seed, in every browser) gives each machine its own.
 
 # No /etc/fstab: the kernel mounts / read-write, by grub's root= and
 # rootflags= (write_grub), and swmount mounts the packages from

@@ -133,8 +133,9 @@ trap cleanup EXIT
 
 # The root as bootstrap.sh makes a new one (which wants a mount point:
 # the tree bound on itself, in a namespace that takes the mount with it):
-# the mount points, machine-id, root locked, the trust (the checkout's
-# key and source).
+# the mount points, root locked, the trust (the checkout's key and
+# source); no machine-id, which each browser's first boot makes on its
+# own data disk (core-services' SYS/setup).
 say "bootstrap.sh on the root"
 if ! unshare -m --propagation private bash -c 'mount --bind "$1" "$1" && cd "$2" && FLUFFY="$1" ./bootstrap.sh' \
     bash "$tree" "$REPO" > "$work/bootstrap.log" 2>&1
@@ -197,6 +198,14 @@ else
     world_json=null
 fi
 packages="$(grep -c '^/var/sw/' "$tree/etc/sw/fstab")"
+
+# No machine-id in the seed: each browser's first boot makes its own
+# (core-services' SYS/setup, its one place); one here would be every
+# visitor's.
+if test -e "$tree/etc/machine-id"
+then
+    die "the root has an /etc/machine-id: the seed would give every browser the same one"
+fi
 
 # The seed: the root as a btrfs file system, every file root's (this
 # runs as root), no bigger than it needs, then marked a seed.  Its
