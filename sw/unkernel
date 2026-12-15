@@ -125,7 +125,8 @@ source config_shell.common
 #   has (.llvm-patches), so the kernel build takes it as is.
 # Then the UP kernel alone (kernel/build.sh kernel: no SMP kernel, no
 # base initramfs, no bundle, no data disk template).  Zig's caches
-# (kwemu, the emulator the kernel links) stay in the build's tree.  Last,
+# (kwemu, the emulator the kernel links) beside the source, ../zig-cache,
+# removed with the other sources once the kernel is built.  Last,
 # the SDK, sdk/: js/**/*.ts type-stripped by node into sdk/js/**/*.js
 # (unkernel.sdk.mjs; its ExperimentalWarning, Node 24's for
 # stripTypeScriptTypes, silenced).
@@ -211,7 +212,10 @@ CHECK() {
     config_shell
     local jit kernel=vendor/build/kernel/vmlinux32.wasm t
     local -a tests=()
-    export ZIG_GLOBAL_CACHE_DIR="$PWD/../zig-cache" ZIG_LOCAL_CACHE_DIR="$PWD/../zig-cache"
+    # Zig's caches in the tree: CHECK runs on the published tree (CI's
+    # deferred check), whose parent, /work, is read-only there (build
+    # 329: "unable to open global cache directory '/work/zig-cache'").
+    export ZIG_GLOBAL_CACHE_DIR="$PWD/zig-cache" ZIG_LOCAL_CACHE_DIR="$PWD/zig-cache"
     mkdir -p tests/usr/bin
     /sw/zig/bin/zig cc -target aarch64-linux-musl -mcpu=generic -static -O2 -s \
         -o tests/usr/bin/kwtest guest/src/test/kwtest.c
