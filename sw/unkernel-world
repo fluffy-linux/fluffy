@@ -1,0 +1,41 @@
+# Unkernel's world: everything Fluffy offers on Unkernel's kernel, which
+# an Unkernel install follows (its swctl takes this world's entry of the
+# index, the kernel deciding: common.sh's reg_manifest) and CI promotes,
+# signed, as the platform unkernel (ci/promote.py).  A package of ours
+# (the user, 2026-12-14: "Likely what we will do is like a 'shared-world'
+# that world consumes and adds non-unkernel stuff atop, and unkernel-world
+# consumes and adds kwbox etc atop"): what every world holds, and
+# Unkernel's own, never a machine's (linux, grub: sw/world).  Its CI end
+# state is aarch64's native build's second (the user, 2026-12-15: "arm64
+# has two 'end' states - world and unkernel-world"): planned with world,
+# their steps shared, its own promote and its own boot test, the seed
+# booted under Node (ci/unkernel-seed, ci/unkernel-boot.mjs).  Native
+# only, and on aarch64 alone, as Unkernel's pieces are.
+if test -v CROSS
+then
+    echo "sw/unkernel-world: native only (Unkernel's)" >&2
+    exit 1
+fi
+if test "$HOSTTYPE" != aarch64
+then
+    echo "sw/unkernel-world: aarch64 only (Unkernel's guest is aarch64)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=1.0
+
+# Each NEED says why.
+NEEDS=(
+    # what every world holds, a machine's too.
+    shared-world
+    # the system Unkernel's seed boots, its group system's (base and
+    # unkernel-tools, the guest agent).
+    unkernel-system
+    # the page that boots it in a browser, and with it what the page
+    # serves: Unkernel's kernel (unkernel) and the SDK it boots it with
+    # (unkernel-sdk), so the signed world names and vets all three.
+    unkernel-page
+)
+
+BUILD_NEEDS=("${NEEDS[@]}")
