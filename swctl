@@ -757,7 +757,8 @@ snapshots_prune() {
 # mounts it, through its loop device; a snapshot keeps its own /var/sw
 # for undo.
 clean_images() {
-    local t f n=0 bytes=0 size
+    local t f bytes=0 size
+    local -a gone=()
     local -A named=()
     clean_line() {
         local src
@@ -773,12 +774,19 @@ clean_images() {
         then
             continue
         fi
-        size="$(stat -c %s "$f")"
-        rm -f -- "$f"
-        n=$(( n + 1 ))
-        bytes=$(( bytes + size ))
+        gone+=("$f")
     done
-    log "swctl: $n images deleted, $(( bytes >> 20 )) MiB; ${#named[@]} named by $root/etc/sw/fstab kept"
+    # (Their sizes by one stat, and one rm: a process each was a second
+    # for world's 270 images.)
+    if (( ${#gone[@]} > 0 ))
+    then
+        for size in $(stat -c %s -- "${gone[@]}")
+        do
+            bytes=$(( bytes + size ))
+        done
+        rm -f -- "${gone[@]}"
+    fi
+    log "swctl: ${#gone[@]} images deleted, $(( bytes >> 20 )) MiB; ${#named[@]} named by $root/etc/sw/fstab kept"
 }
 # swctl upgrade: the newest world of the root's source (source_ref)
 # fetched and checked; refused if it is older than the one installed (a
