@@ -91,8 +91,12 @@ function put(s) {
 		const last = lines.length - 1;
 		if (esc) {
 			esc += c;
-			// CSI: ESC [ params final (@ to ~); OSC: ESC ] ... BEL; else ESC and one character.
+			// CSI: ESC [, parameter and intermediate bytes (space to ?), then a
+			// final byte (@ to ~); OSC: ESC ] ... BEL; else ESC and one
+			// character.  (bash's ESC[?2004h, a private mode, has a ? among
+			// its parameters: taking it for the end printed "2004h".)
 			if (esc[1] === "[" && esc.length > 2 && c >= "@" && c <= "~") csi(esc.slice(2, -1), c);
+			else if (esc[1] === "[" && esc.length > 2 && c >= " " && c <= "?") continue;
 			else if (esc[1] === "]" && c !== "\x07") continue;
 			else if (esc.length === 2 && (c === "[" || c === "]")) continue;
 			esc = "";
@@ -121,6 +125,9 @@ function put(s) {
 	}
 }
 function csi(p, f) {
+	// A private mode (ESC[?...h, bracketed paste and the like): nothing a
+	// <pre> shows.
+	if (p.startsWith("?")) return;
 	const n = Number(p) || 1, last = lines.length - 1;
 	if (f === "C") col += n;
 	else if (f === "D") col = Math.max(0, col - n);
