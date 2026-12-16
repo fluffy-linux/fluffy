@@ -17,13 +17,13 @@ the site is of ({"tag", "commit"}).  The seed is not the site's: the
 page reads it from Hugging Face (ci/unkernel-seed).
 
 --push REMOTE --sign KEY: then the site committed as the one commit of a
-new orphan branch, signed with the SSH key in the file KEY (git's SSH
-signing: the pipeline's deploy key, which the user added to the account
-as a signing key, so that the commit is signed like every other of
-Fluffy's: the user, 2026-12-15, "sign with the deploy key"), and pushed
-over REMOTE's pages (forced: no history, so the repository never grows
-by the kernel each week), with the git SSH command in the environment
-(GIT_SSH_COMMAND: the same key).
+new orphan branch, signed with the GPG key KEY (a key made for this
+alone, its public half on the user's account, so that the deploy is
+signed like every other commit of Fluffy's: the user, 2026-12-15), and
+pushed over REMOTE's pages (forced: no history, so the repository never
+grows by the kernel each week), with whatever credentials git's
+environment gives it (the pages workflow's token,
+.github/workflows/pages.yml).
 
 Needs: unsquashfs (squashfs-tools), signify (signify-openbsd), git.
 """
@@ -138,12 +138,12 @@ def main(args):
     if push:
         # One commit, no history: an orphan branch each time, pushed over
         # pages.  The project's identity (NOTES, "Fork commit identity"),
-        # signed with KEY by git's SSH signing.
+        # signed with the GPG key KEY.
         msg = f"pages: Fluffy in the browser, from {tag} ({head['commit']})"
         run("git", "init", "-q", "-b", "pages", cwd=out)
         run("git", "add", "-A", cwd=out)
         run("git", "-c", "user.name=Toushun", "-c", "user.email=toushun@hare.here",
-            "-c", "gpg.format=ssh", "-c", f"user.signingkey={os.path.abspath(sign)}",
+            "-c", f"user.signingkey={sign}",
             "commit", "-q", "-S", "-m", msg, cwd=out)
         run("git", "push", "-q", "--force", push, "pages:refs/heads/pages", cwd=out)
         shutil.rmtree(os.path.join(out, ".git"))
