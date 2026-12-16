@@ -376,7 +376,9 @@ restore_images() {
 #   7. grub.cfg rewritten, and synced, so it names the images the new
 #      fstab names before any is deleted;
 #   8. on a running system, the change made live (go_live), unless PID
-#      1's tree mounts the new fstab already (tree_is);
+#      1's tree mounts the new fstab already (tree_change); a change
+#      that only adds packages mounts them in the older generations too
+#      (extend_generations);
 #   9. the images no line names deleted (clean_images), and synced.
 # A failure before the commit leaves the selection as it was and drops
 # the snapshot (on_exit); the images it fetched go at the next change.
@@ -391,13 +393,13 @@ change() {
         change_how="nothing changed"
         return 0
     fi
-    # (Whether PID 1's tree mounts the new fstab already, read first:
-    # nothing changes that tree before go_live, and the check's mounts
-    # leave the kernel and udev work that slows whatever follows.)
-    local live=""
-    if test -z "$root" && tree_is "$new_fstab"
+    # (How PID 1's tree differs from the new fstab, read first: nothing
+    # changes that tree before go_live, and the check's mounts leave the
+    # kernel and udev work that slows whatever follows.)
+    local how=""
+    if test -z "$root"
     then
-        live=1
+        tree_change "$new_fstab" how
     fi
     change_open=1
     snapshot_take "$what"
@@ -420,11 +422,15 @@ change() {
     if test -n "$root"
     then
         change_how="its next boot mounts it"
-    elif test -n "$live"
+    elif test "$how" == same
     then
         change_how="what is mounted is as it was"
     else
         go_live
+        if test "$how" == adds
+        then
+            extend_generations
+        fi
     fi
     clean_images
     sync_root
@@ -545,6 +551,112 @@ go_live() {
     fi
 }
 
+# extend_generations: after go_live made a change live that only adds
+# packages (tree_change's adds), each added package (tree_added) mounted
+# in every older generation still in use too, so that a session started
+# before swctl add runs what it added, with no new login (the user,
+# 2026-12-16: "if I install vim, I shouldn't have to log out to use
+# it").  A change that removes a package or changes one's image leaves
+# the older generations as they are: each process keeps the tree it
+# started on.  An older generation is the mount namespace of a running
+# process (not a kernel thread) other than PID 1's, whose / is in the
+# peer group of PID 1's (a generation shares every mount with the system
+# but /sw: a build's namespace or swctl's check, private, is none).  In
+# each, a package it already has on that mount point is kept as it is;
+# each other one is a clone of PID 1's mount (open_tree, its loop device
+# shared, nothing mounted anew), put on a new directory of the tree's
+# tmpfs, made writable for the moment.  Nothing commits here: a failure
+# leaves that generation as it was, or with some of the packages, and is
+# said; the change stays live.
+AT_FDCWD=-100 # open_tree: a path not relative to a directory
+OPEN_TREE_CLONE=1 # open_tree: a copy of the mount, detached
+O_CLOEXEC=0x80000 # open: closed on exec
+MOVE_MOUNT_F_EMPTY_PATH=4 # move_mount: the mount is the fd itself
+extend_generations() {
+    local p g peer n=0
+    local -a gens=()
+    root_peer peer 1
+    for p in /proc/[0-9]*
+    do
+        # (A kernel thread has no program; PID 1's generation is the new
+        # one; a process gone meanwhile is passed over.)
+        if ! test -e "$p/exe" || test "$p/ns/mnt" -ef /proc/1/ns/mnt
+        then
+            continue
+        fi
+        for g in "${gens[@]}"
+        do
+            if test "$p/ns/mnt" -ef "$g/ns/mnt"
+            then
+                continue 2
+            fi
+        done
+        if root_peer g "${p#/proc/}" && test "$g" == "$peer"
+        then
+            gens+=("$p")
+        fi
+    done
+    for g in "${gens[@]}"
+    do
+        if ( generation_add "$g" )
+        then
+            n=$(( n + 1 ))
+        else
+            log "swctl: the generation of ${g#/proc/}'s processes not given ${tree_added[*]} (above)"
+        fi
+    done
+    log "swctl: ${tree_added[*]} mounted in the older generations in use too ($n): their sessions run it now"
+}
+
+# root_peer VAR PID: into VAR, the peer group the / of PID's mount
+# namespace is in (its mountinfo's shared:N); 1 if it is in none.
+root_peer() {
+    local -n peer_out="$1"
+    local t fs f
+    peer_out=""
+    table_new t
+    call mnt_table_parse_file "$t" "string:/proc/$2/mountinfo"
+    dlcall -r pointer -n fs mnt_table_find_target "$t" string:/ int:1
+    if test "$fs" != "$NULL"
+    then
+        fs_str "$fs" optional_fields f
+        if [[ " $f " =~ \ (shared:[0-9]+)\  ]]
+        then
+            peer_out="${BASH_REMATCH[1]}"
+        fi
+    fi
+    dlcall mnt_free_table "$t"
+    test -n "$peer_out"
+}
+
+# generation_add PROC: in a subshell's own: tree_added mounted in the
+# mount namespace of PROC (/proc/PID), each a clone of PID 1's mount made
+# in PID 1's namespace and moved into PROC's (setns into each in turn);
+# one there already kept.  The tree's tmpfs made writable for each new
+# mount point, and read-only again (swmount's flags: sw/swmount.c).
+generation_add() {
+    local one there d clone
+    local tree_flags=$(( MS_NODEV | MS_NOSUID | MS_NOEXEC ))
+    call -n one open string:/proc/1/ns/mnt "int:$O_CLOEXEC"
+    call -n there open "string:$1/ns/mnt" "int:$O_CLOEXEC"
+    for d in "${tree_added[@]}"
+    do
+        call setns "$one" "int:$CLONE_NEWNS"
+        call -n clone open_tree "int:$AT_FDCWD" "string:$d" "uint32:$(( OPEN_TREE_CLONE | O_CLOEXEC ))"
+        call setns "$there" "int:$CLONE_NEWNS"
+        if test -e "$d"
+        then
+            dlcall close "$clone"
+            continue
+        fi
+        call mount "$NULL" string:/sw "$NULL" "ulong:$(( MS_REMOUNT | MS_BIND | tree_flags ))" "$NULL"
+        call mkdir "string:$d" "int:$(( 8#755 ))"
+        call mount "$NULL" string:/sw "$NULL" "ulong:$(( MS_REMOUNT | MS_BIND | MS_RDONLY | tree_flags ))" "$NULL"
+        call move_mount "$clone" string: "int:$AT_FDCWD" "string:$d" "uint32:$MOVE_MOUNT_F_EMPTY_PATH"
+        dlcall close "$clone"
+    done
+}
+
 # backing_files VAR DIR...: into the associative array VAR, by DIR, the
 # image mounted on each DIR (its loop device's backing file, less the
 # " (deleted)" a deleted file gets); a DIR that is no package's mount is
@@ -566,13 +678,18 @@ backing_files() {
     done < <(stat -L -c '%Hd:%Ld %n' -- "${@:2}" 2> /dev/null || true)
 }
 
-# tree_is FSTAB: whether PID 1's tree mounts FSTAB's lines, each package
-# by its mount point and its image's file name (backing_files'), which is
-# its sha256: the same lines, each once, as the tree's mounts.  The
+# tree_change FSTAB VAR: into VAR how PID 1's tree differs from FSTAB's
+# lines, each package by its mount point and its image's file name
+# (backing_files'), which is its sha256: same (the same lines, each once,
+# as the tree's mounts), adds (every mount of the tree a line of FSTAB,
+# and FSTAB more: their mount points into tree_added), or other.  The
 # running system is the record of what is live.
-tree_is() {
-    local d t same=1
+tree_added=()
+tree_change() {
+    local -n how_out="$2"
+    local d t dup="" matched=0
     local -A have=() seen=() by=()
+    tree_added=()
     backing_files by /proc/1/root/sw/*
     for d in "${!by[@]}"
     do
@@ -586,16 +703,29 @@ tree_is() {
         fi
         fs_str "$1" source src
         fs_str "$1" target tgt
-        if test -n "${seen[${src##*/} $tgt]:-}" || test -z "${have[${src##*/} $tgt]:-}"
+        if test -n "${seen[${src##*/} $tgt]:-}"
         then
-            same=""
+            dup=1
+        elif test -n "${have[${src##*/} $tgt]:-}"
+        then
+            matched=$(( matched + 1 ))
+        else
+            tree_added+=("$tgt")
         fi
         seen["${src##*/} $tgt"]=1
     }
     table_load t "$1"
     table_each "$t" tree_line
     dlcall mnt_free_table "$t"
-    test -n "$same" && test "${#seen[@]}" == "${#have[@]}"
+    how_out=other
+    if test -z "$dup" && test "$matched" == "${#have[@]}"
+    then
+        how_out=adds
+        if (( ${#tree_added[@]} == 0 ))
+        then
+            how_out=same
+        fi
+    fi
 }
 
 # lock: this swctl the only one changing the root, by an exclusive flock
@@ -1062,12 +1192,18 @@ cmd_apply() {
         fatal "swctl: apply is the running system's (no FLUFFY)"
     fi
     lock
-    if tree_is /etc/sw/fstab
+    local how
+    tree_change /etc/sw/fstab how
+    if test "$how" == same
     then
         log "swctl: the running tree is /etc/sw/fstab's already: nothing to apply"
         return 0
     fi
     go_live
+    if test "$how" == adds
+    then
+        extend_generations
+    fi
     log "swctl: applied: $change_how"
 }
 

@@ -10,9 +10,11 @@
 #      readopted, unchanged mounts carried over); a refused change and a
 #      no-op change, neither leaving a snapshot; a second swctl waiting
 #      for the first's lock; a change killed after its commit made live
-#      by swctl apply; one loop device more for which; five snapshots
-#      kept; a new linux mounted by swctl apply, its kernel the next
-#      boot's; the kernel's own module requests (CONFIG_MODPROBE_PATH);
+#      by swctl apply; one loop device more for which, the older
+#      generations' sessions given it too, kept by them after it is
+#      removed; five snapshots kept; a new linux mounted by swctl
+#      apply, its kernel the next boot's; the kernel's own module
+#      requests (CONFIG_MODPROBE_PATH);
 #      every mount of PID 1 shared but /sw's.  journald, through every
 #      generation, the same process taking a service's stream, its lines
 #      labelled by the service's cgroup; journald killed (kill -9),
@@ -976,9 +978,12 @@ fi
 whole
 running "after swctl apply"
 
-# A change costs what it changes: swctl remove which frees one loop
-# device; swctl add which (which NEEDS glibc alone) takes one more, every
-# other package's mount carried over (glibc's the same device).
+# A change costs what it changes: swctl add which (which NEEDS glibc
+# alone) takes one loop device more, every other package's mount carried
+# over (glibc's the same device), and the older generations given which
+# share it; it is freed once no generation has which.  (The count of all
+# loop devices changes as older generations end: an undo that brings
+# world back gives world to udevd's, below.)
 loops() {
     local f n=0
     for f in /sys/block/loop*/loop/backing_file
@@ -990,8 +995,41 @@ loops() {
     done
     echo "$n"
 }
+# loops_of NAME: how many loop devices have the image file NAME behind
+# them, deleted or not.
+loops_of() {
+    local f b n=0
+    for f in /sys/block/loop*/loop/backing_file
+    do
+        if ! test -e "$f"
+        then
+            continue
+        fi
+        IFS= read -r b < "$f"
+        b="${b% (deleted)}"
+        if test "${b##*/}" == "$1"
+        then
+            n=$(( n + 1 ))
+        fi
+    done
+    echo "$n"
+}
 live remove which
 cp -a /root/install-test-which "$which_img"
+# A login's stand-in started on the tree without which, in PID 1's
+# namespace then, until it is sleep (as above).
+/sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- sleep 1000 &
+early=$!
+for _ in $(seq 1200)
+do
+    b=""
+    read -r b < "/proc/$early/comm" 2> /dev/null
+    if test "$b" == sleep
+    then
+        break
+    fi
+    sleep 0.1
+done
 loops_before="$(loops)"
 glibc_dev="$(dev "$sw/glibc")"
 live add which
@@ -1000,20 +1038,65 @@ if ! test -x "$sw/which/bin/which" || test "$(loops)" != "$(( loops_before + 1 )
 then
     fail "swctl add which: $(loops) loop devices, $loops_before before; glibc's mount carried over: $(dev "$sw/glibc"), was $glibc_dev"
 fi
+# An add is safe for the sessions already running (the user, 2026-12-16:
+# "if I install vim, I shouldn't have to log out to use it"): the one
+# started without which runs it at once, still on its own generation,
+# its which PID 1's mount (the same loop device, counted above).
+if test "$(ns "$early")" == "$(ns 1)" ||
+    ! /sw/util-linux/bin/nsenter --mount="/proc/$early/ns/mnt" -- /sw/which/bin/which bash > /dev/null ||
+    test "$(dev "/proc/$early/root/sw/which")" != "$(dev "$sw/which")"
+then
+    fail "a session started before swctl add which, in an older generation, doesn't run which, or not PID 1's mount of it"
+fi
+echo "swctl add which: a session started before it runs which, in its own generation"
 live remove which
+# A remove isn't: that session keeps which, on the tree it started on,
+# and so its loop device, as does udevd's generation (restarted after
+# remove world, on a tree without which, given it too), until both end:
+# the session killed, udevd restarted into the newest.  Then which's
+# image has the loop devices the generations still have on /sw/which
+# alone: the boot's, world's which.
+if ! test -x "/proc/$early/root/sw/which/bin/which"
+then
+    fail "a session started before swctl remove which lost which"
+fi
+echo "swctl remove which: a session started before it keeps which"
+kill "$early"
+nitroctl restart udevd
+# which_held: how many loop devices the processes' trees have on /sw/which
+# (the boot's generation has world's which, the same image).
+which_held() {
+    local p
+    local -A devs=()
+    for p in /proc/[0-9]*
+    do
+        if test -e "$p/root/sw/which"
+        then
+            devs["$(dev "$p/root/sw/which")"]=1
+        fi
+    done 2> /dev/null
+    echo "${#devs[@]}"
+}
 for _ in $(seq 50)
 do
-    if test "$(loops)" == "$loops_before"
+    if test "$(loops_of "${which_img##*/}")" == "$(which_held)"
     then
         break
     fi
     sleep 0.1
 done
-if test -e "$sw/which" || test "$(loops)" != "$loops_before"
+if test -e "$sw/which" || test "$(loops_of "${which_img##*/}")" != "$(which_held)"
 then
-    fail "swctl remove which: $(loops) loop devices, $loops_before before swctl add which"
+    for p in /proc/[0-9]*
+    do
+        if test -e "$p/root/sw/which"
+        then
+            echo "has which: ${p#/proc/} $(< "$p/comm") $(ns "${p#/proc/}") $(dev "$p/root/sw/which")"
+        fi
+    done
+    fail "swctl remove which: $(loops_of "${which_img##*/}") loop devices of which's image, $(which_held) held by a generation"
 fi
-echo "loop devices: $loops_before, $(( loops_before + 1 )) with which, $(loops) without"
+echo "loop devices: $loops_before, $(( loops_before + 1 )) with which (one for every generation), then which's only those a generation has: $(which_held)"
 # Five snapshots kept, the oldest deleted: remove world's is gone.
 kept=(/.snapshots/*.swctl-*)
 if test "${#kept[@]}" != 5 || test -e "${snaps[0]}"
