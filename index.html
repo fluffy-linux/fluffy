@@ -40,16 +40,30 @@
      itself is not pinned: Pages serves this week's, which boots whatever
      SDK a browser is pinned to, so the few names it takes from the SDK
      must stay in every SDK a browser may be pinned to.  One tab at a time
-     has the data disk (a Web Lock); another tab runs on a copy in memory,
-     its changes lost.
+     has the data disk (a Web Lock, taken before anything touches the
+     disk); another tab asks: start without the disk (a copy in memory,
+     its changes lost), or close; the other tab closing meanwhile, it
+     boots with the disk (upstream's web demo's way: web/src/data.ts and
+     boot.ts, MIT, Pooya Parsa).
 
      The console is a plain <pre>: the guest's output with the few escape
      sequences a login and bash's line editing send (cursor left and
      right, erase to the end of the line, clear the screen); the rest are
-     dropped.  Keys go in through a textarea over it, so that a phone's
-     keyboard opens and its input arrives (beforeinput); a terminal
-     emulator is an npm package (upstream's page: @wterm/dom), not
-     mirrored. -->
+     dropped.  Keys go in through a textarea, so that a phone's keyboard
+     opens and its input arrives (beforeinput): an invisible line at the
+     console's bottom, which a tap on the console focuses, and which
+     takes no touch itself, so that a finger scrolls the console (and
+     selects its text); a terminal emulator is an npm package (upstream's
+     page: @wterm/dom), not mirrored.  The page is the visible part of
+     the window: when a phone's keyboard opens, Chrome shrinks the page
+     (interactive-widget=resizes-content), and the console stays at its
+     newest line while the user hasn't scrolled away from it.
+
+     A reload, or a phone closing a tab it hid, cuts the machine's power:
+     the kernel's line (below) keeps what that loses to about two seconds;
+     a hidden tab asks the guest to sync; on a desktop, the page asks
+     before it is left while a machine the user typed into runs
+     (upstream's web demo, web/src/autosuspend.ts, MIT, Pooya Parsa). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -61,14 +75,19 @@
 @media (prefers-color-scheme: dark) { :root { --bg: #111110; --fg: #e8e6e1; --dim: #8f8b84; } }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
 body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+#ask { padding: 12px 16px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#ask p { margin: 0 0 10px; }
+#ask button { font: inherit; margin: 0 8px 4px 0; }
 #status { padding: 6px 16px; color: var(--dim); border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #term { position: relative; flex: 1; min-height: 0; }
-#out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-#kbd { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
+/* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.) */
+#out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; }
+#kbd { position: absolute; left: 0; bottom: 0; width: 100%; height: 1.35em; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
 </style>
 </head>
 <body>
 <div id="status">Starting...</div>
+<div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><pre id="out"></pre><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <script type="module">
 // The seed's site, where seed.json is: Hugging Face's dataset, as
@@ -79,7 +98,22 @@ const SEED = "https://huggingface.co/datasets/fluffy-linux/images/resolve/main/u
 // The seed the first disk (/dev/wda, read-only), its sprout the second
 // (/dev/wdb), mounted by the kernel as one root, and Fluffy's own PID 1
 // (NOTES, "Unkernel boots Fluffy as a machine does").
-const CMDLINE = "console=hvc0 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb rw init=/swmount";
+// A tab's machine loses its power at every reload, and a phone may
+// close a tab it hid: whatever was written only to the guest's memory is
+// lost then (the data disk keeps each flush, in one IndexedDB
+// transaction, and nothing else).  Linux keeps written data in memory
+// for up to 30 s, and btrfs commits every 30 s; here both take a second:
+// dirty pages older than 1 s written back each second (the sysctls
+// vm.dirty_expire_centisecs and vm.dirty_writeback_centisecs, set from
+// the line by the kernel's sysctl.* parameters) and a btrfs commit each
+// second (commit=1), so that a reload loses about the last two seconds'
+// writes (measured: 1.1 to 1.8 s from a write's return to its last save
+// in IndexedDB), as a power cut would, and btrfs mounts its last commit.
+// loglevel=4: on the console, which is the shell's, only the kernel's
+// errors and worse (its info, and journald's and udevd's lines through
+// it, are in dmesg).
+const CMDLINE = "console=hvc0 loglevel=4 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb,commit=1 rw init=/swmount" +
+	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
 const STORE = "fluffy";
 // The pin: the database PIN, its store "pin", the record "seed".
 const PIN = "fluffy";
@@ -87,6 +121,7 @@ const PIN = "fluffy";
 const status = document.getElementById("status");
 const out = document.getElementById("out");
 const kbd = document.getElementById("kbd");
+const term = document.getElementById("term");
 const say = (m) => { status.textContent = m; };
 
 // --- The console ----------------------------------------------------------
@@ -127,9 +162,8 @@ function put(s) {
 		queued = true;
 		requestAnimationFrame(() => {
 			queued = false;
-			const end = out.scrollTop + out.clientHeight >= out.scrollHeight - 4;
 			out.textContent = lines.join("\n");
-			if (end) out.scrollTop = out.scrollHeight;
+			if (atBottom) out.scrollTop = out.scrollHeight;
 		});
 	}
 }
@@ -144,10 +178,41 @@ function csi(p, f) {
 	else if (f === "J" && (p === "2" || p === "3")) { lines.length = 0; lines.push(""); col = 0; }
 }
 
+// The console follows its newest line while the user is there: whether
+// the view is at the bottom is known from its scroll events, the user's
+// (and the console's own, which only go down), not measured when text
+// arrives: the console gets shorter without one (a phone's keyboard
+// opening), and measured then, the newest line is behind the keyboard
+// and the console stopped following for good.  Shorter while at the
+// bottom, it is put back there (a ResizeObserver; the visual viewport,
+// which iOS's keyboard shrinks alone).  Scrolled up, it stays; at the
+// bottom again, it follows; a key, or the keyboard opening, takes it
+// back to the bottom.  (Upstream's web demo, web/src/bottom.ts, MIT,
+// Pooya Parsa.)
+let atBottom = true;
+const toBottom = () => { atBottom = true; out.scrollTop = out.scrollHeight; };
+out.addEventListener("scroll", () => { atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 5; }, { passive: true });
+const keep = () => { if (atBottom) out.scrollTop = out.scrollHeight; };
+new ResizeObserver(keep).observe(out);
+globalThis.visualViewport?.addEventListener("resize", keep);
+kbd.addEventListener("focus", toBottom);
+// A tap (a click) on the console opens the keyboard: the textarea
+// focused, unless the click ended a selection of the console's text.  A
+// touch keeps the focus where it is (a finger's mousedown would take it
+// from the textarea, and the keyboard would close and open again); a
+// mouse's moves it, so that its drag selects text.
+let touch = false;
+term.addEventListener("pointerdown", (e) => { touch = e.pointerType !== "mouse"; });
+term.addEventListener("mousedown", (e) => { if (touch && document.activeElement === kbd) e.preventDefault(); });
+term.addEventListener("click", () => { if (getSelection().isCollapsed) kbd.focus(); });
+
 // Keys: what a terminal sends for them.
 const KEYS = { Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b", ArrowUp: "\x1b[A", ArrowDown: "\x1b[B",
 	ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D", Home: "\x1b[H", End: "\x1b[F", Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~" };
-let send = () => {};
+// Input for the guest; the user's, which takes the console to its
+// bottom and makes the machine one worth keeping (touched).
+let write = () => {}, touched = false;
+const send = (s) => { touched = true; toBottom(); write(s); };
 kbd.addEventListener("keydown", (e) => {
 	let s = KEYS[e.key];
 	if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1 && /[@-_a-z]/i.test(e.key))
@@ -244,12 +309,80 @@ async function fetchPinned(f, what) {
 	return bytes;
 }
 
+// --- One tab at a time ----------------------------------------------------
+// The data disk's Web Lock, held until the page goes away.  (Upstream's
+// web demo, web/src/data.ts and boot.ts' claimDisk, MIT, Pooya Parsa.)
+const LOCK = `${STORE}-data`;
+// The lock, if free: its release, else null (no Web Locks: as if held).
+const lockIfFree = () => new Promise((got) => navigator.locks
+	? navigator.locks.request(LOCK, { ifAvailable: true }, (lock) => lock ? new Promise((release) => got(release)) : got(null))
+	: got(() => {}));
+// Resolves once the tab that held the lock let go of it, this tab shown
+// and a second later, so that a tab that reloads takes it back first
+// (the reload is the shown tab's); never if `signal` aborts.  It doesn't
+// take the lock: lockIfFree() may still find it taken.
+async function freed(signal) {
+	try {
+		await navigator.locks.request(LOCK, { signal }, () => {});
+	} catch {
+		return new Promise(() => {});
+	}
+	while (document.visibilityState !== "visible")
+		await new Promise((shown) => document.addEventListener("visibilitychange", shown, { once: true }));
+	await new Promise((later) => setTimeout(later, 1000));
+	if (signal.aborted) return new Promise(() => {});
+}
+// The data disk this tab's: true ("handed" when another tab had it and
+// let go of it while this one asked), or false when the user starts it
+// without the disk while another tab has it (a required question:
+// start without it, or close this tab, which a browser refuses for a tab
+// the user opened: then it asks on).  The other tab closing meanwhile,
+// this one takes the disk.
+async function claim() {
+	if (await lockIfFree()) return true;
+	say("Open in another tab");
+	const ask = document.getElementById("ask"), note = document.getElementById("ask-note");
+	ask.hidden = false;
+	const watch = new AbortController();
+	const taken = (async () => {
+		for (;;) {
+			await freed(watch.signal);
+			const release = await lockIfFree();
+			if (watch.signal.aborted) {
+				release?.();
+				return new Promise(() => {});
+			}
+			if (release) return "handed";
+		}
+	})();
+	try {
+		for (;;) {
+			const answer = new Promise((r) => {
+				document.getElementById("ask-without").onclick = () => r(false);
+				document.getElementById("ask-close").onclick = () => r("close");
+			});
+			const r = await Promise.race([answer, taken]);
+			if (r !== "close") return r;
+			window.close();
+			await new Promise((later) => setTimeout(later, 500));
+			note.textContent = "The browser keeps this tab open, as it does a tab the page didn't open: close it yourself, or start without the disk.";
+			note.hidden = false;
+		}
+	} finally {
+		watch.abort();
+		ask.hidden = true;
+	}
+}
+
 // --- The boot -------------------------------------------------------------
 async function boot() {
 	const [pin] = await Promise.all([pinned(), controlled()]);
+	// The data disk claimed before anything touches it; asked when another
+	// tab has it (and maybe waiting here).
+	const mine = await claim();
 	// The pinned SDK, by sw.js: its web entry and what it imports.
 	say("Loading the SDK...");
-	const { BaseDisk, HttpBase, checkSupport, createKernel, openDataDisk } = await import("./sdk/js/web.js");
+	const { BaseDisk, HttpBase, checkSupport, createKernel, isMobile, openDataDisk } = await import("./sdk/js/web.js");
 	const support = await checkSupport();
 	if (!support.ok) throw new Error(`this browser can't run it: ${support.problems.join("; ")}`);
 	const version = `${pin.seed.sha256.slice(0, 16)}-${pin.data.sha256.slice(0, 16)}`;
@@ -261,10 +394,8 @@ async function boot() {
 
 	const template = await fetchPinned(pin.data, "the data disk's template");
 	const kernel = await fetchPinned(pin.kernel, "the kernel");
-	// One tab keeps the data disk; another runs a copy in memory.
-	const mine = await new Promise((held) => navigator.locks
-		? navigator.locks.request(`${STORE}-data`, { ifAvailable: true }, (lock) => { held(!!lock); return lock && new Promise(() => {}); })
-		: held(true));
+	// The tab with the disk keeps it; one started without it runs a copy
+	// in memory.
 	let data, note = "";
 	try {
 		data = await openDataDisk({ name: STORE, version, template, mode: mine ? "persistent" : "snapshot", snapshotLimit: -1 });
@@ -272,8 +403,15 @@ async function boot() {
 		data = await openDataDisk({ name: STORE, version, template, mode: "snapshot", snapshotLimit: -1 });
 		note = ` (${e.message})`;
 	}
-	if (!data.persistent && !note) note = " (open in another tab)";
-	const disk = mine && data.persistent ? "the data disk is kept in this browser" : `the data disk is in memory only${note}`;
+	if (!data.persistent && !note) note = " (open in another tab: this tab's changes are lost when it closes)";
+	const kept = mine && data.persistent;
+	const disk = !kept ? `the data disk is in memory only${note}`
+		: mine === "handed" ? "the other tab has closed: this tab has the data disk now, kept in this browser"
+		: "the data disk is kept in this browser";
+	// What this browser keeps of the site (the data disk) kept under
+	// storage pressure too, where it grants that (Chrome decides by
+	// itself; Firefox asks).
+	if (kept) navigator.storage?.persist?.().catch(() => {});
 
 	// The seed, read as the kernel reads it, each range checked against the
 	// image first seen (strict: its ETag).
@@ -288,18 +426,24 @@ async function boot() {
 		log: (m) => console.log(m),
 	});
 	vm.onOutput((b) => put(decoder.decode(b, { stream: true })));
-	send = (s) => vm.write(s);
+	write = (s) => vm.write(s);
 	const fetched = () => `${((seedDisk.stats?.bytes ?? 0) / 1048576).toFixed(1)} MiB of the seed fetched`;
 	say(`Running: ${disk}; ${fetched()}.`);
 	const timer = setInterval(() => say(`Running: ${disk}; ${fetched()}.`), 2000);
+	let running = true;
 	// The guest's writes reach IndexedDB when it flushes: asked for when
 	// the page is hidden, which may be the last it is seen.
-	addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") vm.sync().catch(() => {}); });
+	addEventListener("visibilitychange", () => { if (running && document.visibilityState === "hidden") vm.sync().catch(() => {}); });
+	// Leaving a desktop's machine the user typed into, while it runs: the
+	// browser asks first, in its own words (phones mostly don't ask).
+	const mobile = isMobile();
+	addEventListener("beforeunload", (e) => { if (!mobile && running && touched) e.preventDefault(); });
 	// A page left (a reload too) stops its kernel: kept running in the
 	// back/forward cache, each load's 2 GiB machine stayed, and Chrome's
-	// fifth load in a tab hung.  The guest has synced (hidden first).
+	// fifth load in a tab hung.  What the guest hadn't written to the data
+	// disk is lost (about its last two seconds).
 	addEventListener("pagehide", () => { vm.stop().catch(() => {}); });
-	vm.exited.then((x) => { clearInterval(timer); say(`Stopped (${x.reason ?? x.code}). Reload to boot again.`); });
+	vm.exited.then((x) => { running = false; clearInterval(timer); say(`Stopped (${x.reason ?? x.code}). Reload to boot again.`); });
 	kbd.focus();
 }
 boot().catch((e) => { console.error(e); say(`Failed: ${e.message}`); });
