@@ -29,7 +29,7 @@ if (!dir) {
 	console.error("usage: node ci/unkernel-boot.mjs SEEDDIR");
 	process.exit(2);
 }
-// The page's line (sw/unkernel-page.html): the seed /dev/wda, its sprout
+// The page's line (the loader's, index.html on the branch pages): the seed /dev/wda, its sprout
 // /dev/wdb, mounted by the kernel as one root; Fluffy's PID 1; the
 // kernel's errors alone on the console; written data on the disk within
 // about a second (writeback and btrfs's commit each second).
