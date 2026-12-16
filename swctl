@@ -534,34 +534,38 @@ go_live() {
     fi
 }
 
-# backing_file VAR DIR: into VAR, the image mounted on DIR (its loop
-# device's backing file, less the " (deleted)" a deleted file gets); empty
-# if DIR is no package's mount.
-backing_file() {
-    local -n file_out="$1"
-    local dev
-    file_out=""
-    dev="$(stat -L -c '%Hd:%Ld' "$2" 2> /dev/null || true)"
-    if test -r "/sys/dev/block/$dev/loop/backing_file"
-    then
-        file_out="$(< "/sys/dev/block/$dev/loop/backing_file")"
-        file_out="${file_out% (deleted)}"
-    fi
+# backing_files VAR DIR...: into the associative array VAR, by DIR, the
+# image mounted on each DIR (its loop device's backing file, less the
+# " (deleted)" a deleted file gets); a DIR that is no package's mount is
+# left out.  One stat for every DIR, and the backing files read by bash
+# itself: a process costs swctl a fork of its own bash, the most
+# expensive thing it does under emulation (some 20 ms each in the
+# browser, so one per package was seconds).
+backing_files() {
+    local -n files_out="$1"
+    local dev dir file
+    files_out=()
+    while read -r dev dir
+    do
+        if test -r "/sys/dev/block/$dev/loop/backing_file"
+        then
+            IFS= read -r file < "/sys/dev/block/$dev/loop/backing_file"
+            files_out["$dir"]="${file% (deleted)}"
+        fi
+    done < <(stat -L -c '%Hd:%Ld %n' -- "${@:2}" 2> /dev/null || true)
 }
 
 # tree_is FSTAB: whether PID 1's tree mounts FSTAB's lines, each package
-# by its mount point and its image's file name (backing_file's), which is
-# its sha256.  The running system is the record of what is live.
+# by its mount point and its image's file name (backing_files'), which is
+# its sha256: the same lines, each once, as the tree's mounts.  The
+# running system is the record of what is live.
 tree_is() {
-    local d name t
-    local -a have=() want=()
-    for d in /proc/1/root/sw/*
+    local d t same=1
+    local -A have=() seen=() by=()
+    backing_files by /proc/1/root/sw/*
+    for d in "${!by[@]}"
     do
-        backing_file name "$d"
-        if test -n "$name"
-        then
-            have+=("${name##*/} /sw/${d##*/}")
-        fi
+        have["${by[$d]##*/} /sw/${d##*/}"]=1
     done
     tree_line() {
         local src tgt
@@ -571,12 +575,16 @@ tree_is() {
         fi
         fs_str "$1" source src
         fs_str "$1" target tgt
-        want+=("${src##*/} $tgt")
+        if test -n "${seen[${src##*/} $tgt]:-}" || test -z "${have[${src##*/} $tgt]:-}"
+        then
+            same=""
+        fi
+        seen["${src##*/} $tgt"]=1
     }
     table_load t "$1"
     table_each "$t" tree_line
     dlcall mnt_free_table "$t"
-    test "$(printf '%s\n' "${have[@]}" | LC_ALL=C sort)" == "$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)"
+    test -n "$same" && test "${#seen[@]}" == "${#have[@]}"
 }
 
 # lock: this swctl the only one changing the root, by an exclusive flock
@@ -620,15 +628,17 @@ kmsg() {
 
 # linux_next VAR: into VAR, "linux OLD → NEW at the next boot" when the
 # image the running kernel booted from (the one behind
-# /run/kernel/modules, which swmount bound at boot: backing_file) is not
+# /run/kernel/modules, which swmount bound at boot: backing_files) is not
 # the one /etc/sw/fstab's /sw/linux names, which grub boots next; else
 # nothing.
 linux_next() {
     local -n next_out="$1"
     local want have
+    local -A by=()
     next_out=""
     fstab_source want /etc/sw/fstab /sw/linux
-    backing_file have /run/kernel/modules
+    backing_files by /run/kernel/modules
+    have="${by[/run/kernel/modules]:-}"
     if test -n "$have" && test "$have" != "$want"
     then
         next_out="linux $have → ${want:-none} at the next boot"
