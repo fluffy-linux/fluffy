@@ -528,14 +528,28 @@ attach_image() {
     fatal "${__ai}p2 did not appear ($2)"
 }
 
-# mount_field VAR DIR FIELD: into VAR, findmnt's FIELD (UUID, FSROOT...)
-# of the file system DIR shows: the topmost mount there.  findmnt can list
-# more than one: an over-mounted DIR lists the hidden file system first,
-# and under a shared bind mount of a directory on itself (CI's /mnt/ci) a
-# mount below it is listed twice.  Empty without one.
-mount_field() {
+# mount_fields VAR DIR FIELD...: into the associative array VAR, by name,
+# findmnt's FIELDs (UUID, FSROOT...) of the file system DIR shows: the
+# topmost mount there.  findmnt can list more than one: an over-mounted
+# DIR lists the hidden file system first, and under a shared bind mount
+# of a directory on itself (CI's /mnt/ci) a mount below it is listed
+# twice.  Each empty without one.  One findmnt for every FIELD, as
+# KEY="VALUE" pairs (-P): a process is dear under emulation.
+mount_fields() {
     local -n __mf="$1"
-    __mf="$(findmnt -f -d backward -n -o "$3" --target "$2" 2> /dev/null)" || __mf=""
+    local __mf_cols __mf_out __mf_f
+    __mf=()
+    for __mf_f in "${@:3}"
+    do
+        __mf["$__mf_f"]=""
+    done
+    printf -v __mf_cols '%s,' "${@:3}"
+    __mf_out="$(findmnt -f -d backward -n -P -o "${__mf_cols%,}" --target "$2" 2> /dev/null)" || __mf_out=""
+    while [[ "$__mf_out" =~ ^\ *([A-Z_-]+)=\"([^\"]*)\"(.*)$ ]]
+    do
+        __mf["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+        __mf_out="${BASH_REMATCH[3]}"
+    done
 }
 
 # install_swmount ROOT IMAGE: ROOT's /swmount replaced by IMAGE's
@@ -745,32 +759,29 @@ system_fstab() {
 }
 
 # root_of VAR DIR: into the associative array VAR, the root file system
-# DIR shows (mount_field): its uuid (from blkid when findmnt has none),
+# DIR shows (mount_fields): its uuid (from blkid when findmnt has none),
 # partuuid, and subvol (its btrfs subvolume, empty at the top); 1 unless
 # it is btrfs (the user: "fluffy ... is experimenting with the root volume
 # always being btrfs"), as a build root on another file system is, which
 # never boots.
 root_of() {
     local -n __ro="$1"
-    local __ro_t __ro_src
+    local __ro_src
+    local -A __ro_f=()
     __ro=()
-    mount_field __ro_t "$2" FSTYPE
-    if test "$__ro_t" != "btrfs"
+    mount_fields __ro_f "$2" FSTYPE UUID SOURCE PARTUUID FSROOT
+    if test "${__ro_f[FSTYPE]}" != "btrfs"
     then
         return 1
     fi
-    mount_field __ro_t "$2" UUID
-    __ro[uuid]="$__ro_t"
-    mount_field __ro_src "$2" SOURCE
-    __ro_src="${__ro_src%%\[*}"
+    __ro[uuid]="${__ro_f[UUID]}"
+    __ro_src="${__ro_f[SOURCE]%%\[*}"
     if test -z "${__ro[uuid]}" && test -b "$__ro_src"
     then
         __ro[uuid]="$(blkid -s UUID -o value "$__ro_src" 2> /dev/null || true)"
     fi
-    mount_field __ro_t "$2" PARTUUID
-    __ro[partuuid]="$__ro_t"
-    mount_field __ro_t "$2" FSROOT
-    __ro[subvol]="${__ro_t#/}"
+    __ro[partuuid]="${__ro_f[PARTUUID]}"
+    __ro[subvol]="${__ro_f[FSROOT]#/}"
 }
 
 # grub.cfg's, the user's own: grub_head, put at its top as it is (video
