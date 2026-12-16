@@ -325,8 +325,8 @@ class Steps:
         (boot-test.sh's own limit for the boot is 3 minutes).
         unkernel-world's, once: the seed of unkernel-system from the
         world's lines, booted under Node (ci/step unkernel-boot-test),
-        the seed and its data disk's template kept as artifacts (what the
-        seed's scheduled job publishes)."""
+        the seed and its data disk's template kept as artifacts (the
+        images pipeline publishes its own, of the signed world)."""
         out = []
         for end in self.ends():
             if end == "world":
