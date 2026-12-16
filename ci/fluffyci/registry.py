@@ -220,9 +220,9 @@ class Registry:
         """The package of the fstab line line (fluffyci.fstab's): its
         image fetched by the sha256 the line names (blob), unpacked into
         dest, which must not be there (unsquashfs: the files as
-        /sw/<package> holds them), and not kept.  ci/pages's site and
-        the kernel and SDK a browser pins beside Unkernel's seed
-        (fluffyci.pinned) are packages' files, read so."""
+        /sw/<package> holds them), and not kept.  The kernel and SDK a
+        browser pins beside Unkernel's seed (fluffyci.pinned) are
+        packages' files, read so."""
         img = dest + ".squashfs"
         self.blob("sha256:" + line["image"], img)
         if subprocess.run(["unsquashfs", "-q", "-n", "-d", dest, img]).returncode != 0:
