@@ -6,16 +6,31 @@
      From the page's own site: the kernel (vmlinux32.wasm, sw/unkernel's)
      and the SDK (sdk/, sw/unkernel's part unkernel-sdk: its modules type-
      stripped, not bundled).  From the seed's site (?seed=URL, default
-     SEED below: Hugging Face): seed.json, which names the seed and the
-     data disk's template by their content (ci/unkernel-seed), then the
-     seed itself, read lazily with Range requests, never kept, and the
-     template, copied into IndexedDB the first time (the SDK's
-     openDataDisk, the store "kwdisk:fluffy-<seed>-<template>"): the data
-     disk, kept across visits.  A data disk is its seed's alone (the
-     sprout names the seed's file system), so a new seed starts a new one,
-     and the page deletes every other "kwdisk:fluffy-..." store.  One tab
-     at a time has the data disk (a Web Lock); another tab runs on a copy
-     in memory, its changes lost.
+     SEED below: Hugging Face's .../resolve/main/unkernel/): seed.json,
+     which names the seed and the data disk's template by their content
+     (ci/unkernel-seed) and the dataset commit they are in, its revision
+     (ci/unkernel-publish); then the seed itself, read lazily with Range
+     requests, never kept, and the template, copied into IndexedDB the
+     first time (the SDK's openDataDisk, the store
+     "kwdisk:fluffy-<seed>-<template>"): the data disk, kept across
+     visits.
+
+     A data disk is its seed's alone (the sprout names the seed's file
+     system), and a new seed is published each week, so a browser keeps
+     the seed it started with (the user, 2026-12-15: "When you load the
+     webpage you're locked in to a specific disk forever so your hard
+     disk doesn't tear"): the first visit reads seed.json and pins its
+     seed, the IndexedDB database "fluffy"'s one record (the pin: the
+     seed's and the template's URLs at that revision,
+     .../resolve/<revision>/unkernel/<file>, which the dataset's history
+     keeps, with their sha256s); every later visit boots the pinned seed
+     with its data disk, whatever seed.json says by then, and never reads
+     seed.json.  A seed.json without a revision is refused: a pin by main
+     would lose its seed with the next week's.  The pin and the data disk
+     are the page's whole state (a factory reset, later, deletes both),
+     and every "kwdisk:fluffy-..." store but the pinned seed's is deleted.
+     One tab at a time has the data disk (a Web Lock); another tab runs
+     on a copy in memory, its changes lost.
 
      The console is a plain <pre>: the guest's output with the few escape
      sequences a login and bash's line editing send (cursor left and
@@ -48,14 +63,17 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 import { BaseDisk, HttpBase, checkSupport, createKernel, openDataDisk } from "./sdk/js/web.js";
 
 // The seed's site, where seed.json is: Hugging Face's dataset, as
-// published weekly (ci/unkernel-seed, .buildkite/unkernel-seed.yml), or
-// ?seed=URL (a local copy).
+// published weekly (.buildkite/images.yml), or ?seed=URL (a copy laid
+// out alike, .../resolve/<ref>/<dir>/, its files at
+// .../resolve/<revision>/<dir>/).
 const SEED = "https://huggingface.co/datasets/fluffy-linux/images/resolve/main/unkernel/";
 // The seed the first disk (/dev/wda, read-only), its sprout the second
 // (/dev/wdb), mounted by the kernel as one root, and Fluffy's own PID 1
 // (NOTES, "Unkernel boots Fluffy as a machine does").
 const CMDLINE = "console=hvc0 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb rw init=/swmount";
 const STORE = "fluffy";
+// The pin: the database PIN, its store "pin", the record "seed".
+const PIN = "fluffy";
 
 const status = document.getElementById("status");
 const out = document.getElementById("out");
@@ -135,30 +153,68 @@ kbd.addEventListener("paste", (e) => {
 	send(e.clipboardData.getData("text").replace(/\r?\n/g, "\r"));
 });
 
+// --- The pin --------------------------------------------------------------
+// An IndexedDB request's result, or its error.
+const done = (q) => new Promise((ok, fail) => { q.onsuccess = () => ok(q.result); q.onerror = () => fail(q.error); });
+
+// The seed this browser boots: the pin, made on the first visit from
+// seed.json (its seed and template at its revision), kept for good.
+async function pinned() {
+	const q = indexedDB.open(PIN, 1);
+	q.onupgradeneeded = () => q.result.createObjectStore("pin");
+	const db = await done(q);
+	try {
+		const kept = await done(db.transaction("pin").objectStore("pin").get("seed"));
+		if (kept) return kept;
+
+		const base = new URL(new URLSearchParams(location.search).get("seed") ?? SEED, location.href);
+		say("Reading seed.json...");
+		const r = await fetch(new URL("seed.json", base), { cache: "no-cache" });
+		if (!r.ok) throw new Error(`seed.json: HTTP ${r.status}`);
+		const man = await r.json();
+		// Its files at its revision: .../resolve/<ref>/<dir>/ made
+		// .../resolve/<revision>/<dir>/.
+		const m = /^(.*\/resolve\/)[^/]+(\/.*)$/.exec(base.pathname);
+		if (!/^[0-9a-f]{40}$/.test(man.revision ?? "")) throw new Error("seed.json names no revision to pin its seed by");
+		if (!m) throw new Error(`${base.href} is no .../resolve/<ref>/ URL, whose files can be pinned by their revision`);
+		const at = new URL(base);
+		at.pathname = m[1] + man.revision + m[2];
+		const pin = {
+			revision: man.revision,
+			seed: { url: new URL(man.seed.file, at).href, sha256: man.seed.sha256 },
+			data: { url: new URL(man.data.file, at).href, sha256: man.data.sha256 },
+		};
+		// Kept unless another tab pinned one first (add refuses a record
+		// that's there): then that one, so that every tab boots one seed.
+		await done(db.transaction("pin", "readwrite").objectStore("pin").add(pin, "seed")).catch((e) => {
+			if (e?.name !== "ConstraintError") throw e;
+		});
+		return await done(db.transaction("pin").objectStore("pin").get("seed"));
+	} finally {
+		db.close();
+	}
+}
+
 // --- The boot -------------------------------------------------------------
 async function boot() {
 	const support = await checkSupport();
 	if (!support.ok) throw new Error(`this browser can't run it: ${support.problems.join("; ")}`);
 
-	const base = new URL(new URLSearchParams(location.search).get("seed") ?? SEED, location.href);
-	say("Reading seed.json...");
-	const r = await fetch(new URL("seed.json", base), { cache: "no-cache" });
-	if (!r.ok) throw new Error(`seed.json: HTTP ${r.status}`);
-	const seed = await r.json();
-	const version = `${seed.seed.sha256.slice(0, 16)}-${seed.data.sha256.slice(0, 16)}`;
+	const pin = await pinned();
+	const version = `${pin.seed.sha256.slice(0, 16)}-${pin.data.sha256.slice(0, 16)}`;
 
 	// The data disks of other seeds: of no use with this one.
 	for (const db of await indexedDB.databases?.() ?? [])
 		if (db.name?.startsWith(`kwdisk:${STORE}-`) && db.name !== `kwdisk:${STORE}-${version}`)
-			await new Promise((done) => { const q = indexedDB.deleteDatabase(db.name); q.onsuccess = q.onerror = q.onblocked = done; });
+			await new Promise((gone) => { const q = indexedDB.deleteDatabase(db.name); q.onsuccess = q.onerror = q.onblocked = gone; });
 
 	say("Fetching the data disk's template...");
-	const t = await fetch(new URL(seed.data.file, base));
-	if (!t.ok) throw new Error(`${seed.data.file}: HTTP ${t.status}`);
+	const t = await fetch(pin.data.url);
+	if (!t.ok) throw new Error(`${pin.data.url}: HTTP ${t.status}`);
 	const template = new Uint8Array(await t.arrayBuffer());
 	if (crypto.subtle) {
 		const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", template)), (b) => b.toString(16).padStart(2, "0")).join("");
-		if (sum !== seed.data.sha256) throw new Error(`${seed.data.file} is not what seed.json says (sha256 ${sum})`);
+		if (sum !== pin.data.sha256) throw new Error(`${pin.data.url} is not the pinned template (sha256 ${sum})`);
 	}
 	// One tab keeps the data disk; another runs a copy in memory.
 	const mine = await new Promise((held) => navigator.locks
@@ -176,7 +232,7 @@ async function boot() {
 
 	// The seed, read as the kernel reads it, each range checked against the
 	// image first seen (strict: its ETag).
-	const seedDisk = new BaseDisk(await HttpBase.open(new URL(seed.seed.file, base).href, { strict: true }));
+	const seedDisk = new BaseDisk(await HttpBase.open(pin.seed.url, { strict: true }));
 
 	say("Booting...");
 	const vm = await createKernel({
