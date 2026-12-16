@@ -105,7 +105,9 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #ask { padding: 12px 16px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
 #ask p { margin: 0 0 10px; }
 #ask button { font: inherit; margin: 0 8px 4px 0; }
-#status { padding: 6px 16px; color: var(--dim); border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#bar { display: flex; align-items: center; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#status { flex: 1; min-width: 0; padding: 6px 16px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#reset { font: inherit; margin: 0 12px 0 0; color: var(--dim); background: none; border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 4px; padding: 2px 8px; }
 #term { position: relative; flex: 1; min-height: 0; }
 /* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.
    scrollbar-gutter: the console as wide with its scroll bar as without, so that its columns don't change when it starts to scroll.
@@ -117,7 +119,7 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 </style>
 </head>
 <body>
-<div id="status">Starting...</div>
+<div id="bar"><div id="status">Starting...</div><button id="reset" hidden>Factory reset</button></div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><pre id="out"></pre><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <script type="module">
@@ -149,8 +151,23 @@ const CMDLINE = "console=hvc0 loglevel=4 root=/dev/wdb rootfstype=btrfs rootflag
 const STORE = "fluffy";
 // The pin: the database PIN, its store "pin", the record "seed".
 const PIN = "fluffy";
+// The guest's network: the SDK's user-mode stack (its NetStack, built in
+// the kernel worker from the spec below) over one WebSocket to Fluffy's
+// Wisp relay, WISP (or ?wisp=URL, a copy: tests), which carries the
+// guest's TCP connections to the hosts its own policy allows (swctl's
+// registry, ghcr.io, and its images' CDN), and refuses the rest.  The
+// relay decides, not this page: anyone can speak Wisp to it directly.
+// The guest sets its own address, the one the SDK gives it
+// (unkernel-system's kwnet: 10.0.2.15, the gateway 10.0.2.2, DNS
+// 10.0.2.3); its names are answered with stand-in addresses the relay
+// maps back (Wisp has no DNS).  Always on, no setting: a relay that is
+// down is a guest whose connections fail, as a machine's would with its
+// cable out.
+const WISP = "wss://relay.libfluffy.so/";
+const wisp = new URL(new URLSearchParams(location.search).get("wisp") ?? WISP, location.href).href;
 
 const status = document.getElementById("status");
+const reset = document.getElementById("reset");
 const out = document.getElementById("out");
 const kbd = document.getElementById("kbd");
 const term = document.getElementById("term");
@@ -618,6 +635,7 @@ async function boot() {
 		initrd: null,
 		cmdline: CMDLINE,
 		disks,
+		net: { kind: "net", backend: { kind: "wisp", servers: [wisp] } },
 		consoleSize: { cols, rows },
 		restore,
 		transferRestore: true,
@@ -765,7 +783,45 @@ async function boot() {
 		if (state === "Suspended") say("Suspended: saved in this browser; it resumes when the tab is shown.");
 		else say(`Stopped (${x.reason ?? x.code}). Reload to boot again.`);
 	});
+	// Factory reset (the user, 2026-12-15: "we will give a factory reset
+	// option that loads latest"; its name, 2026-12-16: "Maybe call it
+	// Factory Reset"): this browser's Fluffy deleted, the pin,
+	// the data disk (OPFS, and any IndexedDB copy) and a saved session,
+	// then a reload, which pins the newest seed.json's seed, kernel and
+	// SDK.  Only in the tab with the data disk: another tab may have it
+	// open.  The machine stopped first, so that no file of the disk is
+	// still open in the worker.
+	reset.hidden = !mine;
+	reset.addEventListener("click", async () => {
+		if (!confirm("Factory reset? This deletes Fluffy from this browser, its data disk and everything on it, and boots the newest version.")) return;
+		reset.disabled = true;
+		say("Resetting...");
+		running = false;
+		await vm.stop().catch(() => {});
+		try {
+			await factoryReset();
+		} catch (e) {
+			say(`Factory reset failed: ${e.message}. Reload to boot again.`);
+			return;
+		}
+		location.reload();
+	});
 	kbd.focus();
+}
+
+// factoryReset: everything this page keeps in the browser, deleted.
+async function factoryReset() {
+	const del = (name) => new Promise((gone, failed) => {
+		const q = indexedDB.deleteDatabase(name);
+		q.onsuccess = q.onblocked = gone;
+		q.onerror = () => failed(q.error);
+	});
+	for (const db of await indexedDB.databases?.() ?? [])
+		if (db.name?.startsWith(`kwdisk:${STORE}-`)) await del(db.name);
+	await del(PIN);
+	await del(SESSION);
+	const root = await navigator.storage.getDirectory();
+	await root.removeEntry("kwdisk", { recursive: true }).catch((e) => { if (e.name !== "NotFoundError") throw e; });
 }
 boot().catch((e) => { console.error(e); say(`Failed: ${e.message}`); });
 </script>
