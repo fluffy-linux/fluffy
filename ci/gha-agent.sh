@@ -215,7 +215,13 @@ agent_env=() agent_flags=(--disconnect-after-idle-timeout 900)
 # (not root) cleans the checkout before each job; a job that left root's
 # files there, killed or not, would fail the next job's checkout on this
 # runner (Buildkite #276, #277).  So before each checkout, root's hook
-# gives the checkout back to the agent's user.
+# gives the checkout back to the agent's user, and lets that user into
+# every directory: a CHECK killed mid-run leaves its overlay's work
+# directory (swbuild's work/test-work/work), which the kernel makes mode
+# 000, so that its owner alone still couldn't remove it (build 336: a
+# check of build 335's, cancelled by a push, failed the next job's
+# checkout on that runner, "openfdat .../work/test-work/work: permission
+# denied").
 sudo install -d -m 755 /etc/fluffy-ci/hooks
 sudo tee /etc/fluffy-ci/hooks/pre-checkout > /dev/null << 'HOOK'
 #!/usr/bin/env bash
@@ -223,9 +229,29 @@ set -euo pipefail
 if test -d "$BUILDKITE_BUILD_CHECKOUT_PATH"
 then
     sudo chown -R "$(id -u):$(id -g)" "$BUILDKITE_BUILD_CHECKOUT_PATH"
+    sudo chmod -R u+rwX "$BUILDKITE_BUILD_CHECKOUT_PATH"
 fi
 HOOK
 sudo chmod 755 /etc/fluffy-ci/hooks/pre-checkout
+# A runner on which a step failed takes no more jobs (the user,
+# 2026-12-15: "We should consider a runner poisoned on a failed step"):
+# whatever a failed, cancelled or killed step left behind (root's files,
+# a half-written store, a mount namespace's leftovers) can't fail the
+# next job here.  After each job, root's hook asks the agent to stop
+# (SIGTERM: it finishes this job, then disconnects) when the job's
+# command didn't exit 0, or never ran (its checkout failed: no exit
+# status); the run then ends, and the scaler starts a fresh runner for
+# the work still waiting.
+sudo tee /etc/fluffy-ci/hooks/pre-exit > /dev/null << 'HOOK'
+#!/usr/bin/env bash
+set -euo pipefail
+if test "${BUILDKITE_COMMAND_EXIT_STATUS:-}" != "0"
+then
+    echo "--- this runner takes no more jobs: a step failed or didn't run here (exit status ${BUILDKITE_COMMAND_EXIT_STATUS:-none})"
+    kill -TERM "$BUILDKITE_AGENT_PID"
+fi
+HOOK
+sudo chmod 755 /etc/fluffy-ci/hooks/pre-exit
 echo "--- agent"
 # The agent's own token, in a file only this user can read (the build
 # chroot can't see the host's /run).  The agent itself starts with a clean
