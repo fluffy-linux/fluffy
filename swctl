@@ -121,21 +121,24 @@ world_check() {
     fatal "swctl: $1 is not signed by a trusted key (${keys[*]})"
 }
 
-# The world read (world_read): its lines by package (the name of their
-# mount point, /sw/NAME): w_fs (the line), w_needs (fs_needs -f), w_img
-# (the image's sha256), w_src (the image's file, as the world names
-# it).  A cross world's -passN builds, the bootstrap's stages mounted
-# where their final is, are no package to install (NOTES: they
-# are never distributed): their lines are passed over, and a NEED of one
-# is read as the final there (libgcc NEEDS glibc-pass1, which is glibc),
-# as swbuild deploy and bootstrap.sh read them.
-declare -A w_fs=() w_needs=() w_img=() w_src=()
+# The world read (world_read), in one pass over its lines: by package
+# (the name of their mount point, /sw/NAME, its image's package), w_fs
+# (the line) and w_src (the image's file, as the world names it, its
+# sha256 in its name).  A cross world's -passN builds, the bootstrap's
+# stages mounted where their final is, are no package to install (NOTES:
+# they are never distributed): their lines are passed over, and a NEED
+# of one is read as the final there (libgcc NEEDS glibc-pass1, which is
+# glibc), as swbuild deploy and bootstrap.sh read them.  A line's NEEDS
+# are read where they are needed, for the packages a change installs
+# (install_set), not here for all of the world's: each read is a few
+# calls through ctypes.sh, and the world has some 330 lines.
+declare -A w_fs=() w_src=()
 world_table="$NULL"
 world_read() {
     world_line() {
-        local tgt name v
-        local -a needs=()
-        if fs_is_pass "$1"
+        local src tgt name pkg ver sum
+        fs_str "$1" source src
+        if image_parts "$src" pkg ver sum && [[ "$pkg" == *-pass+([0-9]) ]]
         then
             return 0
         fi
@@ -150,16 +153,16 @@ world_read() {
         then
             fatal "swctl: two lines of $name in the world"
         fi
-        w_fs["$name"]="$1"
-        fs_needs needs "$1" -f
-        w_needs["$name"]="${needs[*]}"
-        if ! fs_sum v "$1"
+        if test -z "$sum"
         then
             fatal "swctl: the world's line of $name names no image by its sha256"
         fi
-        w_img["$name"]="$v"
-        fs_str "$1" source v
-        w_src["$name"]="$v"
+        if test "$pkg" != "$name"
+        then
+            fatal "swctl: the world's line of $name names another package's image: $src"
+        fi
+        w_fs["$name"]="$1"
+        w_src["$name"]="$src"
     }
     table_each "$world_table" world_line
 }
@@ -305,7 +308,7 @@ install() {
 # (common.sh's reg_get).  An image there already is kept.
 fetch_images() {
     local -n fetch_set="$1"
-    local name file
+    local name file sum
     local -a get=()
     mkdir -p "$root/var/sw"
     for name in "${!fetch_set[@]}"
@@ -316,7 +319,8 @@ fetch_images() {
             continue
         fi
         image_file "$name" file
-        get+=("$root$file" "${w_img[$name]}")
+        image_sum sum "$file"
+        get+=("$root$file" "$sum")
     done
     reg_get "${get[@]}"
 }
@@ -903,7 +907,7 @@ cmd_add() {
 # needs it if it is in none.  A group left with no members has no line.
 cmd_remove() {
     local g name m p need other
-    local -a args=() members=() by=() kept=()
+    local -a args=() members=() by=() kept=() needs=()
     local -A set=() now=() gone=()
     group_arg g "$@"
     if test "${#args[@]}" -lt 1
@@ -946,7 +950,12 @@ cmd_remove() {
         by=()
         for p in "${!now[@]}"
         do
-            for need in ${w_needs[$p]:-}
+            needs=()
+            if test -n "${w_fs[$p]:-}"
+            then
+                fs_needs needs "${w_fs[$p]}" -f
+            fi
+            for need in "${needs[@]}"
             do
                 if test "$need" == "$name"
                 then
