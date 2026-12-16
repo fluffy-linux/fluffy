@@ -2,7 +2,8 @@
 <!-- Fluffy in the browser: Unkernel's kernel booting Fluffy's seed, with a
      console on hvc0.  sw/unkernel-page's page, the loader, as small as it
      can be (NOTES, "Unkernel in the browser: the page"), and the site's
-     one other file, its service worker (sw.js, unkernel-page.sw.js).
+     two other files: its service worker (sw.js, unkernel-page.sw.js) and
+     the data disk's worker (data-worker.js, unkernel-page.data-worker.js).
 
      Everything it boots is Hugging Face's, published each week together
      from one world (ci/unkernel-seed, ci/unkernel-publish): the seed and
@@ -13,13 +14,17 @@
      revision.  seed.json is read from the seed's site (?seed=URL, default
      SEED below: Hugging Face's .../resolve/main/unkernel/); then the seed
      itself, read lazily with Range requests, never kept; the template,
-     copied into IndexedDB the first time (the SDK's openDataDisk, the
-     store "kwdisk:fluffy-<seed>-<template>"): the data disk, kept across
-     visits; the kernel; and the SDK, imported from the site's sdk/,
-     which sw.js answers from the pinned SDK on Hugging Face (Hugging
-     Face serves files as text/plain, which a browser won't run as a
-     module, and a page may start workers only from its own origin: why,
-     in sw.js).
+     copied into OPFS the first time (the data disk, kept across visits);
+     the kernel; and the SDK, imported from the site's sdk/, which sw.js
+     answers from the pinned SDK on Hugging Face (Hugging Face serves
+     files as text/plain, which a browser won't run as a module, and a
+     page may start workers only from its own origin: why, in sw.js).
+
+     The machine runs in the SDK's kernel worker (createKernel({ worker:
+     true })), not on the page's thread, which stays free for the console,
+     scrolling and the keyboard; the worker builds the disks from specs
+     (the seed over HTTP, the data disk in OPFS: below).  Upstream's web
+     demo's way (web/src/boot.ts, MIT, Pooya Parsa).
 
      A data disk is its seed's alone (the sprout names the seed's file
      system), and a new seed is published each week, so a browser keeps
@@ -34,36 +39,58 @@
      pinned seed with its data disk, its kernel and its SDK, whatever
      seed.json says by then, and never reads seed.json.  A seed.json
      without a revision is refused: a pin by main would lose its seed with
-     the next week's.  The pin and the data disk are the page's whole
-     state (a factory reset, later, deletes both), and every
-     "kwdisk:fluffy-..." store but the pinned seed's is deleted.  The page
-     itself is not pinned: Pages serves this week's, which boots whatever
-     SDK a browser is pinned to, so the few names it takes from the SDK
-     must stay in every SDK a browser may be pinned to.  One tab at a time
-     has the data disk (a Web Lock, taken before anything touches the
-     disk); another tab asks: start without the disk (a copy in memory,
-     its changes lost), or close; the other tab closing meanwhile, it
-     boots with the disk (upstream's web demo's way: web/src/data.ts and
-     boot.ts, MIT, Pooya Parsa).
+     the next week's.  The pin, the data disk and a suspended session are
+     the page's whole state (a factory reset, later, deletes them), and
+     every "kwdisk:fluffy-..." store but the pinned seed's is deleted.  The
+     page itself is not pinned: Pages serves this week's, which boots
+     whatever SDK a browser is pinned to, so the few names it takes from
+     the SDK must stay in every SDK a browser may be pinned to.
 
-     The console is a plain <pre>: the guest's output with the few escape
-     sequences a login and bash's line editing send (cursor left and
-     right, erase to the end of the line, clear the screen); the rest are
+     The data disk is the SDK's OpfsDisk, files in the origin private file
+     system (OPFS, kwdisk/fluffy-<seed>-<template>/), which the kernel
+     worker writes through synchronous access handles: a write is on the
+     disk when the guest's flush returns, as on a real disk.  A disk kept
+     in IndexedDB by the page before (2026-12-16) is moved there once, by
+     the SDK's migrateDataDisk in the data disk's worker: copied in
+     batches, the IndexedDB copy then fenced (its identity marked moved,
+     which an older page refuses) and its blocks cleared in the
+     background.  One tab at a time has the data disk (a Web Lock, taken
+     before anything touches the disk, so the move and OPFS are under it
+     too); another tab asks: start without the disk (a copy in memory, its
+     changes lost), or close; the other tab closing meanwhile, it boots
+     with the disk.  Upstream's web demo's way (web/src/data.ts,
+     data-worker.ts and boot.ts, MIT, Pooya Parsa).
+
+     The console is a plain <pre>: the guest's output on a screen as wide
+     as the console, which the guest is told (its rows and columns, from
+     the <pre>'s size and a character's, on every resize, and when two
+     fingers pinch its font larger or smaller), so that a long line wraps
+     where the guest's line editing expects it to; the few
+     escape sequences a login and bash's line editing send are followed
+     (the cursor moved, the line and the screen erased), the rest are
      dropped.  Keys go in through a textarea, so that a phone's keyboard
      opens and its input arrives (beforeinput): an invisible line at the
-     console's bottom, which a tap on the console focuses, and which
-     takes no touch itself, so that a finger scrolls the console (and
-     selects its text); a terminal emulator is an npm package (upstream's
-     page: @wterm/dom), not mirrored.  The page is the visible part of
-     the window: when a phone's keyboard opens, Chrome shrinks the page
+     console's bottom, which a tap on the console focuses, and which takes
+     no touch itself, so that a finger scrolls the console (and selects
+     its text); a terminal emulator is an npm package (upstream's page:
+     @wterm/dom), not mirrored.  The page is the visible part of the
+     window: when a phone's keyboard opens, Chrome shrinks the page
      (interactive-widget=resizes-content), and the console stays at its
      newest line while the user hasn't scrolled away from it.
 
-     A reload, or a phone closing a tab it hid, cuts the machine's power:
-     the kernel's line (below) keeps what that loses to about two seconds;
-     a hidden tab asks the guest to sync; on a desktop, the page asks
-     before it is left while a machine the user typed into runs
-     (upstream's web demo, web/src/autosuspend.ts, MIT, Pooya Parsa). -->
+     A reload, or a phone closing a tab it hid, cuts the machine's power
+     (the kernel's line, below, keeps what that loses to about two
+     seconds).  So a tab hidden on a phone suspends its machine at once:
+     the machine saved in this browser (the IndexedDB database
+     "fluffy-session") before it is held, using nothing, while hidden;
+     shown again it goes on and the saved session is deleted, and if the
+     browser closed the tab meanwhile, the next load resumes it where it
+     was (only with the same pin, and only in the tab with the data disk).
+     On a desktop, where a hidden tab runs on, the hidden tab asks the
+     guest to sync, and the page asks before it is left while a machine
+     the user typed into runs.  Upstream's web demo's way
+     (web/src/autosuspend.ts, session.ts and boot.ts; MIT, Pooya Parsa),
+     in brief. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -80,15 +107,19 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #ask button { font: inherit; margin: 0 8px 4px 0; }
 #status { padding: 6px 16px; color: var(--dim); border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #term { position: relative; flex: 1; min-height: 0; }
-/* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.) */
-#out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.
+   scrollbar-gutter: the console as wide with its scroll bar as without, so that its columns don't change when it starts to scroll.
+   touch-action: a finger scrolls it up and down, two pinch its font (below), not the page.) */
+#out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; white-space: pre-wrap; overflow-wrap: anywhere; touch-action: pan-y; }
+#out, #cell { font-size: var(--font, 14px); }
 #kbd { position: absolute; left: 0; bottom: 0; width: 100%; height: 1.35em; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
+#cell { position: absolute; visibility: hidden; white-space: pre; }
 </style>
 </head>
 <body>
 <div id="status">Starting...</div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
-<div id="term"><pre id="out"></pre><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
+<div id="term"><pre id="out"></pre><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <script type="module">
 // The seed's site, where seed.json is: Hugging Face's dataset, as
 // published weekly (.buildkite/images.yml), or ?seed=URL (a copy laid
@@ -100,20 +131,21 @@ const SEED = "https://huggingface.co/datasets/fluffy-linux/images/resolve/main/u
 // (NOTES, "Unkernel boots Fluffy as a machine does").
 // A tab's machine loses its power at every reload, and a phone may
 // close a tab it hid: whatever was written only to the guest's memory is
-// lost then (the data disk keeps each flush, in one IndexedDB
-// transaction, and nothing else).  Linux keeps written data in memory
-// for up to 30 s, and btrfs commits every 30 s; here both take a second:
-// dirty pages older than 1 s written back each second (the sysctls
-// vm.dirty_expire_centisecs and vm.dirty_writeback_centisecs, set from
-// the line by the kernel's sysctl.* parameters) and a btrfs commit each
-// second (commit=1), so that a reload loses about the last two seconds'
-// writes (measured: 1.1 to 1.8 s from a write's return to its last save
-// in IndexedDB), as a power cut would, and btrfs mounts its last commit.
+// lost then (the data disk keeps each flush, and nothing else).  Linux
+// keeps written data in memory for up to 30 s, and btrfs commits every
+// 30 s; here both take a second: dirty pages older than 1 s written back
+// each second (the sysctls vm.dirty_expire_centisecs and
+// vm.dirty_writeback_centisecs, set from the line by the kernel's
+// sysctl.* parameters) and a btrfs commit each second (commit=1), so
+// that a reload loses about the last two seconds' writes, as a power cut
+// would, and btrfs mounts its last commit.
 // loglevel=4: on the console, which is the shell's, only the kernel's
 // errors and worse (its info, and journald's and udevd's lines through
 // it, are in dmesg).
 const CMDLINE = "console=hvc0 loglevel=4 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb,commit=1 rw init=/swmount" +
 	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
+// The data disk's name: OPFS kwdisk/fluffy-<version>/ (before, the
+// IndexedDB database kwdisk:fluffy-<version>).
 const STORE = "fluffy";
 // The pin: the database PIN, its store "pin", the record "seed".
 const PIN = "fluffy";
@@ -122,17 +154,29 @@ const status = document.getElementById("status");
 const out = document.getElementById("out");
 const kbd = document.getElementById("kbd");
 const term = document.getElementById("term");
+const cell = document.getElementById("cell");
 const say = (m) => { status.textContent = m; };
 
 // --- The console ----------------------------------------------------------
-// The screen is lines of text, the last one being written at col.
+// The screen: rows of text, cols wide, the oldest scrolled away above
+// the last `rows` of them; the cursor at row, col.  A character written
+// past the last column goes to the next row's first, and the cursor
+// waits at the edge until one comes (col === cols: a terminal's
+// automatic margin), so a line exactly as wide as the screen takes one
+// row, as the guest's line editing counts it.
 const lines = [""];
-let col = 0, esc = "", queued = false;
+let row = 0, col = 0, cols = 80, rows = 24, esc = "", queued = false;
 const decoder = new TextDecoder();
 const MAX_LINES = 5000;
+// The first row on the screen (the cursor can't go above it).
+const top = () => Math.max(0, lines.length - rows);
+// The cursor to row r of the scrollback, rows made where there are none.
+function goto(r) {
+	row = r;
+	while (lines.length <= row) lines.push("");
+}
 function put(s) {
 	for (const c of s) {
-		const last = lines.length - 1;
 		if (esc) {
 			esc += c;
 			// CSI: ESC [, parameter and intermediate bytes (space to ?), then a
@@ -148,16 +192,26 @@ function put(s) {
 		}
 		if (c === "\x1b") esc = c;
 		else if (c === "\r") col = 0;
-		else if (c === "\n") { lines.push(""); col = 0; }
-		else if (c === "\b") col = Math.max(0, col - 1);
-		else if (c === "\t") col = (Math.floor(col / 8) + 1) * 8;
+		// (A line feed moves down a row; the guest's tty sends a carriage
+		// return with it.)
+		else if (c === "\n") goto(row + 1);
+		else if (c === "\b") col = Math.max(0, Math.min(col, cols - 1) - 1);
+		else if (c === "\t") col = Math.min(cols - 1, (Math.floor(col / 8) + 1) * 8);
 		else if (c >= " ") {
-			const l = lines[last].padEnd(col);
-			lines[last] = l.slice(0, col) + c + l.slice(col + 1);
+			if (col >= cols) {
+				goto(row + 1);
+				col = 0;
+			}
+			const l = lines[row].padEnd(col);
+			lines[row] = l.slice(0, col) + c + l.slice(col + 1);
 			col++;
 		}
 	}
-	if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
+	if (lines.length > MAX_LINES) {
+		const n = lines.length - MAX_LINES;
+		lines.splice(0, n);
+		row = Math.max(0, row - n);
+	}
 	if (!queued) {
 		queued = true;
 		requestAnimationFrame(() => {
@@ -167,15 +221,49 @@ function put(s) {
 		});
 	}
 }
+// What a login, bash's line editing and clear send: the cursor moved
+// (up, down, forward, back, to a column, home or a place on the screen),
+// characters inserted, deleted or erased, the line or the screen erased.
 function csi(p, f) {
 	// A private mode (ESC[?...h, bracketed paste and the like): nothing a
-	// <pre> shows.
+	// <pre> shows.  Colours and the like (m): none.
 	if (p.startsWith("?")) return;
-	const n = Number(p) || 1, last = lines.length - 1;
-	if (f === "C") col += n;
-	else if (f === "D") col = Math.max(0, col - n);
-	else if (f === "K") lines[last] = p === "2" ? "" : p === "1" ? " ".repeat(col) + lines[last].slice(col) : lines[last].slice(0, col);
-	else if (f === "J" && (p === "2" || p === "3")) { lines.length = 0; lines.push(""); col = 0; }
+	const [a, b] = p.split(";").map((x) => Number(x) || 1);
+	const n = a ?? 1, at = Math.min(col, cols - 1);
+	const l = lines[row];
+	if (f === "A") row = Math.max(Math.min(row, top()), row - n);
+	else if (f === "B") goto(Math.min(row + n, top() + rows - 1));
+	else if (f === "C") col = Math.min(cols - 1, at + n);
+	else if (f === "D") col = Math.max(0, at - n);
+	else if (f === "G") col = Math.min(cols - 1, n - 1);
+	else if (f === "H" || f === "f") { goto(top() + Math.min(rows, p ? n : 1) - 1); col = Math.min(cols - 1, (p.includes(";") ? b : 1) - 1); }
+	else if (f === "K") lines[row] = p === "2" ? "" : p === "1" ? " ".repeat(at + 1) + l.slice(at + 1) : l.slice(0, at);
+	else if (f === "J" && (p === "2" || p === "3")) { lines.length = 0; lines.push(""); row = col = 0; }
+	else if (f === "J" && (p === "" || p === "0")) { lines[row] = l.slice(0, at); lines.length = row + 1; }
+	else if (f === "P") lines[row] = l.slice(0, at) + l.slice(at + n);
+	else if (f === "@") lines[row] = (l.slice(0, at) + " ".repeat(n) + l.slice(at)).slice(0, cols);
+	else if (f === "X") lines[row] = l.padEnd(at).slice(0, at) + " ".repeat(n) + l.slice(at + n);
+}
+
+// The console's size in characters: the <pre>'s inner box over one
+// character's width (a run of them measured, in the console's font) and
+// its line height.  The guest is told on start and on every change (the
+// window, a phone's keyboard opening and closing), as a terminal's
+// window size (the SDK's resize(): the tty's rows and columns, and
+// SIGWINCH to its foreground program).  (Upstream's web demo,
+// web/src/terminals.ts, MIT, Pooya Parsa.)
+cell.textContent = "M".repeat(100);
+let resize = () => {};
+function measure() {
+	const st = getComputedStyle(out);
+	const w = out.clientWidth - parseFloat(st.paddingLeft) - parseFloat(st.paddingRight);
+	const h = out.clientHeight - parseFloat(st.paddingTop) - parseFloat(st.paddingBottom);
+	const c = Math.max(20, Math.floor(w / (cell.getBoundingClientRect().width / 100)));
+	const r = Math.max(5, Math.floor(h / parseFloat(st.lineHeight)));
+	if (c === cols && r === rows) return;
+	cols = c;
+	rows = r;
+	resize(cols, rows);
 }
 
 // The console follows its newest line while the user is there: whether
@@ -193,8 +281,43 @@ let atBottom = true;
 const toBottom = () => { atBottom = true; out.scrollTop = out.scrollHeight; };
 out.addEventListener("scroll", () => { atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 5; }, { passive: true });
 const keep = () => { if (atBottom) out.scrollTop = out.scrollHeight; };
-new ResizeObserver(keep).observe(out);
+new ResizeObserver(() => { measure(); keep(); }).observe(out);
 globalThis.visualViewport?.addEventListener("resize", keep);
+
+// Two fingers pinching the console make its font bigger or smaller, 8 to
+// 32 px (the user, 2026-12-16: "Pinch to zoom on mobile + recalc console
+// width would be nice"): the console's own font, not the page's zoom,
+// which would leave its rows and columns as they were; each change
+// measured again and told to the guest, as a resize is.  Kept in this
+// browser for the next load (localStorage: a convenience, so a browser
+// that refuses it only forgets it).
+const FONT = "fluffy-console-font";
+const font = (px) => {
+	document.documentElement.style.setProperty("--font", `${px}px`);
+	measure();
+	keep();
+};
+let fontPx = 14;
+try {
+	fontPx = Math.min(32, Math.max(8, Number(localStorage.getItem(FONT)) || 14));
+} catch {}
+font(fontPx);
+let pinch = null;
+const spread = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+out.addEventListener("touchstart", (e) => { if (e.touches.length === 2) pinch = { from: spread(e.touches), px: fontPx }; }, { passive: true });
+out.addEventListener("touchmove", (e) => {
+	if (!pinch || e.touches.length !== 2) return;
+	e.preventDefault();
+	const px = Math.round(Math.min(32, Math.max(8, pinch.px * spread(e.touches) / pinch.from)) * 2) / 2;
+	if (px !== fontPx) font(fontPx = px);
+}, { passive: false });
+out.addEventListener("touchend", (e) => {
+	if (!pinch || e.touches.length === 2) return;
+	pinch = null;
+	try {
+		localStorage.setItem(FONT, String(fontPx));
+	} catch {}
+});
 kbd.addEventListener("focus", toBottom);
 // A tap (a click) on the console opens the keyboard: the textarea
 // focused, unless the click ended a selection of the console's text.  A
@@ -374,6 +497,89 @@ async function claim() {
 	}
 }
 
+// --- The data disk --------------------------------------------------------
+// A job on the data disk in a worker of its own (data-worker.js): OPFS's
+// synchronous files are a dedicated worker's alone, and IndexedDB's
+// batches stay off this thread.  Its progress to onProgress; resolves
+// with its result, or rejects with its error (by name).  (Upstream's web
+// demo, web/src/data.ts runDataJob(), MIT, Pooya Parsa.)
+function dataJob(job, onProgress = () => {}) {
+	const w = new Worker("data-worker.js", { type: "module", name: "fluffy-data" });
+	return new Promise((ok, fail) => {
+		w.onmessage = ({ data: m }) => {
+			if (m.t === "progress") onProgress(m.done, m.total);
+			else if (m.t === "log") console.log(m.msg);
+			else if (m.t === "done") ok(m.value);
+			else fail(Object.assign(new Error(m.message), { name: m.name }));
+		};
+		w.onerror = (e) => fail(new Error(`the data disk's worker failed: ${e.message || "it did not start"}`));
+		w.postMessage({ ...job, name: STORE });
+	}).finally(() => w.terminate());
+}
+// The pinned seed's data disk in OPFS, where the page before kept it in
+// IndexedDB: moved, once, under the lock, before the boot (the SDK's
+// migrateDataDisk: the copy keeps the disk's uid and write generation,
+// then the IndexedDB copy is fenced), then its IndexedDB blocks cleared
+// in the background (clearMovedDataDisk; a reload cut off while they go,
+// the next load goes on), the fenced meta kept, which an older page
+// refuses instead of making a new disk there.  A move that fails leaves
+// the IndexedDB disk as it was and stops the page, saying why: the next
+// load tries again.  (Upstream's web demo, web/src/boot.ts
+// migrationCheck(), MIT, Pooya Parsa, without its question: the user's
+// disk is moved, never dropped.)
+async function moved(version, dataDiskInfo) {
+	const [idb, opfs] = await Promise.all(["idb", "opfs"].map((backend) => dataDiskInfo({ name: STORE, version, backend })));
+	const clear = () => dataJob({ op: "clear-moved", version }).then(
+		(n) => console.log(`data disk: the IndexedDB copy's ${n} blocks cleared`),
+		(e) => console.warn(`data disk: clearing the IndexedDB copy failed, the next load goes on: ${e.message}`));
+	if (idb.exists && idb.fenced) {
+		if (idb.blocks && (idb.fencedFor === "migrated" || (opfs.complete && opfs.uid === idb.uid))) void clear();
+		return;
+	}
+	if (!idb.exists || !idb.complete || opfs.complete) return;
+	say("Moving the data disk to OPFS...");
+	try {
+		const r = await dataJob({ op: "migrate", version }, (n, of) => say(`Moving the data disk to OPFS: ${of ? Math.floor(100 * n / of) : 100}%...`));
+		console.log(`data disk: ${r.blocks} blocks moved from IndexedDB to OPFS`);
+	} catch (e) {
+		throw new Error(`the data disk's move from IndexedDB to OPFS failed (${e.name}: ${e.message}); it is kept in IndexedDB as it was, and the next load tries again`);
+	}
+	void clear();
+}
+
+// --- The suspended session ----------------------------------------------
+// The machine saved when a phone hid the tab: the IndexedDB database
+// SESSION, its store "session", two records written in one transaction
+// and deleted together: "meta", what it is (the pin it ran on, when, the
+// console's screen), and "bytes", the SDK's encoded snapshot (the
+// guest's memory without its free pages and file cache: some tens of
+// MiB).  (Upstream's web demo, web/src/session.ts, MIT, Pooya Parsa.)
+const SESSION = "fluffy-session";
+// A transaction on the store, through fn(store), awaited until it
+// committed (strict: on the device, where the browser has it).
+async function session(mode, fn) {
+	const q = indexedDB.open(SESSION, 1);
+	q.onupgradeneeded = () => q.result.createObjectStore("session");
+	const db = await done(q);
+	try {
+		const tx = db.transaction("session", mode, mode === "readwrite" ? { durability: "strict" } : undefined);
+		const committed = new Promise((ok, fail) => {
+			tx.oncomplete = ok;
+			tx.onabort = () => fail(tx.error ?? new Error("the session's transaction was aborted"));
+		});
+		committed.catch(() => {});
+		const r = await fn(tx.objectStore("session"));
+		await committed;
+		return r;
+	} finally {
+		db.close();
+	}
+}
+const forget = () => session("readwrite", (s) => { s.clear(); });
+// What a session must have run on to resume here: this pin's seed, data
+// disk template, kernel and SDK.
+const ranOn = (pin) => JSON.stringify([pin.seed.sha256, pin.data.sha256, pin.kernel.sha256, pin.sdk.url]);
+
 // --- The boot -------------------------------------------------------------
 async function boot() {
 	const [pin] = await Promise.all([pinned(), controlled()]);
@@ -382,7 +588,7 @@ async function boot() {
 	const mine = await claim();
 	// The pinned SDK, by sw.js: its web entry and what it imports.
 	say("Loading the SDK...");
-	const { BaseDisk, HttpBase, checkSupport, createKernel, isMobile, openDataDisk } = await import("./sdk/js/web.js");
+	const { checkSupport, createKernel, dataDiskInfo, decodeSnapshot, encodeSnapshot, isMobile, opfsAvailable } = await import("./sdk/js/web.js");
 	const support = await checkSupport();
 	if (!support.ok) throw new Error(`this browser can't run it: ${support.problems.join("; ")}`);
 	const version = `${pin.seed.sha256.slice(0, 16)}-${pin.data.sha256.slice(0, 16)}`;
@@ -394,56 +600,171 @@ async function boot() {
 
 	const template = await fetchPinned(pin.data, "the data disk's template");
 	const kernel = await fetchPinned(pin.kernel, "the kernel");
-	// The tab with the disk keeps it; one started without it runs a copy
-	// in memory.
-	let data, note = "";
-	try {
-		data = await openDataDisk({ name: STORE, version, template, mode: mine ? "persistent" : "snapshot", snapshotLimit: -1 });
-	} catch (e) {
-		data = await openDataDisk({ name: STORE, version, template, mode: "snapshot", snapshotLimit: -1 });
-		note = ` (${e.message})`;
-	}
-	if (!data.persistent && !note) note = " (open in another tab: this tab's changes are lost when it closes)";
-	const kept = mine && data.persistent;
-	const disk = !kept ? `the data disk is in memory only${note}`
-		: mine === "handed" ? "the other tab has closed: this tab has the data disk now, kept in this browser"
-		: "the data disk is kept in this browser";
-	// What this browser keeps of the site (the data disk) kept under
-	// storage pressure too, where it grants that (Chrome decides by
-	// itself; Firefox asks).
-	if (kept) navigator.storage?.persist?.().catch(() => {});
+	// The tab with the disk keeps it in OPFS (moved there first if the page
+	// before kept it in IndexedDB); one without it, or a browser that
+	// refuses OPFS (a private window), runs a copy of the template in
+	// memory.
+	const opfs = mine && await opfsAvailable();
+	if (opfs) await moved(version, dataDiskInfo);
+	const disks = [
+		{ kind: "http", url: pin.seed.url, readOnly: true },
+		opfs ? { kind: "data", template, name: STORE, version, backend: "opfs" }
+			: { kind: "data", template, name: STORE, version, mode: "snapshot", snapshotLimit: -1 },
+	];
 
-	// The seed, read as the kernel reads it, each range checked against the
-	// image first seen (strict: its ETag).
-	const seedDisk = new BaseDisk(await HttpBase.open(pin.seed.url, { strict: true }));
-
-	say("Booting...");
-	const vm = await createKernel({
+	const start = (restore) => createKernel({
+		worker: true,
 		kernel,
 		initrd: null,
 		cmdline: CMDLINE,
-		disks: [seedDisk, data],
+		disks,
+		consoleSize: { cols, rows },
+		restore,
+		transferRestore: true,
 		log: (m) => console.log(m),
 	});
+	// A session saved here resumes, with its screen, if it ran on this
+	// pin; the SDK refuses it if the data disk was written after it (a tab
+	// that went on, then was closed before it deleted its session), and
+	// the machine boots.  Either way it is used up: the guest writes its
+	// disks from here on.  Only the tab with the data disk has one.
+	let vm, resumed = null;
+	const saved = opfs ? await session("readonly", (s) => done(s.get("meta"))).catch(() => null) : null;
+	if (saved?.ran === ranOn(pin)) {
+		say("Resuming...");
+		try {
+			const bytes = await session("readonly", (s) => done(s.get("bytes")));
+			lines.splice(0, lines.length, ...saved.lines);
+			[row, col] = [saved.row, saved.col];
+			put("");
+			vm = await start(decodeSnapshot(new Uint8Array(await bytes.arrayBuffer())));
+			resumed = new Date(saved.saved);
+		} catch (e) {
+			console.warn(`the saved session did not resume: ${e.message}`);
+			lines.splice(0, lines.length, "");
+			row = col = 0;
+		}
+	} else if (saved) {
+		console.warn("the saved session ran on another pin: not resumed");
+	}
+	if (saved) await forget().catch(() => {});
+	if (!vm) {
+		say("Booting...");
+		vm = await start();
+	}
 	vm.onOutput((b) => put(decoder.decode(b, { stream: true })));
 	write = (s) => vm.write(s);
-	const fetched = () => `${((seedDisk.stats?.bytes ?? 0) / 1048576).toFixed(1)} MiB of the seed fetched`;
-	say(`Running: ${disk}; ${fetched()}.`);
-	const timer = setInterval(() => say(`Running: ${disk}; ${fetched()}.`), 2000);
+	// (A resumed machine is told the size of this page's console.)
+	resize = (c, r) => vm.resize(c, r);
+	resize(cols, rows);
+	touched = !!resumed;
+	// What the worker made of the data disk: kept (OPFS), or in memory.
+	const data = vm.disks.find((d) => d.index === 1);
+	const kept = opfs && !!data?.persistent;
+	const disk = kept ? (mine === "handed" ? "the other tab has closed: this tab has the data disk now, kept in this browser" : "the data disk is kept in this browser")
+		: `the data disk is in memory only (${!mine ? "open in another tab: this tab's changes are lost when it closes"
+			: !opfs ? "this browser refused OPFS, the files the page keeps it in"
+			: data?.notice ?? "not kept"})`;
+	// What this browser keeps of the site (the data disk, a session) kept
+	// under storage pressure too, where it grants that (Chrome decides by
+	// itself; Firefox asks).
+	if (kept) navigator.storage?.persist?.().catch(() => {});
+	const was = resumed ? `resumed the session saved ${resumed.toLocaleString()}; ` : "";
+	let state = "Running";
+	const show = () => say(`${state}: ${was}${disk}.`);
+	show();
 	let running = true;
-	// The guest's writes reach IndexedDB when it flushes: asked for when
-	// the page is hidden, which may be the last it is seen.
-	addEventListener("visibilitychange", () => { if (running && document.visibilityState === "hidden") vm.sync().catch(() => {}); });
-	// Leaving a desktop's machine the user typed into, while it runs: the
-	// browser asks first, in its own words (phones mostly don't ask).
+
+	// Suspending: the machine saved (vm.snapshot's commit, while the
+	// kernel waits at its snapshot point, its disks flushed), then held
+	// there (vm.snapshot's hold): `held` decides, "continue" (shown again:
+	// it goes on, and the session is deleted, stale from its first write)
+	// or "stop" (held too long: its memory freed, and the next show
+	// reloads the page, which resumes it).  A session not stored (an
+	// aborted transaction, no room), or refused (a task of the guest's
+	// that didn't park: the SDK's EBUSY), leaves the machine running, and
+	// is tried again a second later while the tab stays hidden, three
+	// times in all.  Not done when the tab closes: the browser gives a
+	// page going away no time to save tens of MiB (upstream's session.ts).
+	let suspending = null, held = null;
+	const HOLD_MS = 10 * 60 * 1000;
+	const suspend = (tries = 1) => {
+		state = "Suspending";
+		show();
+		let went = false;
+		suspending = vm.snapshot({
+			commitTimeoutMs: 20000,
+			commit: async (snap, signal) => {
+				const meta = { ran: ranOn(pin), saved: Date.now(), lines: lines.slice(), row, col };
+				const bytes = new Blob([encodeSnapshot(snap)]);
+				await session("readwrite", (s) => { s.put(bytes, "bytes"); s.put(meta, "meta"); });
+				// Stored too late: the machine ran on past it.
+				if (signal.aborted) {
+					await forget().catch(() => {});
+					throw signal.reason;
+				}
+			},
+			hold: () => new Promise((decide) => {
+				went = document.visibilityState === "visible";
+				if (went) return decide("continue");
+				state = "Suspended";
+				show();
+				const t = setTimeout(() => { held = null; decide("stop"); }, HOLD_MS);
+				held = () => { clearTimeout(t); held = null; went = true; decide("continue"); };
+			}),
+		}).then(() => {
+			// The kernel went on (shown again): its session is stale.
+			if (went) {
+				state = "Running";
+				show();
+				return forget();
+			}
+		}, (e) => {
+			console.warn(`not suspended (try ${tries}): ${e.message}`);
+			if (running) {
+				state = "Running";
+				show();
+			}
+			// (Refused for good: its writes asked to reach the data disk, as
+			// a desktop's.)
+			setTimeout(() => {
+				if (!running || suspending || document.visibilityState !== "hidden") return;
+				if (tries < 3) suspend(tries + 1);
+				else vm.sync().catch(() => {});
+			}, 1000);
+		}).finally(() => { suspending = null; });
+	};
+	// A phone hides a tab and may close it at any time: suspended at once
+	// (while running, not already, and worth keeping: typed into, or
+	// resumed; a machine nobody used boots again in seconds; and kept: a
+	// machine on a copy in memory has no disk to resume on).  A desktop's
+	// hidden tab runs on (a build left running is the user's work): its
+	// writes are asked to reach the data disk (the guest's sync).  Shown
+	// again: a held machine goes on; a stopped one resumes, by a reload.
 	const mobile = isMobile();
-	addEventListener("beforeunload", (e) => { if (!mobile && running && touched) e.preventDefault(); });
+	addEventListener("visibilitychange", () => {
+		if (document.visibilityState === "hidden") {
+			if (mobile && kept && running && touched && !suspending) suspend();
+			else if (running && !suspending) vm.sync().catch(() => {});
+		} else if (held) held();
+		else if (!running && state === "Suspended") location.reload();
+	});
+	// Leaving a desktop's machine the user typed into, while it runs and
+	// isn't saved: the browser asks first (its own words; phones mostly
+	// don't ask).
+	addEventListener("beforeunload", (e) => {
+		if (!mobile && running && touched && !held) e.preventDefault();
+	});
 	// A page left (a reload too) stops its kernel: kept running in the
 	// back/forward cache, each load's 2 GiB machine stayed, and Chrome's
-	// fifth load in a tab hung.  What the guest hadn't written to the data
-	// disk is lost (about its last two seconds).
+	// fifth load in a tab hung.  A held machine's session is stored; any
+	// other loses what it hadn't written (about its last two seconds).
 	addEventListener("pagehide", () => { vm.stop().catch(() => {}); });
-	vm.exited.then((x) => { running = false; clearInterval(timer); say(`Stopped (${x.reason ?? x.code}). Reload to boot again.`); });
+	vm.exited.then((x) => {
+		running = false;
+		if (state === "Suspended") say("Suspended: saved in this browser; it resumes when the tab is shown.");
+		else say(`Stopped (${x.reason ?? x.code}). Reload to boot again.`);
+	});
 	kbd.focus();
 }
 boot().catch((e) => { console.error(e); say(`Failed: ${e.message}`); });
