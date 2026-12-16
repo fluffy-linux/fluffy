@@ -11,8 +11,12 @@ world TAG (default: the Unkernel world of the branch the root's source
 follows, main.unkernel for main: world.branch_tag), from the package's
 image: fetched by its sha256 from the source's registry, read
 anonymously, and unpacked (fluffyci.registry's unpack).  Plus .nojekyll
-(Pages serves the files as they are) and world.json, the world the site
-is of ({"tag", "commit"}).  What the loader boots is not the site's: the
+(Pages serves the files as they are), CNAME (the site's domain, DOMAIN:
+a branch's Pages keep their custom domain in that file, which GitHub
+committed to pages when the user set try.libfluffy.so, and a deploy that
+left it out would drop the domain; the infra repo's github.tf names the
+same domain) and world.json, the world the site is of ({"tag",
+"commit"}).  What the loader boots is not the site's: the
 seed, the kernel and the SDK a browser pins, all from Hugging Face, at
 the revision of its first visit (ci/unkernel-seed, ci/unkernel-publish).
 
@@ -39,6 +43,7 @@ from fluffyci import REPO, fatal, log  # noqa: E402
 from fluffyci import fstab, registry, world  # noqa: E402
 
 PAGE = "unkernel-page"
+DOMAIN = "try.libfluffy.so"
 SITE = "share/unkernel-page"
 
 
@@ -96,6 +101,8 @@ def main(args):
                     fatal(f"pages: {PAGE}'s {os.path.relpath(os.path.join(d, n), site)} is a link, which Pages doesn't serve")
         shutil.copytree(site, out)
     open(os.path.join(out, ".nojekyll"), "w").close()
+    with open(os.path.join(out, "CNAME"), "w") as f:
+        f.write(DOMAIN + "\n")
     with open(os.path.join(out, "world.json"), "w") as f:
         json.dump({"tag": tag, "commit": head["commit"]}, f)
         f.write("\n")
