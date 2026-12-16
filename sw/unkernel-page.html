@@ -40,8 +40,11 @@
      itself is not pinned: Pages serves this week's, which boots whatever
      SDK a browser is pinned to, so the few names it takes from the SDK
      must stay in every SDK a browser may be pinned to.  One tab at a time
-     has the data disk (a Web Lock); another tab runs on a copy in memory,
-     its changes lost.
+     has the data disk (a Web Lock, taken before anything touches the
+     disk); another tab asks: start without the disk (a copy in memory,
+     its changes lost), or close; the other tab closing meanwhile, it
+     boots with the disk (upstream's web demo's way: web/src/data.ts and
+     boot.ts, MIT, Pooya Parsa).
 
      The console is a plain <pre>: the guest's output with the few escape
      sequences a login and bash's line editing send (cursor left and
@@ -72,6 +75,9 @@
 @media (prefers-color-scheme: dark) { :root { --bg: #111110; --fg: #e8e6e1; --dim: #8f8b84; } }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
 body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+#ask { padding: 12px 16px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#ask p { margin: 0 0 10px; }
+#ask button { font: inherit; margin: 0 8px 4px 0; }
 #status { padding: 6px 16px; color: var(--dim); border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #term { position: relative; flex: 1; min-height: 0; }
 /* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.) */
@@ -81,6 +87,7 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 </head>
 <body>
 <div id="status">Starting...</div>
+<div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><pre id="out"></pre><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <script type="module">
 // The seed's site, where seed.json is: Hugging Face's dataset, as
@@ -302,9 +309,77 @@ async function fetchPinned(f, what) {
 	return bytes;
 }
 
+// --- One tab at a time ----------------------------------------------------
+// The data disk's Web Lock, held until the page goes away.  (Upstream's
+// web demo, web/src/data.ts and boot.ts' claimDisk, MIT, Pooya Parsa.)
+const LOCK = `${STORE}-data`;
+// The lock, if free: its release, else null (no Web Locks: as if held).
+const lockIfFree = () => new Promise((got) => navigator.locks
+	? navigator.locks.request(LOCK, { ifAvailable: true }, (lock) => lock ? new Promise((release) => got(release)) : got(null))
+	: got(() => {}));
+// Resolves once the tab that held the lock let go of it, this tab shown
+// and a second later, so that a tab that reloads takes it back first
+// (the reload is the shown tab's); never if `signal` aborts.  It doesn't
+// take the lock: lockIfFree() may still find it taken.
+async function freed(signal) {
+	try {
+		await navigator.locks.request(LOCK, { signal }, () => {});
+	} catch {
+		return new Promise(() => {});
+	}
+	while (document.visibilityState !== "visible")
+		await new Promise((shown) => document.addEventListener("visibilitychange", shown, { once: true }));
+	await new Promise((later) => setTimeout(later, 1000));
+	if (signal.aborted) return new Promise(() => {});
+}
+// The data disk this tab's: true ("handed" when another tab had it and
+// let go of it while this one asked), or false when the user starts it
+// without the disk while another tab has it (a required question:
+// start without it, or close this tab, which a browser refuses for a tab
+// the user opened: then it asks on).  The other tab closing meanwhile,
+// this one takes the disk.
+async function claim() {
+	if (await lockIfFree()) return true;
+	say("Open in another tab");
+	const ask = document.getElementById("ask"), note = document.getElementById("ask-note");
+	ask.hidden = false;
+	const watch = new AbortController();
+	const taken = (async () => {
+		for (;;) {
+			await freed(watch.signal);
+			const release = await lockIfFree();
+			if (watch.signal.aborted) {
+				release?.();
+				return new Promise(() => {});
+			}
+			if (release) return "handed";
+		}
+	})();
+	try {
+		for (;;) {
+			const answer = new Promise((r) => {
+				document.getElementById("ask-without").onclick = () => r(false);
+				document.getElementById("ask-close").onclick = () => r("close");
+			});
+			const r = await Promise.race([answer, taken]);
+			if (r !== "close") return r;
+			window.close();
+			await new Promise((later) => setTimeout(later, 500));
+			note.textContent = "The browser keeps this tab open, as it does a tab the page didn't open: close it yourself, or start without the disk.";
+			note.hidden = false;
+		}
+	} finally {
+		watch.abort();
+		ask.hidden = true;
+	}
+}
+
 // --- The boot -------------------------------------------------------------
 async function boot() {
 	const [pin] = await Promise.all([pinned(), controlled()]);
+	// The data disk claimed before anything touches it; asked when another
+	// tab has it (and maybe waiting here).
+	const mine = await claim();
 	// The pinned SDK, by sw.js: its web entry and what it imports.
 	say("Loading the SDK...");
 	const { BaseDisk, HttpBase, checkSupport, createKernel, isMobile, openDataDisk } = await import("./sdk/js/web.js");
@@ -319,10 +394,8 @@ async function boot() {
 
 	const template = await fetchPinned(pin.data, "the data disk's template");
 	const kernel = await fetchPinned(pin.kernel, "the kernel");
-	// One tab keeps the data disk; another runs a copy in memory.
-	const mine = await new Promise((held) => navigator.locks
-		? navigator.locks.request(`${STORE}-data`, { ifAvailable: true }, (lock) => { held(!!lock); return lock && new Promise(() => {}); })
-		: held(true));
+	// The tab with the disk keeps it; one started without it runs a copy
+	// in memory.
 	let data, note = "";
 	try {
 		data = await openDataDisk({ name: STORE, version, template, mode: mine ? "persistent" : "snapshot", snapshotLimit: -1 });
@@ -330,9 +403,11 @@ async function boot() {
 		data = await openDataDisk({ name: STORE, version, template, mode: "snapshot", snapshotLimit: -1 });
 		note = ` (${e.message})`;
 	}
-	if (!data.persistent && !note) note = " (open in another tab)";
+	if (!data.persistent && !note) note = " (open in another tab: this tab's changes are lost when it closes)";
 	const kept = mine && data.persistent;
-	const disk = kept ? "the data disk is kept in this browser" : `the data disk is in memory only${note}`;
+	const disk = !kept ? `the data disk is in memory only${note}`
+		: mine === "handed" ? "the other tab has closed: this tab has the data disk now, kept in this browser"
+		: "the data disk is kept in this browser";
 	// What this browser keeps of the site (the data disk) kept under
 	// storage pressure too, where it grants that (Chrome decides by
 	// itself; Firefox asks).
