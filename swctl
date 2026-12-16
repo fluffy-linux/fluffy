@@ -375,7 +375,8 @@ restore_images() {
 #   6. the commit: one rename of /etc/sw/fstab (commit);
 #   7. grub.cfg rewritten, and synced, so it names the images the new
 #      fstab names before any is deleted;
-#   8. on a running system, the change made live (go_live);
+#   8. on a running system, the change made live (go_live), unless PID
+#      1's tree mounts the new fstab already (tree_is);
 #   9. the images no line names deleted (clean_images), and synced.
 # A failure before the commit leaves the selection as it was and drops
 # the snapshot (on_exit); the images it fetched go at the next change.
@@ -389,6 +390,14 @@ change() {
         rm -f -- "$new_fstab"
         change_how="nothing changed"
         return 0
+    fi
+    # (Whether PID 1's tree mounts the new fstab already, read first:
+    # nothing changes that tree before go_live, and the check's mounts
+    # leave the kernel and udev work that slows whatever follows.)
+    local live=""
+    if test -z "$root" && tree_is "$new_fstab"
+    then
+        live=1
     fi
     change_open=1
     snapshot_take "$what"
@@ -411,7 +420,7 @@ change() {
     if test -n "$root"
     then
         change_how="its next boot mounts it"
-    elif tree_is /etc/sw/fstab
+    elif test -n "$live"
     then
         change_how="what is mounted is as it was"
     else
