@@ -15,7 +15,12 @@
 // system holding unkernel-system alone, kwtty up (the SDK's vm.exec
 // works: these checks are its), and the kernel's release naming it
 // Unkernel's (-unkernel: what swctl picks Unkernel's world by, common.sh's
-// reg_manifest); a snapshot it runs on from (the page's suspend);
+// reg_manifest); the network as the page gives it one (the SDK's
+// NetStack): unkernel-system's kwnet set the address and the route the
+// SDK fixes, and a name resolved by its resolv.conf's server, the
+// NetStack's (its backend here a stand-in that knows one name and
+// connects nowhere: the test needs no internet); a snapshot it runs on
+// from (the page's suspend);
 // nitro's poweroff, and the kernel's exit.
 // The seed job's boot test (NOTES, "Unkernel boots Fluffy as a machine
 // does": a recipe's CHECK has its packages only as mounts, not as a
@@ -37,7 +42,7 @@ const CMDLINE = "console=hvc0 loglevel=4 root=/dev/wdb rootfstype=btrfs rootflag
 	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
 const man = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
 const kernel = path.join(dir, man.kernel.file);
-const { createKernel, openDisk, createImageFromKwsparse } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
+const { createKernel, openDisk, createImageFromKwsparse, NetStack } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unkernel-boot-"));
 const data = path.join(tmp, "data.img");
 await createImageFromKwsparse(data, fs.readFileSync(path.join(dir, man.data.file)));
@@ -51,9 +56,23 @@ const check = (ok, what) => {
 	say(`${ok ? "ok" : "FAIL"}: ${what}`);
 	if (!ok) failed++;
 };
+// The network's backend (NetStack's: the host side of the guest's
+// connections and its DNS lookups): one name, no connection.
+const NAME = "fluffy.test", ADDR = "192.0.2.1";
+const backend = {
+	lookup: async (name) => {
+		if (name === NAME) return [ADDR];
+		throw Object.assign(new Error(name), { code: "ENOTFOUND" });
+	},
+	connect: (addr, ev) => {
+		setTimeout(() => ev.onClose(new Error("unkernel-boot: no connections")));
+		return { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 };
+	},
+};
 const vm = await createKernel({
 	kernel, initrd: null, cmdline: CMDLINE, memoryMiB: 1024,
 	disks: [await openDisk(path.join(dir, man.seed.file), { readOnly: true }), await openDisk(data)],
+	net: new NetStack({ backend }),
 	log: (m) => console.error(`[host] ${m}`),
 });
 vm.onOutput((b) => {
@@ -102,6 +121,16 @@ try {
 	for (let i = 0; i < 30 && !/^UP kwtty /m.test(list); i++)
 		list = await sh("sleep 1; nitroctl list");
 	check(/^UP kwtty /m.test(list), "kwtty is up");
+	// The network (unkernel-system's kwnet, a one-shot: done, not failed
+	// or run again), with the SDK's addresses (js/core/net.ts), and DNS
+	// through unkernel-system's resolv.conf to NetStack's server (glibc's
+	// getent: base has no other resolver's client).
+	for (let i = 0; i < 30 && !/^ONESHOT kwnet /m.test(list); i++)
+		list = await sh("sleep 1; nitroctl list");
+	check(/^ONESHOT kwnet /m.test(list), "kwnet set the network up, once");
+	check(await sh("ip -4 -o address show dev eth0 | awk '{ print $4 }'") === "10.0.2.15/24", "the guest's address, 10.0.2.15/24");
+	check(await sh("ip -4 route show default") === "default via 10.0.2.2 dev eth0", "its route, by the gateway 10.0.2.2");
+	check(await sh(`getent hosts ${NAME} | tr -s " "`) === `${ADDR} ${NAME}`, "a name resolved by the SDK's DNS server, 10.0.2.3");
 	// The machine can be saved, as the page saves it when a phone hides
 	// its tab: every task parks (btrfs's kernel threads too: our Unkernel
 	// fork's park points), and it runs on from the snapshot.  (Tried

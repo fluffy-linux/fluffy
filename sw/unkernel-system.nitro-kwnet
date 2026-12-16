@@ -1,0 +1,37 @@
+#!/sw/bash/bin/bash
+# nitro's kwnet, a one-shot (a setup and no run: nitro runs it once a
+# boot, with the other services after SYS/setup, and leaves it ONESHOT):
+# Unkernel's network device given the address the SDK's network fixes for
+# its guest.  The SDK's network is a user-mode stack of its own (its
+# NetStack, js/core/net.ts), the one host on the guest's link, which
+# answers for the gateway and DNS addresses itself and gives the guest
+# always the same address, by DHCP or not: so no DHCP client, no daemon
+# and no wait at boot (the user, 2026-12-16: "It's the single machine on
+# the network we completely control"), but the addresses written down,
+# as NetStack's constructor fixes them.  DNS, 10.0.2.3, is
+# unkernel-system's resolv.conf.
+export PATH='/sw/*/bin'
+
+# kwnet's interface, eth0: the kernel's one Ethernet device (Unkernel's
+# kw_defconfig has no other: CONFIG_ETHERNET is not set), registered
+# only when the host gives the machine a network.  A page or a Node run
+# without one has none (the kernel: "kwnet: no host network"): nothing to
+# configure, and done.  (Not a failure: nitro runs a one-shot's failed
+# setup again after a delay, for good.)
+if ! test -e /sys/class/net/eth0
+then
+    echo "no network device: this machine was given no network"
+    exit 0
+fi
+
+# The guest 10.0.2.15 on 10.0.2.0/24, its gateway 10.0.2.2 (NetStack's
+# guest, mask and gw).  replace, not add: run again (nitroctl restart
+# kwnet), it changes nothing.  An ip that fails here won't succeed on a
+# second try: 111, nitro's FATAL, the service down and said so in
+# nitroctl list, not run again every few seconds.
+if ! ip link set eth0 up ||
+    ! ip address replace 10.0.2.15/24 dev eth0 ||
+    ! ip route replace default via 10.0.2.2 dev eth0
+then
+    exit 111
+fi

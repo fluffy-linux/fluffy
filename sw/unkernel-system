@@ -5,9 +5,10 @@
 # initial boot. Basically the equivalent of 'system' for x86/arm64"): the
 # seed's group system holds it alone, as a machine's holds system.
 # Unkernel isn't a machine (the user: "Aarch64 is its own bootable system
-# independent of unkernel and should use 'system'"), so it is base and
-# Unkernel's guest agent, and none of a machine's (a kernel, grub, udev's
-# devices, dhcpcd).  Ours, so a change to its NEEDS is delivered by
+# independent of unkernel and should use 'system'"), so it is base,
+# Unkernel's guest agent and the guest's network, and none of a
+# machine's (a kernel, grub, udev's devices, dhcpcd).  Ours, so a change
+# to its NEEDS is delivered by
 # Unkernel's world, unkernel-world, which holds it.  Native only, and on
 # aarch64 alone, as unkernel-tools is.
 if test -v CROSS
@@ -24,10 +25,20 @@ source fluffy-build
 
 VERSION=1.0
 
+# kwnet's one-shot nitro service (beside this recipe): the guest's
+# network set up as the SDK's fixes it.
+ARCHIVES=(
+    c48f3a3b068d5c97cf574f0cc2b42ca5bfaf9e667c09dac7d1724da3e1cf33a5 file://unkernel-system.nitro-kwnet
+)
+
 # Each NEED says why.
 NEEDS=(
+    # its kwnet service's shell.
+    bash
     # the least Fluffy on which swctl works.
     base
+    # its kwnet service's ip: the address and the route.
+    iproute2
     # the SDK's way in: the console, vm.exec, mounts and host commands
     # (kwtty serve, a nitro service).
     unkernel-tools
@@ -41,7 +52,20 @@ BUILD_NEEDS=("${NEEDS[@]}" coreutils)
 # bootstrap leaves every root, and the machine is a browser tab's.
 # core-services' getty@ reads it (/sw/*/etc/getty/TTY.autologin); an
 # empty /etc/getty/hvc0.autologin turns it off.
+#
+# The guest's network, static (the user, 2026-12-16: "I think a static
+# setup makes probably the most sense? It's the single machine on the
+# network we completely control"): no DHCP client (a machine's dhcpcd is
+# system's, not here), but the address and the route the SDK's network
+# always gives its guest (js/core/net.ts: NetStack, 10.0.2.15/24, the
+# gateway 10.0.2.2) set by kwnet, a one-shot nitro service, once a boot;
+# and its DNS server, 10.0.2.3 (NetStack's dns), in the resolv.conf glibc
+# reads when /etc has none (the first /sw/*/etc/resolv.conf), so that
+# /etc is left alone and an administrator's own wins.
 INSTALL() {
-    install -vdm0755 $DESTDIR/sw/unkernel-system/etc/getty
-    echo root > $DESTDIR/sw/unkernel-system/etc/getty/hvc0.autologin
+    local d=$DESTDIR/sw/unkernel-system/etc
+    install -vdm0755 $d/getty
+    echo root > $d/getty/hvc0.autologin
+    install -vDm0755 unkernel-system.nitro-kwnet $d/nitro/kwnet/setup
+    echo 'nameserver 10.0.2.3' > $d/resolv.conf
 }
