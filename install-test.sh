@@ -151,7 +151,11 @@ if test -n "$to"
 then
     source_point "$mnt" "$to"
 fi
-swctl="$repo/swctl"
+# (The checkout's swctl, compiled; an image's own, until worlds have a C
+# one, the bash script it ships.)
+swctl="$out.swctl"
+build_swctl "$swctl"
+run=("$swctl")
 if test -n "$own"
 then
     fstab_source src "$mnt/etc/sw/fstab" /sw/swctl
@@ -160,12 +164,13 @@ then
         fatal "install-test: the image mounts no /sw/swctl"
     fi
     mount_squashfs "$mnt$src" "$sw" ro
-    swctl="$sw/bin/swctl"
+    run=(bash "$sw/bin/swctl")
 fi
 if test $# -gt 0
 then
-    FLUFFY="$mnt" bash "$swctl" "$@"
+    FLUFFY="$mnt" "${run[@]}" "$@"
 fi
+rm -f "$swctl"
 table_load t "$mnt/etc/sw/fstab"
 table_save "$t" "$out"
 images=("$mnt"/var/sw/*.squashfs)

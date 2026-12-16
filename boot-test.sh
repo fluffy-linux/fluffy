@@ -448,7 +448,8 @@ then
         die "bootstrap.sh failed on the image"
     fi
     source_point "$MNT" "$INSTALL"
-    if ! FLUFFY="$MNT" bash "$REPO/swctl" upgrade > "$OUT/install.log" 2>&1
+    build_swctl "$OUT/swctl"
+    if ! FLUFFY="$MNT" "$OUT/swctl" upgrade > "$OUT/install.log" 2>&1
     then
         cat "$OUT/install.log" >&2
         die "swctl upgrade failed on the image"

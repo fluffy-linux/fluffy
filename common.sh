@@ -618,6 +618,19 @@ swmount_lines() {
     call umount2 string:/run int:0
 }
 
+# build_swctl OUT: the checkout's swctl (swctl.c, with libfluffy.c, beside
+# this file) compiled with the host's cc as OUT, with its recipe's
+# warnings, for what runs swctl on a root from the checkout
+# (boot-test.sh, install-test.sh, ci/unkernel-*), as swbuild's
+# build_swmount compiles swmount: against the host's libmount and
+# libcrypto, and their headers.
+build_swctl() {
+    local dir
+    dir="$(dirname -- "${BASH_SOURCE[0]}")"
+    cc -O2 -Wall -Wextra -Werror "$dir/swctl.c" "$dir/libfluffy.c" -l:libmount.so.1 -lcrypto -o "$1.new"
+    mv -f -- "$1.new" "$1"
+}
+
 # in_root ROOT COMMAND...: COMMAND run in the Fluffy root ROOT through its
 # own /swmount, which mounts its packages (sw/swmount.c) and runs it, in
 # a mount namespace of its own (swmount mounts in its caller's): the
