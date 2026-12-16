@@ -6,15 +6,15 @@ the fluffy repository's Pages, served from its orphan branch pages
 house, this the furniture: the user, 2026-12-15).
 
 The site is unkernel-page's (/sw/unkernel-page/share/unkernel-page: the
-page, and links to the kernel, sw/unkernel's vmlinux32.wasm, and the SDK,
-its part unkernel-sdk), from the signed world TAG (default: the Unkernel
-world of the branch the root's source follows, main.unkernel for main:
-world.branch_tag), each link followed, as `cp -rL` would on a Fluffy that
-has them, from those packages' images: fetched by their sha256 from the
-source's registry, read anonymously, and unpacked (unsquashfs).  Plus
-.nojekyll (Pages serves the files as they are) and world.json, the world
-the site is of ({"tag", "commit"}).  The seed is not the site's: the
-page reads it from Hugging Face (ci/unkernel-seed).
+loader, index.html, and its service worker, sw.js), from the signed
+world TAG (default: the Unkernel world of the branch the root's source
+follows, main.unkernel for main: world.branch_tag), from the package's
+image: fetched by its sha256 from the source's registry, read
+anonymously, and unpacked (fluffyci.registry's unpack).  Plus .nojekyll
+(Pages serves the files as they are) and world.json, the world the site
+is of ({"tag", "commit"}).  What the loader boots is not the site's: the
+seed, the kernel and the SDK a browser pins, all from Hugging Face, at
+the revision of its first visit (ci/unkernel-seed, ci/unkernel-publish).
 
 --push REMOTE --sign KEY: then the site committed as the one commit of a
 new orphan branch, signed with the GPG key KEY (a key made for this
@@ -54,44 +54,6 @@ def source():
     return name, branch
 
 
-def closure(lines, root):
-    """root and every package it NEEDS, by the world's lines."""
-    out, todo = [], [root]
-    while todo:
-        p = todo.pop()
-        if p in out:
-            continue
-        if p not in lines:
-            fatal(f"pages: the world has no {p}")
-        out.append(p)
-        todo += lines[p]["needs"]
-    return out
-
-
-def follow(src, dst, unpacked):
-    """src copied to dst, every symbolic link followed: a link to
-    /sw/PKG/PATH to PATH of PKG's unpacked image, any other as the file
-    system has it (a link out of /sw is fatal: Pages serves no links)."""
-    if os.path.islink(src):
-        target = os.readlink(src)
-        if os.path.isabs(target):
-            parts = target.split("/")
-            if len(parts) < 3 or parts[1] != "sw" or parts[2] not in unpacked:
-                fatal(f"pages: {src} links to {target}, in no package of the page")
-            src = os.path.join(unpacked[parts[2]], *parts[3:])
-        else:
-            src = os.path.join(os.path.dirname(src), target)
-        return follow(src, dst, unpacked)
-    if os.path.isdir(src):
-        os.makedirs(dst, exist_ok=True)
-        for n in sorted(os.listdir(src)):
-            follow(os.path.join(src, n), os.path.join(dst, n), unpacked)
-    elif os.path.isfile(src):
-        shutil.copyfile(src, dst)
-    else:
-        fatal(f"pages: {src}: neither a file nor a directory")
-
-
 def run(*cmd, cwd=None):
     if subprocess.run(cmd, cwd=cwd).returncode != 0:
         fatal(f"pages: {' '.join(cmd)} failed")
@@ -122,14 +84,17 @@ def main(args):
         wf = os.path.join(tmp, "world.fstab")
         _, head = world.fetch(reg, tag, wf, {"mode": "native"})
         lines = fstab.by_package(wf)
-        unpacked = {}
-        for p in closure(lines, PAGE):
-            img = os.path.join(tmp, p + ".squashfs")
-            log(f"pages: {p}, {lines[p]['source'].rsplit('/', 1)[-1]}")
-            reg.blob("sha256:" + lines[p]["image"], img)
-            unpacked[p] = os.path.join(tmp, p)
-            run("unsquashfs", "-q", "-n", "-d", unpacked[p], img)
-        follow(os.path.join(unpacked[PAGE], SITE), out, unpacked)
+        if PAGE not in lines:
+            fatal(f"pages: {tag} has no {PAGE}")
+        log(f"pages: {PAGE}, {lines[PAGE]['source'].rsplit('/', 1)[-1]}")
+        reg.unpack(lines[PAGE], os.path.join(tmp, PAGE))
+        site = os.path.join(tmp, PAGE, SITE)
+        # (Pages serves no links: the site has none.)
+        for d, dirs, names in os.walk(site):
+            for n in dirs + names:
+                if os.path.islink(os.path.join(d, n)):
+                    fatal(f"pages: {PAGE}'s {os.path.relpath(os.path.join(d, n), site)} is a link, which Pages doesn't serve")
+        shutil.copytree(site, out)
     open(os.path.join(out, ".nojekyll"), "w").close()
     with open(os.path.join(out, "world.json"), "w") as f:
         json.dump({"tag": tag, "commit": head["commit"]}, f)
