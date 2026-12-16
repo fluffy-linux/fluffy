@@ -449,12 +449,16 @@ table_add_group() {
     fs_set_opt "$fs" X-fluffy.needs "\"${members// /,}\""
 }
 
-# needs_closure VAR LINES TABLE [-f] ROOT...: into VAR, ROOTs and all they
-# NEED, transitively, by TABLE's lines (table_names, X-fluffy.needs), each
+# needs_closure VAR LINES NAMES [-f] ROOT...: into VAR, ROOTs and all they
+# NEED, transitively, by the lines NAMES holds (an associative array of
+# a table's lines by package, table_names's; X-fluffy.needs), each
 # after what it NEEDS, and into the associative array LINES, by name,
 # each one's line.  The one
 # walk of NEEDS: what a build mounts (swbuild's mount_pkgs), what goes on
 # a disk (swbuild deploy) and what a system installs (swctl install_set).
+# The lines come by name, not as a table, so that a caller who has them
+# by name already (swctl, from its one pass over the world) does not
+# pass over them again.
 # Without -f, NEEDS as their lines name them, a cycle fatal: a cross
 # build's mounts, whose -passN images stand in for finals not built yet.
 # With -f, as a system mounts them: a -passN NEED read as its final
@@ -462,8 +466,7 @@ table_add_group() {
 # makes passed over (glibc NEEDS libgcc).  Fatal on a name without a
 # line, naming what NEEDS it.
 needs_closure() {
-    local -n __nc="$1" __nc_lines="$2"
-    local __table="$3"
+    local -n __nc="$1" __nc_lines="$2" __names="$3"
     shift 3
     local __final=""
     if test "${1:-}" == "-f"
@@ -471,8 +474,7 @@ needs_closure() {
         __final=1
         shift
     fi
-    local -A __by=() __names=()
-    table_names __names "$__table"
+    local -A __by=()
     __nc_lines=()
     needs_step() {
         local __ns_fs="${__names[$1]:-}" __ns_d

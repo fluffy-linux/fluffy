@@ -975,7 +975,7 @@ fstab_register() {
 # (common.sh's swmount_lines, as swctl's check does).
 mount_pkgs() {
     local -a order=()
-    local -A lines=()
+    local -A lines=() names=()
     local name src t
     if test -v CROSS
     then
@@ -990,11 +990,12 @@ mount_pkgs() {
     do
         require_plain_name "$name" "invalid package name: $name"
     done
+    table_names names "$t"
     if test -v CROSS
     then
-        needs_closure order lines "$t" "$@"
+        needs_closure order lines names "$@"
     else
-        needs_closure order lines "$t" -f "$@"
+        needs_closure order lines names -f "$@"
     fi
     for name in "${order[@]}"
     do
@@ -2670,6 +2671,7 @@ cmd_check() {
 system_set() {
     local __ss_set="$1" __ss_lines="$2" t="$3" arg name
     local -a todo=("$4")
+    local -A __ss_names=()
     shift 4
     named=()
     for arg
@@ -2683,7 +2685,8 @@ system_set() {
         todo+=("$recipe_name")
         named+=("$recipe_name")
     done
-    needs_closure "$__ss_set" "$__ss_lines" "$t" -f "${todo[@]}"
+    table_names __ss_names "$t"
+    needs_closure "$__ss_set" "$__ss_lines" __ss_names -f "${todo[@]}"
 }
 
 # plan_fetch PKG...: the images of PKGs resolved line or cache made here:

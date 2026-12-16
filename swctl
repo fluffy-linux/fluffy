@@ -193,9 +193,9 @@ installed_read() {
 # installed for a line kept as it was.
 install_set() {
     local -n __is="$1"
-    local name m t fs
+    local name m
     local -a all=() roots=()
-    local -A lines=() member=()
+    local -A names=() lines=() member=()
     __is=()
     for name in "${!groups[@]}"
     do
@@ -211,20 +211,18 @@ install_set() {
     # (common.sh's needs_closure, as a system mounts them: -f, a -passN
     # NEED read as its final; over the world's lines and the installed
     # lines of the packages it lacks.)
-    table_new t
     for name in "${!w_fs[@]}"
     do
-        table_add fs "$t" "${w_fs[$name]}"
+        names["$name"]="${w_fs[$name]}"
     done
     for name in "${!installed[@]}"
     do
         if test -z "${w_fs[$name]:-}"
         then
-            table_add fs "$t" "${installed[$name]}"
+            names["$name"]="${installed[$name]}"
         fi
     done
-    needs_closure all lines "$t" -f "${roots[@]}"
-    dlcall mnt_free_table "$t"
+    needs_closure all lines names -f "${roots[@]}"
     for name in "${all[@]}"
     do
         if test -n "${w_fs[$name]:-}"
