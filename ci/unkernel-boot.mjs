@@ -29,8 +29,11 @@ if (!dir) {
 	process.exit(2);
 }
 // The page's line (sw/unkernel-page.html): the seed /dev/wda, its sprout
-// /dev/wdb, mounted by the kernel as one root; Fluffy's PID 1.
-const CMDLINE = "console=hvc0 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb rw init=/swmount";
+// /dev/wdb, mounted by the kernel as one root; Fluffy's PID 1; the
+// kernel's errors alone on the console; written data on the disk within
+// about a second (writeback and btrfs's commit each second).
+const CMDLINE = "console=hvc0 loglevel=4 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb,commit=1 rw init=/swmount" +
+	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
 const man = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
 const kernel = path.join(dir, man.kernel.file);
 const { createKernel, openDisk, createImageFromKwsparse } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
@@ -86,6 +89,9 @@ try {
 	check(await sh("findmnt -no FSTYPE /") === "btrfs", "the root is btrfs");
 	// (The kernel's view: base has no btrfs-progs.)
 	check(await sh("ls /sys/fs/btrfs/*/devices | sort | tr '\\n' ' '") === "wda wdb", "the root is the seed and its sprout");
+	// The line's writeback and commit took (the kernel's sysctl.*, btrfs's commit=).
+	check(await sh("cat /proc/sys/vm/dirty_expire_centisecs /proc/sys/vm/dirty_writeback_centisecs | tr '\\n' ' '") === "100 100", "dirty data written back after a second, each second");
+	check(/(^|,)commit=1(,|$)/.test(await sh("findmnt -no OPTIONS /")), "btrfs commits each second");
 	check(await sh("awk '$1 == \"none\"' /etc/sw/fstab") === 'none system none X-fluffy.needs="unkernel-system" 0 0', "the group system holds unkernel-system alone");
 	const release = await sh("uname -r");
 	check(/-unkernel\+?$/.test(release), `the kernel's release names it Unkernel's, swctl's pick (${release})`);
