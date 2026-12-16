@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# ci/unkernel-seed: the seed of Fluffy on Unkernel, and its data disk's
-# template, from a world (NOTES, "Unkernel in the browser: the seed").
+# ci/unkernel-seed: the seed of Fluffy on Unkernel, its data disk's
+# template, and the kernel and SDK that boot it, from a world (NOTES,
+# "Unkernel in the browser: the seed"): what a browser pins on its first
+# visit, for good.
 #
 # Usage: sudo ci/unkernel-seed [--world TAG | --deploy] [--size SIZE] OUT
 #
@@ -39,15 +41,26 @@
 # copies into the browser's storage the first time (openDataDisk).  A
 # data disk is its seed's alone: the sprout names the seed's file system.
 #
+# The kernel and the SDK: unkernel's vmlinux32.wasm and unkernel-sdk's
+# tree, of the same lines the seed's packages come by (the world's
+# manifest, which swctl upgrade put in the root and checked, or the
+# store's), their images fetched by sha256 (the source's registry, or the
+# cache) and unpacked (ci/fluffyci/pinned.py): the page boots the seed
+# with them, read from the seed's revision too, so that a browser's seed,
+# kernel and SDK are always of one world (the user, 2026-12-15: a
+# visitor is locked to exactly what booted on the first visit).
+#
 # Outputs, in OUT, named by their content (a week's seed never takes
-# another's name): seed-<sha256>.btrfs, data-<sha256>.kwsparse.gz, and
-# seed.json, which names both (with their sizes and sha256s, the disk's
-# size, the world and its commit, null from --deploy, the package count)
-# and the revision, null here: the dataset commit the files are in, the
-# publisher's to give once it has uploaded them (ci/unkernel-publish),
-# which the page pins a visitor to (sw/unkernel-page.html).  seed.json is
-# the only file whose name says nothing of its content, the one the page
-# reads on a first visit.
+# another's name): seed-<sha256>.btrfs, data-<sha256>.kwsparse.gz,
+# vmlinux32-<sha256>.wasm, the directory sdk-<sha256 of its tree>/
+# (pinned.py's tree), and seed.json, which names them all (with their
+# sizes and sha256s, the SDK's file count, the disk's size, the world and
+# its commit, null from --deploy, the package count) and the revision,
+# null here: the dataset commit the files are in, the publisher's to give
+# once it has uploaded them (ci/unkernel-publish), which the page pins a
+# visitor to (sw/unkernel-page.html).  seed.json is the only file whose
+# name says nothing of its content, the one the page reads on a first
+# visit.
 #
 # As root (sudo): bootstrap.sh and swctl's /swmount mount squashfs
 # images, every file of the seed is root's, and the sprout needs loop
@@ -55,7 +68,8 @@
 # script's own, and undone however it ends; OUT is given back to the
 # user who ran sudo.
 #
-# Environment: with --deploy, FLUFFY_CACHE_REGISTRY, swbuild's cache.
+# Environment: with --deploy, FLUFFY_CACHE_REGISTRY, swbuild's cache
+# (the images of the seed, the kernel and the SDK are fetched from it).
 set -euo pipefail
 
 die() { echo "unkernel-seed: $*" >&2; exit 1; }
@@ -170,6 +184,9 @@ then
     dlcall mnt_free_table "$t"
     from="${ref%:*}:$TAG, ${head[commit]}"
     world_json="{ \"tag\": \"$TAG\", \"commit\": \"${head[commit]}\" }"
+    # The kernel and the SDK: by the world's own lines, as swctl checked
+    # them, from the source's registry.
+    pin_lines="$tree/var/sw/fstab" pin_registry="${ref%:*}"
 else
     say "unkernel-system and all it NEEDS, deployed from the store's lines"
     if ! (cd "$REPO" && bash ./swbuild deploy "$tree" --system unkernel-system) > "$work/deploy.log" 2>&1
@@ -180,6 +197,13 @@ else
     bootstrap
     from="the store's lines"
     world_json=null
+    # The kernel and the SDK: by the store's lines (as swbuild has them,
+    # its store the checkout's work/sw), from the cache.
+    if test -z "${FLUFFY_CACHE_REGISTRY:-}"
+    then
+        die "--deploy: no FLUFFY_CACHE_REGISTRY, the cache the kernel and the SDK are fetched from"
+    fi
+    pin_lines="$REPO/work/sw/fstab" pin_registry="$FLUFFY_CACHE_REGISTRY"
 fi
 # (Its packages, the fstab's lines that aren't groups', by libmount.)
 t=""
@@ -254,6 +278,18 @@ with open(dst, "wb") as out:
     out.write(gzip.compress(head + b"".join(blocks), 9, mtime=0))
 PY
 
+# The kernel and the SDK, into OUT by their names (pinned.py's stage),
+# and their entries in seed.json, a line each.
+say "the kernel and the SDK, from $pin_registry"
+mkdir -p "$work/pinned"
+python3 -I - "$REPO/ci" "$pin_lines" "$pin_registry" "$OUT" "$work/pinned" > "$work/pinned.json" << 'PY'
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from fluffyci import pinned
+for k, v in pinned.stage(*sys.argv[2:]).items():
+    print(f'\t"{k}": {{ {", ".join(f"{json.dumps(f)}: {json.dumps(x)}" for f, x in v.items())} }},')
+PY
+
 # Named by content, and seed.json, which names them.
 s="$(sha256sum < "$seed" | cut -d' ' -f1)"
 d="$(sha256sum < "$work/data.kwsparse.gz" | cut -d' ' -f1)"
@@ -263,9 +299,10 @@ cat > "$OUT/seed.json" << JSON
 {
 	"seed": { "file": "seed-$s.btrfs", "size": $(stat -c %s "$OUT/seed-$s.btrfs"), "sha256": "$s" },
 	"data": { "file": "data-$d.kwsparse.gz", "size": $(stat -c %s "$OUT/data-$d.kwsparse.gz"), "sha256": "$d", "disk": $(stat -c %s "$data") },
+$(< "$work/pinned.json")
 	"world": $world_json,
 	"packages": $packages,
 	"revision": null
 }
 JSON
-say "$OUT/seed-$s.btrfs ($(stat -c %s "$OUT/seed-$s.btrfs") bytes), $OUT/data-$d.kwsparse.gz ($(stat -c %s "$OUT/data-$d.kwsparse.gz") bytes), $OUT/seed.json"
+say "$OUT/seed-$s.btrfs ($(stat -c %s "$OUT/seed-$s.btrfs") bytes), $OUT/data-$d.kwsparse.gz ($(stat -c %s "$OUT/data-$d.kwsparse.gz") bytes), the kernel and the SDK, $OUT/seed.json"

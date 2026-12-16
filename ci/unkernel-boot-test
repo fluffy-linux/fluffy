@@ -5,15 +5,15 @@
 # Usage: sudo ci/unkernel-boot-test [--world TAG | --deploy] OUT
 #
 # The seed of unkernel-system, made by ci/unkernel-seed in the mode given
-# (its own flags, passed on as they are) into OUT/seed, and kept there,
-# then booted under Node as the page boots it (ci/unkernel-boot.mjs, its
-# console OUT/console.log), with the kernel and the SDK the page serves
-# (unkernel-page's site: vmlinux32.wasm and sdk, links to unkernel's and
-# unkernel-sdk's) and Fluffy's node, all of the seed's world (the user,
-# 2026-12-15: "One does a plain arm64 boot check as today and one does a
-# unkernel boot check").  Node runs in a Fluffy root of its own,
-# OUT/root, made with node and unkernel-page in it, bootstrap.sh, and
-# the root's own /swmount, which mounts its packages and execs node
+# (its own flags, passed on as they are) into OUT/seed, and kept there
+# with the kernel and the SDK it put beside it (what a browser pins with
+# the seed, and the publisher uploads with it), then booted under Node
+# as the page boots it (ci/unkernel-boot.mjs, its console
+# OUT/console.log), with that kernel and SDK and Fluffy's node, all of
+# the seed's world (the user, 2026-12-15: "One does a plain arm64 boot
+# check as today and one does a unkernel boot check").  Node runs in a
+# Fluffy root of its own, OUT/root, made with node in it, bootstrap.sh,
+# and the root's own /swmount, which mounts its packages and execs node
 # (common.sh's in_root, as boot-test.sh runs a root's grub-install); the
 # seed's directory bound in it at /run/unkernel-boot, the test's script
 # copied to its /tmp.  Every mount in a mount namespace of its own, gone
@@ -26,21 +26,22 @@
 # the images pipeline's, which publishes the seed it boots
 # (.buildkite/images.yml).  OUT/root is installed as an Unkernel system
 # is, by swctl upgrade (its group system holding unkernel-system, which
-# brings /swmount, and default node and unkernel-page: the seed's
-# install with the two added), from that same world by its commit's own
-# tag (commit-<commit>.unkernel, the commit the seed's seed.json names),
+# brings /swmount, and default node: the seed's install with node
+# added), from that same world by its commit's own tag
+# (commit-<commit>.unkernel, the commit the seed's seed.json names),
 # which never moves: TAG, a branch's, may move between the two.
 #
 # --deploy: the seed is the store's lines' (work/sw/fstab: a build's own
 # unkernel-world's rows, as the boot tests take them, before it is
-# promoted), CI's unkernel-boot-test step (ci/step), its seed and data
-# disk's template the step's artifacts.  OUT/root is swbuild deploy's of
-# node and unkernel-page from those lines (and, as deploy puts in any
-# root, the package system), then bootstrap.sh.
+# promoted), CI's unkernel-boot-test step (ci/step), its seed, data
+# disk's template and kernel the step's artifacts (ci/pipeline.py's
+# seed/*).  OUT/root is swbuild deploy's of
+# node from those lines (and, as deploy puts in any root, the package
+# system), then bootstrap.sh.
 #
 # Environment, with --deploy: FLUFFY_CACHE_REGISTRY, the registry the
-# images are fetched from; FLUFFY, swbuild's build root (deploy runs
-# there).
+# images (the kernel's and the SDK's too) are fetched from; FLUFFY,
+# swbuild's build root (deploy runs there).
 set -euo pipefail
 
 die() { echo "unkernel-boot-test: $*" >&2; exit 1; }
@@ -110,10 +111,10 @@ cd "$REPO"
 say "the seed (ci/unkernel-seed ${mode[*]:-from the world})"
 ./ci/unkernel-seed "${mode[@]}" "$OUT/seed"
 
-say "node, unkernel-page's kernel and SDK, in a root of their own"
+say "node, in a root of its own"
 if test -n "$DEPLOY"
 then
-    if ! bash ./swbuild deploy "$root" sw/node sw/unkernel-page > "$OUT/deploy.log" 2>&1
+    if ! bash ./swbuild deploy "$root" sw/node > "$OUT/deploy.log" 2>&1
     then
         cat "$OUT/deploy.log" >&2
         die "swbuild deploy failed"
@@ -134,7 +135,7 @@ else
         cat "$OUT/bootstrap.log" >&2
         die "bootstrap.sh failed on the root"
     fi
-    declare -A groups=([system]=unkernel-system [default]="node unkernel-page") lines=()
+    declare -A groups=([system]=unkernel-system [default]=node) lines=()
     system_fstab "$root/etc/sw/fstab" groups lines
     source_point "$root" "$tag"
     if ! FLUFFY="$root" bash ./swctl upgrade > "$OUT/swctl.log" 2>&1
@@ -146,8 +147,7 @@ fi
 cp ci/unkernel-boot.mjs "$root/tmp/unkernel-boot.mjs"
 mkdir -p "$root/run/unkernel-boot"
 
-say "the seed booted under Node"
-site=/sw/unkernel-page/share/unkernel-page
+say "the seed booted under Node, with the kernel and the SDK beside it"
 rc=0
 # (The seed bound in a namespace of the test's own, which in_root's
 # copies.)
@@ -156,7 +156,7 @@ timeout 900 unshare -m --propagation private bash -c '
     mount --bind "$2" "$3/run/unkernel-boot" &&
     in_root "$3" "${@:4}"' \
     bash "$REPO" "$OUT/seed" "$root" /sw/node/bin/node /tmp/unkernel-boot.mjs \
-    "$site/sdk" "$site/vmlinux32.wasm" /run/unkernel-boot > "$OUT/console.log" || rc=$?
+    /run/unkernel-boot > "$OUT/console.log" || rc=$?
 if test "$rc" != 0
 then
     tail -n 30 "$OUT/console.log" >&2

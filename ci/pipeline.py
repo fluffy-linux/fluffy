@@ -324,9 +324,11 @@ class Steps:
         A short limit, so that a wedged boot cannot hold an agent
         (boot-test.sh's own limit for the boot is 3 minutes).
         unkernel-world's, once: the seed of unkernel-system from the
-        world's lines, booted under Node (ci/step unkernel-boot-test),
-        the seed and its data disk's template kept as artifacts (the
-        images pipeline publishes its own, of the signed world)."""
+        world's lines, booted under Node with the kernel and SDK beside it
+        (ci/step unkernel-boot-test), the seed, its data disk's template
+        and the kernel kept as artifacts, with seed.json (seed/*: the
+        SDK's directory not; the images pipeline publishes its own, of the
+        signed world)."""
         out = []
         for end in self.ends():
             if end == "world":

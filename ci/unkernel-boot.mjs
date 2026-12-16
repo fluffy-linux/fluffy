@@ -1,7 +1,9 @@
-// ci/unkernel-boot.mjs SDK KERNEL SEEDDIR: the seed ci/unkernel-seed made
-// in SEEDDIR (its seed.json), booted as the page boots it, under Node:
-// Unkernel's kernel KERNEL (vmlinux32.wasm, sw/unkernel's) through the
-// SDK at SDK (sw/unkernel's part unkernel-sdk: SDK/js/node.js), with no
+// ci/unkernel-boot.mjs SEEDDIR: what ci/unkernel-seed made in SEEDDIR
+// (its seed.json names it), booted as the page boots it, under Node:
+// Unkernel's kernel beside the seed (vmlinux32-<sha256>.wasm,
+// sw/unkernel's) through the SDK beside it (sdk-<tree>/, sw/unkernel's
+// part unkernel-sdk: its js/node.js), the two a browser pins with the
+// seed, of its world (so that what is published has booted), with no
 // initramfs, the seed the first disk, read-only, and a data disk made
 // from the template (its sprout) the second, on the kernel's line the
 // page gives it.  Then, once the console has logged root in by itself
@@ -21,16 +23,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [sdk, kernel, dir] = process.argv.slice(2);
-if (!sdk || !kernel || !dir) {
-	console.error("usage: node ci/unkernel-boot.mjs SDK KERNEL SEEDDIR");
+const [dir] = process.argv.slice(2);
+if (!dir) {
+	console.error("usage: node ci/unkernel-boot.mjs SEEDDIR");
 	process.exit(2);
 }
 // The page's line (sw/unkernel-page.html): the seed /dev/wda, its sprout
 // /dev/wdb, mounted by the kernel as one root; Fluffy's PID 1.
 const CMDLINE = "console=hvc0 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb rw init=/swmount";
-const { createKernel, openDisk, createImageFromKwsparse } = await import(path.resolve(sdk, "js/node.js"));
 const man = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
+const kernel = path.join(dir, man.kernel.file);
+const { createKernel, openDisk, createImageFromKwsparse } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unkernel-boot-"));
 const data = path.join(tmp, "data.img");
 await createImageFromKwsparse(data, fs.readFileSync(path.join(dir, man.data.file)));

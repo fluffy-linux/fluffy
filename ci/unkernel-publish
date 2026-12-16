@@ -1,32 +1,39 @@
 #!/usr/bin/env python3
-"""ci/unkernel-publish DIR: the seed ci/unkernel-seed made in DIR, booted
-by ci/unkernel-boot-test, published to the Hugging Face dataset
-fluffy-linux/images under unkernel/, with Hugging Face's own client,
-huggingface_hub (the images pipeline runs it with the client's pinned
-release in a venv of its own: .buildkite/images.yml).  NOTES, "Unkernel
-in the browser: the publisher".
+"""ci/unkernel-publish DIR: what ci/unkernel-seed made in DIR, booted by
+ci/unkernel-boot-test (the seed, its data disk's template, and the kernel
+and SDK it booted with, of the seed's world), published to the Hugging
+Face dataset fluffy-linux/images under unkernel/, with Hugging Face's own
+client, huggingface_hub (the images pipeline runs it with the client's
+pinned release in a venv of its own: .buildkite/images.yml).  NOTES,
+"Unkernel in the browser: the publisher".
 
 DIR's seed.json is read and checked first: a seed of a signed world (its
 world named; a --deploy seed, of a build's rows, is never published),
-not published yet (its revision null), its two files there, each of the
-size and sha256 seed.json gives it, and named by it.  Then two commits to
-the dataset's main, each with the one before as its parent (parent_commit:
-a publish that raced another fails, and changes nothing):
+not published yet (its revision null), and each thing it names there,
+named by its content: the seed, the template and the kernel each of the
+size and sha256 seed.json gives it, the SDK's directory of the file count
+and tree (ci/fluffyci/pinned.py's) it gives.  Then two commits to the
+dataset's main, each with the one before as its parent (parent_commit: a
+publish that raced another fails, and changes nothing):
 
 1. the seed and its data disk's template, unkernel/seed-<sha256>.btrfs
-   and unkernel/data-<sha256>.kwsparse.gz, added;
+   and unkernel/data-<sha256>.kwsparse.gz, the kernel,
+   unkernel/vmlinux32-<sha256>.wasm, and the SDK, unkernel/sdk-<tree>/,
+   added (a file there already, unchanged, the client leaves out: an SDK
+   or a kernel of the week before);
 2. unkernel/seed.json, its revision the first commit's id (the commit the
-   files are in: the page pins a visitor's seed by it,
+   files are in: the page pins a visitor's seed, kernel and SDK by it,
    https://huggingface.co/datasets/fluffy-linux/images/resolve/<revision>/unkernel/<file>),
-   and every other seed and template on main deleted.
+   and every other seed, template, kernel and SDK on main deleted.
 
 So seed.json comes last, and no visitor reads one naming files that
-aren't there, on main or at its revision; and main holds one seed, the
-one its seed.json names (the old ones go in the commit that stops naming
+aren't there, on main or at its revision; and main holds one of each, the
+ones its seed.json names (the old ones go in the commit that stops naming
 them, not before: main's seed.json never names a file main lacks).  A
-visitor pinned to an older seed reads it by its revision, which the
-dataset's history keeps.  A publish cut short between the two leaves a
-seed on main that no seed.json names, which the next one deletes.
+visitor pinned to an older seed reads it, its kernel and its SDK by its
+revision, which the dataset's history keeps.  A publish cut short between
+the two leaves files on main that no seed.json names, which the next one
+deletes.
 
 The token is the client's own: HF_TOKEN in its environment (never an
 argument, never printed).
@@ -40,11 +47,15 @@ import tempfile
 
 from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from fluffyci import pinned  # noqa: E402
+
 REPO = "fluffy-linux/images"
 KIND = "dataset"
 DIR = "unkernel"
-# What a seed's files are named (ci/unkernel-seed): by their content.
-FILES = re.compile(r"(seed-[0-9a-f]{64}\.btrfs|data-[0-9a-f]{64}\.kwsparse\.gz)")
+# What the files are named (ci/unkernel-seed): by their content, an SDK's
+# every file by its directory's.
+FILES = re.compile(r"seed-[0-9a-f]{64}\.btrfs|data-[0-9a-f]{64}\.kwsparse\.gz|vmlinux32-[0-9a-f]{64}\.wasm|sdk-[0-9a-f]{64}/.+")
 
 
 def fatal(msg):
@@ -65,20 +76,32 @@ def sha256(path):
 
 
 def checked(src, man):
-    """seed.json's seed and data entries, each its file in src: named by
-    its sha256, of its size and sha256."""
+    """The files seed.json names, each checked against it (named by its
+    content, of its size and sha256; the SDK's of its count and tree), by
+    their paths in DIR."""
     if not man.get("world"):
         fatal("seed.json names no world: a seed of a build's rows (--deploy) is not published")
     if "revision" not in man or man["revision"] is not None:
         fatal(f"seed.json's revision is {man.get('revision', 'missing')}, not null: not ci/unkernel-seed's, or published already")
-    for key, prefix, suffix in (("seed", "seed-", ".btrfs"), ("data", "data-", ".kwsparse.gz")):
+    files = []
+    for key, prefix, suffix in (("seed", "seed-", ".btrfs"), ("data", "data-", ".kwsparse.gz"),
+                                ("kernel", "vmlinux32-", ".wasm")):
         e = man[key]
         if e["file"] != f"{prefix}{e['sha256']}{suffix}":
             fatal(f"seed.json's {key} file is {e['file']}, not named by its sha256")
         path = os.path.join(src, e["file"])
         if os.path.getsize(path) != e["size"] or sha256(path) != e["sha256"]:
             fatal(f"{path} is not what seed.json says (its size or sha256)")
-    return man["seed"]["file"], man["data"]["file"]
+        files.append(e["file"])
+    e = man["sdk"]
+    if e["dir"] != f"sdk-{e['sha256']}/":
+        fatal(f"seed.json's sdk directory is {e['dir']}, not named by its tree")
+    top = os.path.join(src, e["dir"])
+    if pinned.tree(top) != (e["sha256"], e["files"]):
+        fatal(f"{top} is not what seed.json says (its files or its tree)")
+    for d, _, names in os.walk(top):
+        files += [os.path.relpath(os.path.join(d, n), src) for n in names]
+    return files
 
 
 def main(args):
@@ -89,18 +112,21 @@ def main(args):
         man = json.load(f)
     files = checked(src, man)
     world = f"{man['world']['tag']} ({man['world']['commit']})"
+    named = ", ".join([man["seed"]["file"], man["data"]["file"], man["kernel"]["file"], man["sdk"]["dir"]])
     api = HfApi()
     head = api.repo_info(REPO, repo_type=KIND, revision="main").sha
     old = [p for p in api.list_repo_files(REPO, repo_type=KIND, revision=head)
            if p.startswith(DIR + "/") and FILES.fullmatch(p[len(DIR) + 1:]) and p[len(DIR) + 1:] not in files]
-    log(f"{REPO} main at {head}: {len(old)} older seed file(s) on main")
+    # (By name: a file's, or an SDK's directory's.)
+    gone = sorted({re.sub(r"/.*", "/", p[len(DIR) + 1:]) for p in old})
+    log(f"{REPO} main at {head}: older on main: {', '.join(gone) or 'nothing'}")
 
     first = api.create_commit(
         REPO, repo_type=KIND, revision="main", parent_commit=head,
         operations=[CommitOperationAdd(f"{DIR}/{n}", os.path.join(src, n)) for n in files],
-        commit_message=f"unkernel: the seed of {world}",
-        commit_description=f"{files[0]} and {files[1]}: seed.json names them in the next commit.")
-    log(f"{files[0]} and {files[1]} in {first.oid}")
+        commit_message=f"unkernel: the seed of {world}, its kernel and its SDK",
+        commit_description=f"{named}: seed.json names them in the next commit.")
+    log(f"{named} in {first.oid}")
 
     man["revision"] = first.oid
     with tempfile.TemporaryDirectory(prefix="unkernel-publish.") as tmp:
@@ -114,7 +140,7 @@ def main(args):
             + [CommitOperationDelete(p) for p in old],
             commit_message=f"unkernel: seed.json names the seed of {world}",
             commit_description=f"Its files are at revision {first.oid}; "
-            + (f"older seeds deleted from main: {', '.join(old)}." if old else "no older seed on main."))
+            + (f"older ones deleted from main: {', '.join(gone)}." if gone else "nothing older on main."))
     log(f"seed.json in {second.oid}: https://huggingface.co/datasets/{REPO}/resolve/{first.oid}/{DIR}/")
 
 

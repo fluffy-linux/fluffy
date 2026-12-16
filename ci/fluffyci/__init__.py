@@ -1,7 +1,8 @@
 """CI's shared code: the log (log, section, fatal) and the checkout
 (REPO) here; the binary cache's registry (registry), world manifests
-(world), fstab lines read through libmount (fstab), and swbuild plan's
-records (plan)."""
+(world), fstab lines read through libmount (fstab), swbuild plan's
+records (plan), and the kernel and SDK a browser pins beside Unkernel's
+seed (pinned)."""
 import os
 import sys
 
