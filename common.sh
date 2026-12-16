@@ -53,10 +53,13 @@ dlcall -r pointer -n errno_ptr __errno_location
 
 # call [-n VAR] [-r TYPE] FUNCTION ARG...: dlcall's, its result (of TYPE,
 # int by default) into VAR; fatal on a failure, naming it: a NULL pointer
-# or libc's -1 (errno), or libmount's -errno.
+# or libc's -1 (errno), or libmount's -errno.  errno goes through two
+# arrays made once, call_errno_zero and call_errno, not one made per call:
+# call is the busiest function here, and each statement of it counts.
+call_errno_zero=(int:0) # what errno is set to just before the call
+call_errno=(int:0) # errno read just after it
 call() {
     local __ret __var=__ret __type=int __e
-    local -a __errno=(int:0)
     while true
     do
         case "$1" in
@@ -67,11 +70,11 @@ call() {
     done
     # (errno zeroed just before and read at once: a failure that sets none
     # reads 0, not an earlier call's; bash's own expansions reset it.)
-    pack "$errno_ptr" __errno
+    pack "$errno_ptr" call_errno_zero
     dlcall -n "$__var" -r "$__type" "$@"
-    unpack "$errno_ptr" __errno
+    unpack "$errno_ptr" call_errno
     case "${!__var}" in
-        "$NULL"|int:-1) __e="${__errno[0]#int:}" ;;
+        "$NULL"|int:-1) __e="${call_errno[0]#int:}" ;;
         int:-*) __e="${!__var#int:-}" ;;
         *) return 0 ;;
     esac
@@ -673,20 +676,19 @@ fs_is_pass() {
 # fs_set_opt FS KEY VALUE: the line FS's option KEY set to VALUE, as it is
 # (quoted by the caller when it holds a comma), or added at the end if FS
 # has none: libmount's own option setter, mnt_optstr_set_option, which
-# takes the options as a char **, malloc'd.
+# takes the options as a char **, malloc'd: fs_set_opt_cell, made once.
+call -n fs_set_opt_cell -r pointer malloc ulong:8
 fs_set_opt() {
-    local __fso_o __fso_str __fso_pp
+    local __fso_o __fso_str
     local -a __fso_at=()
     fs_str "$1" options __fso_o
     call -n __fso_str -r pointer strdup "string:$__fso_o"
-    call -n __fso_pp -r pointer malloc ulong:8
     __fso_at=("$__fso_str")
-    pack "$__fso_pp" __fso_at
-    call mnt_optstr_set_option "$__fso_pp" "string:$2" "string:$3"
-    unpack "$__fso_pp" __fso_at
+    pack "$fs_set_opt_cell" __fso_at
+    call mnt_optstr_set_option "$fs_set_opt_cell" "string:$2" "string:$3"
+    unpack "$fs_set_opt_cell" __fso_at
     call mnt_fs_set_options "$1" "${__fso_at[0]}"
     dlcall free "${__fso_at[0]}"
-    dlcall free "$__fso_pp"
 }
 
 # table_add_system VAR TABLE FS: into VAR, a copy of the line FS added to
