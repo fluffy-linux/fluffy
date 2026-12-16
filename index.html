@@ -1,0 +1,308 @@
+<!doctype html>
+<!-- Fluffy in the browser: Unkernel's kernel booting Fluffy's seed, with a
+     console on hvc0.  sw/unkernel-page's page, the loader, as small as it
+     can be (NOTES, "Unkernel in the browser: the page"), and the site's
+     one other file, its service worker (sw.js, unkernel-page.sw.js).
+
+     Everything it boots is Hugging Face's, published each week together
+     from one world (ci/unkernel-seed, ci/unkernel-publish): the seed and
+     its data disk's template, the kernel (vmlinux32-<sha256>.wasm,
+     sw/unkernel's) and the SDK (sdk-<tree>/, sw/unkernel's part
+     unkernel-sdk: its modules type-stripped, not bundled), all named by
+     their content in seed.json, with the dataset commit they are in, its
+     revision.  seed.json is read from the seed's site (?seed=URL, default
+     SEED below: Hugging Face's .../resolve/main/unkernel/); then the seed
+     itself, read lazily with Range requests, never kept; the template,
+     copied into IndexedDB the first time (the SDK's openDataDisk, the
+     store "kwdisk:fluffy-<seed>-<template>"): the data disk, kept across
+     visits; the kernel; and the SDK, imported from the site's sdk/,
+     which sw.js answers from the pinned SDK on Hugging Face (Hugging
+     Face serves files as text/plain, which a browser won't run as a
+     module, and a page may start workers only from its own origin: why,
+     in sw.js).
+
+     A data disk is its seed's alone (the sprout names the seed's file
+     system), and a new seed is published each week, so a browser keeps
+     what it started with (the user, 2026-12-15: "When you load the
+     webpage you're locked in to a specific disk forever so your hard
+     disk doesn't tear"; and the kernel and the SDK with it, so that what
+     booted once boots again): the first visit reads seed.json and pins
+     its seed, the IndexedDB database "fluffy"'s one record (the pin: the
+     URLs of the seed, the template, the kernel and the SDK at that
+     revision, .../resolve/<revision>/unkernel/<file>, which the dataset's
+     history keeps, with the files' sha256s); every later visit boots the
+     pinned seed with its data disk, its kernel and its SDK, whatever
+     seed.json says by then, and never reads seed.json.  A seed.json
+     without a revision is refused: a pin by main would lose its seed with
+     the next week's.  The pin and the data disk are the page's whole
+     state (a factory reset, later, deletes both), and every
+     "kwdisk:fluffy-..." store but the pinned seed's is deleted.  The page
+     itself is not pinned: Pages serves this week's, which boots whatever
+     SDK a browser is pinned to, so the few names it takes from the SDK
+     must stay in every SDK a browser may be pinned to.  One tab at a time
+     has the data disk (a Web Lock); another tab runs on a copy in memory,
+     its changes lost.
+
+     The console is a plain <pre>: the guest's output with the few escape
+     sequences a login and bash's line editing send (cursor left and
+     right, erase to the end of the line, clear the screen); the rest are
+     dropped.  Keys go in through a textarea over it, so that a phone's
+     keyboard opens and its input arrives (beforeinput); a terminal
+     emulator is an npm package (upstream's page: @wterm/dom), not
+     mirrored. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark light">
+<title>Fluffy</title>
+<style>
+:root { --bg: #fdfcf8; --fg: #1d1c1a; --dim: #6b6862; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111110; --fg: #e8e6e1; --dim: #8f8b84; } }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
+body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+#status { padding: 6px 16px; color: var(--dim); border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#term { position: relative; flex: 1; min-height: 0; }
+#out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#kbd { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
+</style>
+</head>
+<body>
+<div id="status">Starting...</div>
+<div id="term"><pre id="out"></pre><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
+<script type="module">
+// The seed's site, where seed.json is: Hugging Face's dataset, as
+// published weekly (.buildkite/images.yml), or ?seed=URL (a copy laid
+// out alike, .../resolve/<ref>/<dir>/, its files at
+// .../resolve/<revision>/<dir>/).
+const SEED = "https://huggingface.co/datasets/fluffy-linux/images/resolve/main/unkernel/";
+// The seed the first disk (/dev/wda, read-only), its sprout the second
+// (/dev/wdb), mounted by the kernel as one root, and Fluffy's own PID 1
+// (NOTES, "Unkernel boots Fluffy as a machine does").
+const CMDLINE = "console=hvc0 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb rw init=/swmount";
+const STORE = "fluffy";
+// The pin: the database PIN, its store "pin", the record "seed".
+const PIN = "fluffy";
+
+const status = document.getElementById("status");
+const out = document.getElementById("out");
+const kbd = document.getElementById("kbd");
+const say = (m) => { status.textContent = m; };
+
+// --- The console ----------------------------------------------------------
+// The screen is lines of text, the last one being written at col.
+const lines = [""];
+let col = 0, esc = "", queued = false;
+const decoder = new TextDecoder();
+const MAX_LINES = 5000;
+function put(s) {
+	for (const c of s) {
+		const last = lines.length - 1;
+		if (esc) {
+			esc += c;
+			// CSI: ESC [, parameter and intermediate bytes (space to ?), then a
+			// final byte (@ to ~); OSC: ESC ] ... BEL; else ESC and one
+			// character.  (bash's ESC[?2004h, a private mode, has a ? among
+			// its parameters: taking it for the end printed "2004h".)
+			if (esc[1] === "[" && esc.length > 2 && c >= "@" && c <= "~") csi(esc.slice(2, -1), c);
+			else if (esc[1] === "[" && esc.length > 2 && c >= " " && c <= "?") continue;
+			else if (esc[1] === "]" && c !== "\x07") continue;
+			else if (esc.length === 2 && (c === "[" || c === "]")) continue;
+			esc = "";
+			continue;
+		}
+		if (c === "\x1b") esc = c;
+		else if (c === "\r") col = 0;
+		else if (c === "\n") { lines.push(""); col = 0; }
+		else if (c === "\b") col = Math.max(0, col - 1);
+		else if (c === "\t") col = (Math.floor(col / 8) + 1) * 8;
+		else if (c >= " ") {
+			const l = lines[last].padEnd(col);
+			lines[last] = l.slice(0, col) + c + l.slice(col + 1);
+			col++;
+		}
+	}
+	if (lines.length > MAX_LINES) lines.splice(0, lines.length - MAX_LINES);
+	if (!queued) {
+		queued = true;
+		requestAnimationFrame(() => {
+			queued = false;
+			const end = out.scrollTop + out.clientHeight >= out.scrollHeight - 4;
+			out.textContent = lines.join("\n");
+			if (end) out.scrollTop = out.scrollHeight;
+		});
+	}
+}
+function csi(p, f) {
+	// A private mode (ESC[?...h, bracketed paste and the like): nothing a
+	// <pre> shows.
+	if (p.startsWith("?")) return;
+	const n = Number(p) || 1, last = lines.length - 1;
+	if (f === "C") col += n;
+	else if (f === "D") col = Math.max(0, col - n);
+	else if (f === "K") lines[last] = p === "2" ? "" : p === "1" ? " ".repeat(col) + lines[last].slice(col) : lines[last].slice(0, col);
+	else if (f === "J" && (p === "2" || p === "3")) { lines.length = 0; lines.push(""); col = 0; }
+}
+
+// Keys: what a terminal sends for them.
+const KEYS = { Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b", ArrowUp: "\x1b[A", ArrowDown: "\x1b[B",
+	ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D", Home: "\x1b[H", End: "\x1b[F", Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~" };
+let send = () => {};
+kbd.addEventListener("keydown", (e) => {
+	let s = KEYS[e.key];
+	if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1 && /[@-_a-z]/i.test(e.key))
+		s = String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64);
+	if (s === undefined) return;
+	e.preventDefault();
+	send(s);
+});
+// Text, from a keyboard or a phone's, and what a phone sends for Enter
+// and Backspace when its keydown says nothing ("Unidentified").
+kbd.addEventListener("beforeinput", (e) => {
+	e.preventDefault();
+	if (e.inputType === "insertLineBreak" || e.inputType === "insertParagraph") send("\r");
+	else if (e.inputType === "deleteContentBackward") send("\x7f");
+	else if (e.data) send(e.data);
+});
+kbd.addEventListener("paste", (e) => {
+	e.preventDefault();
+	send(e.clipboardData.getData("text").replace(/\r?\n/g, "\r"));
+});
+
+// --- The pin --------------------------------------------------------------
+// An IndexedDB request's result, or its error.
+const done = (q) => new Promise((ok, fail) => { q.onsuccess = () => ok(q.result); q.onerror = () => fail(q.error); });
+
+// What this browser boots: the pin, made on the first visit from
+// seed.json (its seed, template, kernel and SDK at its revision), kept
+// for good.
+async function pinned() {
+	const q = indexedDB.open(PIN, 1);
+	q.onupgradeneeded = () => q.result.createObjectStore("pin");
+	const db = await done(q);
+	try {
+		const kept = await done(db.transaction("pin").objectStore("pin").get("seed"));
+		if (kept) return kept;
+
+		const base = new URL(new URLSearchParams(location.search).get("seed") ?? SEED, location.href);
+		say("Reading seed.json...");
+		const r = await fetch(new URL("seed.json", base), { cache: "no-cache" });
+		if (!r.ok) throw new Error(`seed.json: HTTP ${r.status}`);
+		const man = await r.json();
+		// Its files at its revision: .../resolve/<ref>/<dir>/ made
+		// .../resolve/<revision>/<dir>/.
+		const m = /^(.*\/resolve\/)[^/]+(\/.*)$/.exec(base.pathname);
+		if (!/^[0-9a-f]{40}$/.test(man.revision ?? "")) throw new Error("seed.json names no revision to pin its seed by");
+		if (!m) throw new Error(`${base.href} is no .../resolve/<ref>/ URL, whose files can be pinned by their revision`);
+		const at = new URL(base);
+		at.pathname = m[1] + man.revision + m[2];
+		const pin = {
+			revision: man.revision,
+			seed: { url: new URL(man.seed.file, at).href, sha256: man.seed.sha256 },
+			data: { url: new URL(man.data.file, at).href, sha256: man.data.sha256 },
+			kernel: { url: new URL(man.kernel.file, at).href, sha256: man.kernel.sha256 },
+			sdk: { url: new URL(man.sdk.dir, at).href },
+		};
+		// Kept unless another tab pinned one first (add refuses a record
+		// that's there): then that one, so that every tab boots one seed.
+		await done(db.transaction("pin", "readwrite").objectStore("pin").add(pin, "seed")).catch((e) => {
+			if (e?.name !== "ConstraintError") throw e;
+		});
+		return await done(db.transaction("pin").objectStore("pin").get("seed"));
+	} finally {
+		db.close();
+	}
+}
+
+// --- The SDK --------------------------------------------------------------
+// The site's service worker (sw.js) in charge of this page, so that the
+// site's sdk/ is the pinned SDK.  On a first visit it isn't yet, nor on a
+// load that bypassed it (Shift+Reload): asked to claim the page, then.
+async function controlled() {
+	const sw = navigator.serviceWorker;
+	if (!sw) throw new Error("this browser has no service workers here (they need https; some private modes turn them off)");
+	await sw.register("sw.js");
+	const reg = await sw.ready;
+	if (sw.controller) return;
+	const claimed = new Promise((ok) => sw.addEventListener("controllerchange", ok, { once: true }));
+	reg.active.postMessage("claim");
+	await claimed;
+}
+
+// A pinned file (the template, the kernel), whole, checked against its
+// pinned sha256 where the browser can (crypto.subtle: https, or this
+// machine).
+async function fetchPinned(f, what) {
+	say(`Fetching ${what}...`);
+	const r = await fetch(f.url);
+	if (!r.ok) throw new Error(`${f.url}: HTTP ${r.status}`);
+	const bytes = new Uint8Array(await r.arrayBuffer());
+	if (crypto.subtle) {
+		const sum = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
+		if (sum !== f.sha256) throw new Error(`${f.url} is not ${what} the pin names (sha256 ${sum})`);
+	}
+	return bytes;
+}
+
+// --- The boot -------------------------------------------------------------
+async function boot() {
+	const [pin] = await Promise.all([pinned(), controlled()]);
+	// The pinned SDK, by sw.js: its web entry and what it imports.
+	say("Loading the SDK...");
+	const { BaseDisk, HttpBase, checkSupport, createKernel, openDataDisk } = await import("./sdk/js/web.js");
+	const support = await checkSupport();
+	if (!support.ok) throw new Error(`this browser can't run it: ${support.problems.join("; ")}`);
+	const version = `${pin.seed.sha256.slice(0, 16)}-${pin.data.sha256.slice(0, 16)}`;
+
+	// The data disks of other seeds: of no use with this one.
+	for (const db of await indexedDB.databases?.() ?? [])
+		if (db.name?.startsWith(`kwdisk:${STORE}-`) && db.name !== `kwdisk:${STORE}-${version}`)
+			await new Promise((gone) => { const q = indexedDB.deleteDatabase(db.name); q.onsuccess = q.onerror = q.onblocked = gone; });
+
+	const template = await fetchPinned(pin.data, "the data disk's template");
+	const kernel = await fetchPinned(pin.kernel, "the kernel");
+	// One tab keeps the data disk; another runs a copy in memory.
+	const mine = await new Promise((held) => navigator.locks
+		? navigator.locks.request(`${STORE}-data`, { ifAvailable: true }, (lock) => { held(!!lock); return lock && new Promise(() => {}); })
+		: held(true));
+	let data, note = "";
+	try {
+		data = await openDataDisk({ name: STORE, version, template, mode: mine ? "persistent" : "snapshot", snapshotLimit: -1 });
+	} catch (e) {
+		data = await openDataDisk({ name: STORE, version, template, mode: "snapshot", snapshotLimit: -1 });
+		note = ` (${e.message})`;
+	}
+	if (!data.persistent && !note) note = " (open in another tab)";
+	const disk = mine && data.persistent ? "the data disk is kept in this browser" : `the data disk is in memory only${note}`;
+
+	// The seed, read as the kernel reads it, each range checked against the
+	// image first seen (strict: its ETag).
+	const seedDisk = new BaseDisk(await HttpBase.open(pin.seed.url, { strict: true }));
+
+	say("Booting...");
+	const vm = await createKernel({
+		kernel,
+		initrd: null,
+		cmdline: CMDLINE,
+		disks: [seedDisk, data],
+		log: (m) => console.log(m),
+	});
+	vm.onOutput((b) => put(decoder.decode(b, { stream: true })));
+	send = (s) => vm.write(s);
+	const fetched = () => `${((seedDisk.stats?.bytes ?? 0) / 1048576).toFixed(1)} MiB of the seed fetched`;
+	say(`Running: ${disk}; ${fetched()}.`);
+	const timer = setInterval(() => say(`Running: ${disk}; ${fetched()}.`), 2000);
+	// The guest's writes reach IndexedDB when it flushes: asked for when
+	// the page is hidden, which may be the last it is seen.
+	addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") vm.sync().catch(() => {}); });
+	// A page left (a reload too) stops its kernel: kept running in the
+	// back/forward cache, each load's 2 GiB machine stayed, and Chrome's
+	// fifth load in a tab hung.  The guest has synced (hidden first).
+	addEventListener("pagehide", () => { vm.stop().catch(() => {}); });
+	vm.exited.then((x) => { clearInterval(timer); say(`Stopped (${x.reason ?? x.code}). Reload to boot again.`); });
+	kbd.focus();
+}
+boot().catch((e) => { console.error(e); say(`Failed: ${e.message}`); });
+</script>
+</body>
+</html>
