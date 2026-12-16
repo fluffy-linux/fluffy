@@ -64,6 +64,8 @@ char *fl_mount_name(const char *pkg);
  * in any directory (each malloc'd, each pointer may be NULL); 0, or -1
  * if it is not so named (no message). */
 int fl_image_parts(const char *image, char **pkg, char **ver, char **sum);
+/* image_path: /var/sw/PKG-VERSION.SHA256.squashfs, malloc'd. */
+char *fl_image_path(const char *pkg, const char *ver, const char *sum);
 /* For bash: "PKG VERSION SHA256", or NULL. */
 char *fl_image_parts_text(const char *image);
 
@@ -83,6 +85,8 @@ char *fl_fs_opt(struct libmnt_fs *fs, const char *key, int *failed);
 /* The line FS's NEEDS (X-fluffy.needs) into L, as bash's IFS=, read -a
  * splits them; FINAL: each -passN NEED read as its final. */
 int fl_fs_needs(struct libmnt_fs *fs, int final, struct fl_strv *l);
+/* For bash: FS's NEEDS one a line. */
+char *fl_fs_needs_text(struct libmnt_fs *fs, int final);
 /* Whether FS is a group's line (its target a name, not a path). */
 int fl_fs_is_group(struct libmnt_fs *fs);
 /* FS's option KEY set to VALUE by libmount's own setter. */

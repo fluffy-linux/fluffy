@@ -975,7 +975,7 @@ fstab_register() {
 # (common.sh's swmount_lines, as swctl's check does).
 mount_pkgs() {
     local -a order=()
-    local -A lines=() names=()
+    local -A lines=()
     local name src t
     if test -v CROSS
     then
@@ -990,16 +990,11 @@ mount_pkgs() {
     do
         require_plain_name "$name" "invalid package name: $name"
     done
-    table_names names "$t"
-    mount_line() {
-        local -n __ml="$2"
-        __ml="${names[$1]:-}"
-    }
     if test -v CROSS
     then
-        needs_closure order lines mount_line "$@"
+        needs_closure order lines "$t" "$@"
     else
-        needs_closure order lines mount_line -f "$@"
+        needs_closure order lines "$t" -f "$@"
     fi
     for name in "${order[@]}"
     do
@@ -1496,10 +1491,10 @@ fetch_archive() {
     then
         url="file://$recipe_dir/${url#file://}"
     fi
-    # By the registry's HTTP policy (common.sh's http_curl): release
+    # By the registry's HTTP policy (common.sh's http_get): release
     # downloads time out, and stall.  (--fail: an answer but a 2xx is
     # tried again too.)
-    http_curl "" "${http_retry[@]}" --fail --proto '=https,http,file' --output "$file.part.$$" --url "$url"
+    http_get "$url" "$file.part.$$" '=https,http,file'
     sha256_hash "$file.part.$$" got
     if test "$got" != "$sum"
     then
@@ -2675,7 +2670,6 @@ cmd_check() {
 system_set() {
     local __ss_set="$1" __ss_lines="$2" t="$3" arg name
     local -a todo=("$4")
-    local -A __ss_names=()
     shift 4
     named=()
     for arg
@@ -2689,12 +2683,7 @@ system_set() {
         todo+=("$recipe_name")
         named+=("$recipe_name")
     done
-    table_names __ss_names "$t"
-    system_line() {
-        local -n __sl="$2"
-        __sl="${__ss_names[$1]:-}"
-    }
-    needs_closure "$__ss_set" "$__ss_lines" system_line -f "${todo[@]}"
+    needs_closure "$__ss_set" "$__ss_lines" "$t" -f "${todo[@]}"
 }
 
 # plan_fetch PKG...: the images of PKGs resolved line or cache made here:

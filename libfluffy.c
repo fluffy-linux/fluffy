@@ -261,6 +261,13 @@ int fl_image_parts(const char *image, char **pkg, char **ver, char **sum)
     return 0;
 }
 
+/* Images are in /var/sw everywhere: a system's (swctl's) and swbuild's
+ * store, which swbuild binds there; /sw is only ever the mounted tree. */
+char *fl_image_path(const char *pkg, const char *ver, const char *sum)
+{
+    return fmt("/var/sw/%s-%s.%s.squashfs", pkg, ver, sum);
+}
+
 char *fl_image_parts_text(const char *image)
 {
     char *pkg, *ver, *sum, *s;
@@ -389,6 +396,16 @@ int fl_fs_needs(struct libmnt_fs *fs, int final, struct fl_strv *l)
     fl_strv_free(&parts);
     free(v);
     return 0;
+}
+
+char *fl_fs_needs_text(struct libmnt_fs *fs, int final)
+{
+    struct fl_strv l = { 0 };
+    if (fl_fs_needs(fs, final, &l) < 0)
+        return NULL;
+    char *j = fl_strv_join(&l, "\n");
+    fl_strv_free(&l);
+    return j;
 }
 
 int fl_fs_is_group(struct libmnt_fs *fs)

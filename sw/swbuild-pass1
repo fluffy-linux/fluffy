@@ -3,12 +3,17 @@ source host-build
 VERSION=1.0
 
 # The cross build's build tool (cross-build's SWBUILD): the checkout's
-# swbuild and the common.sh it sources, files beside this recipe as
-# swmount's takes swmount.c, run with the pass1 builds.  Built with the host's tools, as those are: a
-# cross build's other packages are built by it, in FLUFFY's root.
+# swbuild, the common.sh it sources and the libfluffy.so that calls
+# through ctypes.sh (libfluffy.c, the rules it shares with swctl, as
+# sw/swctl compiles them into swctl), files beside this recipe as
+# swmount's takes swmount.c, run with the pass1 builds.  Built with the
+# host's tools, as those are: a cross build's other packages are built by
+# it, in FLUFFY's root.
 ARCHIVES=(
-    f2b3dd50000cc97ebcb34b57231a8cbf3841af21a2a1838232a680d4f98631bc file://../swbuild
-    a9b9593b28aa98b4c3b118daecc4161117511abdb01d07cd54d2c00d2aef51d5 file://../common.sh
+    dae681a3c9202d2215f8d3972b8996e6eba2136ce139ff1a1553bf1b8938b3a8 file://../swbuild
+    59719319cea92fb17bb5362c4bfad6fdb33f915c8f69f8fd69691a436202c6c5 file://../common.sh
+    86168239b0f599b44930acf7d6e990a588d5a26f3b1d0d3f49b3f1dc7e014904 file://../libfluffy.c
+    fe6905cfd8a41e32636816673b00c334963493a3aa3871065ccb3516b29c794e file://../libfluffy.h
 )
 
 # What swbuild runs, each named though another brings it: bash with
@@ -16,7 +21,8 @@ ARCHIVES=(
 # cache's downloads with findutils' xargs and gawk), unpacking with tar
 # and the compressors it calls (bzip2, gzip, xz), a root's /etc with
 # grep, making the image with squashfs-tools, mounting through
-# util-linux's libmount, and coreutils.
+# util-linux's libmount, coreutils, and openssl's libcrypto (sha256 and
+# signatures: libfluffy's image checks).
 NEEDS=(
     bash-pass1
     bzip2-pass1
@@ -28,15 +34,35 @@ NEEDS=(
     git-pass1
     grep-pass1
     gzip-pass1
+    openssl-pass1
     squashfs-tools-pass1
     tar-pass1
     util-linux-pass1
     xz-pass1
 )
 
-# swbuild sources the common.sh beside it.
+# libfluffy.so, by the cross compiler, against the pass1 libmount and
+# libcrypto (which the pass1 compiler finds only by name: it searches
+# glibc's and linux-headers' alone).
+BUILD_NEEDS=(
+    binutils-pass1
+    gcc-pass1
+    glibc-pass1
+    linux-headers
+    openssl-pass1
+    util-linux-pass1
+)
+
+MAKE() {
+    $FLUFFY_TGT-gcc -O2 -Wall -Wextra -Werror -fPIC -shared -I/sw/util-linux/include -I/sw/openssl/include \
+        libfluffy.c -L/sw/util-linux/lib -L/sw/openssl/lib -lmount -lcrypto -o libfluffy.so
+}
+
+# swbuild sources the common.sh beside it, which loads the libfluffy.so
+# beside it.
 INSTALL() {
     mkdir -pv $DESTDIR/sw/swbuild/bin
     install -v -m 0755 swbuild $DESTDIR/sw/swbuild/bin/swbuild
     install -v -m 0644 common.sh $DESTDIR/sw/swbuild/bin/common.sh
+    install -v -m 0755 libfluffy.so $DESTDIR/sw/swbuild/bin/libfluffy.so
 }
