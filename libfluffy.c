@@ -1479,7 +1479,7 @@ static int reg_fetch(const char *kind, char *const *refs, char *const *files, si
                 i++;
             if (i == n)
                 continue;
-            snprintf(codes[i], 4, "%s", code);
+            snprintf(codes[i], 4, "%.3s", code);
             int retry = !strcmp(code, "000") || !strcmp(code, "408") || !strcmp(code, "429") || code[0] == '5';
             if (!strcmp(code, "401") && !renewed) {
                 renew = 1;
