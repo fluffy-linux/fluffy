@@ -40,8 +40,10 @@ VERSION=0.3.0
 
 # Built straight from Fluffy's branch (our commits on upstream's commit
 # 8c60aa6 of 2026-12-11, release 0.3.0's line: a prepared kernel tree,
-# #! lines on Fluffy, the build's real host tools, a kwbox of some tools;
-# the commits for the busybox base, reverted); then the sources its build
+# #! lines on Fluffy, the build's real host tools, a kwbox of some tools,
+# park points in btrfs's kernel threads, so that a machine with a btrfs
+# root can be saved (the page's suspend); the commits for the busybox
+# base, reverted); then the sources its build
 # fetches itself, here archives of their own: Linux at Unkernel's base
 # (kernel/build.sh: LINUX_BASE, v7.3.8), Fluffy's branch, sw/linux's
 # (its build's scripts on /sw/bash, and devtmpfs on the initial root's
@@ -56,7 +58,7 @@ VERSION=0.3.0
 # Unkernel's, by which swctl picks Unkernel's world (-unkernel).  And
 # unkernel.sdk.mjs (beside this recipe), which makes the SDK.
 ARCHIVES=(
-    91a6d0f43abed7de5bf56e89e91f1b4b97f41370 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261211-8c60aa6
+    4254484f8d367f99dc20fa055d57828bf3a3e312 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261211-8c60aa6
     cde59cc0a364a731ab85b18fca62681afe5eaffc https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v7.3.8 linux
     77395326a494a1a835a6fde68ae55b83fa14a1a0 https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-22.1.8 llvm-project
     4fc9ee89bbcb6ddad55b5b8b884b91ef6182c790de1b597c13fabc9b853db483 file://config-7.3.8-unkernel
@@ -213,6 +215,10 @@ MAKE() {
 # js/core/simd.ts).  In one process
 # (--test-isolation=none): node's test runner starts a file's process by
 # process.execPath, which is Fluffy's loader, not node (sw/node).
+# Last, our fork's test of btrfs's park points, test/btrfs-park.test.ts,
+# on this kernel (btrfs built in: config-7.3.8-unkernel): a machine whose
+# root is btrfs, saved and restored under Node through the SDK as built,
+# as the page saves Fluffy's when a phone hides its tab.
 CHECK() {
     config_shell
     local jit kernel=vendor/build/kernel/vmlinux32.wasm t
@@ -260,6 +266,7 @@ CHECK() {
     # build command in simd.ts's comment: a test of the sources (the
     # TypeScript and simd.zig beside it), run on them, as node runs .ts.
     node --test --test-isolation=none --test-name-pattern='^the embedded module' test/simd.test.ts
+    (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$kernel" ZIG=/sw/zig/bin/zig node --test --test-isolation=none test/btrfs-park.test.ts)
 }
 
 # The kernel, and the SDK (its modules and package.json), which CI puts

@@ -15,7 +15,8 @@
 // system holding unkernel-system alone, kwtty up (the SDK's vm.exec
 // works: these checks are its), and the kernel's release naming it
 // Unkernel's (-unkernel: what swctl picks Unkernel's world by, common.sh's
-// reg_manifest); nitro's poweroff, and the kernel's exit.
+// reg_manifest); a snapshot it runs on from (the page's suspend);
+// nitro's poweroff, and the kernel's exit.
 // The seed job's boot test (NOTES, "Unkernel boots Fluffy as a machine
 // does": a recipe's CHECK has its packages only as mounts, not as a
 // seed).  Exits 0 when every check passed; the console goes to stdout.
@@ -101,6 +102,15 @@ try {
 	for (let i = 0; i < 30 && !/^UP kwtty /m.test(list); i++)
 		list = await sh("sleep 1; nitroctl list");
 	check(/^UP kwtty /m.test(list), "kwtty is up");
+	// The machine can be saved, as the page saves it when a phone hides
+	// its tab: every task parks (btrfs's kernel threads too: our Unkernel
+	// fork's park points), and it runs on from the snapshot.  (Tried
+	// three times, a second apart, as the page does: a snapshot is
+	// refused while the host's own queues aren't empty, kwtty's packets.)
+	let saved = "";
+	for (let i = 0; i < 3 && saved !== "ok"; i++)
+		saved = await vm.snapshot().then(() => "ok", async (e) => { await new Promise((r) => setTimeout(r, 1000)); return e.message; });
+	check(saved === "ok" && await sh("echo on") === "on", `the machine saved, and running on (${saved})`);
 	vm.exec("/sw/nitro/bin/poweroff", [], { user: "root" }).catch(() => {});
 	const x = await Promise.race([vm.exited, new Promise((r) => setTimeout(() => r("timeout"), 60000))]);
 	check(x !== "timeout", `the kernel exited after nitro's poweroff (${JSON.stringify(x)})`);
