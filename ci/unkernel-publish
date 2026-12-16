@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""ci/unkernel-publish DIR: the seed ci/unkernel-seed made in DIR, booted
+by ci/unkernel-boot-test, published to the Hugging Face dataset
+fluffy-linux/images under unkernel/, with Hugging Face's own client,
+huggingface_hub (the images pipeline runs it with the client's pinned
+release in a venv of its own: .buildkite/images.yml).  NOTES, "Unkernel
+in the browser: the publisher".
+
+DIR's seed.json is read and checked first: a seed of a signed world (its
+world named; a --deploy seed, of a build's rows, is never published),
+not published yet (its revision null), its two files there, each of the
+size and sha256 seed.json gives it, and named by it.  Then two commits to
+the dataset's main, each with the one before as its parent (parent_commit:
+a publish that raced another fails, and changes nothing):
+
+1. the seed and its data disk's template, unkernel/seed-<sha256>.btrfs
+   and unkernel/data-<sha256>.kwsparse.gz, added;
+2. unkernel/seed.json, its revision the first commit's id (the commit the
+   files are in: the page pins a visitor's seed by it,
+   https://huggingface.co/datasets/fluffy-linux/images/resolve/<revision>/unkernel/<file>),
+   and every other seed and template on main deleted.
+
+So seed.json comes last, and no visitor reads one naming files that
+aren't there, on main or at its revision; and main holds one seed, the
+one its seed.json names (the old ones go in the commit that stops naming
+them, not before: main's seed.json never names a file main lacks).  A
+visitor pinned to an older seed reads it by its revision, which the
+dataset's history keeps.  A publish cut short between the two leaves a
+seed on main that no seed.json names, which the next one deletes.
+
+The token is the client's own: HF_TOKEN in its environment (never an
+argument, never printed).
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+
+from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
+
+REPO = "fluffy-linux/images"
+KIND = "dataset"
+DIR = "unkernel"
+# What a seed's files are named (ci/unkernel-seed): by their content.
+FILES = re.compile(r"(seed-[0-9a-f]{64}\.btrfs|data-[0-9a-f]{64}\.kwsparse\.gz)")
+
+
+def fatal(msg):
+    print(f"unkernel-publish: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def log(msg):
+    print(f"unkernel-publish: {msg}", file=sys.stderr)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while b := f.read(1 << 20):
+            h.update(b)
+    return h.hexdigest()
+
+
+def checked(src, man):
+    """seed.json's seed and data entries, each its file in src: named by
+    its sha256, of its size and sha256."""
+    if not man.get("world"):
+        fatal("seed.json names no world: a seed of a build's rows (--deploy) is not published")
+    if "revision" not in man or man["revision"] is not None:
+        fatal(f"seed.json's revision is {man.get('revision', 'missing')}, not null: not ci/unkernel-seed's, or published already")
+    for key, prefix, suffix in (("seed", "seed-", ".btrfs"), ("data", "data-", ".kwsparse.gz")):
+        e = man[key]
+        if e["file"] != f"{prefix}{e['sha256']}{suffix}":
+            fatal(f"seed.json's {key} file is {e['file']}, not named by its sha256")
+        path = os.path.join(src, e["file"])
+        if os.path.getsize(path) != e["size"] or sha256(path) != e["sha256"]:
+            fatal(f"{path} is not what seed.json says (its size or sha256)")
+    return man["seed"]["file"], man["data"]["file"]
+
+
+def main(args):
+    if len(args) != 1:
+        fatal("Usage: ci/unkernel-publish DIR")
+    src = args[0]
+    with open(os.path.join(src, "seed.json")) as f:
+        man = json.load(f)
+    files = checked(src, man)
+    world = f"{man['world']['tag']} ({man['world']['commit']})"
+    api = HfApi()
+    head = api.repo_info(REPO, repo_type=KIND, revision="main").sha
+    old = [p for p in api.list_repo_files(REPO, repo_type=KIND, revision=head)
+           if p.startswith(DIR + "/") and FILES.fullmatch(p[len(DIR) + 1:]) and p[len(DIR) + 1:] not in files]
+    log(f"{REPO} main at {head}: {len(old)} older seed file(s) on main")
+
+    first = api.create_commit(
+        REPO, repo_type=KIND, revision="main", parent_commit=head,
+        operations=[CommitOperationAdd(f"{DIR}/{n}", os.path.join(src, n)) for n in files],
+        commit_message=f"unkernel: the seed of {world}",
+        commit_description=f"{files[0]} and {files[1]}: seed.json names them in the next commit.")
+    log(f"{files[0]} and {files[1]} in {first.oid}")
+
+    man["revision"] = first.oid
+    with tempfile.TemporaryDirectory(prefix="unkernel-publish.") as tmp:
+        path = os.path.join(tmp, "seed.json")
+        with open(path, "w") as f:
+            json.dump(man, f, indent="\t")
+            f.write("\n")
+        second = api.create_commit(
+            REPO, repo_type=KIND, revision="main", parent_commit=first.oid,
+            operations=[CommitOperationAdd(f"{DIR}/seed.json", path)]
+            + [CommitOperationDelete(p) for p in old],
+            commit_message=f"unkernel: seed.json names the seed of {world}",
+            commit_description=f"Its files are at revision {first.oid}; "
+            + (f"older seeds deleted from main: {', '.join(old)}." if old else "no older seed on main."))
+    log(f"seed.json in {second.oid}: https://huggingface.co/datasets/{REPO}/resolve/{first.oid}/{DIR}/")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

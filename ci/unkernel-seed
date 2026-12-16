@@ -39,12 +39,15 @@
 # copies into the browser's storage the first time (openDataDisk).  A
 # data disk is its seed's alone: the sprout names the seed's file system.
 #
-# Outputs, in OUT, named by their content, so that the page can tell a
-# new seed (and starts a new data disk): seed-<sha256>.btrfs,
-# data-<sha256>.kwsparse.gz, and seed.json, which names both (with their
-# sizes and sha256s, the disk's size, the world and its commit, null from
-# --deploy); the only file whose name says nothing of its content, the one
-# the page reads first.
+# Outputs, in OUT, named by their content (a week's seed never takes
+# another's name): seed-<sha256>.btrfs, data-<sha256>.kwsparse.gz, and
+# seed.json, which names both (with their sizes and sha256s, the disk's
+# size, the world and its commit, null from --deploy, the package count)
+# and the revision, null here: the dataset commit the files are in, the
+# publisher's to give once it has uploaded them (ci/unkernel-publish),
+# which the page pins a visitor to (sw/unkernel-page.html).  seed.json is
+# the only file whose name says nothing of its content, the one the page
+# reads on a first visit.
 #
 # As root (sudo): bootstrap.sh and swctl's /swmount mount squashfs
 # images, every file of the seed is root's, and the sprout needs loop
@@ -261,7 +264,8 @@ cat > "$OUT/seed.json" << JSON
 	"seed": { "file": "seed-$s.btrfs", "size": $(stat -c %s "$OUT/seed-$s.btrfs"), "sha256": "$s" },
 	"data": { "file": "data-$d.kwsparse.gz", "size": $(stat -c %s "$OUT/data-$d.kwsparse.gz"), "sha256": "$d", "disk": $(stat -c %s "$data") },
 	"world": $world_json,
-	"packages": $packages
+	"packages": $packages,
+	"revision": null
 }
 JSON
 say "$OUT/seed-$s.btrfs ($(stat -c %s "$OUT/seed-$s.btrfs") bytes), $OUT/data-$d.kwsparse.gz ($(stat -c %s "$OUT/data-$d.kwsparse.gz") bytes), $OUT/seed.json"
