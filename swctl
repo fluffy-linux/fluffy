@@ -121,21 +121,29 @@ world_check() {
     fatal "swctl: $1 is not signed by a trusted key (${keys[*]})"
 }
 
-# The world read (world_read), in one pass over its lines: by package
-# (the name of their mount point, /sw/NAME, its image's package), w_fs
-# (the line) and w_src (the image's file, as the world names it, its
-# sha256 in its name).  A cross world's -passN builds, the bootstrap's
-# stages mounted where their final is, are no package to install (NOTES:
-# they are never distributed): their lines are passed over, and a NEED
-# of one is read as the final there (libgcc NEEDS glibc-pass1, which is
-# glibc), as swbuild deploy and bootstrap.sh read them.  A line's NEEDS
-# are read where they are needed, for the packages a change installs
-# (install_set), not here for all of the world's: each read is a few
-# calls through ctypes.sh, and the world has some 330 lines.
+# The world's lines, by package (the name of their mount point, /sw/NAME,
+# its image's package), each read the first time it is needed
+# (world_line): w_fs (the line) and w_src (the image's file, as the
+# world names it, its sha256 in its name).  A cross world's -passN
+# builds, the bootstrap's stages mounted where their final is, are no
+# package to install (NOTES: they are never distributed): their lines
+# are passed over, and a NEED of one is read as the final there (libgcc
+# NEEDS glibc-pass1, which is glibc), as swbuild deploy and bootstrap.sh
+# read them.
 declare -A w_fs=() w_src=()
 world_table="$NULL"
-world_read() {
-    world_line() {
+
+# world_check_lines: every line of the world (world_table) checked, in
+# one pass, where a world comes in (swctl upgrade): each a -passN build's
+# or a package's, mounted on /sw/NAME, NAME plain, once, its image NAME's
+# and named by its sha256.  Once it is installed, a world is trusted as
+# it is (the user: "verify should only happen after upgrade pulls a new
+# manifest and never again"), and add and remove read only the lines
+# they need (world_line): a pass over all of the world's 340 lines
+# took two seconds in the browser.
+world_check_lines() {
+    local -A seen=()
+    check_line() {
         local src tgt name pkg ver sum
         fs_str "$1" source src
         if image_parts "$src" pkg ver sum && [[ "$pkg" == *-pass+([0-9]) ]]
@@ -149,7 +157,7 @@ world_read() {
             fatal "swctl: a world's line mounts no /sw/NAME: $tgt"
         fi
         require_plain_name "$name" "swctl: a world's line mounts no /sw/NAME: $tgt"
-        if test -n "${w_fs[$name]:-}"
+        if test -n "${seen[$name]:-}"
         then
             fatal "swctl: two lines of $name in the world"
         fi
@@ -161,10 +169,59 @@ world_read() {
         then
             fatal "swctl: the world's line of $name names another package's image: $src"
         fi
-        w_fs["$name"]="$1"
-        w_src["$name"]="$src"
+        seen["$name"]=1
     }
-    table_each "$world_table" world_line
+    table_each "$world_table" check_line
+}
+
+# world_line NAME: the world's line of the package NAME into w_fs[NAME]
+# and w_src[NAME], looked up by libmount (mnt_table_find_target, in C) the
+# first time; 1 if the world has none.  Its line is the one mounted on
+# /sw/NAME that is no -passN build's: in a native world the only one
+# there; in a cross world a pass's may come first, and the lines after
+# it are read until the final's (world_check_lines made sure there is
+# one at most).
+world_line() {
+    local name="$1" fs="" first src pkg ver sum
+    if test -n "${w_fs[$1]:-}"
+    then
+        return 0
+    fi
+    dlcall -r pointer -n first mnt_table_find_target "$world_table" "string:/sw/$1" "int:$MNT_ITER_FORWARD"
+    if test "$first" == "$NULL"
+    then
+        return 1
+    fi
+    final_line() {
+        local t
+        fs_str "$1" target t
+        if test "$t" != "/sw/$name"
+        then
+            return 0
+        fi
+        fs_str "$1" source src
+        if image_parts "$src" pkg ver sum && [[ "$pkg" == *-pass+([0-9]) ]]
+        then
+            return 0
+        fi
+        fs="$1"
+        return 1
+    }
+    # (The first line there is the final's but in a cross world.)
+    if final_line "$first"
+    then
+        table_each "$world_table" final_line "$first"
+    fi
+    if test -z "$fs"
+    then
+        return 1
+    fi
+    if ! image_parts "$src" pkg ver sum || test "$pkg" != "$1"
+    then
+        fatal "swctl: the world's line of $1 names no image of $1 by its sha256: $src"
+    fi
+    w_fs["$1"]="$fs"
+    w_src["$1"]="$src"
 }
 
 # The root's /etc/sw/fstab, read (installed_read): groups, each group's
@@ -195,7 +252,7 @@ install_set() {
     local -n __is="$1"
     local name m
     local -a all=() roots=()
-    local -A names=() lines=() member=()
+    local -A lines=() member=()
     __is=()
     for name in "${!groups[@]}"
     do
@@ -209,20 +266,18 @@ install_set() {
         mapfile -t roots < <(printf '%s\n' "${!member[@]}" | LC_ALL=C sort)
     fi
     # (common.sh's needs_closure, as a system mounts them: -f, a -passN
-    # NEED read as its final; over the world's lines and the installed
+    # NEED read as its final; by the world's lines, and the installed
     # lines of the packages it lacks.)
-    for name in "${!w_fs[@]}"
-    do
-        names["$name"]="${w_fs[$name]}"
-    done
-    for name in "${!installed[@]}"
-    do
-        if test -z "${w_fs[$name]:-}"
+    install_line() {
+        local -n __il="$2"
+        if world_line "$1"
         then
-            names["$name"]="${installed[$name]}"
+            __il="${w_fs[$1]}"
+        else
+            __il="${installed[$1]:-}"
         fi
-    done
-    needs_closure all lines names -f "${roots[@]}"
+    }
+    needs_closure all lines install_line -f "${roots[@]}"
     for name in "${all[@]}"
     do
         if test -n "${w_fs[$name]:-}"
@@ -256,9 +311,9 @@ source_ref() {
 }
 
 # installed_world: the root's installed world (/var/sw/fstab) loaded
-# (world_load: checked once, when upgrade fetched it) and read
-# (world_read), and its source's registry used for images; fatal without
-# one.
+# (world_load: checked once, when upgrade fetched it; its lines read as
+# they are needed, world_line), and its source's registry used for
+# images; fatal without one.
 installed_world() {
     local ref
     local -A head=()
@@ -269,7 +324,6 @@ installed_world() {
     world_load "$root/var/sw/fstab" head
     source_ref ref
     registry_use "${ref%:*}"
-    world_read
 }
 
 
@@ -962,7 +1016,7 @@ cmd_upgrade() {
     then
         fatal "swctl: $ref is older (${head[created]}) than the world installed (${old[created]})"
     fi
-    world_read
+    world_check_lines
     installed_read
     # A bare root's first upgrade, an install: its groups start as system,
     # holding the package system, the base it boots (the user, 2026-12-12:
@@ -1018,7 +1072,7 @@ cmd_add() {
     members=(${groups[$g]:-})
     for name in "${args[@]}"
     do
-        if test -z "${w_fs[$name]:-}"
+        if ! world_line "$name"
         then
             fatal "swctl: the installed world has no package $name"
         fi

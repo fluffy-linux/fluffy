@@ -204,12 +204,17 @@ table_add() {
     dlcall mnt_unref_fs "$__ta"
 }
 
-# table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in
-# order, until FUNCTION returns non-zero.
+# table_each TABLE FUNCTION [FROM]: FUNCTION FS for each line FS of TABLE,
+# in order (from the line FROM on, with FROM), until FUNCTION returns
+# non-zero.
 table_each() {
     local __te_itr __te_p __te_ret
     local -a __te_val=(pointer:0)
     call -n __te_itr -r pointer mnt_new_iter "int:$MNT_ITER_FORWARD"
+    if test -n "${3:-}"
+    then
+        call mnt_table_set_iter "$1" "$__te_itr" "$3"
+    fi
     call -n __te_p -r pointer malloc "ulong:8"
     pack "$__te_p" __te_val
     while dlcall -r int -n __te_ret mnt_table_next_fs "$1" "$__te_itr" "$__te_p" && test "$__te_ret" == "int:0"
@@ -456,16 +461,16 @@ table_add_group() {
     fs_set_opt "$fs" X-fluffy.needs "\"${members// /,}\""
 }
 
-# needs_closure VAR LINES NAMES [-f] ROOT...: into VAR, ROOTs and all they
-# NEED, transitively, by the lines NAMES holds (an associative array of
-# a table's lines by package, table_names's; X-fluffy.needs), each
-# after what it NEEDS, and into the associative array LINES, by name,
-# each one's line.  The one
+# needs_closure VAR LINES LINE_OF [-f] ROOT...: into VAR, ROOTs and all
+# they NEED, transitively, by their lines (X-fluffy.needs), each after
+# what it NEEDS, and into the associative array LINES, by name, each
+# one's line.  LINE_OF NAME VAR, a function, puts NAME's line into VAR,
+# or nothing: the walk asks for the lines it needs alone, so that a
+# caller can look them up as it likes (swbuild, in table_names's array
+# of a table's lines; swctl, in the world by libmount, a line at a time,
+# not all of the world's).  The one
 # walk of NEEDS: what a build mounts (swbuild's mount_pkgs), what goes on
 # a disk (swbuild deploy) and what a system installs (swctl install_set).
-# The lines come by name, not as a table, so that a caller who has them
-# by name already (swctl, from its one pass over the world) does not
-# pass over them again.
 # Without -f, NEEDS as their lines name them, a cycle fatal: a cross
 # build's mounts, whose -passN images stand in for finals not built yet.
 # With -f, as a system mounts them: a -passN NEED read as its final
@@ -473,7 +478,8 @@ table_add_group() {
 # makes passed over (glibc NEEDS libgcc).  Fatal on a name without a
 # line, naming what NEEDS it.
 needs_closure() {
-    local -n __nc="$1" __nc_lines="$2" __names="$3"
+    local -n __nc="$1" __nc_lines="$2"
+    local __line_of="$3"
     shift 3
     local __final=""
     if test "${1:-}" == "-f"
@@ -484,7 +490,8 @@ needs_closure() {
     local -A __by=()
     __nc_lines=()
     needs_step() {
-        local __ns_fs="${__names[$1]:-}" __ns_d
+        local __ns_fs="" __ns_d
+        "$__line_of" "$1" __ns_fs
         if test -z "$__ns_fs"
         then
             fatal "no line of $1${__by[$1]:+, which ${__by[$1]} NEEDS}"

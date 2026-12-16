@@ -991,11 +991,15 @@ mount_pkgs() {
         require_plain_name "$name" "invalid package name: $name"
     done
     table_names names "$t"
+    mount_line() {
+        local -n __ml="$2"
+        __ml="${names[$1]:-}"
+    }
     if test -v CROSS
     then
-        needs_closure order lines names "$@"
+        needs_closure order lines mount_line "$@"
     else
-        needs_closure order lines names -f "$@"
+        needs_closure order lines mount_line -f "$@"
     fi
     for name in "${order[@]}"
     do
@@ -2686,7 +2690,11 @@ system_set() {
         named+=("$recipe_name")
     done
     table_names __ss_names "$t"
-    needs_closure "$__ss_set" "$__ss_lines" __ss_names -f "${todo[@]}"
+    system_line() {
+        local -n __sl="$2"
+        __sl="${__ss_names[$1]:-}"
+    }
+    needs_closure "$__ss_set" "$__ss_lines" system_line -f "${todo[@]}"
 }
 
 # plan_fetch PKG...: the images of PKGs resolved line or cache made here:
