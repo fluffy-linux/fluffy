@@ -711,7 +711,7 @@ fs_set_opt() {
 # libmount's own option setter.
 table_add_system() {
     local -n __tas="$1"
-    local __tas_v __tas_n
+    local __tas_v
     local -a __tas_needs=()
     table_add __tas "$2" "$3"
     fs_needs __tas_needs "$3" -f
@@ -719,12 +719,8 @@ table_add_system() {
     then
         return 0
     fi
-    __tas_v=""
-    for __tas_n in "${__tas_needs[@]}"
-    do
-        __tas_v+=",$__tas_n"
-    done
-    fs_set_opt "$__tas" X-fluffy.needs "\"${__tas_v#,}\""
+    printf -v __tas_v '%s,' "${__tas_needs[@]}"
+    fs_set_opt "$__tas" X-fluffy.needs "\"${__tas_v%,}\""
 }
 
 # system_fstab FILE GROUPS LINES: FILE written (table_save) as a
