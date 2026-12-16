@@ -121,15 +121,19 @@ sha256_hash() {
     sha256_keep "$1" "$__sh_out"
 }
 
-# sha256_of FILE VAR: FILE's sha256 into VAR, from the xattr if it has one.
+# sha256_of FILE VAR: FILE's sha256 into VAR, from the xattr if it has one
+# (its 64 hex digits, read into sha256_buf, 65 bytes made once, zeroed,
+# its last byte never written: a string's end).
+call -n sha256_buf -r pointer calloc ulong:1 ulong:65
 sha256_of() {
     local -n __so_out="$2"
-    local __so_buf __so_val
-    dlcall -r pointer -n __so_buf calloc ulong:1 ulong:65
-    dlcall -r long getxattr "string:$1" "string:$sha256_xattr" "$__so_buf" ulong:64
-    dlcall -r string -n __so_val strstr "$__so_buf" string:
-    dlcall free "$__so_buf"
-    __so_val="${__so_val#string:}"
+    local __so_len __so_val=""
+    dlcall -r long -n __so_len getxattr "string:$1" "string:$sha256_xattr" "$sha256_buf" ulong:64
+    if test "$__so_len" == "long:64"
+    then
+        dlcall -r string -n __so_val strstr "$sha256_buf" string:
+        __so_val="${__so_val#string:}"
+    fi
     if [[ "$__so_val" =~ ^[0-9a-f]{64}$ ]]
     then
         __so_out="$__so_val"
@@ -221,11 +225,9 @@ table_each() {
 # fstype, options...) as a string, by libmount's mnt_fs_get_FIELD; empty
 # if it is not set (libmount's NULL, which ctypes.sh reads as "(null)").
 fs_str() {
-    local __fs="$1" __field="$2"
     local -n __fs_out="$3"
-    local __s
-    dlcall -r string -n __s "mnt_fs_get_$__field" "$__fs"
-    __fs_out="${__s#string:}"
+    dlcall -r string -n __fs_out "mnt_fs_get_$2" "$1"
+    __fs_out="${__fs_out#string:}"
     if test "$__fs_out" == "(null)"
     then
         __fs_out=""
@@ -234,22 +236,24 @@ fs_str() {
 
 # get_fs_opt FS KEY VAR: into VAR, the line FS's option KEY, unquoted, by
 # libmount (mnt_fs_get_option, as ci/fluffyci/fstab.py reads it); 1 without
-# it.  libmount gives the value as its start in the options and its length.
+# it.  libmount gives the value as its start in the options and its length,
+# into get_fs_opt_out, a char * and a size_t side by side, made once (each
+# call through ctypes.sh counts: this is called for line after line).
+call -n get_fs_opt_out -r pointer malloc "ulong:16"
+printf -v get_fs_opt_len 'pointer:0x%x' $(( ${get_fs_opt_out#pointer:} + 8 ))
 get_fs_opt() {
     local -n __opt_out="$3"
-    local __p __p_len __rc
+    local __rc
     local -a __v=(pointer ulong) __s=(string)
     __opt_out=""
-    call -n __p -r pointer malloc "ulong:16"
-    printf -v __p_len 'pointer:0x%x' $(( ${__p#pointer:} + 8 ))
-    dlcall -r int -n __rc mnt_fs_get_option "$1" "string:$2" "$__p" "$__p_len"
+    dlcall -r int -n __rc mnt_fs_get_option "$1" "string:$2" "$get_fs_opt_out" "$get_fs_opt_len"
     if test "$__rc" == "int:0"
     then
-        unpack "$__p" __v
+        unpack "$get_fs_opt_out" __v
         # (A value of no length may have no pointer: it isn't read.)
         if test "${__v[1]}" != "ulong:0"
         then
-            unpack "$__p" __s
+            unpack "$get_fs_opt_out" __s
             __opt_out="${__s[0]#string:}"
             __opt_out="${__opt_out:0:${__v[1]#ulong:}}"
         fi
@@ -258,7 +262,6 @@ get_fs_opt() {
             __opt_out="${__opt_out:1:-1}"
         fi
     fi
-    dlcall free "$__p"
     case "$__rc" in
         int:0) return 0 ;;
         int:1) return 1 ;;
@@ -377,7 +380,8 @@ fs_needs() {
         return 0
     fi
     IFS=, read -ra __fn <<< "$__fn_v"
-    if test "${3:-}" != "-f"
+    # (Most lines NEED no -passN: theirs are read as they are.)
+    if test "${3:-}" != "-f" || [[ "$__fn_v" != *-pass* ]]
     then
         return 0
     fi
