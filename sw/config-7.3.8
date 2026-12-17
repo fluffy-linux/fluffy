@@ -19,8 +19,12 @@ CONFIG_SQUASHFS=y
 CONFIG_SQUASHFS_ZSTD=y
 CONFIG_SQUASHFS_XATTR=y
 CONFIG_SQUASHFS_FILE_DIRECT=y
-CONFIG_SQUASHFS_COMPILE_DECOMP_MULTI=y
-CONFIG_SQUASHFS_MOUNT_DECOMP_THREADS=y
+# Decompressors shared by every mount, one per CPU, each made the first
+# time its CPU decompresses (our branch's SQUASHFS_COMPILE_DECOMP_SHARED):
+# a package is a mount, and DECOMP_MULTI's decompressors, one at least a
+# mount (zstd's for 128K blocks about 600K), were most of what a mount
+# cost (x86_64 under QEMU, 2 GiB: 1,700 mounts before, over 12,000 now).
+CONFIG_SQUASHFS_COMPILE_DECOMP_SHARED=y
 CONFIG_SQUASHFS_ZLIB=y
 CONFIG_SQUASHFS_XZ=y
 CONFIG_BLK_DEV_LOOP=y

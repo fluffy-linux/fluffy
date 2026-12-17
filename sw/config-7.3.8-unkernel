@@ -13,6 +13,19 @@ CONFIG_BTRFS_FS=y
 # closure, and anything that keeps a file's ACLs: sw/config-7.3.8).
 CONFIG_BTRFS_FS_POSIX_ACL=y
 #
+# Every package a squashfs image and a mount, thousands of them, in a
+# phone's guest of 512 MiB.  Decompressors shared by every mount, one per
+# CPU (the UP kernel's one), made the first time it decompresses (our
+# branch's SQUASHFS_COMPILE_DECOMP_SHARED), not kw_defconfig's single
+# decompressor a mount: zstd's for 128K blocks, which a flat vmalloc
+# makes 1 MiB of contiguous memory, every mount, from the mount on (240
+# mounts filled 512 MiB; 4,167 with these lines).
+CONFIG_SQUASHFS_COMPILE_DECOMP_SHARED=y
+# Files' blocks decompressed straight into the page cache, as Fluffy's
+# own kernels do (config-7.3.8), not through kw_defconfig's buffer of a
+# block (128K) a decompressor, a mount.
+CONFIG_SQUASHFS_FILE_DIRECT=y
+#
 # No virtual terminals (kw_defconfig has none): their keyboard handler
 # would open every input device from boot, which Unkernel takes as a
 # program reading it, and sends it the page's keys and pointer (kwtest's
