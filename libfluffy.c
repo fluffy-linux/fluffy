@@ -220,7 +220,9 @@ int fl_table_names(struct libmnt_table *t, struct fl_map *m)
     FOR_EACH_FS(t, fs) {
         const char *src = fl_str(mnt_fs_get_source(fs));
         char *pkg;
-        if (fl_image_parts(src, &pkg, NULL, NULL) < 0)
+        /* (A group's line is none, whatever its source: the selection
+         * would have it twice, as a group's and as a package's.) */
+        if (fl_fs_is_group(fs) || fl_image_parts(src, &pkg, NULL, NULL) < 0)
             continue;
         struct libmnt_fs *other = fl_map_get(m, pkg);
         if (other) {

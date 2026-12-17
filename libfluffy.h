@@ -47,7 +47,8 @@ int fl_fs_set_opt(struct libmnt_fs *fs, const char *key, const char *value);
 char *fl_table_source(struct libmnt_table *t, const char *target);
 char *fl_fstab_source(const char *file, const char *target);
 /* table_names: by package (its image's, of any version), each line of
- * T into M (struct libmnt_fs *); a second line of one package fails. */
+ * T into M (struct libmnt_fs *), a group's line none; a second line of
+ * one package fails. */
 int fl_table_names(struct libmnt_table *t, struct fl_map *m);
 /* For bash: "PKG LINE" lines, LINE the line's address. */
 char *fl_table_names_text(struct libmnt_table *t);
