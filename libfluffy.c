@@ -398,16 +398,29 @@ char *fl_header_get(const char *header, const char *key)
 /* The one walk of NEEDS: what a build mounts (swbuild's mount_pkgs), what
  * goes on a disk (swbuild deploy) and what a system installs (swctl's
  * install_set).  Depth first, each node after what it leads to; a node's
- * state 1 while on the path, 2 once done. */
+ * state 1 while on the path, 2 once done.  Its path is a stack of its own,
+ * on the heap, not the C stack: a chain of NEEDS as deep as memory holds
+ * (the user, 2026-12-17: "Walk that doesn't recurse"; recursing, 100,000
+ * deep overflowed 8 MiB).  Each node on the path has a frame: what it
+ * NEEDS, and how many of those are walked; its name is the stack's. */
+struct frame {
+    struct fl_strv deps;
+    size_t next;
+};
 struct walk {
     fl_line_of line_of;
     void *ctx;
     int final;
     struct fl_map state, by;
     struct fl_strv stack, *out;
+    struct frame *frames;
+    size_t cap;
 };
 
-static int walk_visit(struct walk *w, const char *node)
+/* walk_enter: NODE onto the path (its state 1, its NEEDS read, its frame
+ * pushed): 1; or passed over, done already or (with FINAL) a cycle's
+ * edge back: 0; -1 on a cycle without FINAL, or a NODE with no line. */
+static int walk_enter(struct walk *w, const char *node)
 {
     intptr_t st = (intptr_t)fl_map_get(&w->state, node);
     if (st == 2)
@@ -432,25 +445,47 @@ static int walk_visit(struct walk *w, const char *node)
         if (!fl_map_get(&w->by, deps.v[i]))
             fl_map_put(&w->by, deps.v[i], sdup(node));
     fl_map_put(&w->state, node, (void *)1);
+    if (w->stack.n == w->cap) {
+        w->cap = w->cap ? 2 * w->cap : 16;
+        w->frames = need(realloc(w->frames, w->cap * sizeof(*w->frames)));
+    }
+    w->frames[w->stack.n] = (struct frame){ deps, 0 };
     fl_strv_add(&w->stack, node);
-    for (size_t i = 0; i < deps.n; i++)
-        if ((intptr_t)fl_map_get(&w->state, deps.v[i]) != 2 && walk_visit(w, deps.v[i]) < 0)
-            return -1;
-    free(w->stack.v[--w->stack.n]);
-    fl_map_put(&w->state, node, (void *)2);
-    fl_strv_add(w->out, node);
-    fl_strv_free(&deps);
+    return 1;
+}
+
+/* walk_from: ROOT and all it leads to, each into OUT once what it NEEDS
+ * is. */
+static int walk_from(struct walk *w, const char *root)
+{
+    if (walk_enter(w, root) < 0)
+        return -1;
+    while (w->stack.n > 0) {
+        struct frame *f = &w->frames[w->stack.n - 1];
+        if (f->next < f->deps.n) {
+            const char *d = f->deps.v[f->next++];
+            if ((intptr_t)fl_map_get(&w->state, d) != 2 && walk_enter(w, d) < 0)
+                return -1;
+            continue;
+        }
+        char *node = w->stack.v[--w->stack.n];
+        fl_map_put(&w->state, node, (void *)2);
+        fl_strv_add(w->out, node);
+        free(node);
+        fl_strv_free(&f->deps);
+    }
     return 0;
 }
 
 int fl_needs_closure(fl_line_of line_of, void *ctx, int final, char *const *roots, size_t n,
                      struct fl_strv *out)
 {
-    struct walk w = { line_of, ctx, final, { 0 }, { 0 }, { 0 }, out };
-    for (size_t i = 0; i < n; i++)
-        if (walk_visit(&w, roots[i]) < 0)
-            return -1;
-    return 0;
+    struct walk w = { line_of, ctx, final, { 0 }, { 0 }, { 0 }, out, NULL, 0 };
+    int rc = 0;
+    for (size_t i = 0; rc == 0 && i < n; i++)
+        rc = walk_from(&w, roots[i]);
+    free(w.frames);
+    return rc;
 }
 
 static struct libmnt_fs *line_by_name(const char *name, void *ctx)
