@@ -83,7 +83,8 @@ static void make_root(void)
     for (size_t i = 0; i < sizeof(lines) / sizeof(*lines); i++) {
         char img[64], name[64], needs[64] = "";
         sscanf(lines[i], "%63s %63s %63s", img, name, needs);
-        char *opt = *needs ? xasprintf("X-fluffy.needs=\"%s\"", needs) : xstrdup("defaults");
+        char *opt = *needs ? xasprintf("X-fluffy.needs=\"%s\",X-fluffy.size=%zu", needs, 4096 * (i + 1))
+                           : xasprintf("X-fluffy.size=%zu", 4096 * (i + 1));
         fprintf(w, "/var/sw/%s.%064d.squashfs /sw/%s squashfs %s 0 0\n", img, (int)i, name, opt);
         if (strcmp(name, "vim"))
             fprintf(s, "/var/sw/%s.%064d.squashfs /sw/%s squashfs %s 0 0\n", img, (int)i, name, opt);

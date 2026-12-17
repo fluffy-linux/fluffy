@@ -1,14 +1,17 @@
 /*
  * names: the rules for names, each line of the input given to each:
  * fl_plain_name, fl_pass_suffix, fl_mount_name, fl_image_parts (and
- * _text), fl_image_path, and fl_header_get on the whole input as a
- * header, a key each of its first 16 lines.  Beyond the sanitizers,
- * what the rules promise one another:
+ * _text), fl_image_path, fl_size_of, and fl_header_get on the whole
+ * input as a header, a key each of its first 16 lines.  Beyond the
+ * sanitizers, what the rules promise one another:
  *
  *   - a plain name is one path component: no '/', not . or ..;
  *   - fl_mount_name(S) is S less its -passN, which fl_pass_suffix finds;
  *   - an image's parts give its name back: PKG-VER.SUM.squashfs is the
- *     base name, and fl_image_path puts that in /var/sw.
+ *     base name, and fl_image_path puts that in /var/sw;
+ *   - a byte count (fl_size_of, X-fluffy.size's) is decimal digits and
+ *     nothing else, its value theirs: none negative, none past what a
+ *     long long holds.
  *
  * Nothing stubbed: they are pure.
  */
@@ -32,6 +35,16 @@ static void one(const char *s)
     check(suf ? strlen(m) == (size_t)(suf - s) && !strncmp(m, s, strlen(m)) : !strcmp(m, s),
           "fl_mount_name is not the name less its -passN", s);
     free(m);
+    long long size;
+    if (fl_size_of(s, &size) == 0) {
+        char back[32];
+        snprintf(back, sizeof(back), "%lld", size);
+        const char *digits = s + strspn(s, "0");
+        check(size >= 0 && !strcmp(back, *digits ? digits : "0"), "a byte count is not its digits", s);
+    } else {
+        check(!*s || strspn(s, "0123456789") != strlen(s) || strlen(s + strspn(s, "0")) >= 19,
+              "decimal digits that are no byte count", s);
+    }
     char *pkg, *ver, *sum;
     if (fl_image_parts(s, &pkg, &ver, &sum) == 0) {
         const char *b = strrchr(s, '/') ? strrchr(s, '/') + 1 : s;

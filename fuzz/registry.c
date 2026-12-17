@@ -16,7 +16,8 @@
  *     manifest TAG      fl_reg_manifest (an index: the platform's world
  *                       by the kernel), then fl_reg_layer of both layers
  *     digests TAG...    fl_reg_image_digests
- *     get SUM...        fl_reg_get of images img0, img1... here
+ *     get SUM,SIZE...   fl_reg_get of images img0, img1... here, each
+ *                       of its sha256 and its size (X-fluffy.size's)
  *
  * The stub answers as libcurl does: a body to the write callback, or to
  * the FILE* it was given; with FAILONERROR, a status of 400 or more is
@@ -322,9 +323,10 @@ int main(void)
             (plain(setup.v[3], TAG_CHARS) ||
              (!strncmp(setup.v[3], "sha256:", 7) && plain(setup.v[3] + 7, "0123456789abcdef")))) {
             char *m = NULL, sum[65];
+            long long size;
             if (fl_reg_manifest(setup.v[3], &m) == 0) {
-                fl_reg_layer(m, "application/vnd.fluffy.fstab", sum);
-                fl_reg_layer(m, "application/vnd.fluffy.signify", sum);
+                fl_reg_layer(m, "application/vnd.fluffy.fstab", sum, &size);
+                fl_reg_layer(m, "application/vnd.fluffy.signify", sum, &size);
             }
             free(m);
         } else if (!strcmp(mode, "digests")) {
@@ -338,19 +340,29 @@ int main(void)
             fl_strv_free(&tags);
         } else if (!strcmp(mode, "get")) {
             size_t n = setup.n - 3;
-            for (size_t i = 3; i < setup.n; i++)
-                if (strlen(setup.v[i]) != 64 || !plain(setup.v[i], "0123456789abcdef"))
+            struct fl_strv sums = { 0 };
+            long long *sizes = calloc(n + 1, sizeof(*sizes));
+            for (size_t i = 3; i < setup.n; i++) {
+                char *comma = strchr(setup.v[i], ',');
+                if (comma)
+                    *comma = '\0';
+                if (!comma || strlen(setup.v[i]) != 64 || !plain(setup.v[i], "0123456789abcdef") ||
+                    fl_size_of(comma + 1, &sizes[sums.n]) < 0)
                     n = 0;
+                fl_strv_add(&sums, setup.v[i]);
+            }
             struct fl_strv files = { 0 };
             for (size_t i = 0; i < n; i++) {
                 char f[32];
                 snprintf(f, sizeof(f), "img%zu", i);
                 fl_strv_add(&files, f);
             }
-            fl_reg_get(files.v, setup.v + 3, files.n);
+            fl_reg_get(files.v, sums.v, sizes, files.n);
             for (size_t i = 0; i < files.n; i++)
                 unlink(files.v[i]);
             fl_strv_free(&files);
+            fl_strv_free(&sums);
+            free(sizes);
         }
         fl_strv_free(&setup);
     }
