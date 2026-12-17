@@ -16,58 +16,9 @@
 #ifndef LIBFLUFFY_H
 #define LIBFLUFFY_H
 
-#include <stddef.h>
 #include <libmount/libmount.h>
 
-/* The last failure's message. */
-const char *fl_error(void);
-/* fl_fail: FMT made the failure's message; -1. */
-int fl_fail(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-/* fl_log: FMT, a line on stderr (bash's log). */
-void fl_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-/* fl_free: P freed (for bash, which gets malloc'd strings back). */
-void fl_free(void *p);
-
-/* ---- lists and maps (glibc's tsearch), for both tools ---- */
-
-struct fl_strv {
-    char **v;
-    size_t n, cap;
-};
-void fl_strv_add(struct fl_strv *l, const char *s);
-int fl_strv_has(const struct fl_strv *l, const char *s);
-void fl_strv_sort(struct fl_strv *l);          /* LC_ALL=C sort's order */
-char *fl_strv_join(const struct fl_strv *l, const char *sep);
-void fl_strv_free(struct fl_strv *l);
-/* fl_strv_split: TEXT's lines (or SEP-separated fields) into L. */
-void fl_strv_split(struct fl_strv *l, const char *text, int sep);
-
-/* A map by name (bash's associative arrays), on tsearch: its names in
- * sorted order by fl_map_keys.  A value of NULL is no entry. */
-struct fl_map {
-    void *root;
-    size_t n;
-};
-void *fl_map_get(const struct fl_map *m, const char *key);
-void fl_map_put(struct fl_map *m, const char *key, void *val);
-void fl_map_keys(const struct fl_map *m, struct fl_strv *keys);
-
-/* ---- names ---- */
-
-/* Whether S is one path component: [a-zA-Z0-9][a-zA-Z0-9._+-]* . */
-int fl_plain_name(const char *s);
-/* Where S ends in -passN, the '-'; else NULL. */
-const char *fl_pass_suffix(const char *s);
-/* PKG less any -passN, malloc'd. */
-char *fl_mount_name(const char *pkg);
-/* IMAGE's package, version and sha256, from PKG-VERSION.SHA256.squashfs
- * in any directory (each malloc'd, each pointer may be NULL); 0, or -1
- * if it is not so named (no message). */
-int fl_image_parts(const char *image, char **pkg, char **ver, char **sum);
-/* image_path: /var/sw/PKG-VERSION.SHA256.squashfs, malloc'd. */
-char *fl_image_path(const char *pkg, const char *ver, const char *sum);
-/* For bash: "PKG VERSION SHA256", or NULL. */
-char *fl_image_parts_text(const char *image);
+#include "libfluffy-core.h"
 
 /* ---- fstabs through libmount ---- */
 

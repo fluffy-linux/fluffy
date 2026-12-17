@@ -7,14 +7,19 @@ fi
 
 VERSION=1.0
 
-# libfluffy: the rules swctl, swbuild, bootstrap.sh and the tests share,
-# once (libfluffy.h): swctl links it, and common.sh loads it through
-# ctypes.sh as it loads libmount.  The checkout's libfluffy.c and
+# libfluffy: the rules swctl, swbuild, swmount, bootstrap.sh and the tests
+# share, once (libfluffy.h): swctl links libfluffy.so, common.sh loads it
+# through ctypes.sh as it loads libmount, and swmount, static, links
+# libfluffy.a, of which it takes libfluffy-core.c's object alone (the
+# rules that need neither libmount nor libcrypto, libfluffy-core.h).  The checkout's libfluffy.c and
 # libfluffy.h, files beside this recipe, as swmount's takes swmount.c,
 # pinned by sha256.
 ARCHIVES=(
-    66ea01d77ffeee92fc7e0d134fa52e0efa861f05acf045883ede27b8f5307fa7 file://../libfluffy.c
-    fe6905cfd8a41e32636816673b00c334963493a3aa3871065ccb3516b29c794e file://../libfluffy.h
+    8839229e6aa25ceb00017547440fc2b839c50c6e57b41d4d4670ca39cb06353d file://../libfluffy.c
+    6ef533a73cb7a640e65d1468e71af4f63daa1cdd451af7c500be9fa5b9e89761 file://../libfluffy.h
+    78f20218319efc6e16c3a588552c03a99739c2f3f1499ca262d8acc4f8f19c9e file://../libfluffy-core.c
+    a2c8a068e56836021b230bef6c798e069d1e1eff73ce8d13d1f8c937b1fdc73e file://../libfluffy-core.h
+    c68b8b5fe067e0bea292e9ae034f71365d6423500eedb4cc92f26d8e2ad4249e file://../libfluffy-private.h
 )
 
 # What it links, each named: glibc; util-linux's libmount (every fstab it
@@ -52,12 +57,14 @@ fi
 source drop.common
 
 MAKE() {
-    gcc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so libfluffy.c -lmount -lcrypto -o libfluffy.so
+    gcc -O2 -Wall -Wextra -Werror -fPIC -c libfluffy-core.c libfluffy.c
+    gcc -shared -Wl,-soname,libfluffy.so libfluffy-core.o libfluffy.o -lmount -lcrypto -o libfluffy.so
+    ar rcs libfluffy.a libfluffy-core.o libfluffy.o
 }
 
 INSTALL() {
     mkdir -p $DESTDIR/sw/libfluffy/lib $DESTDIR/sw/libfluffy/include
-    cp -v libfluffy.so $DESTDIR/sw/libfluffy/lib/libfluffy.so
-    cp -v libfluffy.h $DESTDIR/sw/libfluffy/include/libfluffy.h
+    cp -v libfluffy.so libfluffy.a $DESTDIR/sw/libfluffy/lib/
+    cp -v libfluffy.h libfluffy-core.h $DESTDIR/sw/libfluffy/include/
     drop_debug $DESTDIR/sw/libfluffy
 }

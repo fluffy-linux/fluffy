@@ -13,6 +13,7 @@
 #include <sys/sysmacros.h>
 #include <sys/ioctl.h>
 #include <linux/loop.h>
+#include "libfluffy-core.h"
 
 /* The one file swmount reads: the root's fstab, which swctl writes. */
 #define FLUFFY_FSTAB "/etc/sw/fstab"
@@ -130,10 +131,11 @@ static int read_table(const char *path, struct table *t)
         return -1;
     }
     while ((ent = getmntent(fp)) != NULL) {
-        /* A group's line ("none NAME none": a name, not a path, the
-         * user's, swctl's) mounts nothing: skipped.  Any other line that
-         * isn't /sw/NAME is still refused, loudly (mount_tree). */
-        if (ent->mnt_dir[0] != '/' && strcmp(ent->mnt_fsname, "none") == 0
+        /* A group's line (a name, not a path: libfluffy's rule, the
+         * user's, swctl's) mounts nothing: skipped, when it is as swctl
+         * writes one, "none NAME none".  Any other line that isn't
+         * /sw/NAME is still refused, loudly (mount_tree). */
+        if (fl_is_group_target(ent->mnt_dir) && strcmp(ent->mnt_fsname, "none") == 0
             && strcmp(ent->mnt_type, "none") == 0)
             continue;
         struct line *more = realloc(t->lines, (t->n + 1) * sizeof(*more));
@@ -180,41 +182,6 @@ static int mount_line(const struct line *l)
     return -1;
 }
 
-/* base_name: the last part of PATH. */
-static const char *base_name(const char *path)
-{
-    const char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
-
-/* backing_name: into BUF, the file name of the image mounted on DIR (its
- * loop device's backing file, without the " (deleted)" the kernel adds
- * once swctl has deleted the file); "" if DIR is no loop mount. */
-static void backing_name(const char *dir, char *buf, size_t len)
-{
-    char path[128], file[4096];
-    struct stat st;
-    ssize_t n = -1;
-    int fd = -1;
-    if (stat(dir, &st) == 0) {
-        snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/loop/backing_file",
-                 major(st.st_dev), minor(st.st_dev));
-        fd = open(path, O_RDONLY | O_CLOEXEC);
-    }
-    if (fd >= 0) {
-        n = read(fd, file, sizeof(file) - 1);
-        close(fd);
-    }
-    if (n < 0)
-        n = 0;
-    while (n > 0 && file[n - 1] == '\n')
-        n--;
-    file[n] = '\0';
-    if (n > 10 && !strcmp(file + n - 10, " (deleted)"))
-        file[n - 10] = '\0';
-    snprintf(buf, len, "%s", base_name(file));
-}
-
 /* carry_over: for each line of T, a clone (open_tree) of the running
  * tree's mount on its mount point when that mount is of the line's
  * image, else -1.  A clone shares the running tree's loop device, so a
@@ -225,7 +192,6 @@ static void backing_name(const char *dir, char *buf, size_t len)
 static int *carry_over(struct table *t)
 {
     struct stat sw, st;
-    char was[4096];
     int *carry = calloc(t->n ? (size_t)t->n : 1, sizeof(*carry));
     if (!carry || stat(SW_DIR, &sw) < 0) {
         fprintf(stderr, "swmount: no %s: %s\n", SW_DIR, strerror(errno));
@@ -238,8 +204,11 @@ static int *carry_over(struct table *t)
          * don't. */
         if (stat(l->dir, &st) < 0 || st.st_dev == sw.st_dev)
             continue;
-        backing_name(l->dir, was, sizeof(was));
-        if (strcmp(was, base_name(l->image)) != 0)
+        /* (The image there: libfluffy's backing file, compared by name.) */
+        char *was = fl_backing_file(l->dir);
+        int same = was && fl_same_image(was, l->image);
+        free(was);
+        if (!same)
             continue;
         carry[i] = open_tree(AT_FDCWD, l->dir, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
         if (carry[i] < 0) {

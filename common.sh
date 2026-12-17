@@ -98,7 +98,7 @@ call() {
 # missing or older than its sources, as swbuild's build_swmount compiles
 # swmount: against the host's libmount and libcrypto.
 libfluffy_load() {
-    local dir so
+    local dir so f stale=""
     dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
     if ! test -e "$dir/libfluffy.c"
     then
@@ -106,10 +106,18 @@ libfluffy_load() {
         return 0
     fi
     so="$dir/work/libfluffy.so"
-    if ! test -e "$so" || test "$dir/libfluffy.c" -nt "$so" || test "$dir/libfluffy.h" -nt "$so"
+    for f in libfluffy.c libfluffy.h libfluffy-core.c libfluffy-core.h libfluffy-private.h
+    do
+        if ! test -e "$so" || test "$dir/$f" -nt "$so"
+        then
+            stale=1
+        fi
+    done
+    if test -n "$stale"
     then
         mkdir -p "$dir/work"
-        cc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so "$dir/libfluffy.c" -lmount -lcrypto -o "$so.$$"
+        cc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so "$dir/libfluffy-core.c" "$dir/libfluffy.c" \
+            -lmount -lcrypto -o "$so.$$"
         mv -f -- "$so.$$" "$so"
     fi
     dlopen "$so" > /dev/null
@@ -489,7 +497,7 @@ swmount_lines() {
 build_swctl() {
     local dir
     dir="$(dirname -- "${BASH_SOURCE[0]}")"
-    cc -O2 -Wall -Wextra -Werror "$dir/swctl.c" "$dir/libfluffy.c" -lmount -lcrypto -o "$1.new"
+    cc -O2 -Wall -Wextra -Werror "$dir/swctl.c" "$dir/libfluffy-core.c" "$dir/libfluffy.c" -lmount -lcrypto -o "$1.new"
     mv -f -- "$1.new" "$1"
 }
 

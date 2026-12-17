@@ -2218,7 +2218,8 @@ lower_priority() {
 
 # build_swmount: the checkout's sw/swmount.c compiled with the host's cc
 # as work/swmount, static, as the build user, with the swmount recipe's
-# warnings.  It is the swmount_bin of a cross build, which starts before
+# warnings, and the checkout's libfluffy-core.c, the part of libfluffy
+# the recipe links from libfluffy.a.  It is the swmount_bin of a cross build, which starts before
 # any Fluffy swmount exists, and natively of the first mount of the
 # build tool's tree in a root.  Built at every build's start, so it is
 # always this checkout's.
@@ -2227,7 +2228,8 @@ build_swmount() (
     call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
     call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" "uint32:$SUDO_UID"
     mkdir -p "$checkout/work"
-    cc -static -O2 -Wall -Wextra -Werror -o "$checkout/work/swmount.new" "$checkout/sw/swmount.c"
+    cc -static -O2 -Wall -Wextra -Werror -I"$checkout" -o "$checkout/work/swmount.new" \
+        "$checkout/sw/swmount.c" "$checkout/libfluffy-core.c"
     mv -f "$checkout/work/swmount.new" "$checkout/work/swmount"
 )
 

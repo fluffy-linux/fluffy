@@ -6,8 +6,11 @@ VERSION=1.0
 # built with the cross tools against the pass1 glibc, libmount and
 # libcrypto, as the other pass1s are.
 ARCHIVES=(
-    66ea01d77ffeee92fc7e0d134fa52e0efa861f05acf045883ede27b8f5307fa7 file://../libfluffy.c
-    fe6905cfd8a41e32636816673b00c334963493a3aa3871065ccb3516b29c794e file://../libfluffy.h
+    8839229e6aa25ceb00017547440fc2b839c50c6e57b41d4d4670ca39cb06353d file://../libfluffy.c
+    6ef533a73cb7a640e65d1468e71af4f63daa1cdd451af7c500be9fa5b9e89761 file://../libfluffy.h
+    78f20218319efc6e16c3a588552c03a99739c2f3f1499ca262d8acc4f8f19c9e file://../libfluffy-core.c
+    a2c8a068e56836021b230bef6c798e069d1e1eff73ce8d13d1f8c937b1fdc73e file://../libfluffy-core.h
+    c68b8b5fe067e0bea292e9ae034f71365d6423500eedb4cc92f26d8e2ad4249e file://../libfluffy-private.h
 )
 
 NEEDS=(
@@ -29,13 +32,15 @@ BUILD_NEEDS=(
 # (The pass1 compiler searches glibc's and linux-headers' directories
 # alone: libmount's and libcrypto's named.)
 MAKE() {
-    $FLUFFY_TGT-gcc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so \
-        -I/sw/util-linux/include -I/sw/openssl/include libfluffy.c \
+    $FLUFFY_TGT-gcc -O2 -Wall -Wextra -Werror -fPIC \
+        -I/sw/util-linux/include -I/sw/openssl/include -c libfluffy-core.c libfluffy.c
+    $FLUFFY_TGT-gcc -shared -Wl,-soname,libfluffy.so libfluffy-core.o libfluffy.o \
         -L/sw/util-linux/lib -L/sw/openssl/lib -lmount -lcrypto -o libfluffy.so
+    $FLUFFY_TGT-ar rcs libfluffy.a libfluffy-core.o libfluffy.o
 }
 
 INSTALL() {
     mkdir -p $DESTDIR/sw/libfluffy/lib $DESTDIR/sw/libfluffy/include
-    cp -v libfluffy.so $DESTDIR/sw/libfluffy/lib/libfluffy.so
-    cp -v libfluffy.h $DESTDIR/sw/libfluffy/include/libfluffy.h
+    cp -v libfluffy.so libfluffy.a $DESTDIR/sw/libfluffy/lib/
+    cp -v libfluffy.h libfluffy-core.h $DESTDIR/sw/libfluffy/include/
 }

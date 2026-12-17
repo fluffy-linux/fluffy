@@ -137,11 +137,6 @@ static char *xstrdup(const char *s)
 
 /* ---- files ------------------------------------------------------------------ */
 
-static const char *base_name(const char *path)
-{
-    const char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
 /* slurp: FILE's bytes, NUL-ended (its length into LEN); NULL if it can't
  * be read.  slurp_text: as bash's "$(< FILE)", its last newlines gone. */
 static char *slurp(const char *file, size_t *len)
@@ -321,7 +316,7 @@ static void world_check_lines(void)
         int named = fl_image_parts(src, &pkg, NULL, NULL) == 0;
         if (named && fl_pass_suffix(pkg))
             continue;
-        const char *name = base_name(tgt);
+        const char *name = fl_base_name(tgt);
         if (strncmp(tgt, "/sw/", 4) || strcmp(tgt + 4, name) || !fl_plain_name(name))
             fatal("swctl: a world's line mounts no /sw/NAME: %s", tgt);
         if (fl_map_get(&seen, name))
@@ -474,7 +469,7 @@ static void fetch_images(void *arg)
     for (size_t i = 0; i < names.n; i++) {
         if (!strcmp(fl_map_get(set, names.v[i]), "installed"))
             continue;
-        char *file = xasprintf("%s/var/sw/%s", root, base_name(fl_map_get(&w_src, names.v[i]))), *sum = NULL;
+        char *file = xasprintf("%s/var/sw/%s", root, fl_base_name(fl_map_get(&w_src, names.v[i]))), *sum = NULL;
         fl_image_parts(file, NULL, NULL, &sum);
         fl_strv_add(&files, file);
         fl_strv_add(&sums, sum);
@@ -731,39 +726,12 @@ static void snapshots_prune(void)
         return;
     fl_snapshots_of("", &mine);
     for (size_t s = 0; s + FL_SNAPSHOTS_KEPT < mine.n; s++) {
-        btrfs_ioctl(FL_SNAPSHOTS, BTRFS_IOC_SNAP_DESTROY, base_name(mine.v[s]), 0, 0);
+        btrfs_ioctl(FL_SNAPSHOTS, BTRFS_IOC_SNAP_DESTROY, fl_base_name(mine.v[s]), 0, 0);
         say("swctl: snapshot %s deleted (%d kept)", mine.v[s], FL_SNAPSHOTS_KEPT);
     }
 }
 
 /* ---- the running tree ----------------------------------------------------------------------- */
-
-/* backing_file: the image mounted on DIR (its loop device's backing file,
- * less the " (deleted)" a deleted file gets), malloc'd; NULL if DIR is no
- * loop mount. */
-static char *backing_file(const char *dir)
-{
-    struct stat st;
-    char path[128];
-    if (stat(dir, &st) < 0)
-        return NULL;
-    snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/loop/backing_file", major(st.st_dev), minor(st.st_dev));
-    FILE *f = fopen(path, "re");
-    char *line = NULL;
-    size_t n = 0;
-    ssize_t r = f ? getline(&line, &n, f) : -1;
-    if (f)
-        fclose(f);
-    if (r < 0) {
-        free(line);
-        return NULL;
-    }
-    while (r > 0 && line[r - 1] == '\n')
-        line[--r] = '\0';
-    if (r > 10 && !strcmp(line + r - 10, " (deleted)"))
-        line[r - 10] = '\0';
-    return line;
-}
 
 /* tree_change FSTAB: how PID 1's tree differs from FSTAB's lines, each
  * package by its mount point and its image's file name (its sha256):
@@ -781,10 +749,10 @@ static const char *tree_change(const char *fstab)
     fl_strv_free(&tree_added);
     sorted_glob("/proc/1/root/sw/*", &dirs);
     for (size_t i = 0; i < dirs.n; i++) {
-        char *file = backing_file(dirs.v[i]);
+        char *file = fl_backing_file(dirs.v[i]);
         if (!file)
             continue;
-        char *key = xasprintf("%s /sw/%s", base_name(file), base_name(dirs.v[i]));
+        char *key = xasprintf("%s /sw/%s", fl_base_name(file), fl_base_name(dirs.v[i]));
         fl_map_put(&have, key, (void *)1);
         free(key), free(file);
     }
@@ -796,7 +764,7 @@ static const char *tree_change(const char *fstab)
         if (fl_fs_is_group(fs))
             continue;
         const char *tgt = fl_str(mnt_fs_get_target(fs));
-        char *key = xasprintf("%s %s", base_name(fl_str(mnt_fs_get_source(fs))), tgt);
+        char *key = xasprintf("%s %s", fl_base_name(fl_str(mnt_fs_get_source(fs))), tgt);
         if (fl_map_get(&seen, key))
             dup = 1;
         else if (fl_map_get(&have, key))
@@ -832,7 +800,7 @@ static void kmsg(const char *msg)
  * grub boots next; else NULL. */
 static char *linux_next(void)
 {
-    char *want = fl_fstab_source("/etc/sw/fstab", "/sw/linux"), *have = backing_file("/run/kernel/modules");
+    char *want = fl_fstab_source("/etc/sw/fstab", "/sw/linux"), *have = fl_backing_file("/run/kernel/modules");
     TRY(want ? 0 : -1);
     if (have && *have && strcmp(have, want))
         return xasprintf("linux %s → %s at the next boot", have, *want ? want : "none");
@@ -1208,7 +1176,7 @@ static void on_exit_rm(void)
         unlink(exit_rm.v[i]);
     if (change_open && change_snap) {
         change_open = 0;
-        btrfs_ioctl(FL_SNAPSHOTS, BTRFS_IOC_SNAP_DESTROY, base_name(change_snap), 0, 0);
+        btrfs_ioctl(FL_SNAPSHOTS, BTRFS_IOC_SNAP_DESTROY, fl_base_name(change_snap), 0, 0);
         say("swctl: failed before its commit: nothing changed; %s deleted", change_snap);
     }
 }
@@ -1408,7 +1376,7 @@ static void cmd_undo(int argc, char **argv)
         fatal("swctl: no snapshot of swctl's in %s", FL_SNAPSHOTS);
     char *snap = snaps.v[snaps.n - 1];
     if (argc == 1) {
-        snap = xasprintf(FL_SNAPSHOTS "/%s", base_name(argv[0]));
+        snap = xasprintf(FL_SNAPSHOTS "/%s", fl_base_name(argv[0]));
         if (!is_dir(snap))
             fatal("swctl: no snapshot %s (ls %s)", argv[0], FL_SNAPSHOTS);
     }
@@ -1419,7 +1387,7 @@ static void cmd_undo(int argc, char **argv)
     fl_strv_add(&exit_rm, new_fstab);
     copy_reflink(sel, new_fstab, 0);
     change("undo", world, restore_images, snap);
-    say("swctl: undone to %s (%s): %s", base_name(snap), header("commit"), change_how);
+    say("swctl: undone to %s (%s): %s", fl_base_name(snap), header("commit"), change_how);
 }
 
 /* swctl apply: the running system made live on the selection, when PID
