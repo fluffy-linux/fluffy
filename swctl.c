@@ -67,6 +67,18 @@
 #include <sys/wait.h>
 #include "libfluffy.h"
 
+/* child_exit: a forked child's end, _exit (never the parent's atexit
+ * handlers).  A coverage build (-DFLUFFY_GCOV, with --coverage) writes the
+ * child's line counts first, which _exit would skip; and before an exec. */
+#ifdef FLUFFY_GCOV
+extern void __gcov_dump(void);
+#define child_exit(rc) (__gcov_dump(), _exit(rc))
+#define before_exec() __gcov_dump()
+#else
+#define child_exit(rc) _exit(rc)
+#define before_exec() ((void)0)
+#endif
+
 /* ---- failing, timing ---------------------------------------------------- */
 
 #define say fl_log
@@ -86,7 +98,7 @@ static _Noreturn void fatal(const char *fmt, ...)
     va_end(ap);
     fputc('\n', stderr);
     if (child_proc)
-        _exit(1);
+        child_exit(1);
     exit(1);
 }
 /* TRY: a libfluffy call that fails is fatal, with its message. */
@@ -525,7 +537,7 @@ static int in_child(int (*fn)(void *), void *arg)
         child_proc = 1;
         int rc = fn(arg);
         fflush(stderr);
-        _exit(rc);
+        child_exit(rc);
     }
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR)
@@ -864,13 +876,14 @@ static void go_live(void)
         dup2(pipefd[1], 1);
         dup2(pipefd[1], 2);
         if (one < 0 || setns(one, CLONE_NEWNS) < 0 || unshare(CLONE_NEWNS) < 0)
-            _exit(child_fail("setns/unshare", "/proc/1/ns/mnt"));
+            child_exit(child_fail("setns/unshare", "/proc/1/ns/mnt"));
         char nitro[64], ns[64];
         snprintf(nitro, sizeof(nitro), "/proc/%d/root/sw/nitro/bin/nitro", getpid());
         snprintf(ns, sizeof(ns), "/proc/%d/ns/mnt", getpid());
         char *argv[] = { "/swmount", "/sw/nitro/bin/nitroctl", "-t", "60", "Reexec", nitro, ns, NULL };
+        before_exec();
         execv(argv[0], argv);
-        _exit(child_fail("exec", argv[0]));
+        child_exit(child_fail("exec", argv[0]));
     }
     close(pipefd[1]);
     FILE *f = fdopen(pipefd[0], "r");

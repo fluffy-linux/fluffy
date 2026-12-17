@@ -31,6 +31,18 @@
 
 extern char **environ;
 
+/* child_exit: a forked child's end, _exit (never the parent's atexit
+ * handlers).  A coverage build (-DFLUFFY_GCOV, with --coverage) writes the
+ * child's line counts first, which _exit would skip; and before an exec. */
+#ifdef FLUFFY_GCOV
+extern void __gcov_dump(void);
+#define child_exit(rc) (__gcov_dump(), _exit(rc))
+#define before_exec() __gcov_dump()
+#else
+#define child_exit(rc) _exit(rc)
+#define before_exec() ((void)0)
+#endif
+
 /* ---- failures, logging ---------------------------------------------- */
 
 static char fl_err[4096];
@@ -1106,8 +1118,8 @@ int fl_install_swmount(const char *root, const char *image)
         else if (copy_file(bin, new) < 0)
             fl_log("cp: %s: %s", bin, strerror(errno));
         else
-            _exit(0);
-        _exit(1);
+            child_exit(0);
+        child_exit(1);
     }
     while (waitpid(pid, &status, 0) < 0)
         if (errno != EINTR)
@@ -1148,6 +1160,28 @@ void fl_snapshots_of(const char *root, struct fl_strv *out)
     free(pat);
 }
 
+/* udev_tag: DEV's tag KIND (uuid, partuuid) as udev names its links,
+ * /dev/disk/by-KIND/TAG, malloc'd; NULL without one.  As findmnt reads
+ * them, udev's first: probing the device itself (libmount's cache, by
+ * libblkid) needs the right to read it. */
+static char *udev_tag(const char *dev, const char *kind)
+{
+    char *pat = fmt("/dev/disk/by-%s/*", kind), *real = realpath(dev, NULL), *tag = NULL;
+    glob_t g;
+    if (real && glob(pat, 0, NULL, &g) == 0) {
+        for (size_t i = 0; !tag && i < g.gl_pathc; i++) {
+            char *to = realpath(g.gl_pathv[i], NULL);
+            if (to && !strcmp(to, real))
+                tag = sdup(base_name(g.gl_pathv[i]));
+            free(to);
+        }
+        globfree(&g);
+    }
+    free(pat);
+    free(real);
+    return tag;
+}
+
 /* root_of: the btrfs file system DIR shows (findmnt --target DIR -f -d
  * backward: the topmost mount there), its UUID, PARTUUID and subvolume;
  * -1 unless it is btrfs. */
@@ -1165,8 +1199,12 @@ static int root_of(const char *dir, char **uuid, char **partuuid, char **subvol)
     }
     struct libmnt_cache *cache = need(mnt_new_cache());
     const char *dev = fl_str(mnt_fs_get_srcpath(fs)), *r = fl_str(mnt_fs_get_root(fs));
-    *uuid = sdup(mnt_cache_find_tag_value(cache, dev, "UUID"));
-    *partuuid = sdup(mnt_cache_find_tag_value(cache, dev, "PARTUUID"));
+    *uuid = udev_tag(dev, "uuid");
+    if (!*uuid)
+        *uuid = sdup(mnt_cache_find_tag_value(cache, dev, "UUID"));
+    *partuuid = udev_tag(dev, "partuuid");
+    if (!*partuuid)
+        *partuuid = sdup(mnt_cache_find_tag_value(cache, dev, "PARTUUID"));
     *subvol = sdup(*r == '/' ? r + 1 : r);
     mnt_unref_cache(cache);
     mnt_unref_table(t);
