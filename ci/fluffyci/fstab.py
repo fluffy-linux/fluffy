@@ -111,10 +111,11 @@ def read(path):
     """The fstab path: (its intro comment, the comment lines before its
     first line up to a blank one, as the file has them, "" without one;
     its lines, in order, each {"source", "target", "fstype", "options",
-    "freq", "passno", "recipe", "package", "image", "needs"}: recipe its
-    X-fluffy.recipe-checksum, package and image the package and sha256 its
-    image's name carries (image_parts), each None without one; needs the
-    packages its X-fluffy.needs names, a list)."""
+    "freq", "passno", "recipe", "size", "package", "image", "needs"}:
+    recipe its X-fluffy.recipe-checksum, size its X-fluffy.size (an int),
+    package and image the package and sha256 its image's name carries
+    (image_parts), each None without one; needs the packages its
+    X-fluffy.needs names, a list)."""
     bad = []
     errcb = _ERRCB(lambda tb, filename, line: bad.append(line) or -1)
     tb = _table()
@@ -130,8 +131,11 @@ def read(path):
             line = {k: _text(getattr(_lib, "mnt_fs_get_" + k)(fs)) for k in _STR}
             line.update({k: getattr(_lib, "mnt_fs_get_" + k)(fs) for k in _INT})
             parts = image_parts(line["source"] or "")
-            needs = _option(fs, "X-fluffy.needs")
+            needs, size = _option(fs, "X-fluffy.needs"), _option(fs, "X-fluffy.size")
+            if size is not None and not re.fullmatch(r"[0-9]+", size):
+                fatal(f"fstab: {path}: a line's X-fluffy.size is no byte count: {size}")
             out.append({**line, "recipe": _checksum(path, fs, "X-fluffy.recipe-checksum"),
+                        "size": None if size is None else int(size),
                         "package": parts[0] if parts else None, "image": parts[2] if parts else None,
                         "needs": needs.split(",") if needs else []})
     finally:

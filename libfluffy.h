@@ -165,19 +165,27 @@ int fl_write_grub(const char *root);
  * user ("" for none). */
 int fl_registry_use(const char *name, const char *token_file);
 /* reg_get: each of the N FILES whose sha256 isn't SUMS[i] fetched by it
- * (all at once), checked, synced, given its xattr, renamed into place. */
-int fl_reg_get(char *const *files, char *const *sums, size_t n);
-/* For bash: "FILE SUM" lines. */
-int fl_reg_get_text(const char *pairs);
+ * (all at once, the meter's total SIZES, their lines' X-fluffy.size),
+ * checked (its sha256, then its size), synced, given its xattr, renamed
+ * into place. */
+int fl_reg_get(char *const *files, char *const *sums, const long long *sizes, size_t n);
+/* For bash: "FILE SUM SIZE" lines. */
+int fl_reg_get_text(const char *lines);
+/* A byte count, S's decimal digits, into SIZE; -1 if S is none. */
+int fl_size_of(const char *s, long long *size);
+/* The line FS's image's size (X-fluffy.size) into SIZE; -1 without one,
+ * or not a byte count (said). */
+int fl_fs_size(struct libmnt_fs *fs, long long *size);
 /* reg_manifest: TAG's manifest (an index: this platform's world's, the
  * kernel deciding) into *OUT; 0, 1 not there, 2 failed (said). */
 int fl_reg_manifest(const char *tag, char **out);
 /* reg_layer: the sha256 of MANIFEST's layer of MEDIATYPE into SUM (65
- * bytes); -1 without one. */
-int fl_reg_layer(const char *manifest, const char *mediatype, char *sum);
+ * bytes) and its size into SIZE; -1 without one, or without its size. */
+int fl_reg_layer(const char *manifest, const char *mediatype, char *sum, long long *size);
 /* reg_image_digests: for bash, TAGS (one a line) looked up at once, their
- * manifests written into the empty directory DIR and removed; "TAG SUM"
- * lines for those there (a missing one left out). */
+ * manifests written into the empty directory DIR and removed; "TAG SUM
+ * SIZE" lines for those there (a missing one left out), SIZE the layer's
+ * as the manifest gives it. */
 char *fl_reg_image_digests(const char *dir, const char *tags);
 /* http_get: URL fetched into FILE by curl, with the registry's HTTP
  * policy (retries, timeouts), --fail; curl's exit status. */

@@ -79,26 +79,30 @@ int main(int argc, char **argv)
     if (chdir(argv[2]) < 0)
         return 2;
     mkdir("out", 0755);
-    char zeros[65];
+    char zeros[65], zs[80];
     snprintf(zeros, sizeof(zeros), "%064d", 5);
+    /* (A tag's line: its layer's sum and size.) */
+    snprintf(zs, sizeof(zs), "has %s 1234\n", zeros);
 
     /* A token refused once (the registry's first, as an expired one is),
      * renewed; asked for as a token file's user. */
     put("token", "secret\n");
     use("renew", "token");
-    check("a token refused renewed", fl_reg_image_digests("out", "has\n"), zeros);
+    check("a token refused renewed", fl_reg_image_digests("out", "has\n"), zs);
 
     /* reg_image_digests: a tag there and one not; a manifest without
-     * layers; a registry's 500. */
+     * layers; a layer without its size; a registry's 500. */
     use("lib", "/nonexistent");
-    check("image digests: one there, one not", fl_reg_image_digests("out", "has\nmissing\n"), zeros);
+    check("image digests: one there, one not", fl_reg_image_digests("out", "has\nmissing\n"), zs);
     check("image digests: no layers", fl_reg_image_digests("out", "nolayers\n"), "has no layer");
+    check("image digests: a layer without its size", fl_reg_image_digests("out", "nosize\n"), "nosize gives its layer no size");
     check("image digests: HTTP 500", fl_reg_image_digests("out", "broken\n"), "HTTP 500");
 
     /* No token at all (the registry's token endpoint fails). */
     use("noauth", "");
     char *nf[] = { "out/x" }, *ns[] = { zeros };
-    check_int("reg_get without a token", fl_reg_get(nf, ns, 1), -1);
+    long long nz[] = { 1 };
+    check_int("reg_get without a token", fl_reg_get(nf, ns, nz, 1), -1);
     check("reg_get without a token: why", NULL, "no registry token");
     check("image digests without a token", fl_reg_image_digests("out", "has\n"), "no registry token");
     check_int("manifest without a token", fl_reg_manifest("w-good", &m), 2);
@@ -108,10 +112,15 @@ int main(int argc, char **argv)
      * digest, which is no world's. */
     use("fluffy/test", "");
     char good[65] = "";
+    long long size = 0;
+    struct stat st;
     check_int("manifest w-good", fl_reg_manifest("w-good", &m), 0);
-    fl_reg_layer(m, "application/vnd.fluffy.fstab", good);
+    fl_reg_layer(m, "application/vnd.fluffy.fstab", good, &size);
+    check_int("w-good's fstab layer: its size", stat("w.fstab", &st) == 0 && st.st_size == size, 1);
     check_int("manifest w-index", fl_reg_manifest("w-index", &m), 0);
-    check("manifest w-index is the good world's", fl_reg_layer(m, "application/vnd.fluffy.fstab", sum) == 0 ? sum : "", good);
+    check("manifest w-index is the good world's", fl_reg_layer(m, "application/vnd.fluffy.fstab", sum, &size) == 0 ? sum : "", good);
+    check_int("manifest w-nolayersize", fl_reg_manifest("w-nolayersize", &m), 0);
+    check_int("a layer without its size", fl_reg_layer(m, "application/vnd.fluffy.fstab", sum, &size), -1);
     check_int("manifest w-deep", fl_reg_manifest("w-deep", &m), 1);
     check_int("manifest w-otherarch", fl_reg_manifest("w-otherarch", &m), 1);
     check_int("manifest w-err", fl_reg_manifest("w-err", &m), 2);
@@ -119,7 +128,7 @@ int main(int argc, char **argv)
     char *idx = line("index.sum"), byidx[80];
     snprintf(byidx, sizeof(byidx), "sha256:%s", idx);
     check_int("manifest of an index by its digest", fl_reg_manifest(byidx, &m), 2);
-    check_int("a layer not there", fl_reg_layer("{}", "x", sum), -1);
+    check_int("a layer not there", fl_reg_layer("{}", "x", sum, &size), -1);
 
     /* Blobs, all at once: 503 then whole; cut then resumed (206); cut,
      * then a server that won't resume (curl's 33), fetched again; bytes
@@ -129,10 +138,10 @@ int main(int argc, char **argv)
     const char *kinds[] = { "flaky", "cut", "norange", "bad" };
     for (size_t i = 0; i < 4; i++) {
         snprintf(f, sizeof(f), "%s.sum", kinds[i]);
-        snprintf(l, sizeof(l), "out/%s %s\n", kinds[i], line(f));
+        snprintf(l, sizeof(l), "out/%s %s %d\n", kinds[i], line(f), i < 3 ? 70000 : 9);
         strcat(pairs, l);
     }
-    snprintf(l, sizeof(l), "out/missing %064d\n", 9);
+    snprintf(l, sizeof(l), "out/missing %064d 1\n", 9);
     strcat(pairs, l);
     check_int("blobs with faults", fl_reg_get_text(pairs), -1);
     check("blobs with faults: the bad and the missing named", NULL, "could not fetch out/bad out/missing");
@@ -156,8 +165,24 @@ int main(int argc, char **argv)
     check_int("305 blobs at once", fl_reg_get_text(pairs), 0);
     check_int("305 blobs there already", fl_reg_get_text(pairs), 0);
     /* Always 500: given up on after six tries. */
-    snprintf(l, sizeof(l), "out/a500 %s\n", line("always500.sum"));
+    snprintf(l, sizeof(l), "out/a500 %s 70000\n", line("always500.sum"));
     check_int("a blob always 500", fl_reg_get_text(l), -1);
+    /* Its image, but not the size its line gives: refused, not kept. */
+    char *one = line("many.sums");
+    one[strcspn(one, " ")] = '\0';
+    snprintf(l, sizeof(l), "out/wrongsize %s 5\n", one);
+    check_int("a blob not its line's size", fl_reg_get_text(l), -1);
+    check("a blob not its line's size: why", NULL, "could not fetch out/wrongsize");
+    check_int("a blob not its line's size: not kept", access("out/wrongsize", F_OK) < 0 && access("out/wrongsize.new", F_OK) < 0, 1);
+    /* Lines reg_get_text refuses: without a size, a size no byte count. */
+    snprintf(l, sizeof(l), "out/nosize %s\n", one);
+    check_int("reg_get without a size", fl_reg_get_text(l), -1);
+    check("reg_get without a size: why", NULL, "not FILE SUM SIZE");
+    snprintf(l, sizeof(l), "out/nosize %s 1x\n", one);
+    check_int("reg_get, a size no byte count", fl_reg_get_text(l), -1);
+    check_int("size_of", fl_size_of("0", &size) == 0 && size == 0 && fl_size_of("", &size) < 0 &&
+              fl_size_of("-1", &size) < 0 && fl_size_of(" 1", &size) < 0 &&
+              fl_size_of("99999999999999999999", &size) < 0, 1);
     /* http_get: an answer but a 2xx is curl's 22; a file:// URL. */
     snprintf(l, sizeof(l), "https://127.0.0.1:%s/v2/fluffy/test/blobs/sha256:%064d", port, 1);
     check_int("http_get, HTTP 401", fl_http_get(l, "out/http", "=https"), 22);
@@ -176,6 +201,7 @@ int main(int argc, char **argv)
     struct libmnt_fs *foo = mnt_table_find_target(t, "/sw/foo", MNT_ITER_FORWARD);
     check("NEEDS -f", fl_fs_needs_text(foo, 1), "bar");
     check("NEEDS as named", fl_fs_needs_text(foo, 0), "bar-pass1");
+    check_int("a line's size", fl_fs_size(foo, &size) == 0 && size == 17, 1);
     check("image_parts", fl_image_parts_text(mnt_fs_get_source(foo)), "foo 2.1 ");
     check("image_parts of no image", fl_image_parts_text("/x/nodash.0000000000000000000000000000000000000000000000000000000000000000.squashfs") ? "?" : "NULL", "NULL");
     check("image_path", fl_image_path("a", "1", "s"), "/var/sw/a-1.s.squashfs");
@@ -201,5 +227,13 @@ int main(int argc, char **argv)
     snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.squashfs /sw/a squashfs X-fluffy.needs=\",b-pass1,\" 0 0\n", z);
     put("out/fields.fstab", pairs);
     check("NEEDS with empty fields", fl_closure_text(fl_table_load("out/fields.fstab"), 1, "a\n"), "no line of , which a NEEDS");
+    /* A line's size: none; no byte count. */
+    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.squashfs /sw/a squashfs defaults 0 0\n/var/sw/b-1.%s.squashfs /sw/b squashfs X-fluffy.size=1k 0 0\n", z, z);
+    put("out/size.fstab", pairs);
+    struct libmnt_table *zt = fl_table_load("out/size.fstab");
+    check_int("a line without its size", fl_fs_size(mnt_table_find_target(zt, "/sw/a", MNT_ITER_FORWARD), &size), -1);
+    check("a line without its size: why", NULL, "the line of /sw/a has no X-fluffy.size");
+    check_int("a line's size no byte count", fl_fs_size(mnt_table_find_target(zt, "/sw/b", MNT_ITER_FORWARD), &size), -1);
+    check("a line's size no byte count: why", NULL, "X-fluffy.size is no byte count: 1k");
     return failed;
 }

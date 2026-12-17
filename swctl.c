@@ -457,8 +457,10 @@ static void install_set(struct fl_map *set)
 /* ---- images ------------------------------------------------------------------------- */
 
 /* fetch_images: the image of each package of SET put in /var/sw: fetched
- * aside, its sha256 checked, synced, then renamed into place (reg_get);
- * one there already is kept, and one kept as installed has its image. */
+ * aside, its sha256 checked, synced, then renamed into place (reg_get),
+ * the meter's total the sizes the world's lines give (X-fluffy.size: a
+ * line without is refused); one there already is kept, and one kept as
+ * installed has its image. */
 static void fetch_images(void *arg)
 {
     struct fl_map *set = arg;
@@ -466,15 +468,20 @@ static void fetch_images(void *arg)
     char *dir = xasprintf("%s/var/sw", root);
     mkdir_p(dir);
     fl_map_keys(set, &names);
+    long long *sizes = calloc(names.n + 1, sizeof(*sizes));
+    if (!sizes)
+        fatal("swctl: out of memory");
     for (size_t i = 0; i < names.n; i++) {
         if (!strcmp(fl_map_get(set, names.v[i]), "installed"))
             continue;
         char *file = xasprintf("%s/var/sw/%s", root, fl_base_name(fl_map_get(&w_src, names.v[i]))), *sum = NULL;
         fl_image_parts(file, NULL, NULL, &sum);
+        if (fl_fs_size(fl_map_get(&w_fs, names.v[i]), &sizes[files.n]) < 0)
+            fatal("swctl: %s", fl_error());
         fl_strv_add(&files, file);
         fl_strv_add(&sums, sum);
     }
-    TIMED("reg_get", TRY(fl_reg_get(files.v, sums.v, files.n)));
+    TIMED("reg_get", TRY(fl_reg_get(files.v, sums.v, sizes, files.n)));
 }
 
 /* restore_images: (undo's) each image the new fstab names that /var/sw
@@ -1195,6 +1202,7 @@ static void cmd_upgrade(int argc, char **argv)
         fatal("Usage: %s upgrade", self);
     lock();
     char *ref = source_ref(), *m = NULL, fstab[65], sig[65];
+    long long sizes[2];
     char *new = xasprintf("%s/var/sw/fstab.new", root), *new_sig = xasprintf("%s.sig", new);
     char *cur = xasprintf("%s/var/sw/fstab", root), *old_created = NULL;
     struct fl_map set;
@@ -1202,9 +1210,9 @@ static void cmd_upgrade(int argc, char **argv)
     /* (The tag moves: its manifest read once, both layers from that one.) */
     if (fl_reg_manifest(strrchr(ref, ':') + 1, &m) != 0)
         fatal("swctl: no world %s", ref);
-    if (fl_reg_layer(m, "application/vnd.fluffy.fstab", fstab) < 0)
+    if (fl_reg_layer(m, "application/vnd.fluffy.fstab", fstab, &sizes[0]) < 0)
         fatal("swctl: %s has no fstab layer", ref);
-    if (fl_reg_layer(m, "application/vnd.fluffy.signify", sig) < 0)
+    if (fl_reg_layer(m, "application/vnd.fluffy.signify", sig, &sizes[1]) < 0)
         fatal("swctl: no signature of the world %s", ref);
     mkdir_p(strndup(cur, strlen(cur) - 6));
     unlink(new), unlink(new_sig);
@@ -1212,7 +1220,7 @@ static void cmd_upgrade(int argc, char **argv)
     fl_strv_add(&exit_rm, new);
     fl_strv_add(&exit_rm, new_sig);
     char *files[] = { new, new_sig }, *sums[] = { fstab, sig };
-    TRY(fl_reg_get(files, sums, 2));
+    TRY(fl_reg_get(files, sums, sizes, 2));
     if (is_file(cur)) {
         world_load(cur);
         old_created = header("created");

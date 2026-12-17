@@ -116,6 +116,16 @@ point w-drop
 expect 0 "swctl: bar stays as installed: the world has it no longer, and a group needs it" upgrade
 expect 0 "swctl: 4 packages installed" add baz
 expect 0 "swctl: 3 packages installed" remove baz
+# A line without its size, and one whose size is wrong: refused where
+# its image is fetched (baz, added), not before.
+point w-nosize
+expect 0 "swctl: " upgrade
+expect 1 "swctl: the line of /sw/baz has no X-fluffy.size" add baz
+point w-badsize
+expect 0 "swctl: " upgrade
+expect 1 "is 17 bytes, not the 5 its line gives" add baz
+point w-drop
+expect 0 "swctl: " upgrade
 point w-older
 expect 1 "is older (2026-12-01T12:00:00Z) than the world installed (2026-12-17T12:00:00Z)" upgrade
 point w-twolines
@@ -132,6 +142,8 @@ point w-nolayer
 expect 1 "has no fstab layer" upgrade
 point w-nosig
 expect 1 "swctl: no signature of the world" upgrade
+point w-nolayersize
+expect 1 "has no fstab layer" upgrade
 point w-badsig
 expect 1 "is not signed by a trusted key ($r/etc/sw/test.fstab.pub)" upgrade
 point w-err
@@ -159,17 +171,25 @@ holder=$!
 sleep 0.5
 expect 0 "swctl: waiting for swctl PID" remove baz
 wait "$holder"
-# On a terminal (script(1)'s, 60 columns, no locale: ASCII), the download meter: frames
-# drawn, none wider than the terminal, and the last erased before
-# swctl's lines.
-env -u LANG -u LC_ALL -u LC_CTYPE TERM=vt220 FLUFFY="$r" script -qfec "stty cols 60; $OUT/swctl add baz" "$OUT/meter.raw" > /dev/null
-if ! grep -q $'\r\033\[K#*-* 0.0 MiB / ' "$OUT/meter.raw" ||
+# On a terminal (script(1)'s, 60 columns, no locale: ASCII), the
+# download meter, big's 3 MiB: frames drawn, the first one's total exact
+# (its line's X-fluffy.size) as every one's, none wider than the
+# terminal, and the last erased before swctl's lines.
+point w-big
+expect 0 "swctl: " upgrade
+env -u LANG -u LC_ALL -u LC_CTYPE TERM=vt220 FLUFFY="$r" script -qfec "stty cols 60; $OUT/swctl add big" "$OUT/meter.raw" > /dev/null
+if ! grep -q $'\r\033\[K#*-* 0.0 MiB / 3.0 MiB ' "$OUT/meter.raw" ||
+    awk -v RS='\r' '/MiB\/s/ && !/ \/ 3\.0 MiB / { bad = 1 } END { exit !bad }' "$OUT/meter.raw" ||
     awk -v RS='\r' 'length($0) > 63 && /MiB\/s/ { bad = 1 } END { exit !bad }' "$OUT/meter.raw" ||
     ! grep -q $'\r\033\[Kregistry: 1 images' "$OUT/meter.raw"
 then
     echo "FAIL the download meter on a terminal ($OUT/meter.raw)" >&2
     failed=1
 fi
+expect 0 "swctl: 3 packages installed" remove big
+point w-drop
+expect 0 "swctl: " upgrade
+point w-good
 
 cp "$r/etc/sw/fstab" "$OUT/selection"
 broken() {

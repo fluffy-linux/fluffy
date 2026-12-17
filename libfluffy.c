@@ -1170,9 +1170,10 @@ int fl_registry_use(const char *name, const char *token_file)
 }
 
 /* A transfer: URL into FILE (or, without one, into memory), as a blob
- * (only a 2xx's body kept, resumed where FILE ends) or not; its outcome as
- * the curl program's --write-out said it: the HTTP status (0: none),
- * curl's code, the bytes read. */
+ * (only a 2xx's body kept, resumed where FILE ends; SIZE, its line's
+ * X-fluffy.size, the meter's) or not; its outcome as the curl program's
+ * --write-out said it: the HTTP status (0: none), curl's code, the bytes
+ * read. */
 struct xfer {
     const char *url, *file, *userpwd;
     struct curl_slist *headers;
@@ -1185,7 +1186,7 @@ struct xfer {
     int rc;
     long long bytes;
     char err[CURL_ERROR_SIZE];
-    curl_off_t from, now, total;
+    curl_off_t from, now, size;
     long long due;
     int active, done;
 };
@@ -1210,8 +1211,7 @@ static size_t to_mem(char *p, size_t size, size_t n, void *arg)
 static int on_progress(void *arg, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow)
 {
     struct xfer *x = arg;
-    (void)ultotal, (void)ulnow;
-    x->total = dltotal;
+    (void)dltotal, (void)ultotal, (void)ulnow;
     x->now = dlnow;
     return 0;
 }
@@ -1220,9 +1220,11 @@ static int on_progress(void *arg, curl_off_t dltotal, curl_off_t dlnow, curl_off
  * only when it is a terminal (and TERM no "dumb"), at most ten times a
  * second, then erased, so what follows reads as it would without (the
  * user, 2026-12-16: "Just one progress bar, cumulative of all bytes";
- * uv's, the model).  The total is the sum of the transfers' sizes, each
- * known once its answer's headers are in: until all are, it says so
- * ("~").  Unicode's blocks where the locale is UTF-8, else ASCII. */
+ * uv's, the model).  The total is exact from the first frame: the sum
+ * of the images' sizes, which their lines give (X-fluffy.size: the user,
+ * 2026-12-17, "Ok size goes in the fstab then"), as a world's manifest
+ * gives its layers'.  Unicode's blocks where the locale is UTF-8, else
+ * ASCII. */
 struct meter {
     int on, utf8;
     long long start, last;
@@ -1256,25 +1258,20 @@ static void meter_draw(struct meter *m, struct xfer *x, size_t n, int force)
         return;
     m->last = t;
     double got = 0, total = 0, fresh = 0;
-    size_t done = 0, known = 0;
+    size_t done = 0;
     for (size_t i = 0; i < n; i++) {
         got += (double)(x[i].from + x[i].now);
         fresh += (double)x[i].now;
-        if (x[i].total > 0 || x[i].done) {
-            total += (double)(x[i].from + (x[i].total > 0 ? x[i].total : x[i].now));
-            known++;
-        }
+        total += (double)x[i].size;
         done += x[i].done && x[i].rc == 0;
     }
-    if (total < got)
-        total = got;
     char g[32], tt[32], r[32], bar[3 * 30 + 1] = "";
     double secs = (double)(t - m->start) / 1000;
     human(g, sizeof(g), got);
     human(tt, sizeof(tt), total);
     human(r, sizeof(r), secs > 0 ? fresh / secs : 0);
     char tail[160];
-    int tl = snprintf(tail, sizeof(tail), " %s / %s%s  %s/s  %zu/%zu", g, known < n ? "~" : "", tt, r, done, n);
+    int tl = snprintf(tail, sizeof(tail), " %s / %s  %s/s  %zu/%zu", g, tt, r, done, n);
     /* (The line fits the terminal, a column spare, the bar narrowed or
      * left out: a line that wraps is erased only in part, its first row
      * left behind.) */
@@ -1283,7 +1280,7 @@ static void meter_draw(struct meter *m, struct xfer *x, size_t n, int force)
     int width = cols - 1 - tl < 30 ? cols - 1 - tl : 30;
     if (width < 5)
         width = 0;
-    int w = total > 0 ? (int)(width * got / total) : 0;
+    int w = total > 0 ? (int)(width * (got < total ? got : total) / total) : 0;
     /* (U+2588 FULL BLOCK and U+2591 LIGHT SHADE, in UTF-8.) */
     for (int i = 0; i < width; i++)
         strcat(bar, i < w ? (m->utf8 ? "\xe2\x96\x88" : "#") : (m->utf8 ? "\xe2\x96\x91" : "-"));
@@ -1316,7 +1313,7 @@ static void start(CURLM *m, struct xfer *x)
 {
     CURL *e = x->e ? x->e : (x->e = need(curl_easy_init()));
     curl_easy_reset(e);
-    x->from = x->now = x->total = 0;
+    x->from = x->now = 0;
     x->code = 0;
     x->rc = 0;
     x->err[0] = '\0';
@@ -1533,13 +1530,15 @@ static int reg_auth(void)
 }
 
 /* reg_fetch: each of the N REFS of KIND (manifests: a tag or a digest;
- * blobs: sha256:SUM) into FILES[i], every transfer at once, with the
+ * blobs: sha256:SUM, of SIZES[i] bytes) into FILES[i], every transfer at
+ * once, with the
  * bearer token, got again once if the registry answers 401; into CODES[i]
  * the HTTP status, "000" for none.  A manifest is each answer's body,
  * whatever its status.  A blob is kept only whole, tried here, each try
  * resuming where FILES[i] ends (curl's 33, a server that won't resume,
  * starts it again); blobs show the download meter.  -1 without a token. */
-static int reg_fetch(const char *kind, char *const *refs, char *const *files, size_t n, char (*codes)[4])
+static int reg_fetch(const char *kind, char *const *refs, char *const *files, const long long *sizes, size_t n,
+                     char (*codes)[4])
 {
     int blobs = !strcmp(kind, "blobs"), tries = 0, renewed = 0;
     char *todo = need(calloc(n ? n : 1, 1));
@@ -1564,6 +1563,7 @@ static int reg_fetch(const char *kind, char *const *refs, char *const *files, si
                 x[m].file = files[i];
                 x[m].headers = h;
                 x[m].blob = blobs;
+                x[m].size = blobs ? sizes[i] : 0;
                 x[m].tries_left = blobs ? 0 : HTTP_TRIES - 1;
                 which[m++] = i;
             }
@@ -1611,13 +1611,15 @@ static int reg_fetch(const char *kind, char *const *refs, char *const *files, si
     return 0;
 }
 
-int fl_reg_get(char *const *files, char *const *sums, size_t n)
+int fl_reg_get(char *const *files, char *const *sums, const long long *sizes, size_t n)
 {
     struct fl_strv want = { 0 }, wsum = { 0 }, refs = { 0 };
+    long long *wsize = need(calloc(n ? n : 1, sizeof(*wsize)));
     for (size_t i = 0; i < n; i++)
         if (!fl_check_sha256(files[i], sums[i])) {
             char *tmp = fmt("%s.new", files[i]), *ref = fmt("sha256:%s", sums[i]);
             unlink(tmp);
+            wsize[want.n] = sizes[i];
             fl_strv_add(&want, tmp);
             fl_strv_add(&wsum, sums[i]);
             fl_strv_add(&refs, ref);
@@ -1625,11 +1627,11 @@ int fl_reg_get(char *const *files, char *const *sums, size_t n)
             free(ref);
         }
     if (want.n == 0)
-        return 0;
+        return free(wsize), 0;
     struct timespec t0, t1;
     clock_gettime(CLOCK_REALTIME, &t0);
     char (*codes)[4] = need(calloc(want.n, sizeof(*codes)));
-    if (reg_fetch("blobs", refs.v, want.v, want.n, codes) < 0)
+    if (reg_fetch("blobs", refs.v, want.v, wsize, want.n, codes) < 0)
         return fl_fail("registry: no registry token");
     clock_gettime(CLOCK_REALTIME, &t1);
     fl_log("registry: %zu images, %lld MiB, in %lld ms", want.n, reg_bytes >> 20,
@@ -1641,7 +1643,15 @@ int fl_reg_get(char *const *files, char *const *sums, size_t n)
     char *good = need(calloc(want.n, 1));
     for (size_t i = 0; i < want.n; i++) {
         char hex[65];
+        struct stat st;
         good[i] = is_file(want.v[i]) && fl_sha256_file(want.v[i], hex) == 0 && !strcmp(hex, wsum.v[i]);
+        /* (Its image, but not the size its line gives: the line is
+         * wrong, and the meter was.) */
+        if (good[i] && stat(want.v[i], &st) == 0 && (long long)st.st_size != wsize[i]) {
+            fl_log("registry: %.*s is %lld bytes, not the %lld its line gives", (int)strlen(want.v[i]) - 4, want.v[i],
+                   (long long)st.st_size, wsize[i]);
+            good[i] = 0;
+        }
     }
     for (size_t i = 0; i < want.n; i++) {
         if (!good[i])
@@ -1665,6 +1675,7 @@ int fl_reg_get(char *const *files, char *const *sums, size_t n)
     }
     free(good);
     free(codes);
+    free(wsize);
     if (bad.n) {
         fl_strv_sort(&bad);
         char *list = fl_strv_join(&bad, " ");
@@ -1674,19 +1685,57 @@ int fl_reg_get(char *const *files, char *const *sums, size_t n)
     return 0;
 }
 
-int fl_reg_get_text(const char *pairs)
+int fl_size_of(const char *s, long long *size)
+{
+    char *end;
+    errno = 0;
+    long long v = strtoll(s ? s : "", &end, 10);
+    if (!s || !*s || *end || errno || v < 0 || strspn(s, "0123456789") != strlen(s))
+        return -1;
+    *size = v;
+    return 0;
+}
+
+int fl_fs_size(struct libmnt_fs *fs, long long *size)
+{
+    int failed = 0;
+    char *v = fl_fs_opt(fs, "X-fluffy.size", &failed);
+    if (failed)
+        return -1;
+    const char *target = fl_str(mnt_fs_get_target(fs));
+    if (!v)
+        return fl_fail("the line of %s has no X-fluffy.size", target);
+    int rc = fl_size_of(v, size);
+    if (rc < 0)
+        fl_fail("the line of %s: X-fluffy.size is no byte count: %s", target, v);
+    free(v);
+    return rc;
+}
+
+int fl_reg_get_text(const char *lines)
 {
     struct fl_strv l = { 0 }, files = { 0 }, sums = { 0 };
-    fl_strv_split(&l, pairs, '\n');
-    for (size_t i = 0; i < l.n; i++) {
-        char *sp = strrchr(l.v[i], ' ');
-        if (!sp)
+    fl_strv_split(&l, lines, '\n');
+    long long *sizes = need(calloc(l.n ? l.n : 1, sizeof(*sizes)));
+    int rc = 0;
+    for (size_t i = 0; rc == 0 && i < l.n; i++) {
+        if (!*l.v[i])
             continue;
-        *sp = '\0';
+        char *sz = strrchr(l.v[i], ' ');
+        if (sz)
+            *sz++ = '\0';
+        char *sum = strrchr(l.v[i], ' ');
+        if (!sum || fl_size_of(sz, &sizes[files.n]) < 0) {
+            rc = fl_fail("reg_get: not FILE SUM SIZE: %s", l.v[i]);
+            break;
+        }
+        *sum++ = '\0';
         fl_strv_add(&files, l.v[i]);
-        fl_strv_add(&sums, sp + 1);
+        fl_strv_add(&sums, sum);
     }
-    int rc = fl_reg_get(files.v, sums.v, files.n);
+    if (rc == 0)
+        rc = fl_reg_get(files.v, sums.v, sizes, files.n);
+    free(sizes);
     fl_strv_free(&l), fl_strv_free(&files), fl_strv_free(&sums);
     return rc;
 }
@@ -1741,7 +1790,7 @@ int fl_reg_manifest(const char *tag, char **out)
         return fl_log("registry: mktemp: %s", strerror(errno)), 2;
     close(fd);
     char *refs[] = { (char *)tag }, *files[] = { tmpl };
-    if (reg_fetch("manifests", refs, files, 1, code) < 0) {
+    if (reg_fetch("manifests", refs, files, NULL, 1, code) < 0) {
         unlink(tmpl);
         fl_log("registry: no registry token");
         return 2;
@@ -1803,7 +1852,17 @@ int fl_reg_manifest(const char *tag, char **out)
     return rc;
 }
 
-int fl_reg_layer(const char *manifest, const char *mediatype, char *sum)
+/* layer_size: the size MANIFEST gives its layer SUM (OCI's descriptor,
+ * as oras writes it: its digest, then its size) into SIZE; -1 without. */
+static int layer_size(const char *manifest, const char *sum, long long *size)
+{
+    char *re = fmt("\"digest\":\"sha256:%s\",\"size\":([0-9]+)", sum), *got = NULL;
+    int rc = re_find(re, manifest, &got) && fl_size_of(got, size) == 0 ? 0 : -1;
+    free(re), free(got);
+    return rc;
+}
+
+int fl_reg_layer(const char *manifest, const char *mediatype, char *sum, long long *size)
 {
     char *esc = need(malloc(2 * strlen(mediatype) + 1)), *p = esc, *got = NULL;
     for (const char *s = mediatype; *s; s++) {
@@ -1819,7 +1878,7 @@ int fl_reg_layer(const char *manifest, const char *mediatype, char *sum)
         return -1;
     snprintf(sum, 65, "%s", got);
     free(got);
-    return 0;
+    return layer_size(manifest, sum, size);
 }
 
 char *fl_reg_image_digests(const char *dir, const char *tags)
@@ -1832,18 +1891,23 @@ char *fl_reg_image_digests(const char *dir, const char *tags)
         free(f);
     }
     char (*codes)[4] = need(calloc(t.n ? t.n : 1, sizeof(*codes)));
-    if (reg_fetch("manifests", t.v, files.v, t.n, codes) < 0) {
+    if (reg_fetch("manifests", t.v, files.v, NULL, t.n, codes) < 0) {
         fl_fail("registry: no registry token");
         return NULL;
     }
     for (size_t i = 0; i < t.n; i++) {
         if (!strcmp(codes[i], "200")) {
             char *m = slurp(files.v[i]), *l = m ? strstr(m, "\"layers\"") : NULL, *sum = NULL;
+            long long size;
             if (!l || !re_find("\"digest\":\"sha256:([0-9a-f]{64})\"", l, &sum)) {
                 fl_fail("registry: %s has no layer", t.v[i]);
                 return NULL;
             }
-            char *line = fmt("%s %s", t.v[i], sum);
+            if (layer_size(l, sum, &size) < 0) {
+                fl_fail("registry: %s gives its layer no size", t.v[i]);
+                return NULL;
+            }
+            char *line = fmt("%s %s %lld", t.v[i], sum, size);
             fl_strv_add(&lines, line);
             free(line), free(sum), free(m);
         } else if (strcmp(codes[i], "404")) {

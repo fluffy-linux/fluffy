@@ -63,7 +63,7 @@ glibc-locales and every <pkg>-lang from it, as a build takes the
   # branch <the branch it was built on>
   # mode cross            (or native)
   # targets world
-  /sw/acl-2.3.2.<sha256>.squashfs /sw/acl squashfs X-fluffy.needs="attr",X-fluffy.recipe-checksum=... 0 0
+  /sw/acl-2.3.2.<sha256>.squashfs /sw/acl squashfs X-fluffy.needs="attr",X-fluffy.recipe-checksum=...,X-fluffy.size=... 0 0
 
 A native world's header goes on with what its build was pinned to and
 took from where (fluffyci.world.NATIVE_KEYS), from its plan's from=:
@@ -422,6 +422,9 @@ def plan_rows(rows, the_plan):
         row = by_pkg.get(p["name"])
         if not row or not row["recipe"] or not row["image"]:
             fatal(f"promote: no row for {p['name']}")
+        # (A world's every line gives its image's size, swctl's meter's.)
+        if row["size"] is None:
+            fatal(f"promote: {p['name']}'s row has no X-fluffy.size: {row['source']}")
         # A part's own name in its recipe's (part-of=: foo's foo-doc, doc).
         part = p["name"][len(p["part-of"]) + 1:] if "part-of" in p else None
         packages.append({"name": p["name"], "check": p["check"], "part": part, **row})

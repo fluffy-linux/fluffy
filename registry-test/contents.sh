@@ -26,18 +26,30 @@ blob() {
     echo "$s"
 }
 
-# The packages' images (a line of text each: no image is mounted here),
-# each named by its sha256 as a world names it.
-declare -A img=()
-for p in system-1.0 foo-2.1 bar-3.0 bar-pass1-3.0 baz-0.9
+# The packages' images (a line of text each: no image is mounted here;
+# big's, 3 MiB, the meter's), each named by its sha256 as a world names
+# it, and their sizes.
+declare -A img=() size=()
+for p in system-1.0 foo-2.1 bar-3.0 bar-pass1-3.0 baz-0.9 big-1.0
 do
-    printf 'image of %s\n' "$p" > "$t/i"
-    img[$p]="/var/sw/$p.$(blob "$t/i").squashfs"
+    if test "$p" == big-1.0
+    then
+        head -c 3145728 /dev/zero | tr '\0' b > "$t/i"
+    else
+        printf 'image of %s\n' "$p" > "$t/i"
+    fi
+    img[$p]="/var/sw/$p.$(blob "$t/i").squashfs" size[$p]="$(stat -c %s "$t/i")"
 done
 
-# line IMAGE NAME [NEEDS]: a world's line of IMAGE, mounted at /sw/NAME.
+# line IMAGE NAME [NEEDS [SIZE]]: a world's line of IMAGE, mounted at
+# /sw/NAME, its size SIZE (default: the image's; "-": none).
 line() {
-    echo "${img[$1]} /sw/$2 squashfs ${3:+X-fluffy.needs=$3,}X-fluffy.recipe-checksum=$(printf '%064d' 7) 0 0"
+    local z="${4:-${size[$1]}}"
+    if test "$z" == -
+    then
+        z=""
+    fi
+    echo "${img[$1]} /sw/$2 squashfs ${3:+X-fluffy.needs=$3,}X-fluffy.recipe-checksum=$(printf '%064d' 7)${z:+,X-fluffy.size=$z} 0 0"
 }
 # The good world: system needs foo, foo needs bar's pass (bar, as a
 # system mounts it: a cross world's pass line comes first), baz needed by
@@ -54,18 +66,20 @@ good_lines() {
 # signed by KEY (test's), pushed as fluffy/test's TAG: its manifest's two
 # layers, the fstab and its signature (w-nolayer and w-nosig lack one).
 world() {
-    local tag="$1" created="$2" key="${3:-test}" f s layers
+    local tag="$1" created="$2" key="${3:-test}" f s fz sz layers
     {
         printf '# fluffy-world 2\n# commit %040d\n# created %s\n# branch main\n# mode native\n' 1 "$created"
         cat
     } > "$t/w"
     signify-openbsd -S -s "$key.sec" -m "$t/w" -x "$t/w.sig"
-    f="$(blob "$t/w")"
-    s="$(blob "$t/w.sig")"
+    f="$(blob "$t/w")" fz="$(stat -c %s "$t/w")"
+    s="$(blob "$t/w.sig")" sz="$(stat -c %s "$t/w.sig")"
     case "$tag" in
-        w-nolayer) layers='{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:'$s'"}' ;;
-        w-nosig) layers='{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:'$f'"}' ;;
-        *) layers='{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:'$f'"},{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:'$s'"}' ;;
+        w-nolayer) layers='{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:'$s'","size":'$sz'}' ;;
+        w-nosig) layers='{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:'$f'","size":'$fz'}' ;;
+        # (OCI's descriptor without its size.)
+        w-nolayersize) layers='{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:'$f'"},{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:'$s'","size":'$sz'}' ;;
+        *) layers='{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:'$f'","size":'$fz'},{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:'$s'","size":'$sz'}' ;;
     esac
     printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[%s]}' "$layers" \
         > "reg/manifests/fluffy/test/$tag"
@@ -78,18 +92,23 @@ good_lines | world w-good 2026-12-16T12:00:00Z
 good_lines | world w-older 2026-12-01T12:00:00Z
 good_lines | world w-nolayer 2026-12-16T12:00:00Z
 good_lines | world w-nosig 2026-12-16T12:00:00Z
+good_lines | world w-nolayersize 2026-12-16T12:00:00Z
 good_lines | world w-badsig 2026-12-16T12:00:00Z other
 # (bar dropped: foo still needs it, so its installed line stays.)
 good_lines | grep -v ' /sw/bar ' | world w-drop 2026-12-17T12:00:00Z
 { good_lines; line baz-0.9 baz; } | world w-twolines 2026-12-17T12:00:00Z
+# baz's line without its size, then with a wrong one; big's world.
+good_lines | sed '/ \/sw\/baz /s/,X-fluffy.size=[0-9]*//' | world w-nosize 2026-12-17T12:00:00Z
+good_lines | sed '/ \/sw\/baz /s/X-fluffy.size=[0-9]*/X-fluffy.size=5/' | world w-badsize 2026-12-17T12:00:00Z
+{ good_lines; line big-1.0 big; } | world w-big 2026-12-17T12:00:00Z
 { good_lines; echo "${img[baz-0.9]} /opt/baz squashfs defaults 0 0"; } | world w-badtarget 2026-12-17T12:00:00Z
 { good_lines; echo "/var/sw/quux.squashfs /sw/quux squashfs defaults 0 0"; } | world w-nosum 2026-12-17T12:00:00Z
 { good_lines; echo "${img[baz-0.9]} /sw/zed squashfs defaults 0 0"; } | world w-otherpkg 2026-12-17T12:00:00Z
 # A signed fstab whose first line is no world's header.
 good_lines > "$t/w"
 signify-openbsd -S -s test.sec -m "$t/w" -x "$t/w.sig"
-printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:%s"},{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:%s"}]}' \
-    "$(blob "$t/w")" "$(blob "$t/w.sig")" > reg/manifests/fluffy/test/w-noheader
+printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:%s","size":%s},{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:%s","size":%s}]}' \
+    "$(blob "$t/w")" "$(stat -c %s "$t/w")" "$(blob "$t/w.sig")" "$(stat -c %s "$t/w.sig")" > reg/manifests/fluffy/test/w-noheader
 # (A manifest whose name ends .500 is answered 500.)
 : > reg/manifests/fluffy/test/w-err.500
 
@@ -119,8 +138,8 @@ printf '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[%s]}
 
 # The library's: a blob of each fault (70000 bytes, so a cut one is cut
 # halfway), one whose bytes aren't its sum, 305 small ones (more than the
-# 300 transfers curl runs at once), and the manifests reg_image_digests
-# reads.
+# 300 transfers curl runs at once: "SUM SIZE" lines), and the manifests
+# reg_image_digests reads (nosize's layer without its size).
 faults='{'
 for k in flaky cut norange always500
 do
@@ -136,10 +155,12 @@ printf 'served\n' > "reg/blobs/$(cat bad.sum)"
 for i in $(seq 305)
 do
     printf 'small %d\n' "$i" > "$t/b"
-    blob "$t/b" >> many.sums
+    echo "$(blob "$t/b") $(stat -c %s "$t/b")" >> many.sums
 done
-printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"x","digest":"sha256:%064d"}]}' 5 \
+printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"x","digest":"sha256:%064d","size":1234}]}' 5 \
     > reg/manifests/lib/has
+printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"x","digest":"sha256:%064d"}]}' 5 \
+    > reg/manifests/lib/nosize
 cp reg/manifests/lib/has reg/manifests/renew/has
 printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json"}' > reg/manifests/lib/nolayers
 : > reg/manifests/lib/broken.500

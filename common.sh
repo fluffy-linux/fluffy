@@ -628,36 +628,37 @@ source_point() {
 # The OCI registry images and worlds come from, HOST/REPOSITORY, read
 # anonymously or, given a file holding a token, as its user, by
 # libfluffy's client (curl, as everywhere): registry_use NAME [TOKEN-FILE];
-# reg_get FILE SHA256...: each FILE, unless here, fetched by its SHA256,
-# checked and given its xattr, fatal on any that fails; reg_image_digests
-# VAR DIR TAG...: into VAR, by tag, the image each TAG names, the tags not
-# there left out; http_get URL FILE PROTOCOLS: URL fetched into FILE with
-# the registry's HTTP policy, curl's status.
+# reg_get FILE SHA256 SIZE...: each FILE, unless here, fetched by its
+# SHA256, checked and given its xattr, fatal on any that fails, SIZE (its
+# line's X-fluffy.size) the meter's; reg_image_digests VAR SIZES DIR
+# TAG...: into VAR and SIZES, by tag, the image each TAG names and its
+# size, the tags not there left out; http_get URL FILE PROTOCOLS: URL
+# fetched into FILE with the registry's HTTP policy, curl's status.
 registry_use() {
     fl_ok fl_registry_use "string:$1" "string:${2:-}"
 }
 reg_get() {
-    local pairs=""
+    local lines=""
     while (( $# > 0 ))
     do
-        pairs+="$1 $2"$'\n'
-        shift 2
+        lines+="$1 $2 $3"$'\n'
+        shift 3
     done
-    fl_ok fl_reg_get_text "string:$pairs"
+    fl_ok fl_reg_get_text "string:$lines"
 }
 reg_image_digests() {
-    local -n __rid="$1"
-    local tags s t d
-    printf -v tags '%s\n' "${@:3}"
-    if ! fl_text s fl_reg_image_digests "string:$2" "string:$tags"
+    local -n __rid="$1" __ris="$2"
+    local tags s t d z
+    printf -v tags '%s\n' "${@:4}"
+    if ! fl_text s fl_reg_image_digests "string:$3" "string:$tags"
     then
         fl_fail
     fi
-    while read -r t d
+    while read -r t d z
     do
         if test -n "$t"
         then
-            __rid["$t"]="$d"
+            __rid["$t"]="$d" __ris["$t"]="$z"
         fi
     done <<< "$s"
 }

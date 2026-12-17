@@ -895,12 +895,12 @@ mount_chroot_shm() {
 
 # fs_line FS VAR: into the associative array VAR, the line FS (NULL:
 # none) as fs, and its source, its image's sha256 (in its name:
-# image_sum) and its recipe checksum as src, img and chk, each empty
-# without; 1 if FS is NULL.
+# image_sum), its image's size (X-fluffy.size) and its recipe checksum as
+# src, img, size and chk, each empty without; 1 if FS is NULL.
 fs_line() {
     local -n __fl="$2"
     local __fl_v
-    __fl=([fs]="$1" [src]="" [img]="" [chk]="")
+    __fl=([fs]="$1" [src]="" [img]="" [size]="" [chk]="")
     if test "$1" == "$NULL"
     then
         return 1
@@ -911,18 +911,28 @@ fs_line() {
     then
         __fl[img]="$__fl_v"
     fi
+    if get_fs_opt "$1" X-fluffy.size __fl_v
+    then
+        __fl[size]="$__fl_v"
+    fi
     if get_fs_opt "$1" X-fluffy.recipe-checksum __fl_v
     then
         __fl[chk]="$__fl_v"
     fi
 }
 
-# fstab_line TABLE FS PKG SRC NEEDS RECIPE: the line FS of TABLE (a new
-# one, added to TABLE, if NULL) made PKG's: the image SRC (its sha256 in
-# its name) at /sw/NAME (PKG's mount_name), NEEDS and RECIPE's checksum.
-# The one place a package's line is made.
+# fstab_line TABLE FS PKG SRC SIZE NEEDS RECIPE: the line FS of TABLE (a
+# new one, added to TABLE, if NULL) made PKG's: the image SRC (its sha256
+# in its name) at /sw/NAME (PKG's mount_name), NEEDS, RECIPE's checksum
+# and the image's SIZE in bytes, which a download's meter totals before
+# its first byte (the user, 2026-12-17: "Ok size goes in the fstab
+# then").  The one place a package's line is made.
 fstab_line() {
-    local fs="$2" name needs="${5// /,}"
+    local fs="$2" name needs="${6// /,}"
+    if ! [[ "$5" =~ ^[0-9]+$ ]]
+    then
+        fatal "$3: no size of its image $4 for its line"
+    fi
     mount_name name "$3"
     if test "$fs" == "$NULL"
     then
@@ -931,15 +941,15 @@ fstab_line() {
     call mnt_fs_set_source "$fs" "string:$4"
     call mnt_fs_set_target "$fs" "string:/sw/$name"
     call mnt_fs_set_fstype "$fs" "string:squashfs"
-    call mnt_fs_set_options "$fs" "string:${needs:+X-fluffy.needs=\"$needs\",}X-fluffy.recipe-checksum=$6"
+    call mnt_fs_set_options "$fs" "string:${needs:+X-fluffy.needs=\"$needs\",}X-fluffy.recipe-checksum=$7,X-fluffy.size=$5"
 }
 
 # fstab_register RECIPE PKG SRC NEEDS...: each PKG's line in the fstab
-# set (fstab_line), its image SRC, its NEEDS and the RECIPE checksum, all
-# saved at once (a recipe's own package and its parts, from one build);
-# each one's earlier image removed.
+# set (fstab_line), its image SRC (here: its size its file's), its NEEDS
+# and the RECIPE checksum, all saved at once (a recipe's own package and
+# its parts, from one build); each one's earlier image removed.
 fstab_register() {
-    local t chk="$1"
+    local t chk="$1" size
     local -a gone=()
     local -A old=() lines=()
     shift
@@ -948,7 +958,8 @@ fstab_register() {
     while (( $# > 0 ))
     do
         fs_line "${lines[$1]:-$NULL}" old || true
-        fstab_line "$t" "${old[fs]}" "$1" "$2" "$3" "$chk"
+        size=$(stat -c %s -- "$2")
+        fstab_line "$t" "${old[fs]}" "$1" "$2" "$size" "$3" "$chk"
         if test -n "${old[src]}" && test "${old[src]}" != "$2"
         then
             gone+=("${old[src]}")
@@ -1786,7 +1797,7 @@ declare -a targets=() order=()
 declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=() pkg_checks=()
 declare -A pkg_recipe=() pkg_parts=()
 declare -A pkg_mounts=() bneeds_mounts=() plan_run=() plan_at=() mount_rank=()
-declare -A pkg_recipe_chk=() pkg_img_chk=() plan_state=() cache_tag=()
+declare -A pkg_recipe_chk=() pkg_img_chk=() pkg_img_size=() plan_state=() cache_tag=()
 declare -A world_n1=() world_cross=() mount_from=() pkg_in_chk=() cross_before=()
 
 # with_parts VAR RECIPE...: into VAR, RECIPEs' packages, each recipe's
@@ -2161,7 +2172,8 @@ pkg_image() {
     image_path "$1" "$2" "${pkg_ver[$2]}" "${pkg_img_chk[$2]}"
 }
 
-# cache_fetch PKG...: the images of PKGs not here yet (reg_get).
+# cache_fetch PKG...: the images of PKGs not here yet (reg_get), each of
+# the size its line or the cache gave (pkg_img_size).
 cache_fetch() {
     local pkg digest img
     local -a get=()
@@ -2172,8 +2184,12 @@ cache_fetch() {
         then
             fatal "cache: no image checksum for $pkg"
         fi
+        if test -z "${pkg_img_size[$pkg]:-}"
+        then
+            fatal "cache: no image size for $pkg (its line has no X-fluffy.size)"
+        fi
         pkg_image img "$pkg"
-        get+=("$img" "$digest")
+        get+=("$img" "$digest" "${pkg_img_size[$pkg]:-}")
     done
     reg_get "${get[@]}"
 }
@@ -2372,7 +2388,7 @@ cmd_build() {
             then
                 fatal "$q's line after its build names no image by its sha256: ${built[src]}"
             fi
-            pkg_img_chk["$q"]="${built[img]}" plan_state["$q"]=here
+            pkg_img_chk["$q"]="${built[img]}" pkg_img_size["$q"]="${built[size]}" plan_state["$q"]=here
         done
         dlcall mnt_free_table "$t"
     done
@@ -2496,7 +2512,7 @@ native_targets() {
 # native-1's or cross's, world_finals), where it is from (mount_src's,
 # less its name), its mount point's name, its image (named by its sha256:
 # no build here can replace it) and that sha256, as from, name, src and
-# img.
+# img, and its size (X-fluffy.size) as size.
 input_line() {
     local -n __il="$4" __il_built="$3"
     local -A __il_l=()
@@ -2518,7 +2534,7 @@ input_line() {
         fatal "native: /sw/${__il[name]}'s line names no image by its sha256: ${__il_l[src]}"
     fi
     # (In the store, by its name, whatever directory a world's line gives.)
-    __il[fs]="${__il_l[fs]}" __il[src]="/var/sw/${__il_l[src]##*/}" __il[img]="${__il_l[img]}"
+    __il[fs]="${__il_l[fs]}" __il[src]="/var/sw/${__il_l[src]##*/}" __il[img]="${__il_l[img]}" __il[size]="${__il_l[size]}"
 }
 
 # native_inputs PKG: the lines PKG's build mounts (input_line), as
@@ -2534,11 +2550,18 @@ native_inputs() {
     for m in ${pkg_mounts[$1]}
     do
         input_line "$1" "$m" names input
-        if ! check_sha256 "${input[src]}" "${input[img]}" && ! cache_enabled
+        if ! check_sha256 "${input[src]}" "${input[img]}"
         then
-            fatal "native: ${input[src]}, /sw/${input[name]}'s image (${input[from]}), is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+            if ! cache_enabled
+            then
+                fatal "native: ${input[src]}, /sw/${input[name]}'s image (${input[from]}), is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
+            fi
+            if test -z "${input[size]}"
+            then
+                fatal "native: /sw/${input[name]}'s line (${input[from]}) has no X-fluffy.size"
+            fi
+            get+=("${input[src]}" "${input[img]}" "${input[size]}")
         fi
-        get+=("${input[src]}" "${input[img]}")
         # The line as it is, its image the store's, mounted at /sw/NAME.
         table_add line "$t" "${input[fs]}"
         call mnt_fs_set_source "$line" "string:${input[src]}"
@@ -2732,7 +2755,7 @@ plan_fetch() {
 plan_line() {
     local img
     pkg_image img "$3"
-    fstab_line "$1" "$2" "$3" "$img" "${pkg_needs[$3]}" "${pkg_recipe_chk[$3]}"
+    fstab_line "$1" "$2" "$3" "$img" "${pkg_img_size[$3]:-}" "${pkg_needs[$3]}" "${pkg_recipe_chk[$3]}"
 }
 
 # plan_register PKG...: PKGs' lines in the fstab made from the plan
@@ -2802,7 +2825,7 @@ pkg_tag() {
 plan_resolve() {
     local pkg chk b ready tag t mime="$FSTAB.recipe.$$" pass=1 q suffix all
     local -a ask=() tags=() made=()
-    local -A lines=() found=() l=() img=()
+    local -A lines=() found=() sizes=() l=() img=() size=()
     table_load t "$FSTAB"
     table_names lines "$t"
     while test -n "$pass"
@@ -2833,7 +2856,7 @@ plan_resolve() {
             format_recipe_mime "$pkg" > "$mime"
             read -r chk _ < <(sha256sum < "$mime")
             made=("$pkg" ${pkg_parts[$pkg]:-})
-            all=1 img=()
+            all=1 img=() size=()
             for q in "${made[@]}"
             do
                 pkg_recipe_chk["$q"]="$chk"
@@ -2841,7 +2864,7 @@ plan_resolve() {
                 if test -n "${l[img]}" && test "${l[chk]}" == "$chk" &&
                     { test -n "$ci_mode" || check_sha256 "${l[src]}" "${l[img]}" || cache_enabled; }
                 then
-                    img["$q"]="${l[img]}"
+                    img["$q"]="${l[img]}" size["$q"]="${l[size]}"
                 else
                     all=""
                 fi
@@ -2850,7 +2873,7 @@ plan_resolve() {
             do
                 if test -n "$all"
                 then
-                    pkg_img_chk["$q"]="${img[$q]}" plan_state["$q"]=line
+                    pkg_img_chk["$q"]="${img[$q]}" pkg_img_size["$q"]="${size[$q]}" plan_state["$q"]=line
                 else
                     plan_state["$q"]=build
                 fi
@@ -2871,7 +2894,7 @@ plan_resolve() {
         done
         if (( ${#ask[@]} > 0 ))
         then
-            pass=1 found=()
+            pass=1 found=() sizes=()
             tags=()
             for pkg in "${ask[@]}"
             do
@@ -2885,7 +2908,7 @@ plan_resolve() {
                 done
             done
             mkdir "$mime.d"
-            reg_image_digests found "$mime.d" "${tags[@]}"
+            reg_image_digests found sizes "$mime.d" "${tags[@]}"
             rmdir "$mime.d"
             for pkg in "${ask[@]}"
             do
@@ -2908,7 +2931,7 @@ plan_resolve() {
                     for q in "${made[@]}"
                     do
                         pkg_tag tag "$q" "$suffix"
-                        pkg_img_chk["$q"]="${found[$tag]}" plan_state["$q"]=cache cache_tag["$q"]="$tag"
+                        pkg_img_chk["$q"]="${found[$tag]}" pkg_img_size["$q"]="${sizes[$tag]}" plan_state["$q"]=cache cache_tag["$q"]="$tag"
                         cache_seen "$tag" "${found[$tag]}"
                     done
                     break
@@ -3432,7 +3455,7 @@ cmd_deploy() {
     then
         fatal "$usage"
     fi
-    local target="$1" system=system name src img fstab dst
+    local target="$1" system=system name src img fstab dst size
     local -a sys_set=() get=() named=()
     local -A lines=() file=() sum=() groups=()
     shift
@@ -3466,7 +3489,11 @@ cmd_deploy() {
             then
                 fatal "deploy: $src, the image $name's line names, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
             fi
-            get+=("$src" "$img")
+            if ! get_fs_opt "${lines[$name]}" X-fluffy.size size
+            then
+                fatal "deploy: $name's line has no X-fluffy.size"
+            fi
+            get+=("$src" "$img" "$size")
         fi
     done
     reg_get "${get[@]}"
