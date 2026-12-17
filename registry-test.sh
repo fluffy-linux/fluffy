@@ -230,6 +230,8 @@ point w-otherpkg
 expect 1 "swctl: the world's line of zed names another package's image" upgrade
 point w-noheader
 expect 1 "is no world manifest" upgrade
+point w-format2
+expect 1 "is a world of format 2; this swctl reads format 3" upgrade
 point w-nolayer
 expect 1 "has no fstab layer" upgrade
 point w-nosig

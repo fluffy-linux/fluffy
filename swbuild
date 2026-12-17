@@ -1,6 +1,6 @@
 #!/sw/bash/bin/bash
 
-# swbuild - build Fluffy Linux packages as squashfs images, and mount them
+# swbuild - build Fluffy Linux packages as erofs images, and mount them
 
 set -euo pipefail
 
@@ -378,7 +378,7 @@ setup() {
 # (build --defer-check), for check.
 store="$checkout/work/sw"
 FSTAB=/var/sw/fstab
-tree_file=/var/sw/tree.squashfs
+tree_file=/var/sw/tree.erofs
 # ARCHIVES: entries of CHECKSUM URL [DIRECTORY]; a checksum (40 or 64 hex
 # digits) starts each, so an entry ends at the next one.  The first entry
 # is the source itself and takes no DIRECTORY.
@@ -936,7 +936,7 @@ fstab_line() {
     fi
     call mnt_fs_set_source "$fs" "string:$4"
     call mnt_fs_set_target "$fs" "string:/sw/$name"
-    call mnt_fs_set_fstype "$fs" "string:squashfs"
+    call mnt_fs_set_fstype "$fs" "string:erofs"
     call mnt_fs_set_options "$fs" "string:${needs:+X-fluffy.needs=\"$needs\",}X-fluffy.recipe-checksum=$7,X-fluffy.size=$5"
 }
 
@@ -1008,7 +1008,7 @@ mount_pkgs() {
         fs_str "${lines[$name]}" source src
         if ! test -f "$src"
         then
-            fatal "squashfs file not found: $src"
+            fatal "image not found: $src"
         fi
     done
 
@@ -1188,7 +1188,7 @@ host_bash() {
 # place), and with it what setup's cover bound back from the root's own
 # file system (cover_binds), DIR the working directory, /tmp, /var/tmp
 # and /dev/shm tmpfs.  The store, /var/sw, a mount of its own, stays
-# writable for squashfs_exec, as root: a phase's build user can't write
+# writable for image_exec, as root: a phase's build user can't write
 # it.
 sandbox_root() {
     local d
@@ -1282,7 +1282,7 @@ phase_mounts() {
     fi
     if test "$phase" == "CHECK"
     then
-        # A deferred check's lower layer, the tree's squashfs, is another
+        # A deferred check's lower layer, the tree's image, is another
         # file system than the upper one: only xino makes readdir's d_ino
         # and stat's st_ino agree (glibc's posix/tst-dir compares them).
         local xino=""
@@ -1339,11 +1339,11 @@ lockdown_exec() (
     "$@"
 )
 
-# squashfs_exec STEP [ARG...]: STEP ARGs, as root, in a sandbox
+# image_exec STEP [ARG...]: STEP ARGs, as root, in a sandbox
 # (sandbox_ns), with the store, /var/sw, writable, where STEP writes (an
 # image, the deferred tree), and /sw as it is: the build tool's tree
 # (SWBUILD and all it NEEDS, build_in_root's), or none (the host's tools).
-squashfs_exec() (
+image_exec() (
     local wd="$PWD"
     sandbox_ns
     sandbox_root "$wd"
@@ -1412,15 +1412,38 @@ clear_work() (
     rm -rf "$work_dir"/{src,installed,parts,test-results,test-work}
 )
 
-# squash_images DIR NEW...: for each DIR, what INSTALL installed into a
-# package's root, the image NEW, as it installed it (what a package
-# doesn't ship, its recipe deletes: drop.common).
-squash_images() {
+# How swbuild makes an erofs image (mkfs.erofs), the same everywhere:
+# 4 KiB blocks; zstd at level 15 in clusters of up to 128 KiB, files'
+# tails packed into the clusters (ztailpacking) and small files and
+# tails together into a packed inode (fragments); no -Ededupe, which
+# turns mkfs.erofs's threads off for 0.6% (NOTES, "Packages are erofs
+# images").
+erofs_block=(-b4096)
+erofs_zip=(-zzstd,level=15 -C131072 -Eztailpacking,fragments)
+
+# make_images DIR IMAGE PKG...: for each PKG, what INSTALL installed
+# into its root, DIR, as the image IMAGE, as it installed it (what a
+# package doesn't ship, its recipe deletes: drop.common).  Byte for byte
+# reproducible: every file root's and of time 1 (-T1, which
+# SOURCE_DATE_EPOCH is too), the file system's UUID zero, under
+# sandbox_env's umask 022 (Fluffy's erofs-utils gives the special
+# inodes a fixed mode anyway), whatever the order of the tree's files or
+# the number of mkfs.erofs's threads.  One special case, the linux
+# package: its image is not compressed, since grub boots the kernel
+# straight from it (write_grub) and grub's erofs reads only uncompressed
+# images.
+make_images() {
+    local -a zip
     while (( $# > 0 ))
     do
+        zip=("${erofs_zip[@]}")
+        if test "$3" == linux
+        then
+            zip=()
+        fi
         rm -f "$2"
-        mksquashfs "$1" "$2" -all-root -comp zstd -quiet -no-progress
-        shift 2
+        mkfs.erofs --quiet "${erofs_block[@]}" -T1 -U 00000000-0000-0000-0000-000000000000 --all-root "${zip[@]}" "$2" "$1"
+        shift 3
     done
 }
 
@@ -1464,7 +1487,7 @@ check_tree() {
         as_root
         clear_work
         mkdir -p "$work_dir/src"
-        mount_squashfs "$tree_file" "$work_dir/src" ro,nodev,nosuid
+        mount_image "$tree_file" "$work_dir/src"
     }
     run_phase TREE mount_tree
     cd "$src_dir"
@@ -1560,10 +1583,13 @@ fetch_sources() {
     )
 }
 
-# squash_tree (TREE): $work_dir/src as MAKE left it, as tree_file.
-squash_tree() {
+# make_tree (TREE): $work_dir/src as MAKE left it, as tree_file: its
+# files' owners and times kept (no -T, no --all-root, no
+# SOURCE_DATE_EPOCH, to which mkfs.erofs would clamp every time).
+make_tree() {
     unset SOURCE_DATE_EPOCH
-    mksquashfs "$work_dir/src" "$tree_file" -noappend -comp zstd -quiet -no-progress
+    rm -f "$tree_file"
+    mkfs.erofs --quiet "${erofs_block[@]}" "${erofs_zip[@]}" "$tree_file" "$work_dir/src"
 }
 
 # package_image (PACKAGE): for the package and each part, the notices
@@ -1574,7 +1600,7 @@ squash_tree() {
 # too: each is a package, shipped on its own.)
 package_image() {
     local img_chk img i part dir
-    local -a pkgs=("$pkg") dirs=("$work_dir/installed") needs=("${NEEDS[*]}") lines=() squash=()
+    local -a pkgs=("$pkg") dirs=("$work_dir/installed") needs=("${NEEDS[*]}") lines=() images=()
     for part in "${recipe_parts[@]}"
     do
         pkgs+=("$pkg-$part") dirs+=("$work_dir/parts/$part") needs+=("${recipe_part_needs[$part]}")
@@ -1591,25 +1617,25 @@ package_image() {
             done
         )
     fi
-    # Each image, until its sha256 names it, PKG-VERSION.squashfs.new: all
+    # Each image, until its sha256 names it, PKG-VERSION.erofs.new: all
     # in one sandbox.
     for i in "${!pkgs[@]}"
     do
-        squash+=("${dirs[i]}" "/var/sw/${pkgs[i]}-$VERSION.squashfs.new")
+        images+=("${dirs[i]}" "/var/sw/${pkgs[i]}-$VERSION.erofs.new" "${pkgs[i]}")
     done
-    squashfs_exec squash_images "${squash[@]}"
+    image_exec make_images "${images[@]}"
     (
         as_root
         for i in "${!pkgs[@]}"
         do
             # Named by its sha256 (image_path); the same image keeps its file.
-            sha256_hash "/var/sw/${pkgs[i]}-$VERSION.squashfs.new" img_chk
+            sha256_hash "/var/sw/${pkgs[i]}-$VERSION.erofs.new" img_chk
             image_path img "${pkgs[i]}" "$VERSION" "$img_chk"
             if check_sha256 "$img" "$img_chk"
             then
-                rm -f "/var/sw/${pkgs[i]}-$VERSION.squashfs.new"
+                rm -f "/var/sw/${pkgs[i]}-$VERSION.erofs.new"
             else
-                mv -f "/var/sw/${pkgs[i]}-$VERSION.squashfs.new" "$img"
+                mv -f "/var/sw/${pkgs[i]}-$VERSION.erofs.new" "$img"
             fi
             lines+=("${pkgs[i]}" "$img" "${needs[i]}")
         done
@@ -1677,14 +1703,14 @@ build_single_pkg() {
         lockdown MAKE
         # --defer-check: CHECK in its own step, on a snapshot of all of
         # $work_dir/src as MAKE left it, before INSTALL can touch it.  Not
-        # -all-root: CHECK runs as the build user through its overlay.  No
-        # SOURCE_DATE_EPOCH, to which mksquashfs would clamp every time.
+        # --all-root: CHECK runs as the build user through its overlay.  No
+        # SOURCE_DATE_EPOCH, to which mkfs.erofs would clamp every time.
         if test "$ci_mode" != "defer"
         then
             run_checks
         elif declare -F CHECK > /dev/null
         then
-            run_phase TREE squashfs_exec squash_tree
+            run_phase TREE image_exec make_tree
         fi
         lockdown INSTALL
         run_phase PACKAGE package_image
@@ -1694,9 +1720,10 @@ build_single_pkg() {
 
 # The image format: what swbuild itself puts into or leaves out of every
 # image (2: no documentation; 3: licence and notice files; 4: nothing
-# left out, the documentation the recipe's to delete, drop.common).  It
-# is in every recipe checksum, so raising it rebuilds every package.
-fluffy_image_format=4
+# left out, the documentation the recipe's to delete, drop.common; 5:
+# erofs, not squashfs: make_images).  It is in every recipe checksum, so
+# raising it rebuilds every package.
+fluffy_image_format=5
 
 # format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's
 # recipe checksum: a MIME multipart of the recipe, the sha256s of the files
@@ -3066,6 +3093,23 @@ plan_native_from() {
     then
         fatal "$1: a native $1 takes the cross world's fstab (--cross FSTAB)"
     fi
+    # A native-1 of another world format than libfluffy's (an older one:
+    # its images SquashFS, its lines without sizes) is as if it had no
+    # lines, and the build is seeded from the cross world, as a branch's
+    # first native build is; ci/worlds.py pins none such.
+    local t n1_format now_format
+    if test -n "$native_1"
+    then
+        table_load t "$native_1"
+        dlcall -r int -n n1_format fl_world_format "$t"
+        dlcall -r int -n now_format fl_world_format_current
+        dlcall mnt_free_table "$t"
+        if test "$n1_format" != "$now_format"
+        then
+            log "native-1, $native_1, is a world of format ${n1_format#int:}, not ${now_format#int:}: not taken, as at bootstrap"
+            native_1=""
+        fi
+    fi
     if test -n "$native_1"
     then
         world_finals world_n1 "$native_1"
@@ -3074,22 +3118,11 @@ plan_native_from() {
         # renamed) is as if native-1 had none, and taken as any such
         # (rule 2, else cross), its next round converging again (the user,
         # 2026-12-07: "per dependency" and not only "per package").
-        # So does one without its image's size (X-fluffy.size: every line
-        # swbuild writes has it since 2026-12-17, and a native-1 line's
-        # image is fetched by it): a world written before is as if it had
-        # no lines, and the build is seeded from the cross world, as a
-        # branch's first native build is.
-        local n size
-        local -a needs=() now=() unsized=()
+        local n
+        local -a needs=() now=()
         local -A had=()
         for name in "${!world_n1[@]}"
         do
-            if ! get_fs_opt "${world_n1[$name]}" X-fluffy.size size
-            then
-                unsized+=("$name")
-                unset 'world_n1[$name]'
-                continue
-            fi
             fs_needs needs "${world_n1[$name]}"
             now=(${pkg_needs[$name]:-})
             had=()
@@ -3108,10 +3141,6 @@ plan_native_from() {
                 unset 'world_n1[$name]'
             fi
         done
-        if (( ${#unsized[@]} > 0 ))
-        then
-            log "native-1's lines of ${#unsized[@]} packages give no X-fluffy.size (written before sizes): not taken from native-1"
-        fi
     fi
     world_finals world_cross "$cross_world"
     # The cross order: each recipe's cross ancestors, by pair.

@@ -17,7 +17,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#include <sys/sysmacros.h>
 #include "libfluffy-core.h"
 #include "libfluffy-private.h"
 
@@ -202,16 +201,17 @@ void fl_human(char *buf, size_t len, double b)
         snprintf(buf, len, "%.0f KiB", b / (1 << 10));
 }
 
-/* A package's image is PKG-VERSION.SHA256.squashfs (its sha256 in its
+/* A package's image is PKG-VERSION.SHA256.erofs (its sha256 in its
  * name: two builds of one version never share a file), VERSION after the
- * last -: PKG-2x-1.0.SUM.squashfs is PKG-2x's. */
+ * last -: PKG-2x-1.0.SUM.erofs is PKG-2x's. */
+#define IMAGE_EXT ".erofs"
 int fl_image_parts(const char *image, char **pkg, char **ver, char **sum)
 {
     const char *b = fl_base_name(image);
-    size_t n = strlen(b);
-    if (n < 9 || strcmp(b + n - 9, ".squashfs"))
+    size_t n = strlen(b), e = strlen(IMAGE_EXT);
+    if (n < e || strcmp(b + n - e, IMAGE_EXT))
         return -1;
-    n -= 9;
+    n -= e;
     const char *dot = memrchr(b, '.', n);
     if (!dot || !is_hex64(dot + 1, (size_t)(b + n - dot - 1)))
         return -1;
@@ -232,7 +232,7 @@ int fl_image_parts(const char *image, char **pkg, char **ver, char **sum)
  * store, which swbuild binds there; /sw is only ever the mounted tree. */
 char *fl_image_path(const char *pkg, const char *ver, const char *sum)
 {
-    return fmt("/var/sw/%s-%s.%s.squashfs", pkg, ver, sum);
+    return fmt("/var/sw/%s-%s.%s" IMAGE_EXT, pkg, ver, sum);
 }
 
 char *fl_image_parts_text(const char *image)
@@ -254,26 +254,57 @@ int fl_is_group_target(const char *target)
     return target[0] != '/';
 }
 
-char *fl_backing_file(const char *dir)
+/* unescape: S as mountinfo writes it, a space, tab, newline or backslash
+ * as \ and three octal digits, decoded in place. */
+static void unescape(char *s)
 {
-    struct stat st;
-    char path[128], file[4096];
-    if (stat(dir, &st) < 0)
+    char *o = s;
+    for (; *s; s++, o++) {
+        if (s[0] == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7' && s[3] >= '0' &&
+            s[3] <= '7') {
+            *o = (char)((s[1] - '0') << 6 | (s[2] - '0') << 3 | (s[3] - '0'));
+            s += 3;
+        } else {
+            *o = *s;
+        }
+    }
+    *o = '\0';
+}
+
+int fl_mount_sources(const char *mountinfo, struct fl_map *sources)
+{
+    FILE *f = fopen(mountinfo, "re");
+    char *line = NULL;
+    size_t cap = 0;
+    if (!f)
+        return fl_fail("%s: %s", mountinfo, strerror(errno));
+    /* "ID PARENT MAJ:MIN ROOT MOUNTPOINT OPTIONS [OPTIONAL...] - TYPE
+     * SOURCE SUPEROPTIONS" (proc(5)): the source is the second field
+     * after the lone "-". */
+    while (getline(&line, &cap, f) > 0) {
+        char *save, *id = strtok_r(line, " \n", &save), *field;
+        while ((field = strtok_r(NULL, " \n", &save)) && strcmp(field, "-"))
+            ;
+        if (!id || !field || !strtok_r(NULL, " \n", &save) || !(field = strtok_r(NULL, " \n", &save)))
+            continue;
+        unescape(field);
+        fl_map_put(sources, id, sdup(field));
+    }
+    free(line);
+    fclose(f);
+    return 0;
+}
+
+char *fl_mounted_image(const struct fl_map *sources, const char *dir)
+{
+    struct statx stx;
+    char id[32];
+    if (statx(AT_FDCWD, dir, 0, STATX_MNT_ID, &stx) < 0 || !(stx.stx_mask & STATX_MNT_ID) ||
+        !(stx.stx_attributes & STATX_ATTR_MOUNT_ROOT))
         return NULL;
-    snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/loop/backing_file", major(st.st_dev), minor(st.st_dev));
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return NULL;
-    ssize_t n = read(fd, file, sizeof(file) - 1);
-    close(fd);
-    if (n < 0)
-        return NULL;
-    while (n > 0 && file[n - 1] == '\n')
-        n--;
-    file[n] = '\0';
-    if (n > 10 && !strcmp(file + n - 10, " (deleted)"))
-        file[n - 10] = '\0';
-    return sdup(file);
+    snprintf(id, sizeof(id), "%llu", (unsigned long long)stx.stx_mnt_id);
+    const char *src = fl_map_get(sources, id);
+    return src ? sdup(src) : NULL;
 }
 
 int fl_same_image(const char *a, const char *b)

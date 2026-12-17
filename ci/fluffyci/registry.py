@@ -219,19 +219,20 @@ class Registry:
     def unpack(self, line, dest):
         """The package of the fstab line line (fluffyci.fstab's): its
         image fetched by the sha256 the line names (blob), unpacked into
-        dest, which must not be there (unsquashfs: the files as
-        /sw/<package> holds them), and not kept.  The kernel and SDK a
+        dest, which must not be there (fsck.erofs, which checks every
+        file as it extracts it: the files as /sw/<package> holds them,
+        without extended attributes), and not kept.  The kernel and SDK a
         browser pins beside Unkernel's seed (fluffyci.pinned) are
         packages' files, read so."""
-        img = dest + ".squashfs"
+        img = dest + ".erofs"
         self.blob("sha256:" + line["image"], img)
-        if subprocess.run(["unsquashfs", "-q", "-n", "-d", dest, img]).returncode != 0:
-            fatal(f"{self.what}: unsquashfs of {line['package']}'s image failed")
+        if subprocess.run(["fsck.erofs", "-d0", f"--extract={dest}", img]).returncode != 0:
+            fatal(f"{self.what}: fsck.erofs --extract of {line['package']}'s image failed")
         os.remove(img)
 
     def digest(self, tag):
         """The image a tag names, the digest of its manifest's first layer
-        (the squashfs; a world's fstab), or None when the registry has no
+        (the image; a world's fstab), or None when the registry has no
         such tag; fatal on any other answer."""
         status, _, body = self.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
         if status == 404:

@@ -12,7 +12,7 @@
  * selection of it. */
 static void make_root(void)
 {
-    const char *world = "# fluffy-world 2\n# commit 0123456789abcdef0123456789abcdef01234567\n"
+    const char *world = "# fluffy-world 3\n# commit 0123456789abcdef0123456789abcdef01234567\n"
                         "# created 2026-12-16T00:00:00Z\n# branch main\n# mode native\n";
     const char *lines[] = { "glibc-2.44 glibc bash,libgcc", "libgcc-16.2.0 libgcc glibc", "bash-5.3 bash glibc,readline",
                             "readline-8.3 readline glibc", "vim-9.2 vim bash,glibc", "linux-7.3.8 linux ",
@@ -30,9 +30,9 @@ static void make_root(void)
         sscanf(lines[i], "%63s %63s %63s", img, name, needs);
         char *opt = *needs ? xasprintf("X-fluffy.needs=\"%s\",X-fluffy.size=%zu", needs, 4096 * (i + 1))
                            : xasprintf("X-fluffy.size=%zu", 4096 * (i + 1));
-        fprintf(w, "/var/sw/%s.%064d.squashfs /sw/%s squashfs %s 0 0\n", img, (int)i, name, opt);
+        fprintf(w, "/var/sw/%s.%064d.erofs /sw/%s erofs %s 0 0\n", img, (int)i, name, opt);
         if (strcmp(name, "vim"))
-            fprintf(s, "/var/sw/%s.%064d.squashfs /sw/%s squashfs %s 0 0\n", img, (int)i, name, opt);
+            fprintf(s, "/var/sw/%s.%064d.erofs /sw/%s erofs %s 0 0\n", img, (int)i, name, opt);
         free(opt);
     }
     fputs("ghcr.io/fluffy-linux/sw:main\n", src);

@@ -19,7 +19,8 @@ branch), into DIR/native-1.fstab and DIR/cross.fstab, beside its
 signature (.sig); and the record, a line "NAME TAG DIGEST" per world (its
 manifest's digest), printed, which the plan step stores as the build's
 meta-data worlds.  With no native world of the branch yet (bootstrap),
-native-1 is left out.  native-1 is the machine's world (world's): a
+or one of another format than this checkout's (fluffyci.world.FORMAT_N:
+an older one, which nothing reads), native-1 is left out.  native-1 is the machine's world (world's): a
 package only another end state's plan has (unkernel-world's, built on
 aarch64 too) is built in the build by rule A's (2), a cache hit when
 nothing it mounts changed.
@@ -87,8 +88,16 @@ def pin(reg, d):
     out, a = [], world.arch()
     btag = world.branch_tag(branch, "native", a)
     status, _, _ = reg.get(f"manifests/{btag}", registry.MANIFEST_TYPES)
-    if status == 200:
-        digest, head = world.fetch(reg, btag, os.path.join(d, "native-1.fstab"), {"mode": "native", "branch": branch})
+    f = os.path.join(d, "native-1.fstab")
+    # (A world of another format, an older one's, signed or not: as none,
+    # bootstrap's; no world of an older format is read.)
+    if status == 200 and not world.get(reg, btag, f) and os.path.exists(f) and \
+            world.format_of(f) not in (None, world.FORMAT_N):
+        log(f"worlds: {btag} is a world of format {world.format_of(f)}, not {world.FORMAT_N}: no native-1, as at bootstrap")
+        for x in (f, f + ".sig"):
+            os.remove(x)
+    elif status == 200:
+        digest, head = world.fetch(reg, btag, f, {"mode": "native", "branch": branch})
         tag = world.commit_tag(head["commit"], "native", a)
         if reg.manifest(tag)[0] != digest:
             fatal(f"worlds: {btag} names a world that isn't {tag}'s")

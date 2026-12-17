@@ -95,9 +95,9 @@ def _checksum(path, fs, key):
     return s
 
 
-# An image's file name, PKG-VERSION.SHA256.squashfs, as swbuild names it
+# An image's file name, PKG-VERSION.SHA256.erofs, as swbuild names it
 # (common.sh's image_path): its package and sha256 are in it.
-IMAGE = re.compile(r"(.+)-([^-]+)\.([0-9a-f]{64})\.squashfs")
+IMAGE = re.compile(r"(.+)-([^-]+)\.([0-9a-f]{64})\.erofs")
 
 
 def image_parts(source):

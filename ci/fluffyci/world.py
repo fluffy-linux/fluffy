@@ -19,7 +19,8 @@ from . import REPO, fatal, fstab
 # NATIVE_KEYS: the worlds its build was pinned to (native-1's commit, -
 # at bootstrap, or seed when its build seeded itself; cross's), and the mount points its builds took from each
 # (comma-separated, - for none), its own builds' included.
-FORMAT = "# fluffy-world 2"
+FORMAT_N = 3  # erofs images since 2026-12-17 (2: SquashFS); libfluffy's FL_WORLD_FORMAT reads it
+FORMAT = f"# fluffy-world {FORMAT_N}"
 KEYS = ("commit", "created", "branch", "mode", "targets")
 NATIVE_KEYS = ("native-1", "cross", "from-native-1", "from-here", "from-cross")
 # The machines CI builds on, as swbuild names them (bash's HOSTTYPE,
@@ -134,6 +135,13 @@ def keys():
     if not k:
         fatal("world: no trusted keys (/etc/sw/*.fstab.pub)")
     return k
+
+
+def format_of(path):
+    """The format of the world manifest at path, its first line's N
+    ("# fluffy-world N"); None if it has none."""
+    m = re.fullmatch(r"# fluffy-world ([1-9][0-9]*)", fstab.read(path)[0].split("\n")[0])
+    return int(m.group(1)) if m else None
 
 
 def verify(path, sig):

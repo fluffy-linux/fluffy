@@ -7,26 +7,27 @@
 #
 # No initramfs: the kernel itself mounts / (btrfs), /dev, and the root
 # disk's driver must be built in, and swmount, PID 1, mounts the
-# packages (squashfs on loop devices) before any module can load.
+# packages (erofs images, each straight from its file) before any module
+# can load.
 #
 # / is btrfs (Fluffy is btrfs only: swctl's snapshots).
 CONFIG_BTRFS_FS=y
 # ACLs on / (acl's setfacl, in base's closure).
 CONFIG_BTRFS_FS_POSIX_ACL=y
-# Every package is a squashfs image, compressed with zstd (swbuild's
-# mksquashfs), mounted read-only on a loop device of swmount's.
-CONFIG_SQUASHFS=y
-CONFIG_SQUASHFS_ZSTD=y
-CONFIG_SQUASHFS_XATTR=y
-CONFIG_SQUASHFS_FILE_DIRECT=y
-# Decompressors shared by every mount, one per CPU, each made the first
-# time its CPU decompresses (our branch's SQUASHFS_COMPILE_DECOMP_SHARED):
-# a package is a mount, and DECOMP_MULTI's decompressors, one at least a
-# mount (zstd's for 128K blocks about 600K), were most of what a mount
-# cost (x86_64 under QEMU, 2 GiB: 1,700 mounts before, over 12,000 now).
-CONFIG_SQUASHFS_COMPILE_DECOMP_SHARED=y
-CONFIG_SQUASHFS_ZLIB=y
-CONFIG_SQUASHFS_XZ=y
+# Every package is an erofs image (swbuild's make_images), mounted
+# read-only by swmount.
+CONFIG_EROFS_FS=y
+# Straight from the image's file, no loop device (swmount's mount_line,
+# libfluffy's fl_mount_image): a package is a mount, and thousands are
+# the aim.
+CONFIG_EROFS_FS_BACKED_BY_FILE=y
+# Compressed with zstd (make_images's -zzstd), but for the linux
+# package's own image, which grub reads.
+CONFIG_EROFS_FS_ZIP=y
+CONFIG_EROFS_FS_ZIP_ZSTD=y
+# Loop devices for disk images alone, never for a package: a Fluffy that
+# tests Fluffy (boot-test.sh and install-test.sh, by common.sh's
+# attach_image; ci/unkernel-seed's seed and sprout).
 CONFIG_BLK_DEV_LOOP=y
 # The kernel's devtmpfs, mounted on /dev before /swmount runs.
 CONFIG_DEVTMPFS=y

@@ -10,7 +10,7 @@
 #      readopted, unchanged mounts carried over); a refused change and a
 #      no-op change, neither leaving a snapshot; a second swctl waiting
 #      for the first's lock; a change killed after its commit made live
-#      by swctl apply; one loop device more for which, the older
+#      by swctl apply; one mount more for which, the older
 #      generations' sessions given it too, kept by them after it is
 #      removed; five snapshots kept; a new linux mounted by swctl
 #      apply, its kernel the next boot's; the kernel's own module
@@ -156,7 +156,7 @@ then
 fi
 table_load t "$mnt/etc/sw/fstab"
 table_save "$t" "$out"
-images=("$mnt"/var/sw/*.squashfs)
+images=("$mnt"/var/sw/*.erofs)
 if ! test -e "${images[0]}"
 then
     images=()
@@ -334,16 +334,44 @@ pid1_was="$(pid1_start)"
 pid1_same() { test "$(pid1_start)" == "$pid1_was"; }
 # ns PID: PID's mount namespace.
 ns() { readlink "/proc/$1/ns/mnt"; }
-# dev PATH: the device PATH is on (a package's: its loop device).
+# dev PATH: the device PATH is on (a package's: its erofs superblock's,
+# one for each mount of an image made anew, which a clone of the mount
+# and a namespace's copy of it share).
 dev() { stat -L -c %d "$1"; }
+# erofs_mounts MOUNTINFO...: each erofs mount the mountinfo files list,
+# as "MAJ:MIN SOURCE" (proc(5): the type and source follow the "-").
+erofs_mounts() {
+    local -a f
+    local i
+    cat -- "$@" 2> /dev/null | while read -r -a f
+    do
+        for (( i = 6; i + 2 < ${#f[@]}; i++ ))
+        do
+            if test "${f[i]}" == -
+            then
+                if test "${f[i+1]}" == erofs
+                then
+                    echo "${f[2]} ${f[i+2]}"
+                fi
+                break
+            fi
+        done
+    done
+}
 # image_name PATH: the file name of the image the package mounted on PATH
-# is from (its loop device's backing file, " (deleted)" dropped).
+# (in PID 1's mount namespace, or one it shares) is from: its mount's
+# source, the image's path as swmount mounted it.
 image_name() {
-    local d f
+    local d m src
     d="$(stat -L -c %Hd:%Ld "$1")"
-    f="$(< "/sys/dev/block/$d/loop/backing_file")"
-    f="${f% (deleted)}"
-    echo "${f##*/}"
+    while read -r m src
+    do
+        if test "$m" == "$d"
+        then
+            echo "${src##*/}"
+            return 0
+        fi
+    done < <(erofs_mounts /proc/1/mountinfo)
 }
 # source_of FSTAB MOUNTPOINT: the image FSTAB's line of MOUNTPOINT names
 # (fstab_source); 1 without one.
@@ -531,7 +559,7 @@ fstab_tree() {
 image_has() {
     local d r=1
     d="$(mktemp -d)"
-    mount -t squashfs -o ro "$1" "$d"
+    mount -t erofs -o ro "$1" "$d"
     if test "$(sha256sum < "$d/$2")" == "$(sha256sum < "$3")"
     then
         r=0
@@ -917,7 +945,7 @@ echo "$which_img" > /root/install-test-which.path
 
 # A change whose tree won't mount is refused before its commit, and
 # leaves no snapshot: which's image spoiled (its first 4 KiB, the
-# squashfs superblock), swctl add which fails at its check.
+# erofs superblock among them), swctl add which fails at its check.
 cp -a /root/install-test-which "$which_img"
 dd if=/dev/zero of="$which_img" bs=4096 count=1 conv=notrunc status=none
 fstab_was="$(< /etc/sw/fstab)" was="$(ns 1)" n="$(snapshots)"
@@ -1007,35 +1035,42 @@ whole
 running "after swctl apply"
 
 # A change costs what it changes: swctl add which (which NEEDS glibc
-# alone) takes one loop device more, every other package's mount carried
-# over (glibc's the same device), and the older generations given which
+# alone) takes one mount more, every other package's mount carried over
+# (glibc's the same superblock), and the older generations given which
 # share it; it is freed once no generation has which.  (The count of all
-# loop devices changes as older generations end: an undo that brings
+# erofs superblocks changes as older generations end: an undo that brings
 # world back gives world to udevd's, below.)
-loops() {
-    local f n=0
-    for f in /sys/block/loop*/loop/backing_file
+# sbs: how many erofs superblocks there are, each /sys/fs/erofs/MAJ:MIN:
+# one for each mount of an image made anew.
+sbs() {
+    local -a s=(/sys/fs/erofs/*:*)
+    if test -e "${s[0]}"
+    then
+        echo "${#s[@]}"
+    else
+        echo 0
+    fi
+}
+# sbs_of NAME: how many erofs superblocks are of the image file NAME, by
+# the mounts of every mount namespace a process is in; one no process
+# mounts counted too (it may be NAME's).
+sbs_of() {
+    local p m src f n=0
+    local -A spaces=() named=()
+    for p in /proc/[0-9]*
     do
-        if test -e "$f"
+        if m="$(readlink "$p/ns/mnt" 2> /dev/null)"
         then
-            n=$(( n + 1 ))
+            spaces["$m"]="$p/mountinfo"
         fi
     done
-    echo "$n"
-}
-# loops_of NAME: how many loop devices have the image file NAME behind
-# them, deleted or not.
-loops_of() {
-    local f b n=0
-    for f in /sys/block/loop*/loop/backing_file
+    while read -r m src
     do
-        if ! test -e "$f"
-        then
-            continue
-        fi
-        IFS= read -r b < "$f"
-        b="${b% (deleted)}"
-        if test "${b##*/}" == "$1"
+        named["$m"]="${src##*/}"
+    done < <(erofs_mounts "${spaces[@]}")
+    for f in /sys/fs/erofs/*:*
+    do
+        if test -e "$f" && test "${named[${f##*/}]:-$1}" == "$1"
         then
             n=$(( n + 1 ))
         fi
@@ -1058,18 +1093,18 @@ do
     fi
     sleep 0.1
 done
-loops_before="$(loops)"
+sbs_before="$(sbs)"
 glibc_dev="$(dev "$sw/glibc")"
 live add which
-if ! test -x "$sw/which/bin/which" || test "$(loops)" != "$(( loops_before + 1 ))" ||
+if ! test -x "$sw/which/bin/which" || test "$(sbs)" != "$(( sbs_before + 1 ))" ||
     test "$(dev "$sw/glibc")" != "$glibc_dev"
 then
-    fail "swctl add which: $(loops) loop devices, $loops_before before; glibc's mount carried over: $(dev "$sw/glibc"), was $glibc_dev"
+    fail "swctl add which: $(sbs) erofs superblocks, $sbs_before before; glibc's mount carried over: $(dev "$sw/glibc"), was $glibc_dev"
 fi
 # An add is safe for the sessions already running (the user, 2026-12-16:
 # "if I install vim, I shouldn't have to log out to use it"): the one
 # started without which runs it at once, still on its own generation,
-# its which PID 1's mount (the same loop device, counted above).
+# its which PID 1's mount (the same superblock, counted above).
 if test "$(ns "$early")" == "$(ns 1)" ||
     ! /sw/util-linux/bin/nsenter --mount="/proc/$early/ns/mnt" -- /sw/which/bin/which bash > /dev/null ||
     test "$(dev "/proc/$early/root/sw/which")" != "$(dev "$sw/which")"
@@ -1079,10 +1114,10 @@ fi
 echo "swctl add which: a session started before it runs which, in its own generation"
 live remove which
 # A remove isn't: that session keeps which, on the tree it started on,
-# and so its loop device, as does udevd's generation (restarted after
+# and so its superblock, as does udevd's generation (restarted after
 # remove world, on a tree without which, given it too), until both end:
 # the session killed, udevd restarted into the newest.  Then which's
-# image has the loop devices the generations still have on /sw/which
+# image has the superblocks the generations still have on /sw/which
 # alone: the boot's, world's which.
 if ! test -x "/proc/$early/root/sw/which/bin/which"
 then
@@ -1091,7 +1126,7 @@ fi
 echo "swctl remove which: a session started before it keeps which"
 kill "$early"
 nitroctl restart udevd
-# which_held: how many loop devices the processes' trees have on /sw/which
+# which_held: how many superblocks the processes' trees have on /sw/which
 # (the boot's generation has world's which, the same image).
 which_held() {
     local p
@@ -1107,13 +1142,13 @@ which_held() {
 }
 for _ in $(seq 50)
 do
-    if test "$(loops_of "${which_img##*/}")" == "$(which_held)"
+    if test "$(sbs_of "${which_img##*/}")" == "$(which_held)"
     then
         break
     fi
     sleep 0.1
 done
-if test -e "$sw/which" || test "$(loops_of "${which_img##*/}")" != "$(which_held)"
+if test -e "$sw/which" || test "$(sbs_of "${which_img##*/}")" != "$(which_held)"
 then
     for p in /proc/[0-9]*
     do
@@ -1122,9 +1157,9 @@ then
             echo "has which: ${p#/proc/} $(< "$p/comm") $(ns "${p#/proc/}") $(dev "$p/root/sw/which")"
         fi
     done
-    fail "swctl remove which: $(loops_of "${which_img##*/}") loop devices of which's image, $(which_held) held by a generation"
+    fail "swctl remove which: $(sbs_of "${which_img##*/}") erofs superblocks of which's image, $(which_held) held by a generation"
 fi
-echo "loop devices: $loops_before, $(( loops_before + 1 )) with which (one for every generation), then which's only those a generation has: $(which_held)"
+echo "erofs superblocks: $sbs_before, $(( sbs_before + 1 )) with which (one for every generation), then which's only those a generation has: $(which_held)"
 # Five snapshots kept, the oldest deleted: remove world's is gone.
 kept=(/.snapshots/*.swctl-*)
 if test "${#kept[@]}" != 5 || test -e "${snaps[0]}"
@@ -1143,7 +1178,7 @@ running "after the changes"
 cp /etc/sw/fstab /run/install-test-fstab
 linux_img="$(source_of /etc/sw/fstab /sw/linux)"
 image_parts "$linux_img" pkg ver
-next_img="/var/sw/linux-$ver.$(printf '%064d' 1).squashfs"
+next_img="/var/sw/linux-$ver.$(printf '%064d' 1).erofs"
 cp --reflink=always "$linux_img" "$next_img"
 table_load t /etc/sw/fstab
 dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
@@ -1483,9 +1518,9 @@ then
 fi
 
 say "9: an image /etc/sw/fstab names spoiled: swmount halts"
-# vim's image's first 4 KiB (its squashfs superblock) zeroed, kept aside,
-# and grub's default the selection again; the boot must stop at
-# swmount's halt, which names the way out; then the image mended.
+# vim's image's first 4 KiB (its erofs superblock among them) zeroed,
+# kept aside, and grub's default the selection again; the boot must stop
+# at swmount's halt, which names the way out; then the image mended.
 on_root 'set -e
 source "$2/common.sh"
 fstab_source src "$1/etc/sw/fstab" /sw/vim

@@ -27,7 +27,7 @@
  *   /etc/sw/fstab                 the selection: the lines the system
  *                                 mounts, each naming its image in /var/sw
  *   /var/sw/fstab, fstab.sig      the world installed from, as signed
- *   /var/sw/ *.squashfs           the images, named by their sha256
+ *   /var/sw/ *.erofs              the images, named by their sha256
  *   /swmount                      the swmount package's binary, grub's init
  * A line of /etc/sw/fstab is a package's (/sw/NAME, its image in /var/sw,
  * its line the world's) or a group's (a name, mounting nothing): the
@@ -267,12 +267,17 @@ static struct libmnt_table *installed_table;
 static struct fl_map installed;
 
 /* world_load: the world manifest FILE's lines into world_table (by
- * libmount, once) and its header; fatal unless it is one. */
+ * libmount, once) and its header; fatal unless it is one, of this
+ * format (a world of another is refused by its number: no older world
+ * is read, NOTES principle 0). */
 static void world_load(const char *file)
 {
     if (world_table)
         mnt_unref_table(world_table);
     TRY((world_table = fl_table_load(file)) ? 0 : -1);
+    int n = fl_world_format(world_table);
+    if (n > 0 && n != FL_WORLD_FORMAT)
+        fatal("swctl: %s is a world of format %d; this swctl reads format %d", file, n, FL_WORLD_FORMAT);
     free(world_header);
     world_header = fl_world_header(world_table);
     if (!world_header)
@@ -756,10 +761,12 @@ static const char *tree_change(const char *fstab)
     struct fl_strv dirs = { 0 };
     size_t matched = 0;
     int dup = 0;
+    struct fl_map sources = { 0 };
     fl_strv_free(&tree_added);
+    TRY(fl_mount_sources("/proc/1/mountinfo", &sources));
     sorted_glob("/proc/1/root/sw/*", &dirs);
     for (size_t i = 0; i < dirs.n; i++) {
-        char *file = fl_backing_file(dirs.v[i]);
+        char *file = fl_mounted_image(&sources, dirs.v[i]);
         if (!file)
             continue;
         char *key = xasprintf("%s /sw/%s", fl_base_name(file), fl_base_name(dirs.v[i]));
@@ -805,12 +812,14 @@ static void kmsg(const char *msg)
 }
 
 /* linux_next: "linux OLD → NEW at the next boot" when the image the
- * running kernel booted from (behind /run/kernel/modules, which swmount
- * bound at boot) is not the one /etc/sw/fstab's /sw/linux names, which
- * grub boots next; else NULL. */
+ * running kernel booted from (the source of /run/kernel/modules, which
+ * swmount bound at boot) is not the one /etc/sw/fstab's /sw/linux names,
+ * which grub boots next; else NULL. */
 static char *linux_next(void)
 {
-    char *want = fl_fstab_source("/etc/sw/fstab", "/sw/linux"), *have = fl_backing_file("/run/kernel/modules");
+    struct fl_map sources = { 0 };
+    TRY(fl_mount_sources("/proc/self/mountinfo", &sources));
+    char *want = fl_fstab_source("/etc/sw/fstab", "/sw/linux"), *have = fl_mounted_image(&sources, "/run/kernel/modules");
     TRY(want ? 0 : -1);
     if (have && *have && strcmp(have, want))
         return xasprintf("linux %s → %s at the next boot", have, *want ? want : "none");
@@ -931,8 +940,8 @@ static char *root_peer(const char *pid)
 }
 
 /* generation_add: (in a child) tree_added mounted in the generation of
- * PROC (/proc/PID): each a clone of PID 1's mount (open_tree: its loop
- * device shared, nothing mounted anew) made in PID 1's namespace and
+ * PROC (/proc/PID): each a clone of PID 1's mount (open_tree: the mount
+ * shared, nothing mounted anew) made in PID 1's namespace and
  * moved into PROC's, on a new directory of the tree's tmpfs, made
  * writable for the moment (swmount's flags); one there already kept. */
 static int generation_add(void *arg)
@@ -1011,10 +1020,11 @@ static void extend_generations(void)
 
 /* clean_images: every image in /var/sw that no line of /etc/sw/fstab
  * names deleted.  A mounted image stays readable while a generation mounts
- * it, through its loop device; a snapshot keeps its own /var/sw for undo. */
+ * it (its mount holds the file open); a snapshot keeps its own /var/sw for
+ * undo. */
 static void clean_images(void)
 {
-    char *f = xasprintf("%s/etc/sw/fstab", root), *pat = xasprintf("%s/var/sw/*.squashfs", root);
+    char *f = xasprintf("%s/etc/sw/fstab", root), *pat = xasprintf("%s/var/sw/*.erofs", root);
     struct libmnt_table *t;
     struct fl_map named = { 0 };
     struct fl_strv files = { 0 };
@@ -1103,14 +1113,16 @@ static void pkgs_of_fstab(const char *file, struct pkgs *p)
     }
 }
 /* pkgs_of_tree: the packages PID 1's tree mounts (apply's before), each
- * image as its mount's backing file names it. */
+ * image as its mount's source in PID 1's mountinfo names it. */
 static void pkgs_of_tree(struct pkgs *p)
 {
     struct fl_strv dirs = { 0 };
+    struct fl_map sources = { 0 };
     memset(p, 0, sizeof(*p));
+    TRY(fl_mount_sources("/proc/1/mountinfo", &sources));
     sorted_glob("/proc/1/root/sw/*", &dirs);
     for (size_t i = 0; i < dirs.n; i++) {
-        char *file = fl_backing_file(dirs.v[i]);
+        char *file = fl_mounted_image(&sources, dirs.v[i]);
         if (!file)
             continue;
         char *src = xasprintf("/var/sw/%s", fl_base_name(file));

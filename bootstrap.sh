@@ -77,8 +77,8 @@ fi
 # commands in a pseudo-terminal), it only says how.  Run through the
 # root's own /swmount, which mounts its packages (sw/swmount.c), under
 # unshare: swmount mounts in its caller's mount namespace, which would be
-# the host's; the host's /dev bound there first (swmount's loop devices,
-# passwd's terminal), as swmount mounts none.
+# the host's; the host's /dev bound there first (passwd's terminal), as
+# swmount mounts none.
 if ! grep -q '^root:' "$FLUFFY/etc/shadow"
 then
     echo "root:!:20000:0:99999:7:::" >> "$FLUFFY/etc/shadow"

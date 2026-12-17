@@ -293,7 +293,7 @@ class Steps:
         if self.plan["mode"] != "native":
             fatal("ci/pipeline.py: converge is native")
         return [self.step(f"converge-{pkg}", f"{self.cmd} converge-build {self.recipe(pkg)}",
-                          [f"converge-{d}" for d in deps], artifact_paths=["converge/*.squashfs"])]
+                          [f"converge-{d}" for d in deps], artifact_paths=["converge/*.erofs"])]
 
     def converged(self):
         """The wait, then converged: the converge build's round decided,
@@ -448,7 +448,7 @@ class Steps:
 
     def verify(self):
         return [self.step(f"build-{s['pkg']}", f"{self.cmd} build {self.recipe(s['pkg'])}",
-                          artifact_paths=["verify/*.squashfs"])
+                          artifact_paths=["verify/*.erofs"])
                 for s in self.plan["steps"] if s["kind"] == "build"]
 
 

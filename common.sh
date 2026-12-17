@@ -178,11 +178,11 @@ fl_text() {
     dlcall fl_free "$__ft_p"
 }
 
-# mount_squashfs SRC TGT OPTIONS: SRC mounted on TGT by libmount with
-# OPTIONS, fstab's (ro, nodev, X-mount.mkdir to make TGT, ...); with no
-# mount command (a phase's /sw may have none; a minimal system has none).
-mount_squashfs() {
-    fl_ok fl_mount_squashfs "string:$1" "string:$2" "string:$3"
+# mount_image SRC TGT: the erofs image SRC mounted on TGT, read-only,
+# nodev, nosuid, straight from its file (libfluffy's); with no mount
+# command (a phase's /sw may have none; a minimal system has none).
+mount_image() {
+    fl_ok fl_mount_image "string:$1" "string:$2"
 }
 
 # sha256_keep FILE SHA256: SHA256, just worked out from FILE, into its
@@ -531,9 +531,8 @@ build_swctl() {
 # in_root ROOT COMMAND...: COMMAND run in the Fluffy root ROOT through its
 # own /swmount, which mounts its packages (sw/swmount.c) and runs it, in
 # a mount namespace of its own (swmount mounts in its caller's): the
-# host's /dev (swmount's loop devices, a command's disks), /proc and /sys
-# in the root first, which swmount mounts none of (a system's own are
-# core-services').  boot-test.sh's grub-install, ci/unkernel-boot-test's
+# host's /dev (a command's disks), /proc and /sys in the root first,
+# which swmount mounts none of (a system's own are core-services').  boot-test.sh's grub-install, ci/unkernel-boot-test's
 # node.
 in_root() {
     unshare -m --propagation private bash -c 'mount --rbind /dev "$1/dev" && mount -t proc proc "$1/proc" &&
@@ -541,7 +540,7 @@ in_root() {
 }
 
 # image_path VAR PKG VERSION SHA256: into VAR, the image's path,
-# /var/sw/PKG-VERSION.SHA256.squashfs (its sha256 in its name); mount_name
+# /var/sw/PKG-VERSION.SHA256.erofs (its sha256 in its name); mount_name
 # VAR PKG: into VAR, where PKG mounts, /sw/NAME's NAME, PKG less any
 # -passN (a pass's image stands in for the package it comes before);
 # image_parts IMAGE PKGVAR VERVAR [SUMVAR]: IMAGE's package, version and

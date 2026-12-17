@@ -1,8 +1,9 @@
 /*
  * fstab: a table's round trip, as swctl makes a selection.  The input is
  * an fstab's bytes (a world manifest, or a system's /etc/sw/fstab):
- * loaded by fl_table_load; its world header (fl_world_header), each
- * line's image size (fl_fs_size, X-fluffy.size), groups
+ * loaded by fl_table_load; its world header (fl_world_header) and
+ * format (fl_world_format), each line's image size (fl_fs_size,
+ * X-fluffy.size), groups
  * (fl_groups_of, fl_groups_text) and lines by package (fl_table_names,
  * fl_table_names_text) read; the NEEDS walk (fl_needs_closure, as named
  * and as a system mounts them: fl_closure_text both ways) from every
@@ -85,6 +86,7 @@ int main(void)
         if (!t)
             continue;
         free(fl_world_header(t));
+        (void)fl_world_format(t);
         free(fl_groups_text(t));
         free(fl_table_names_text(t));
         FOR_LINES(t, fs) {

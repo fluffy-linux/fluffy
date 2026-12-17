@@ -7,7 +7,7 @@
  *
  *   - a plain name is one path component: no '/', not . or ..;
  *   - fl_mount_name(S) is S less its -passN, which fl_pass_suffix finds;
- *   - an image's parts give its name back: PKG-VER.SUM.squashfs is the
+ *   - an image's parts give its name back: PKG-VER.SUM.erofs is the
  *     base name, and fl_image_path puts that in /var/sw;
  *   - a byte count (fl_size_of, X-fluffy.size's) is decimal digits and
  *     nothing else, its value theirs: none negative, none past what a

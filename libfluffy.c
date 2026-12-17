@@ -327,9 +327,23 @@ char *fl_groups_text(struct libmnt_table *t)
 }
 
 /* A world manifest's header is libmount's intro comment: its first line
- * "# fluffy-world 2" (ci/fluffyci/world.py writes it), then "# KEY VALUE"
- * lines, a commit (SHA-1), a creation time (UTC), a branch and a mode
- * (cross or native), as world.py's verify checks them. */
+ * "# fluffy-world N", N its format (ci/fluffyci/world.py writes it), then
+ * "# KEY VALUE" lines, a commit (SHA-1), a creation time (UTC), a branch
+ * and a mode (cross or native), as world.py's verify checks them. */
+int fl_world_format(struct libmnt_table *t)
+{
+    const char *ic = mnt_table_get_intro_comment(t);
+    int n, end = 0;
+    if (!ic || sscanf(ic, "# fluffy-world %d%n", &n, &end) != 1 || (ic[end] && ic[end] != '\n') || n < 1)
+        return -1;
+    return n;
+}
+
+int fl_world_format_current(void)
+{
+    return FL_WORLD_FORMAT;
+}
+
 char *fl_world_header(struct libmnt_table *t)
 {
     const char *ic = mnt_table_get_intro_comment(t);
@@ -344,7 +358,7 @@ char *fl_world_header(struct libmnt_table *t)
     for (line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         regmatch_t m[3];
         if (first) {
-            if (strcmp(line, "# fluffy-world 2"))
+            if (fl_world_format(t) != FL_WORLD_FORMAT)
                 break;
             first = 0;
             continue;
@@ -855,18 +869,11 @@ int fl_run(char *const argv[], const char *input, char **out, int both)
 
 /* ---- mounting --------------------------------------------------------------------------------- */
 
-int fl_mount_squashfs(const char *src, const char *tgt, const char *options)
+int fl_mount_image(const char *src, const char *tgt)
 {
-    struct libmnt_context *cxt = need(mnt_new_context());
-    mnt_context_set_source(cxt, src);
-    mnt_context_set_target(cxt, tgt);
-    mnt_context_set_fstype(cxt, "squashfs");
-    mnt_context_set_options(cxt, options);
-    int rc = mnt_context_mount(cxt);
-    if (rc != 0)
-        rc = fl_fail("mount %s on %s: libmount rc=%d errno=%d", src, tgt, rc, mnt_context_get_syscall_errno(cxt));
-    mnt_free_context(cxt);
-    return rc;
+    if (mount(src, tgt, "erofs", MS_RDONLY | MS_NODEV | MS_NOSUID, FL_IMAGE_MOUNT_OPTIONS) < 0)
+        return fl_fail("mount %s on %s: %s", src, tgt, strerror(errno));
+    return 0;
 }
 
 static int sys_fail(const char *what, const char *args)
@@ -969,7 +976,7 @@ int fl_install_swmount(const char *root, const char *image)
         char *bin = fmt("%s/bin/swmount", tmp);
         if (unshare(CLONE_NEWNS) < 0 || mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) < 0)
             fl_log("unshare failed: %s", strerror(errno));
-        else if (fl_mount_squashfs(image, tmp, "ro") < 0)
+        else if (fl_mount_image(image, tmp) < 0)
             fl_log("%s", fl_error());
         else if (copy_file(bin, new) < 0)
             fl_log("cp: %s: %s", bin, strerror(errno));
@@ -1072,15 +1079,17 @@ static int root_of(const char *dir, char **uuid, char **partuuid, char **subvol)
 }
 
 /* A menu entry booting the kernel straight from the linux image IMAGE,
- * by grub's loopback and squash4, / the partition PARTUUID's subvolume
- * SUBVOL, init=/swmount. */
+ * by grub's loopback and erofs (the linux package's image alone is made
+ * uncompressed, which is all grub's erofs reads: swbuild's
+ * package_image), / the partition PARTUUID's subvolume SUBVOL,
+ * init=/swmount. */
 static int grub_entry(FILE *f, const char *title, const char *image, const char *partuuid,
                       const char *subvol, const char *opts)
 {
     char *ver;
     if (fl_image_parts(image, NULL, &ver, NULL) < 0)
         return fl_fail("grub: %s is no image named by its sha256", image);
-    fprintf(f, "menuentry \"%s\" {\n    insmod loopback\n    insmod squash4\n    loopback loop0 %s\n"
+    fprintf(f, "menuentry \"%s\" {\n    insmod loopback\n    insmod erofs\n    loopback loop0 %s\n"
                "    linux (loop0)/boot/vmlinuz-%s root=PARTUUID=%s%s%s init=/swmount rw%s%s\n}\n\n",
             title, image, ver, partuuid, *subvol ? " rootflags=subvol=" : "", subvol, *opts ? " " : "", opts);
     free(ver);

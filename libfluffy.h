@@ -72,6 +72,16 @@ struct fl_group *fl_group_get(struct fl_groups *g, const char *name);
 struct fl_group *fl_group_add(struct fl_groups *g, const char *name);
 /* For bash: "NAME MEMBER MEMBER..." lines. */
 char *fl_groups_text(struct libmnt_table *t);
+/* The world manifests' format this libfluffy reads and swctl installs,
+ * their first line's N ("# fluffy-world N"); ci/fluffyci/world.py's
+ * FORMAT_N writes it.  3 since 2026-12-17: erofs images (2: SquashFS);
+ * a world of another format is refused, never read (NOTES, principle 0). */
+#define FL_WORLD_FORMAT 3
+/* fl_world_format: the world manifest T's format, its first line's N;
+ * -1 if it has no such line.  fl_world_format_current: FL_WORLD_FORMAT,
+ * for bash (swbuild's native-1). */
+int fl_world_format(struct libmnt_table *t);
+int fl_world_format_current(void);
 /* world_header: the world manifest T's header ("KEY VALUE" lines),
  * malloc'd; NULL unless it is one of this format. */
 char *fl_world_header(struct libmnt_table *t);
@@ -140,8 +150,10 @@ int fl_run(char *const argv[], const char *input, char **out, int both);
 
 /* ---- mounting ---- */
 
-/* SRC (a squashfs image) mounted on TGT by libmount with OPTIONS. */
-int fl_mount_squashfs(const char *src, const char *tgt, const char *options);
+/* SRC (a package's erofs image, or a deferred build's tree) mounted on
+ * TGT read-only, nodev, nosuid, straight from its file (erofs's
+ * file-backed mounts: no loop device), with FL_IMAGE_MOUNT_OPTIONS. */
+int fl_mount_image(const char *src, const char *tgt);
 /* swmount_lines: T's lines mounted by the swmount binary SWMOUNT in this
  * process's mount namespace (which the caller has made its own): T made
  * /etc/sw/fstab there by an overlay on /etc whose upper layer is a tmpfs

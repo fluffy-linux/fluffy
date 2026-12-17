@@ -50,11 +50,11 @@ int fl_plain_name(const char *s);
 const char *fl_pass_suffix(const char *s);
 /* PKG less any -passN, malloc'd. */
 char *fl_mount_name(const char *pkg);
-/* IMAGE's package, version and sha256, from PKG-VERSION.SHA256.squashfs
+/* IMAGE's package, version and sha256, from PKG-VERSION.SHA256.erofs
  * in any directory (each malloc'd, each pointer may be NULL); 0, or -1
  * if it is not so named (no message). */
 int fl_image_parts(const char *image, char **pkg, char **ver, char **sum);
-/* image_path: /var/sw/PKG-VERSION.SHA256.squashfs, malloc'd. */
+/* image_path: /var/sw/PKG-VERSION.SHA256.erofs, malloc'd. */
 char *fl_image_path(const char *pkg, const char *ver, const char *sum);
 /* For bash: "PKG VERSION SHA256", or NULL. */
 char *fl_image_parts_text(const char *image);
@@ -69,10 +69,24 @@ void fl_human(char *buf, size_t len, double bytes);
 /* Whether a line mounted at TARGET is a group's: a name, not a path (a
  * group mounts nothing; its members are its NEEDS). */
 int fl_is_group_target(const char *target);
-/* The image mounted on DIR: its loop device's backing file, less the
- * " (deleted)" the kernel adds once the file is gone, malloc'd; NULL if
- * DIR is no loop mount. */
-char *fl_backing_file(const char *dir);
+/* The options every mount of an image takes (swmount's, libfluffy's
+ * fl_mount_image): its blocks read from the image's file with direct I/O,
+ * so that what a package's files hold is cached once, in their own page
+ * cache, and not again as the image file's (measured 2026-12-17, the
+ * browser guest at 512 MiB: about 70 MB of page cache less after reading
+ * gcc's files, the reads as fast; NOTES, "Packages are erofs images").
+ * Where the file can't be read so, erofs reads it through the cache. */
+#define FL_IMAGE_MOUNT_OPTIONS "directio"
+
+/* fl_mount_sources: the mounts MOUNTINFO lists (/proc/PID/mountinfo),
+ * each one's source, what was mounted (a package's: its image's path, as
+ * it was given to mount), into SOURCES by its mount ID, in decimal; -1 if
+ * MOUNTINFO can't be read. */
+int fl_mount_sources(const char *mountinfo, struct fl_map *sources);
+/* The image mounted on DIR: the source, in SOURCES (fl_mount_sources of a
+ * process that sees DIR's mount), of the mount whose root DIR is,
+ * malloc'd; NULL if DIR is no mount's root, or none SOURCES has. */
+char *fl_mounted_image(const struct fl_map *sources, const char *dir);
 /* Whether the images A and B are one: each is named by its sha256, so
  * equal file names are equal images, wherever each file is. */
 int fl_same_image(const char *a, const char *b);

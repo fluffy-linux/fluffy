@@ -1200,23 +1200,15 @@ install-test)
     from=()
     agent /dev/null "$tmp/worlds.got" meta-data get "${native_build[@]}" "${ns}worlds"
     n1="$(awk '$1 == "native-1" { print $2 }' "$tmp/worlds.got")"
-    # A world of an older format counts as none, as native-1's lines do
-    # for the build (swbuild's plan_native_from): this swctl can't read
-    # it, so there is no upgrade from it (no compatibility shims), and the
-    # bare image takes this world directly.  The older format today: a
-    # package's line without its image's size (X-fluffy.size, since
-    # 2026-12-17; build 347: "swctl: the line of /sw/acl has no
-    # X-fluffy.size").
+    # A world of another format than this checkout's (an older one, which
+    # this swctl refuses: no compatibility shims) is never pinned as
+    # native-1 (ci/worlds.py pin, by fluffyci.world.FORMAT_N): with none,
+    # the bare image takes this world directly.
     if test -n "$n1"
     then
-        mkdir "$tmp/from"
-        python3 -I ci/worlds.py fetch "$tmp/from" < "$tmp/worlds.got"
-        if awk '/^\// && !/X-fluffy\.size=/ { old = 1 } END { exit !old }' "$tmp/from/native-1.fstab"
-        then
-            echo "ci/step: install-test: $n1 is of an older format (lines without X-fluffy.size): no upgrade from it, the bare image takes $tag directly"
-        else
-            from=(--from "$n1")
-        fi
+        from=(--from "$n1")
+    else
+        echo "ci/step: install-test: no native-1 (bootstrap, seeded, or of an older format): no upgrade, the bare image takes $tag directly"
     fi
     # First libfluffy's registry client and swctl against a registry of
     # the test's own on 127.0.0.1 (registry-test.sh: unprivileged, no

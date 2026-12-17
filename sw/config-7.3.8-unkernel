@@ -2,8 +2,9 @@
 # and, on top of it, only what Fluffy's boot needs that it lacks.  The
 # kernel mounts the btrfs root itself, with no initramfs, and runs
 # Fluffy's own PID 1 (init=/swmount), as on a machine; kw_defconfig has
-# the rest Fluffy's boot uses (devtmpfs mounted by the kernel, squashfs
-# with zstd and loop devices for swmount, overlayfs, cgroups for nitro).
+# the rest Fluffy's boot uses (devtmpfs mounted by the kernel, erofs
+# with zstd mounted straight from its files (EROFS_FS_BACKED_BY_FILE)
+# for swmount, overlayfs, cgroups for nitro).
 # sw/unkernel adds this file to kw_defconfig.
 #
 # / is btrfs, the seed and its sprout (Fluffy is btrfs only: swctl's
@@ -12,19 +13,6 @@ CONFIG_BTRFS_FS=y
 # ACLs on /, as Fluffy's own kernels have them (acl's setfacl, in base's
 # closure, and anything that keeps a file's ACLs: sw/config-7.3.8).
 CONFIG_BTRFS_FS_POSIX_ACL=y
-#
-# Every package a squashfs image and a mount, thousands of them, in a
-# phone's guest of 512 MiB.  Decompressors shared by every mount, one per
-# CPU (the UP kernel's one), made the first time it decompresses (our
-# branch's SQUASHFS_COMPILE_DECOMP_SHARED), not kw_defconfig's single
-# decompressor a mount: zstd's for 128K blocks, which a flat vmalloc
-# makes 1 MiB of contiguous memory, every mount, from the mount on (240
-# mounts filled 512 MiB; 4,167 with these lines).
-CONFIG_SQUASHFS_COMPILE_DECOMP_SHARED=y
-# Files' blocks decompressed straight into the page cache, as Fluffy's
-# own kernels do (config-7.3.8), not through kw_defconfig's buffer of a
-# block (128K) a decompressor, a mount.
-CONFIG_SQUASHFS_FILE_DIRECT=y
 #
 # No virtual terminals (kw_defconfig has none): their keyboard handler
 # would open every input device from boot, which Unkernel takes as a

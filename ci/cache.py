@@ -135,7 +135,7 @@ from fluffyci import REPO, fstab, plan, registry  # noqa: E402
 # say the images are): the images, by name, the build's lines, the
 # deferred build's tree and the memo of tags found.
 STORE = os.path.join(REPO, "work", "sw")
-TREE = os.path.join(STORE, "tree.squashfs")
+TREE = os.path.join(STORE, "tree.erofs")
 FSTAB = os.path.join(STORE, "fstab")
 SEEN = os.path.join(STORE, "cache-seen")
 LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")
@@ -209,7 +209,7 @@ class Cache(registry.Registry):
             return
         d, f = os.path.split(path)
         if not self.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}",
-                          f"{f}:application/vnd.fluffy.squashfs"], cwd=d):
+                          f"{f}:application/vnd.fluffy.erofs"], cwd=d):
             fatal(f"cache: could not publish {tag}")
         log(f"published {tag}")
 

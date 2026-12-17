@@ -59,10 +59,10 @@ signify-openbsd -G -n -p other.pub -s other.sec
 # A world as CI makes one: its header, then lines; signed by signify -S
 # and by ci/sign-world (CI's sign step), byte for byte the same.
 {
-    printf '# fluffy-world 2\n# commit %040d\n# created 2026-12-17T00:00:00Z\n# branch main\n# mode native\n' 0
+    printf '# fluffy-world 3\n# commit %040d\n# created 2026-12-17T00:00:00Z\n# branch main\n# mode native\n' 0
     for i in $(seq 300)
     do
-        printf '/var/sw/p%d-1.%064d.squashfs /sw/p%d squashfs X-fluffy.size=%d 0 0\n' "$i" "$i" "$i" "$i"
+        printf '/var/sw/p%d-1.%064d.erofs /sw/p%d erofs X-fluffy.size=%d 0 0\n' "$i" "$i" "$i" "$i"
     done
 } > w
 signify-openbsd -S -s test.sec -m w -x w.sig

@@ -57,13 +57,13 @@ plan's rule (3), and at bootstrap (no native-1) lang's build takes
 glibc-locales and every <pkg>-lang from it, as a build takes the
 -passN packages, which no NEEDS closure has either.
 
-  # fluffy-world 2
+  # fluffy-world 3
   # commit <the commit built, in full>
   # created <its committer date, ISO 8601 UTC: 2026-11-29T12:34:56Z>
   # branch <the branch it was built on>
   # mode cross            (or native)
   # targets world
-  /sw/acl-2.3.2.<sha256>.squashfs /sw/acl squashfs X-fluffy.needs="attr",X-fluffy.recipe-checksum=...,X-fluffy.size=... 0 0
+  /var/sw/acl-2.3.2.<sha256>.erofs /sw/acl erofs X-fluffy.needs="attr",X-fluffy.recipe-checksum=...,X-fluffy.size=... 0 0
 
 A native world's header goes on with what its build was pinned to and
 took from where (fluffyci.world.NATIVE_KEYS), from its plan's from=:

@@ -10,9 +10,6 @@
 #include <sys/reboot.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/sysmacros.h>
-#include <sys/ioctl.h>
-#include <linux/loop.h>
 #include "libfluffy-core.h"
 
 /* The one file swmount reads: the root's fstab, which swctl writes. */
@@ -43,67 +40,6 @@ static int is_mount(const char *path)
     struct statx stx;
     return statx(AT_FDCWD, path, 0, STATX_BASIC_STATS, &stx) == 0 &&
            (stx.stx_attributes & STATX_ATTR_MOUNT_ROOT);
-}
-
-/* configure_loop: the loop device LOOP_FD backed by FILE_FD, read-only,
- * cleared on its last close, in one LOOP_CONFIGURE (Linux 5.8).  -1 and
- * errno on failure. */
-static int configure_loop(int loop_fd, int file_fd, const char *image_path)
-{
-    struct loop_config config;
-    memset(&config, 0, sizeof(config));
-    config.fd = file_fd;
-    config.info.lo_flags = LO_FLAGS_AUTOCLEAR | LO_FLAGS_READ_ONLY;
-    snprintf((char *)config.info.lo_file_name, LO_NAME_SIZE, "%s", image_path);
-    return ioctl(loop_fd, LOOP_CONFIGURE, &config);
-}
-
-/* attach_loop: a free loop device configured for FILE_FD, its path in
- * LOOP_DEV; its fd, or -1.  Another process can take the device that
- * LOOP_CTL_GET_FREE named before swmount configures it (EBUSY), so
- * swmount tries another, up to LOOP_TRIES times, after 1 to 4 ms. */
-#define LOOP_TRIES 100 /* devices tried before giving up */
-static int attach_loop(int file_fd, const char *image_path, char *loop_dev, size_t len)
-{
-    unsigned int seed = (unsigned int)getpid();
-    for (int try = 1; try <= LOOP_TRIES; try++) {
-        if (try > 1)
-            usleep(1000 + (unsigned int)rand_r(&seed) % 3000);
-        int ctrl_fd = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
-        if (ctrl_fd < 0) {
-            fprintf(stderr, "swmount: open /dev/loop-control failed: %s\n", strerror(errno));
-            return -1;
-        }
-
-        int devnr = ioctl(ctrl_fd, LOOP_CTL_GET_FREE);
-        close(ctrl_fd);
-        if (devnr < 0) {
-            fprintf(stderr, "swmount: LOOP_CTL_GET_FREE failed: %s\n", strerror(errno));
-            return -1;
-        }
-        snprintf(loop_dev, len, "/dev/loop%d", devnr);
-
-        int loop_fd = open(loop_dev, O_RDWR | O_CLOEXEC);
-        if (loop_fd < 0)
-            loop_fd = open(loop_dev, O_RDONLY | O_CLOEXEC);
-        if (loop_fd < 0) {
-            fprintf(stderr, "swmount: open %s failed: %s\n", loop_dev, strerror(errno));
-            return -1;
-        }
-
-        if (configure_loop(loop_fd, file_fd, image_path) == 0)
-            return loop_fd;
-        int err = errno;
-        close(loop_fd);
-        if (err != EBUSY) {
-            fprintf(stderr, "swmount: setting up %s for %s failed: %s\n", loop_dev, image_path, strerror(err));
-            return -1;
-        }
-        fprintf(stderr, "swmount: %s was taken before %s got it (try %d of %d)\n",
-                loop_dev, image_path, try, LOOP_TRIES);
-    }
-    fprintf(stderr, "swmount: no loop device for %s in %d tries\n", image_path, LOOP_TRIES);
-    return -1;
 }
 
 /* A line of the fstab: its mount point and its image's absolute path.
@@ -154,67 +90,48 @@ static int read_table(const char *path, struct table *t)
 }
 
 /* mount_line: the image of line L mounted read-only on its mount point
- * (made if missing), through a loop device of its own; -1, said, if not.
- * Out of kernel memory (ENOMEM: the loop device or the mount), it says
- * nothing but puts what failed in OOM, for mount_tree to stop at.
- * The loop device stays open across mount(), so LO_FLAGS_AUTOCLEAR can't
- * detach it before the filesystem holds it. */
+ * (made if missing), straight from its file (erofs's file-backed mounts:
+ * no loop device), with libfluffy's options; -1, said, if not.  Out of kernel memory (ENOMEM), it
+ * says nothing but puts what failed in OOM, for mount_tree to stop at. */
 static int mount_line(const struct line *l, char *oom, size_t oom_len)
 {
-    char loop_dev[64];
-    int loop_fd = -1;
-    int file_fd = open(l->image, O_RDONLY | O_CLOEXEC);
-    if (file_fd < 0)
-        fprintf(stderr, "swmount: open %s failed: %s\n", l->image, strerror(errno));
-    else if (mkdir(l->dir, 0755) < 0 && errno != EEXIST)
+    if (mkdir(l->dir, 0755) < 0 && errno != EEXIST) {
         fprintf(stderr, "swmount: mkdir %s failed: %s\n", l->dir, strerror(errno));
-    else if ((loop_fd = attach_loop(file_fd, l->image, loop_dev, sizeof(loop_dev))) < 0 && errno == ENOMEM)
-        snprintf(oom, oom_len, "a loop device for %s: %s", l->dir, strerror(ENOMEM));
-    if (file_fd >= 0)
-        close(file_fd);
-    if (loop_fd >= 0 && mount(loop_dev, l->dir, "squashfs", MS_RDONLY, NULL) == 0) {
-        close(loop_fd);
-        return 0;
-    }
-    if (loop_fd >= 0 && errno == ENOMEM)
-        snprintf(oom, oom_len, "mount %s: %s", l->dir, strerror(ENOMEM));
-    if (*oom) {
-        if (loop_fd >= 0)
-            close(loop_fd);
         return -1;
     }
-    if (loop_fd >= 0) {
-        fprintf(stderr, "swmount: mount %s on %s failed: %s\n", loop_dev, l->dir, strerror(errno));
-        close(loop_fd);
+    if (mount(l->image, l->dir, "erofs", MS_RDONLY, FL_IMAGE_MOUNT_OPTIONS) == 0)
+        return 0;
+    if (errno == ENOMEM) {
+        snprintf(oom, oom_len, "mount %s: %s", l->dir, strerror(ENOMEM));
+        return -1;
     }
-    fprintf(stderr, "swmount: not mounted: %s on %s\n", l->image, l->dir);
+    fprintf(stderr, "swmount: mount %s on %s failed: %s\n", l->image, l->dir, strerror(errno));
     return -1;
 }
 
 /* carry_over: for each line of T, a clone (open_tree) of the running
  * tree's mount on its mount point when that mount is of the line's
- * image, else -1.  A clone shares the running tree's loop device, so a
- * new tree costs only what changed.  Images are compared by file name:
- * each image is named by its sha256, so equal names are equal images
- * wherever the file was when it was mounted.  The clones, in T's order;
- * NULL, said, on failure. */
+ * image, else -1.  A clone shares the running tree's mount, so a new
+ * tree costs only what changed.  The image a mount is of is its source
+ * in this process's mountinfo, the image's path as it was mounted;
+ * images are compared by file name: each image is named by its sha256,
+ * so equal names are equal images wherever the file was when it was
+ * mounted.  The clones, in T's order; NULL, said, on failure. */
 static int *carry_over(struct table *t)
 {
-    struct stat sw, st;
+    struct fl_map sources = { 0 };
     int *carry = calloc(t->n ? (size_t)t->n : 1, sizeof(*carry));
-    if (!carry || stat(SW_DIR, &sw) < 0) {
-        fprintf(stderr, "swmount: no %s: %s\n", SW_DIR, strerror(errno));
+    if (!carry) {
+        fprintf(stderr, "swmount: no memory for %d lines\n", t->n);
         return NULL;
     }
+    /* (No mountinfo, no /proc: PID 1 at boot, where nothing is mounted
+     * yet to carry over.) */
+    fl_mount_sources("/proc/self/mountinfo", &sources);
     for (int i = 0; i < t->n; i++) {
         struct line *l = &t->lines[i];
         carry[i] = -1;
-        /* A package's mount has a device of its own; /sw's own entries
-         * don't. */
-        if (stat(l->dir, &st) < 0 || st.st_dev == sw.st_dev)
-            continue;
-        /* (The image there: libfluffy's backing file, compared by name.) */
-        char *was = fl_backing_file(l->dir);
+        char *was = fl_mounted_image(&sources, l->dir);
         int same = was && fl_same_image(was, l->image);
         free(was);
         if (!same)
@@ -298,7 +215,7 @@ static int mount_tree(struct table *t, const int *carry)
         fprintf(stderr, "swmount: %s not made read-only: %s\n", SW_DIR, strerror(errno));
         return -1;
     }
-    fprintf(stderr, "swmount: mounted %d fluffy squashfs packages, carried %d over\n", mounted, carried);
+    fprintf(stderr, "swmount: mounted %d fluffy packages, carried %d over\n", mounted, carried);
     return failed;
 }
 
@@ -397,7 +314,7 @@ static _Noreturn void halt(const char *why)
  * COMMAND is nitroctl Reexec.  swbuild mounts each phase's packages in
  * the namespace of its sandbox.  swmount makes no namespace, mounts no
  * pseudo file system and changes no propagation but the anchor's.  Every
- * mount goes with the namespace, and the loop devices with them.
+ * mount goes with the namespace.
  *
  * As PID 1 (grub's init=/swmount), swmount first puts / on an overlay
  * when it boots a snapshot, then makes every mount shared, so that a

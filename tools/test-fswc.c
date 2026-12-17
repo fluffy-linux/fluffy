@@ -4,7 +4,7 @@
  *
  * Host-independent & non-glibc-caller-aware:
  *   - Zero hardcoded /sw, /snap, /bin/sh, or /usr/bin assumptions (discovers
- *     live SquashFS parent prefixes generically via /proc/self/mountinfo and
+ *     live erofs parent prefixes generically via /proc/self/mountinfo and
  *     always exercises a synthetic multi-package fallback tree as well).
  *   - Zero system() calls (never depends on _PATH_BSHELL existing on the host).
  *   - Uses self-contained static ET_EXEC ELF binaries for execvpe/posix_spawnp.
@@ -18,7 +18,7 @@
  * Run unprivileged:
  *   ./test-fswc [--runner <ld.so> --library-path <...> ./test-fswc]
  *
- * Run as root (isolated CLONE_NEWNS MS_PRIVATE SquashFS torture):
+ * Run as root (isolated CLONE_NEWNS MS_PRIVATE erofs torture):
  *   sudo ./test-fswc
  */
 
@@ -53,8 +53,8 @@
 
 extern char **environ;
 
-#ifndef SQUASHFS_MAGIC
-# define SQUASHFS_MAGIC 0x73717368
+#ifndef EROFS_SUPER_MAGIC_V1
+# define EROFS_SUPER_MAGIC_V1 0xE0F5E1E2
 #endif
 #ifndef GLOB_DOTDOT
 # define GLOB_DOTDOT       (1 << 24)
@@ -310,7 +310,7 @@ rm_rf (const char *path)
 }
 
 static const char *
-discover_squash_prefix (char *buf, size_t buf_sz)
+discover_erofs_prefix (char *buf, size_t buf_sz)
 {
   const char *env_p = getenv ("FSWC_TEST_PREFIX");
   if (env_p != NULL)
@@ -337,8 +337,8 @@ discover_squash_prefix (char *buf, size_t buf_sz)
       if (sep == NULL)
         continue;
       const char *fstype = sep + 3;
-      if (strncmp (fstype, "squashfs ", 9) != 0
-          && strncmp (fstype, "squashfs\t", 9) != 0)
+      if (strncmp (fstype, "erofs ", 6) != 0
+          && strncmp (fstype, "erofs\t", 6) != 0)
         continue;
       const char *p = line;
       for (int f = 0; f < 4 && p < sep; ++f)
@@ -385,7 +385,7 @@ discover_squash_prefix (char *buf, size_t buf_sz)
           struct stat st;
           struct statfs sfs;
           if (lstat (sub, &st) == 0 && S_ISDIR (st.st_mode)
-              && statfs (sub, &sfs) == 0 && sfs.f_type == SQUASHFS_MAGIC)
+              && statfs (sub, &sfs) == 0 && sfs.f_type == EROFS_SUPER_MAGIC_V1)
             ++sq_cnt;
         }
       closedir (d);
@@ -420,7 +420,7 @@ dump_oracle_snapshot (FILE *out, const char *prefix)
   static const struct { const char *suf; int flags; bool use_errfn; } pats[] =
     {
       { "/*", 0, false },
-      { "/*.squashfs", 0, false },
+      { "/*.erofs", 0, false },
       { "/*", GLOB_ONLYDIR, false },
       { "/*", GLOB_MARK, false },
       { "/*", GLOB_ONLYDIR | GLOB_MARK, false },
@@ -490,7 +490,7 @@ dump_oracle_snapshot (FILE *out, const char *prefix)
       "pkgA/deep/d1/d2/d3/d4/d5/d6/../../../../../../bin/missing",
       "local_mut/bin/local_tool",
       "local_mut/bin/missing",
-      "pkgA-1.0.squashfs/notadir",
+      "pkgA-1.0.erofs/notadir",
     };
 
   for (size_t i = 0; i < sizeof (rels) / sizeof (rels[0]); ++i)
@@ -813,16 +813,16 @@ populate_pkgA_tree (const char *srcA)
 }
 
 static int
-mount_loop_squashfs (const char *mount_bin, const char *sq_file,
+mount_erofs (const char *mount_bin, const char *sq_file,
                      const char *mnt_point)
 {
   char *const av[] =
     {
       (char *) mount_bin,
       (char *) "-t",
-      (char *) "squashfs",
+      (char *) "erofs",
       (char *) "-o",
-      (char *) "loop,ro",
+      (char *) "ro",
       (char *) sq_file,
       (char *) mnt_point,
       NULL
@@ -837,13 +837,13 @@ spawn_priv_torture_mode (int argc, char **argv, int mode, const char *work,
                          const char *mount_bin);
 
 static void
-run_privileged_squashfs_torture (int argc, char **argv)
+run_privileged_erofs_torture (int argc, char **argv)
 {
-  char mksq_bin[PATH_MAX], mount_bin[PATH_MAX];
-  if (!find_prog_in_path ("mksquashfs", mksq_bin, sizeof (mksq_bin))
+  char mkfs_bin[PATH_MAX], mount_bin[PATH_MAX];
+  if (!find_prog_in_path ("mkfs.erofs", mkfs_bin, sizeof (mkfs_bin))
       || !find_prog_in_path ("mount", mount_bin, sizeof (mount_bin)))
     {
-      printf ("SKIP privileged SquashFS torture: mksquashfs/mount not in PATH\n");
+      printf ("SKIP privileged erofs torture: mkfs.erofs/mount not in PATH\n");
       return;
     }
 
@@ -861,8 +861,8 @@ run_privileged_squashfs_torture (int argc, char **argv)
   snprintf (srcB, sizeof (srcB), "%s/srcB", work);
   snprintf (pfx, sizeof (pfx), "%s/sw", work);
   mkdir_p (pfx, 0755);
-  snprintf (sqA, sizeof (sqA), "%s/pkgA-1.0.squashfs", pfx);
-  snprintf (sqB, sizeof (sqB), "%s/pkgB-1.0.squashfs", pfx);
+  snprintf (sqA, sizeof (sqA), "%s/pkgA-1.0.erofs", pfx);
+  snprintf (sqB, sizeof (sqB), "%s/pkgB-1.0.erofs", pfx);
 
   populate_pkgA_tree (srcA);
 
@@ -875,14 +875,14 @@ run_privileged_squashfs_torture (int argc, char **argv)
   {
     char *const avA[] =
       {
-        mksq_bin, srcA, sqA, (char *) "-noappend", (char *) "-quiet", NULL
+        mkfs_bin, (char *) "--quiet", sqA, srcA, NULL
       };
-    ASSERT_OK (run_prog (avA) == 0, "mksquashfs pkgA");
+    ASSERT_OK (run_prog (avA) == 0, "mkfs.erofs pkgA");
     char *const avB[] =
       {
-        mksq_bin, srcB, sqB, (char *) "-noappend", (char *) "-quiet", NULL
+        mkfs_bin, (char *) "--quiet", sqB, srcB, NULL
       };
-    ASSERT_OK (run_prog (avB) == 0, "mksquashfs pkgB");
+    ASSERT_OK (run_prog (avB) == 0, "mkfs.erofs pkgB");
   }
 
   char mntA[320], mntB[320], mutDir[320];
@@ -899,8 +899,8 @@ run_privileged_squashfs_torture (int argc, char **argv)
   snprintf (p, sizeof (p), "%s/.hidden_pkg/bin/hidden_only_cmd", pfx);
   write_tiny_exit0_exe (p);
 
-  ASSERT_OK (mount_loop_squashfs (mount_bin, sqA, mntA) == 0, "mount pkgA");
-  ASSERT_OK (mount_loop_squashfs (mount_bin, sqB, mntB) == 0, "mount pkgB");
+  ASSERT_OK (mount_erofs (mount_bin, sqA, mntA) == 0, "mount pkgA");
+  ASSERT_OK (mount_erofs (mount_bin, sqB, mntB) == 0, "mount pkgB");
 
   printf ("  [priv] 1. Differential oracle across mode={0,1} as root, fsuid=nobody, uid=nobody...\n");
   verify_modes_identical (argc, argv, pfx, work, "root");
@@ -914,7 +914,7 @@ run_privileged_squashfs_torture (int argc, char **argv)
   umount2 (mntA, MNT_DETACH);
   umount2 (mntB, MNT_DETACH);
   rm_rf (work);
-  printf ("  [priv] PASS: All privileged SquashFS torture checks passed!\n");
+  printf ("  [priv] PASS: All privileged erofs torture checks passed!\n");
 }
 
 static int
@@ -996,8 +996,8 @@ priv_torture_worker (int mode, const char *work, const char *pfx,
   printf ("  [priv mode=%d] 4. Loop-mount swap churn (pkgA <-> pkgB)...\n", mode);
   ASSERT_OK (umount2 (mntA, 0) == 0, "umount pkgA");
   ASSERT_OK (umount2 (mntB, 0) == 0, "umount pkgB");
-  ASSERT_OK (mount_loop_squashfs (mount_bin, sqB, mntA) == 0, "mount sqB on pkgA");
-  ASSERT_OK (mount_loop_squashfs (mount_bin, sqA, mntB) == 0, "mount sqA on pkgB");
+  ASSERT_OK (mount_erofs (mount_bin, sqB, mntA) == 0, "mount sqB on pkgA");
+  ASSERT_OK (mount_erofs (mount_bin, sqA, mntB) == 0, "mount sqA on pkgB");
   snprintf (pat, sizeof (pat), "%s/*/bin/hello", pfx);
   ASSERT_OK (glob (pat, 0, NULL, &gl) == 0 && gl.gl_pathc == 1, "swapped glob");
   ASSERT_OK (strstr (gl.gl_pathv[0], "/pkgB/bin/hello") != NULL,
@@ -1006,8 +1006,8 @@ priv_torture_worker (int mode, const char *work, const char *pfx,
   /* Restore original pkgA / pkgB mounts for subsequent mode runs.  */
   ASSERT_OK (umount2 (mntA, 0) == 0, "umount swapped pkgA");
   ASSERT_OK (umount2 (mntB, 0) == 0, "umount swapped pkgB");
-  ASSERT_OK (mount_loop_squashfs (mount_bin, sqA, mntA) == 0, "restore pkgA");
-  ASSERT_OK (mount_loop_squashfs (mount_bin, sqB, mntB) == 0, "restore pkgB");
+  ASSERT_OK (mount_erofs (mount_bin, sqA, mntA) == 0, "restore pkgA");
+  ASSERT_OK (mount_erofs (mount_bin, sqB, mntB) == 0, "restore pkgB");
 
   printf ("  [priv mode=%d] 4b. Intra-namespace raw MS_MOVE coherence (unchanged mnt_id set & pfx mtime)...\n",
           mode);
@@ -1019,7 +1019,7 @@ priv_torture_worker (int mode, const char *work, const char *pfx,
     mkdir_p (mntC, 0755);
     mkdir_p (stage_sq, 0755);
     mkdir_p (stage_tmp, 0755);
-    ASSERT_OK (mount_loop_squashfs (mount_bin, sqB, stage_sq) == 0,
+    ASSERT_OK (mount_erofs (mount_bin, sqB, stage_sq) == 0,
                "pre-mount stage_sq");
     ASSERT_OK (syscall (SYS_mount, "tmpfs", stage_tmp, "tmpfs", 0UL, "size=1M") == 0,
                "pre-mount stage_tmp");
@@ -1073,7 +1073,7 @@ priv_torture_worker (int mode, const char *work, const char *pfx,
   snprintf (sec_pkg, sizeof (sec_pkg), "%s/pkgA", sec_sw);
   mkdir_p (sec_pkg, 0755);
   chmod (sec_anc, 0700);
-  ASSERT_OK (mount_loop_squashfs (mount_bin, sqA, sec_pkg) == 0, "mount sec_pkg");
+  ASSERT_OK (mount_erofs (mount_bin, sqA, sec_pkg) == 0, "mount sec_pkg");
 
   pid_t dac = fork ();
   ASSERT_OK (dac >= 0, "fork dac");
@@ -1153,7 +1153,7 @@ priv_torture_worker (int mode, const char *work, const char *pfx,
     snprintf (acl_sw, sizeof (acl_sw), "%s/sw", acl_anc);
     snprintf (acl_pkg, sizeof (acl_pkg), "%s/pkgA", acl_sw);
     mkdir_p (acl_pkg, 0755);
-    ASSERT_OK (mount_loop_squashfs (mount_bin, sqA, acl_pkg) == 0, "mount acl_pkg");
+    ASSERT_OK (mount_erofs (mount_bin, sqA, acl_pkg) == 0, "mount acl_pkg");
 
     struct __attribute__ ((packed))
     {
@@ -1221,7 +1221,7 @@ priv_torture_worker (int mode, const char *work, const char *pfx,
     mkdir_p (grp_pkg, 0755);
     ASSERT_OK (chown (grp_sw, 0, 42) == 0, "chown grp_sw");
     ASSERT_OK (chmod (grp_sw, 0751) == 0, "chmod grp_sw 0751");
-    ASSERT_OK (mount_loop_squashfs (mount_bin, sqA, grp_pkg) == 0, "mount grp_pkg");
+    ASSERT_OK (mount_erofs (mount_bin, sqA, grp_pkg) == 0, "mount grp_pkg");
 
     pid_t gdac = fork ();
     ASSERT_OK (gdac >= 0, "fork gdac");
@@ -1340,7 +1340,7 @@ main (int argc, char **argv)
   chmod (work, 0755);
 
   /* 1a. Host-independent synthetic multi-package differential oracle (always
-     runs, ensuring 100% coverage even on ephemeral runners with 0 SquashFS). */
+     runs, ensuring 100% coverage even on ephemeral runners with 0 erofs). */
   {
     char synth[320], p[512];
     snprintf (synth, sizeof (synth), "%s/synth_sw", work);
@@ -1358,31 +1358,31 @@ main (int argc, char **argv)
     mkdir_p (p, 0755);
     snprintf (p, sizeof (p), "%s/.hidden_pkg/bin/hidden_only_cmd", synth);
     write_tiny_exit0_exe (p);
-    snprintf (p, sizeof (p), "%s/pkgA-1.0.squashfs", synth);
+    snprintf (p, sizeof (p), "%s/pkgA-1.0.erofs", synth);
     write_str (p, "decoy\n", 0644);
 
     printf ("  [unpriv] Testing synthetic multi-package tree across mode={0,1}...\n");
     verify_modes_identical (argc, argv, synth, work, "synth");
   }
 
-  /* 1b. Unprivileged live SquashFS differential test if any SquashFS mount
+  /* 1b. Unprivileged live erofs differential test if any erofs mount
      is present in /proc/self/mountinfo.  */
   char live_buf[512] = "";
-  const char *live = discover_squash_prefix (live_buf, sizeof (live_buf));
+  const char *live = discover_erofs_prefix (live_buf, sizeof (live_buf));
   if (live != NULL)
     {
-      printf ("  [unpriv] Testing live SquashFS prefix: %s across mode={0,1}...\n",
+      printf ("  [unpriv] Testing live erofs prefix: %s across mode={0,1}...\n",
               live);
       verify_modes_identical (argc, argv, live, work, "self");
     }
   else
-    printf ("  [unpriv] No live SquashFS mounts on host; synthetic suite verified.\n");
+    printf ("  [unpriv] No live erofs mounts on host; synthetic suite verified.\n");
 
-  /* 2. Privileged CLONE_NEWNS pathological SquashFS torture if root.  */
+  /* 2. Privileged CLONE_NEWNS pathological erofs torture if root.  */
   if (geteuid () == 0)
-    run_privileged_squashfs_torture (argc, argv);
+    run_privileged_erofs_torture (argc, argv);
   else
-    printf ("  [info] Running unprivileged (euid=%u); re-run under sudo for CLONE_NEWNS SquashFS mount/overmount/DAC torture.\n",
+    printf ("  [info] Running unprivileged (euid=%u); re-run under sudo for CLONE_NEWNS erofs mount/overmount/DAC torture.\n",
             (unsigned) geteuid ());
 
   rm_rf (work);

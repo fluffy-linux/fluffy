@@ -209,8 +209,8 @@ int main(int argc, char **argv)
     check("NEEDS as named", fl_fs_needs_text(foo, 0), "bar-pass1");
     check_int("a line's size", fl_fs_size(foo, &size) == 0 && size == 17, 1);
     check("image_parts", fl_image_parts_text(mnt_fs_get_source(foo)), "foo 2.1 ");
-    check("image_parts of no image", fl_image_parts_text("/x/nodash.0000000000000000000000000000000000000000000000000000000000000000.squashfs") ? "?" : "NULL", "NULL");
-    check("image_path", fl_image_path("a", "1", "s"), "/var/sw/a-1.s.squashfs");
+    check("image_parts of no image", fl_image_parts_text("/x/nodash.0000000000000000000000000000000000000000000000000000000000000000.erofs") ? "?" : "NULL", "NULL");
+    check("image_path", fl_image_path("a", "1", "s"), "/var/sw/a-1.s.erofs");
     check("mount_name", fl_mount_name("gcc-pass2"), "gcc");
     check_int("plain names", fl_plain_name("a.b") * 10 + fl_plain_name("a/b"), 10);
     snprintf(l, sizeof(l), "system %p\nfoo %p\n", (void *)mnt_table_find_target(t, "/sw/system", MNT_ITER_FORWARD), (void *)foo);
@@ -221,20 +221,28 @@ int main(int argc, char **argv)
      * package, a header without its mode, NEEDS with empty fields. */
     char z[65];
     snprintf(z, sizeof(z), "%064d", 3);
-    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.squashfs /sw/a squashfs X-fluffy.needs=b 0 0\n/var/sw/b-1.%s.squashfs /sw/b squashfs X-fluffy.needs=a 0 0\n", z, z);
+    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.erofs /sw/a erofs X-fluffy.needs=b 0 0\n/var/sw/b-1.%s.erofs /sw/b erofs X-fluffy.needs=a 0 0\n", z, z);
     put("out/cycle.fstab", pairs);
     check("a cycle as named", fl_closure_text(fl_table_load("out/cycle.fstab"), 0, "a\n"), "circular dependency detected: a b -> a");
-    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.squashfs /sw/a squashfs defaults 0 0\n/var/sw/a-2.%s.squashfs /sw/a2 squashfs defaults 0 0\n", z, z);
+    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.erofs /sw/a erofs defaults 0 0\n/var/sw/a-2.%s.erofs /sw/a2 erofs defaults 0 0\n", z, z);
     put("out/two.fstab", pairs);
     check("two lines of one package", fl_table_names_text(fl_table_load("out/two.fstab")), "two lines of a");
-    snprintf(pairs, sizeof(pairs), "# fluffy-world 2\n# commit %040d\n# created 2026-12-16T12:00:00Z\n# branch main\n/var/sw/a-1.%s.squashfs /sw/a squashfs defaults 0 0\n", 1, z);
+    snprintf(pairs, sizeof(pairs), "# fluffy-world 3\n# commit %040d\n# created 2026-12-16T12:00:00Z\n# branch main\n/var/sw/a-1.%s.erofs /sw/a erofs defaults 0 0\n", 1, z);
     put("out/header.fstab", pairs);
     check("a header without its mode", fl_world_header(fl_table_load("out/header.fstab")) ? "?" : "NULL", "NULL");
-    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.squashfs /sw/a squashfs X-fluffy.needs=\",b-pass1,\" 0 0\n", z);
+    check_int("a world's format", fl_world_format(fl_table_load("out/header.fstab")), FL_WORLD_FORMAT);
+    snprintf(pairs, sizeof(pairs), "# fluffy-world 2\n# commit %040d\n# created 2026-12-16T12:00:00Z\n# branch main\n# mode native\n/var/sw/a-1.%s.erofs /sw/a erofs defaults 0 0\n", 1, z);
+    put("out/format2.fstab", pairs);
+    check_int("the format before", fl_world_format(fl_table_load("out/format2.fstab")), 2);
+    check("a whole header of the format before", fl_world_header(fl_table_load("out/format2.fstab")) ? "?" : "NULL", "NULL");
+    snprintf(pairs, sizeof(pairs), "# fluffy-world 3x\n/var/sw/a-1.%s.erofs /sw/a erofs defaults 0 0\n", z);
+    put("out/format3x.fstab", pairs);
+    check_int("no format", fl_world_format(fl_table_load("out/format3x.fstab")), -1);
+    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.erofs /sw/a erofs X-fluffy.needs=\",b-pass1,\" 0 0\n", z);
     put("out/fields.fstab", pairs);
     check("NEEDS with empty fields", fl_closure_text(fl_table_load("out/fields.fstab"), 1, "a\n"), "no line of , which a NEEDS");
     /* A line's size: none; no byte count. */
-    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.squashfs /sw/a squashfs defaults 0 0\n/var/sw/b-1.%s.squashfs /sw/b squashfs X-fluffy.size=1k 0 0\n", z, z);
+    snprintf(pairs, sizeof(pairs), "/var/sw/a-1.%s.erofs /sw/a erofs defaults 0 0\n/var/sw/b-1.%s.erofs /sw/b erofs X-fluffy.size=1k 0 0\n", z, z);
     put("out/size.fstab", pairs);
     struct libmnt_table *zt = fl_table_load("out/size.fstab");
     check_int("a line without its size", fl_fs_size(mnt_table_find_target(zt, "/sw/a", MNT_ITER_FORWARD), &size), -1);

@@ -16,9 +16,9 @@
 #   --files N          filler files per package (default: 600)
 #   --iters N          iterations per in-process glob sample (default: 2000)
 #   --spawns N         spawns per exec sample (default: 200)
-#   --squashfs         seal each package as a mounted SquashFS image (root only;
+#   --erofs            seal each package as a mounted erofs image (root only;
 #                      runs inside a private mount namespace). Without it, FSWC
-#                      sees no SquashFS and every state is the plain walk.
+#                      sees no erofs and every state is the plain walk.
 #   --index-dir DIR    FSWC index directory (default: /dev/shm/.fswc-$(id -u))
 #   --storm            also time a 500-TU make -j build whose headers come from
 #                      -I'<prefix>/*/include' (needs a compiler that expands it)
@@ -29,12 +29,12 @@
 # Example (glibc build tree, unprivileged, plain walk only):
 #   tools/bench-fswc.sh --ldso "$B/elf/ld.so" \
 #       --libpath "$B:$B/math:$B/elf:$B/dlfcn:$B/nptl" --label v5
-# Example (real SquashFS, v5 or v6 engaged):
-#   sudo tools/bench-fswc.sh --squashfs --ldso ... --libpath ... --label v5
+# Example (real erofs, v5 or v6 engaged):
+#   sudo tools/bench-fswc.sh --erofs --ldso ... --libpath ... --label v5
 
 set -euo pipefail
 
-cc=cc ldso='' libpath='' pkgs=100 files=600 iters=2000 spawns=200 squashfs=''
+cc=cc ldso='' libpath='' pkgs=100 files=600 iters=2000 spawns=200 erofs=''
 index_dir='' storm='' label=unlabeled out='' keep=''
 inner=''
 args=("$@")
@@ -48,7 +48,7 @@ do
         --files) files="$2"; shift ;;
         --iters) iters="$2"; shift ;;
         --spawns) spawns="$2"; shift ;;
-        --squashfs) squashfs=1 ;;
+        --erofs) erofs=1 ;;
         --index-dir) index_dir="$2"; shift ;;
         --storm) storm=1 ;;
         --label) label="$2"; shift ;;
@@ -61,11 +61,11 @@ do
 done
 index_dir="${index_dir:-/dev/shm/.fswc-$(id -u)}"
 
-if test -n "$squashfs" && test -z "$inner"
+if test -n "$erofs" && test -z "$inner"
 then
     if test "$(id -u)" != 0
     then
-        echo "--squashfs needs root (loop mounts)" >&2
+        echo "--erofs needs root (mounts)" >&2
         exit 2
     fi
     exec unshare -m --propagation private "$0" "${args[@]}" --inner
@@ -74,7 +74,7 @@ fi
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/bench-fswc.XXXXXX")"
 cleanup() {
-    if test -n "$squashfs"
+    if test -n "$erofs"
     then
         for p in "$work"/pfx/pkg*
         do
@@ -158,14 +158,14 @@ do
     printf '#define HDR_%d %d\n' "$h" "$h" > "$pfx/$(printf 'pkg%04d' $(( pkgs - 1 - h )))/include/hdr$h.h"
 done
 
-if test -n "$squashfs"
+if test -n "$erofs"
 then
     mkdir -p "$work/img"
     for p in "$pfx"/pkg*
     do
         n="$(basename "$p")"
-        mksquashfs "$p" "$work/img/$n.squashfs" -all-root -comp zstd -quiet -no-progress
-        mount -t squashfs -o loop,ro "$work/img/$n.squashfs" "$p"
+        mkfs.erofs --quiet --all-root -zzstd "$work/img/$n.erofs" "$p"
+        mount -t erofs -o ro "$work/img/$n.erofs" "$p"
     done
 fi
 
@@ -201,7 +201,7 @@ median() {
     sort -n | awk '{ v[NR] = $1 } END { if (NR) print v[int((NR + 1) / 2)] }'
 }
 
-say "=== bench-fswc label=$label pkgs=$pkgs files/pkg=$files squashfs=${squashfs:-no} kernel=$(uname -r) date=$(date -u +%FT%TZ) ==="
+say "=== bench-fswc label=$label pkgs=$pkgs files/pkg=$files erofs=${erofs:-no} kernel=$(uname -r) date=$(date -u +%FT%TZ) ==="
 
 globs=(
     "$pfx/*/bin/bench-true|0"

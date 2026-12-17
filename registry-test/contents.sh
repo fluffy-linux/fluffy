@@ -42,7 +42,7 @@ do
     else
         printf 'image of %s\n' "$p" > "$t/i"
     fi
-    img[$p]="/var/sw/$p.$(blob "$t/i").squashfs" size[$p]="$(stat -c %s "$t/i")"
+    img[$p]="/var/sw/$p.$(blob "$t/i").erofs" size[$p]="$(stat -c %s "$t/i")"
 done
 
 # line IMAGE NAME [NEEDS [SIZE]]: a world's line of IMAGE, mounted at
@@ -53,7 +53,7 @@ line() {
     then
         z=""
     fi
-    echo "${img[$1]} /sw/$2 squashfs ${3:+X-fluffy.needs=$3,}X-fluffy.recipe-checksum=$(printf '%064d' 7)${z:+,X-fluffy.size=$z} 0 0"
+    echo "${img[$1]} /sw/$2 erofs ${3:+X-fluffy.needs=$3,}X-fluffy.recipe-checksum=$(printf '%064d' 7)${z:+,X-fluffy.size=$z} 0 0"
 }
 # The good world: system needs foo, foo needs bar's pass (bar, as a
 # system mounts it: a cross world's pass line comes first), baz needed by
@@ -66,13 +66,14 @@ good_lines() {
     line baz-0.9 baz
 }
 
-# world TAG CREATED [KEY]: the world of stdin's lines, made at CREATED and
-# signed by KEY (test's), pushed as fluffy/test's TAG: its manifest's two
-# layers, the fstab and its signature (w-nolayer and w-nosig lack one).
+# world TAG CREATED [KEY [FORMAT]]: the world of stdin's lines, made at
+# CREATED and signed by KEY (test's), of the world format FORMAT (3),
+# pushed as fluffy/test's TAG: its manifest's two layers, the fstab and its
+# signature (w-nolayer and w-nosig lack one).
 world() {
-    local tag="$1" created="$2" key="${3:-test}" f s fz sz layers
+    local tag="$1" created="$2" key="${3:-test}" format="${4:-3}" f s fz sz layers
     {
-        printf '# fluffy-world 2\n# commit %040d\n# created %s\n# branch main\n# mode native\n' 1 "$created"
+        printf '# fluffy-world %s\n# commit %040d\n# created %s\n# branch main\n# mode native\n' "$format" 1 "$created"
         cat
     } > "$t/w"
     signify-openbsd -S -s "$key.sec" -m "$t/w" -x "$t/w.sig"
@@ -98,6 +99,8 @@ good_lines | world w-nolayer 2026-12-16T12:00:00Z
 good_lines | world w-nosig 2026-12-16T12:00:00Z
 good_lines | world w-nolayersize 2026-12-16T12:00:00Z
 good_lines | world w-badsig 2026-12-16T12:00:00Z other
+# A world of the format before (2: SquashFS images), signed.
+good_lines | world w-format2 2026-12-16T12:00:00Z test 2
 # (bar dropped: foo still needs it, so its installed line stays.)
 good_lines | grep -v ' /sw/bar ' | world w-drop 2026-12-17T12:00:00Z
 { good_lines; line baz-0.9 baz; } | world w-twolines 2026-12-17T12:00:00Z
@@ -108,9 +111,9 @@ good_lines | sed '/ \/sw\/baz /s/X-fluffy.size=[0-9]*/X-fluffy.size=5/' | world 
 # foo 2.2 for 2.1: an upgrade.
 good_lines | sed "s|${img[foo-2.1]} |${img[foo-2.2]} |; s|X-fluffy.size=${size[foo-2.1]}|X-fluffy.size=${size[foo-2.2]}|" |
     world w-newfoo 2026-12-18T12:00:00Z
-{ good_lines; echo "${img[baz-0.9]} /opt/baz squashfs defaults 0 0"; } | world w-badtarget 2026-12-17T12:00:00Z
-{ good_lines; echo "/var/sw/quux.squashfs /sw/quux squashfs defaults 0 0"; } | world w-nosum 2026-12-17T12:00:00Z
-{ good_lines; echo "${img[baz-0.9]} /sw/zed squashfs defaults 0 0"; } | world w-otherpkg 2026-12-17T12:00:00Z
+{ good_lines; echo "${img[baz-0.9]} /opt/baz erofs defaults 0 0"; } | world w-badtarget 2026-12-17T12:00:00Z
+{ good_lines; echo "/var/sw/quux.erofs /sw/quux erofs defaults 0 0"; } | world w-nosum 2026-12-17T12:00:00Z
+{ good_lines; echo "${img[baz-0.9]} /sw/zed erofs defaults 0 0"; } | world w-otherpkg 2026-12-17T12:00:00Z
 # A signed fstab whose first line is no world's header.
 good_lines > "$t/w"
 signify-openbsd -S -s test.sec -m "$t/w" -x "$t/w.sig"

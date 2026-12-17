@@ -1,6 +1,6 @@
 # Fluffy Linux Globbing & `FSWC` Design and Implementation Plan
 
-This document is the authoritative specification and phased execution plan for universal wildcard path resolution (`<glob.h>`, `<fnmatch.h>`, `GLOB_PATHS`), language runtime glob delegation, and the internal `glibc` Fluffy SquashFS Wildcard Cache (`FSWC`). It supersedes the prototype notes previously kept in [NOTES.md](NOTES.md).
+This document is the authoritative specification and phased execution plan for universal wildcard path resolution (`<glob.h>`, `<fnmatch.h>`, `GLOB_PATHS`), language runtime glob delegation, and the internal `glibc` Fluffy SquashFS Wildcard Cache (`FSWC`; named when packages were SquashFS images: they are erofs images since 2026-12-17, and it seals erofs mounts). It supersedes the prototype notes previously kept in [NOTES.md](NOTES.md).
 
 **Revision note (`FSWC` v6).** Earlier revisions of this document specified `FSWC` v5: a cache built inside `ld.so` and `libc` by whichever process needed it, revalidated by hashing the entire mount tree on every call, plus an opt-in mode in which `open`/`stat`/`access` answered `ENOENT` from the cache on the kernel's behalf. v6 reduces `FSWC` to a single existence-lookup primitive over a sorted snapshot of the packages, fed into `glob()` through its existing `GLOB_ALTDIRFUNC` hooks, built only at program startup, and validated with 2–3 syscalls. §2 records every earlier design, why each failed, and the decisions behind v6; §4 is the new design; §4.7 maps v5 code to keep/change/delete; §4.9 lists open questions.
 
@@ -10,7 +10,7 @@ This document is the authoritative specification and phased execution plan for u
 
 In a traditional FHS distribution, packages pour files into mutable shared directories (`/usr/bin`, `/usr/lib`, `/usr/include`, `/etc`), then paper over the resulting lookup and collision problems with subsystem-specific caches and generators (`ldconfig` / `/etc/ld.so.cache`, `pkg-config`, `update-ca-certificates`, symlink farms, post-install triggers).
 
-Fluffy Linux mounts each package as an independent, read-only SquashFS image at `/sw/<pkg>` with zero symlink farms and zero install hooks. Consequently, **every** subsystem shares the exact same discovery primitive: lexicographically ordered wildcard expansion over `/sw/*/...` (combined with ordered colon-delimited search paths such as `/sw/.build/*/bin:/sw/*/bin` or `/sw/*/etc/foo.conf:/etc/foo.conf`).
+Fluffy Linux mounts each package as an independent, read-only erofs image at `/sw/<pkg>` with zero symlink farms and zero install hooks. Consequently, **every** subsystem shares the exact same discovery primitive: lexicographically ordered wildcard expansion over `/sw/*/...` (combined with ordered colon-delimited search paths such as `/sw/.build/*/bin:/sw/*/bin` or `/sw/*/etc/foo.conf:/etc/foo.conf`).
 
 Fluffy elevates POSIX `<glob.h>` and `<fnmatch.h>` in `glibc` into the **single universal lookup primitive**. `FSWC` is a private `glibc` accelerator for that primitive: a per-user, per-mount-namespace index of the immutable `/sw/*` trees that lets wildcard lookups skip packages that cannot match, without ever changing an answer.
 
@@ -21,7 +21,7 @@ Fluffy elevates POSIX `<glob.h>` and `<fnmatch.h>` in `glibc` into the **single 
    - Go and other non-`glibc` walkers sort by bytes, so they are an exact oracle only under `C`/`POSIX` collation; under other locales the reference is the plain walk sorted with the caller's collation.
    - Every `FSWC`-accelerated answer **must** be identical to the plain walk evaluated at some instant during the call (the same linearizability a Go walk racing with concurrent mounts has). Correctness never depends on `glibc` syscall-wrapper hooks, TTL timers, or other processes having called `glibc`.
 2. **The cache is a hint, never an assumption.**
-   - Read-only SquashFS mounts are an *optimization opportunity*, not a precondition. A user creating a directory in `/sw`, unmounting a package, mounting over a package subdirectory, bind-mounting a writable tree, or deleting the index must leave every answer correct; only speed may degrade.
+   - Read-only erofs mounts are an *optimization opportunity*, not a precondition. A user creating a directory in `/sw`, unmounting a package, mounting over a package subdirectory, bind-mounting a writable tree, or deleting the index must leave every answer correct; only speed may degrade.
    - **Always on; never opt out** (decided 2026-11-17). No tunable, environment variable, or flag disables `FSWC`. Every process that runs `libc`'s initialization takes part, so an index is always present or being built. The worst case is an *outdated* index: validation (§4.3) fails and that call takes the plain walk, which is correct by Rule 1. Tests and benchmarks therefore reach "plain walk" through real states (no index yet, stale index, unusable index directory), never through a switch. `AT_SECURE` (§4.5) is a trust boundary, not an opt-out.
 
 3. **Globs belong to lookups and to aggregation, never to the meaning of a single path in libc.** Fluffy makes globs efficient, and it makes *path lookups* and configuration *aggregation* understand them. The goal is not globs everywhere.
@@ -52,7 +52,7 @@ Fluffy elevates POSIX `<glob.h>` and `<fnmatch.h>` in `glibc` into the **single 
 10. **High-bit custom flags, host-environment independence & timestamp-preserving patch hygiene.**
     - Custom `<glob.h>` and `<fnmatch.h>` flags are allocated downward from `(1 << 30)`.
     - All patches preserve upstream file modification timestamps (`TZ=UTC0`, applied with `patch -Z -Np1`).
-    - Neither implementation nor tests/benchmarks may depend on host-specific paths existing (Ubuntu without `/sw`, Fluffy without `/snap`, `/bin/sh`, or `/usr/bin`, bare GitHub Actions runners with zero SquashFS mounts). Wildcard tests construct their own prefix (§4.8).
+    - Neither implementation nor tests/benchmarks may depend on host-specific paths existing (Ubuntu without `/sw`, Fluffy without `/snap`, `/bin/sh`, or `/usr/bin`, bare GitHub Actions runners with zero erofs mounts). Wildcard tests construct their own prefix (§4.8).
     - Every behavioral modification to an upstream package must be verified by automated tests executed in that recipe's `CHECK()` phase.
 
 ### LOC & Duplication Scorecard (Pre-v5 Prototype Baseline → Target State)
@@ -309,7 +309,7 @@ struct fswc_path {                  /* e.g. "bin", "bin/bash", "lib/libz.so.1" *
 };
 ```
 
-A top-level name is **sealed** only if it is the root of a SquashFS mount with no mounts beneath it, and every directory in it is world-readable and world-searchable with no POSIX ACL. Anything else—plain directories, `*.squashfs` files, writable or bind mounts, overmounted packages, packages with unusual permissions—is unsealed and always asks the kernel. On Fluffy, every package is sealed.
+A top-level name is **sealed** only if it is the root of an erofs mount with no mounts beneath it, and every directory in it is world-readable and world-searchable with no POSIX ACL. Anything else—plain directories, image files, writable or bind mounts, overmounted packages, packages with unusual permissions—is unsealed and always asks the kernel. On Fluffy, every package is sealed.
 
 The reader bounds-checks a mapping once (sizes, offsets, string termination, strictly sorted `top[]`, `paths[]`, and `mounts[]`, postings in range); any failure means "no index".
 
@@ -346,7 +346,7 @@ That is 2–3 syscalls per call. If any check fails, the call uses the plain wal
 
    The sweep is safe because the index is only a hint. Deleting an index costs at most a rebuild, and processes that already have it mapped keep their mapping after `unlink`.
 
-There is **no size cap**. Size is bounded by what the administrator installed: only sealed SquashFS packages under build-configured prefixes are indexed, and the build arenas are sized dynamically. Any build failure (`ENOSPC`, a race, an interruption) just means no index this time, so lookups use the plain walk.
+There is **no size cap**. Size is bounded by what the administrator installed: only sealed erofs packages under build-configured prefixes are indexed, and the build arenas are sized dynamically. Any build failure (`ENOSPC`, a race, an interruption) just means no index this time, so lookups use the plain walk.
 
 **Startup ordering.** In a dynamically linked program, `ld.so` resolves and maps every `DT_NEEDED` library *before* `__libc_early_init` runs. A builder in `__libc_early_init` therefore never speeds up its own process's startup, and that startup is exactly the dominant cost (§6 Phase 0: 19 ms for a 15-library exec at 100 packages, 64 ms at 300). The startup win comes entirely from `rtld` finding an index that an *earlier* process built: `rtld` must map and validate an existing index on its first wildcard library search, before loading `DT_NEEDED`. That is still "reads, never builds" (Rule 4): `open` + `fstat` + `mmap` with bounded stack and no `malloc`.
 
@@ -383,7 +383,7 @@ Consequences: after a namespace is created or packages change, one dynamically l
 | `ns_*` / `blob_*` / `pkg_*` tiers, `GL` slot table, cross-DSO futex, fork hooks, write-once snapshots | **Delete**; one `idx-*` file, per-process read-only mapping. |
 | Builder inside `dlopen` / `glob` / `execvpe` | **Move** to `__libc_early_init`. |
 | `mode=2`, `__fswc_probe_exact`, hooks in 11 single-path wrappers, 50 ms TTL, `mount`/`set*id`/`capset`/`setns` invalidation hooks | **Delete**; restore upstream. |
-| Per-directory permission flags, `d_type` per posting, top-level non-SquashFS handling | Simplified to "sealed or ask the kernel" per package; `d_type` per posting kept. |
+| Per-directory permission flags, `d_type` per posting, top-level non-erofs handling | Simplified to "sealed or ask the kernel" per package; `d_type` per posting kept. |
 | `glibc.fswc.mode`, `glibc.fswc.max_inodes` | **Delete**; no tunables at all (`FSWC` is always on, Rule 2) and no size cap (§4.4). |
 
 ### 4.8 Tests
@@ -410,7 +410,7 @@ Every scenario compares `glob()`, `execvpe()`, and `dlopen()` against the refere
 | Package mounted after a process started, then `dlopen`/`glob`/`execvp` in that process | Validation fails; the new package is found (no per-process snapshot). |
 | `LD_PRELOAD` interposition of `opendir`/`readdir`/`stat` (`kmod` `testsuite/path.so`) | Interposed functions still see the calls the plain walk would make, or the test suite's expectations are documented as `FSWC`-off (open question, §4.9). |
 
-Mount scenarios run in an unprivileged user and mount namespace (`support_become_root`) with tmpfs mounts, and a test-only internal hook treats every directory of a test prefix as sealed. Only the real sealing rules need real SquashFS mounts, which no unprivileged test can create; `tst-fswc-real` checks them wherever `/sw` already holds SquashFS packages (`world`, a booted system). A Go program performing the same walk serves as an extra oracle in CI where a Go toolchain is available.
+Mount scenarios run in an unprivileged user and mount namespace (`support_become_root`) with tmpfs mounts, and a test-only internal hook treats every directory of a test prefix as sealed. Only the real sealing rules need real erofs mounts, which no unprivileged test can create; `tst-fswc-real` checks them wherever `/sw` already holds erofs packages (`world`, a booted system). A Go program performing the same walk serves as an extra oracle in CI where a Go toolchain is available.
 
 **Coverage (2026-11-17).** Checks shown to fail against a deliberately broken build: non-directory entries treated as packages, a too-long candidate ending its element, the eviction bound of the listing, mount validation disabled, the index used under `LD_DEBUG`/`LD_AUDIT`, and the sweep deleting live indexes. The other new cases have not been sabotaged one by one. One fix is exercised but not observable: `ld.so`'s overflow of its per-element buffer passes the oracle even under malloc checking, because `ld.so` allocates from libc's own malloc, which the preloaded checker does not interpose; that fix rests on review.
 
@@ -420,12 +420,12 @@ Mount scenarios run in an unprivileged user and mount namespace (`support_become
 - `tst-fswc-startup`: in a user and mount namespace with a tmpfs over `/sw`, a static program never builds, a dynamic one builds a `0400` file owned by its euid, a valid index is left alone, a change rebuilds it, the sweep keeps live namespaces' indexes and removes dead ones (privileged: at once; unprivileged: after a day), and a read-only or full `/dev/shm` leaves no index and no temporary file.
 - `tst-fswc-real`: on a real `/sw` only.
 
-**Still untested without privileges:** `AT_SECURE` (needs a set-user-ID program owned by another uid); an index or directory owned by another user (a user namespace maps a single uid); the sealing rule that a group- or ACL-readable directory is not sealed (needs a second uid or gid); real SquashFS sealing outside `world`. These need the VM or a privileged runner.
+**Still untested without privileges:** `AT_SECURE` (needs a set-user-ID program owned by another uid); an index or directory owned by another user (a user namespace maps a single uid); the sealing rule that a group- or ACL-readable directory is not sealed (needs a second uid or gid); real erofs sealing outside `world`. These need the VM or a privileged runner.
 
 ### 4.9 Open Questions
 
-1. **Cold-build cost per namespace** (§4.4). First measurement (2026-11-17, scratch tree): a full build over 60,602 entries in 100 test-sealed packages takes 27 ms on tmpfs with a warm cache; SquashFS with a cold cache will be slower. If it is too high, profile before choosing any remedy.
-   - **Incremental rebuild, designed but deferred** (owner: "it's not like mounts change a ton"). A sealed package is a read-only mount whose unique mount ID is never reused within a boot, and a mounted SquashFS cannot change, so a package with the same name and mount ID as in the previous (stale) index has the same listing. Record each package's mount ID in its `fswc_top` entry; on rebuild, copy unchanged packages' entries from the old index and walk only new or changed ones. An upgrade of one package would then walk one package. It does not help a new mount namespace (copied mounts get new IDs); reuse across namespaces would key on the superblock and runs into the identity problems of §2.5.
+1. **Cold-build cost per namespace** (§4.4). First measurement (2026-11-17, scratch tree): a full build over 60,602 entries in 100 test-sealed packages takes 27 ms on tmpfs with a warm cache; erofs with a cold cache will be slower. If it is too high, profile before choosing any remedy.
+   - **Incremental rebuild, designed but deferred** (owner: "it's not like mounts change a ton"). A sealed package is a read-only mount whose unique mount ID is never reused within a boot, and a mounted erofs image cannot change, so a package with the same name and mount ID as in the previous (stale) index has the same listing. Record each package's mount ID in its `fswc_top` entry; on rebuild, copy unchanged packages' entries from the old index and walk only new or changed ones. An upgrade of one package would then walk one package. It does not help a new mount namespace (copied mounts get new IDs); reuse across namespaces would key on the superblock and runs into the identity problems of §2.5.
 2. **Long-lived processes.** v6 validates per call, so correctness holds, but nothing tells a daemon that the index was rebuilt. Arm-then-poll on mountinfo was dropped implicitly, not by decision.
 3. **Reaching the namespace without `/proc`.** `PIDFD_GET_MNT_NAMESPACE` (6.11) was discussed as the path to the namespace fd for `NS_MNT_GET_INFO`; §4.6 should name the exact sequence. `NS_MNT_GET_INFO` struct extensibility is intent, not verified kernel API.
 4. **Stack budget.** Rule 4 targets < 1 KiB per `rtld` frame; v5 sits at ~1.1 KiB (an earlier target was < 512 B). v6's reader should be measured against the rule, not assumed.
@@ -490,7 +490,7 @@ Rules for these tests:
     3. `posix/tst-fswc-edge.c` (internal test, `tests-internal`): corrupt, truncated, foreign-owned, symlinked, and squatted index files; non-normalized paths; symlinked and file-as-directory components; permission-restricted packages.
     4. `posix/tst-fswc-startup.c`: 64-program startup stampede, mount change during build, `unshare(CLONE_NEWUSER)` after a startup build, `vfork()` + `execvp()` and static `libc.a` (never build), `AT_SECURE`.
     5. `elf/tst-fswc-stack`: `objdump` frame-size assertion for `rtld` and cold/warm `dlopen` on a `PTHREAD_STACK_MIN` thread.
-  - **Privileged runner (`tools/test-fswc`)**: the §4.8 mount rows (real SquashFS images, `mkdir`, unmount, replace, overmount, bind mounts, and `move_mount` on Fluffy's kernel).
+  - **Privileged runner (`tools/test-fswc`)**: the §4.8 mount rows (real erofs images, `mkdir`, unmount, replace, overmount, bind mounts, and `move_mount` on Fluffy's kernel).
   - **Standalone Benchmark (`bench-fswc`)**: see Phase 0.
 
 #### 2. `binutils` (`sw/binutils`, `sw/binutils-pass1`, `sw/binutils-pass2` — v2.47)
@@ -515,7 +515,7 @@ Rules for these tests:
 - **Test Suite Recommendations**:
   - **Upstream Suite (`CHECK()`)**: `make -k check` (DejaGnu `gcc`, `g++`, `libstdc++`, `libgomp`, `libatomic`, `libitm`), specifically inspecting `gcc.dg/cpp/*` (`#include_next` across multiple `/sw/<pkg>/include` mounts!) and `g++.dg/pch/*` (precompiled headers).
   - **Fluffy Regression Tests (`sw/gcc` `CHECK()`)**:
-    1. Compile, link, and run C and C++ programs pulling `<iostream>`, `<zlib.h>` (`-lz`), and `<zstd.h>` (`-lzstd`) from separate SquashFS mounts with **zero `-I` and zero `-L` flags**.
+    1. Compile, link, and run C and C++ programs pulling `<iostream>`, `<zlib.h>` (`-lz`), and `<zstd.h>` (`-lzstd`) from separate erofs mounts with **zero `-I` and zero `-L` flags**.
     2. Add explicit `#include_next <stdlib.h>`, literal `-I"$td/lit[1]/include"` vs `$td/lit1/include`, and `-Wmissing-include-dirs -Werror` on unmatched `-I"$td/nonexistent_inc[1]"` checks verifying `libstdc++` → `glibc` header chaining and literal/diagnostic parity.
 
 ---
@@ -564,7 +564,7 @@ Rules for these tests:
   - **Upstream Suite (`CHECK()`)**: `unset SOURCE_DATE_EPOCH && make test TESTOPTS="--timeout 120 ..."` (with both `Lib/subprocess.py` and `Lib/test/support/__init__.py` resolving `unix_shell` to `'/sw/bash/bin/bash'` when present and falling back to `'/bin/sh'` on hosts without `/sw`), explicitly gating `test_glob`, `test_fnmatch`, `test_pathlib`, `test_site` (`test_startup_imports` & `test_getsitepackages_wildcard`), `test_getpath`, `test_os`, `test_shutil`, `test_subprocess`, `test_pyrepl`.
   - **Fluffy Regression Tests (`sw/Python-3.14.7-fluffy-test.patch`)**:
     1. Real subprocess test launching `argv[0] = "python3"` (bare name without `/`) via `executable=f"{tmpdir}/python/bin/python3"` (symlinked to `sys.executable` so it runs cleanly during pre-install `make test` when `/sw/python` is not yet mounted, as well as post-install) with `ENV={"PATH": f"{tmpdir}/*/bin"}` to verify **compiled frozen `getpath.h`** resolves `sys.executable == f"{tmpdir}/python/bin/python3"`.
-    2. `[...]` bracket wildcards and `''` vs `'.'` empty segments in `os.get_exec_path` and `shutil.which`, `root_dir` containing literal `[1]` metacharacters and redundant `//` slashes, `/sw/*.squashfs` exclusion in `site.getsitepackages`, `LC_ALL=C` and `surrogateescape` (`\udcc3*`, mixed multi-byte UTF-8 + raw byte filenames) `?`/`[é]` parity, and `bytes` + `recursive=True` + `include_hidden=True` parity.
+    2. `[...]` bracket wildcards and `''` vs `'.'` empty segments in `os.get_exec_path` and `shutil.which`, `root_dir` containing literal `[1]` metacharacters and redundant `//` slashes, `/sw/*.squashfs` (now `.erofs`) exclusion in `site.getsitepackages`, `LC_ALL=C` and `surrogateescape` (`\udcc3*`, mixed multi-byte UTF-8 + raw byte filenames) `?`/`[é]` parity, and `bytes` + `recursive=True` + `include_hidden=True` parity.
 
 #### 7. `perl` (`sw/perl`, `sw/perl-pass1` — v5.44.0)
 - **Pre-v5 Prototype Baseline** (`sw/perl-5.44.0-fluffy-source.patch`):
@@ -784,7 +784,7 @@ Phases 4–6 were completed against `FSWC` v5 and are independent of the v6 rede
 - **warm:** enabled, with the index pre-built.
 - **cold:** the index directory is removed before each process.
 
-It works with any FSWC version, through public interfaces only. Per-exec runs go through `--ldso`/`--libpath` with `<prefix>/*/lib` appended. With `--squashfs` (root, private mount namespace) each package becomes a mounted SquashFS image. Without it no package is sealed, so every state measures the plain walk plus FSWC's own overhead. `--storm` adds the 500-TU `make -j` storm and needs a compiler that expands `-I'<prefix>/*/include'`, which means Fluffy's `gcc`.
+It works with any FSWC version, through public interfaces only. Per-exec runs go through `--ldso`/`--libpath` with `<prefix>/*/lib` appended. With `--erofs` (root, private mount namespace) each package becomes a mounted erofs image. Without it no package is sealed, so every state measures the plain walk plus FSWC's own overhead. `--storm` adds the 500-TU `make -j` storm and needs a compiler that expands `-I'<prefix>/*/include'`, which means Fluffy's `gcc`.
 
 **Baseline 1: v5, unprivileged, plain directories** (2026-11-16, host kernel 7.0, glibc 2.44 + current patches built with host gcc 13; one run per cell, so treat differences under ~20% as noise):
 
@@ -805,7 +805,7 @@ It works with any FSWC version, through public interfaces only. Per-exec runs go
 What it shows:
 1. **The plain walk is far outside the budget.** A 15-library exec costs 19 ms at 100 packages and 64 ms at 300, about 40–130× a normal exec. It grows linearly with packages × libraries, because `ld.so` probes every package for every `DT_NEEDED`. This is the workload FSWC exists for.
 2. **v5 on a prefix it cannot seal is slower than off**, by roughly 10–50% at 100 packages. It pays the per-call mount-tree hash and still walks (§2.3 cost 2). v6's validation must cost about nothing when no package is sealed.
-3. **Missing:** v5 *engaged*. That needs `sudo tools/bench-fswc.sh --squashfs …`, and it is the number v6 must beat.
+3. **Missing:** v5 *engaged*. That needs `sudo tools/bench-fswc.sh --squashfs …` (`--erofs` since 2026-12-17), and it is the number v6 must beat.
 
 ### Phase 1: Remove Single-Path Hooks (`glibc`, `glibc-pass1`)
 1. Delete `mode=2`, `__fswc_probe_exact`, its hooks in all 11 wrappers, the 50 ms TTL, `inval_gen`, and the `mount`/`set*id` wrapper invalidation hooks; restore those files to upstream.
@@ -878,7 +878,7 @@ Order is tests first, then a reader, a builder, and consumers one at a time, del
    - `glibc` `CHECK()` passes 100% under `swbuild`;
    - `tools/test-fswc` mount rows pass on the host kernel;
    - `tst-fswc-stack` passes;
-   - `bench-fswc` (sealed, `--squashfs`) shows at most 3 validation syscalls per call with a valid index;
+   - `bench-fswc` (sealed, `--erofs`) shows at most 3 validation syscalls per call with a valid index;
    - a 15-library exec at 100 and 300 packages lands within an order of magnitude of a normal exec;
    - the `make -j` storm is faster than the plain walk;
    - `FSWC` totals under 1,500 lines.

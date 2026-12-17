@@ -3,7 +3,7 @@
  * runs as PID 1 at boot: a crash there stops the boot.  swmount.c is
  * included whole, its main renamed, and only read_table called (then
  * the lines it kept walked, as mount_tree walks them); nothing of it
- * that mounts, attaches a loop device, clones a tree, halts or execs
+ * that mounts, clones a tree, halts or execs
  * runs.  The input is the fstab, given by its memfd's name.
  */
 #define main swmount_main
