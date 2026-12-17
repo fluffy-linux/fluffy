@@ -1031,6 +1031,21 @@ int fl_write_grub(const char *root)
 {
     char *top_dir = fmt("%s/", root), *cfg = fmt("%s/boot/grub/grub.cfg", root);
     char *uuid, *partuuid, *subvol;
+    /* A root that grub doesn't boot, none installed on it (no
+     * /boot/grub/i386-pc, x86_64-efi or arm64-efi, grub-install's): left
+     * alone, nothing said, as a CI build root or Unkernel's, whose kernel
+     * the page boots.  (The boot test writes it again once it has
+     * installed grub.) */
+    const char *platforms[] = { "i386-pc", "x86_64-efi", "arm64-efi" };
+    int installed = 0;
+    for (size_t i = 0; i < 3; i++) {
+        char *d = fmt("%s/boot/grub/%s", root, platforms[i]);
+        struct stat st;
+        installed |= stat(d, &st) == 0 && S_ISDIR(st.st_mode);
+        free(d);
+    }
+    if (!installed)
+        return 0;
     if (root_of(top_dir, &uuid, &partuuid, &subvol) < 0) {
         fl_log("grub: %s is no btrfs file system: %s left as it is", top_dir, cfg);
         return 0;
