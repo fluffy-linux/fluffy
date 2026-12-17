@@ -83,6 +83,9 @@ static int plain(const char *s, const char *set)
     return *s && strspn(s, set) == strlen(s);
 }
 #define TAG_CHARS "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+/* Tags or images a run asks for, at most: thousands, each tried six
+ * times, took seconds an input, which afl-fuzz took for hangs. */
+#define MANY 32
 
 int main(void)
 {
@@ -112,7 +115,7 @@ int main(void)
             free(m);
         } else if (!strcmp(mode, "digests")) {
             struct fl_strv tags = { 0 };
-            for (size_t i = 3; i < setup.n; i++)
+            for (size_t i = 3; i < setup.n && tags.n < MANY; i++)
                 if (plain(setup.v[i], TAG_CHARS))
                     fl_strv_add(&tags, setup.v[i]);
             char *t = fl_strv_join(&tags, "\n");
@@ -120,10 +123,10 @@ int main(void)
             free(t);
             fl_strv_free(&tags);
         } else if (!strcmp(mode, "get")) {
-            size_t n = setup.n - 3;
+            size_t n = setup.n - 3 < MANY ? setup.n - 3 : MANY;
             struct fl_strv sums = { 0 };
             long long *sizes = calloc(n + 1, sizeof(*sizes));
-            for (size_t i = 3; i < setup.n; i++) {
+            for (size_t i = 3; i < 3 + n; i++) {
                 char *comma = strchr(setup.v[i], ',');
                 if (comma)
                     *comma = '\0';
