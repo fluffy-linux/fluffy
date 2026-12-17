@@ -437,6 +437,13 @@ needs_closure() {
         shift
     fi
     __nc=() __nc_lines=()
+    # (No ROOT, no walk: printf with no argument still prints its format
+    # once, a line the walk would read as a root named "".  A build that
+    # mounts nothing, as the bootstrap's first ones, has none.)
+    if (( $# == 0 ))
+    then
+        return 0
+    fi
     printf -v __nc_roots '%s\n' "$@"
     if ! fl_text __nc_s fl_closure_text "$__nc_t" "int:$__nc_final" "string:$__nc_roots"
     then
@@ -649,6 +656,11 @@ reg_get() {
 reg_image_digests() {
     local -n __rid="$1" __ris="$2"
     local tags s t d z
+    # (No TAG, no question: an empty printf would ask for the tag "".)
+    if (( $# < 4 ))
+    then
+        return 0
+    fi
     printf -v tags '%s\n' "${@:4}"
     if ! fl_text s fl_reg_image_digests "string:$3" "string:$tags"
     then
