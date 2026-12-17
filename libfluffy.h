@@ -124,8 +124,11 @@ int fl_check_sha256(const char *file, const char *sum);
  * a good signature of MSG's bytes by PUB (a comment line, then base64 of
  * "Ed", the keynum and the 32-byte public key), as signify -V checks it:
  * the keynums equal, pure Ed25519, by libcrypto (the user, 2026-12-16:
- * "We can use libcrypto to replace signify too").  1 good, 0 not (why in
- * fl_error()). */
+ * "We can use libcrypto to replace signify too").  Each file only in the
+ * form signify writes it, nothing else (the user, 2026-12-17): its comment
+ * line, 1 to 1023 bytes after "untrusted comment: ", its base64 as one
+ * line, each line ended by a newline, nothing after; signify itself takes
+ * more (signify-test.sh).  1 good, 0 not (why in fl_error()). */
 int fl_signify_verify(const char *pub, const char *msg, const char *sig);
 
 /* ---- processes ---- */

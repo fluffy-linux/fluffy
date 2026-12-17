@@ -34,8 +34,7 @@
 #include "libfluffy.h"
 #include "libfluffy-private.h"
 
-static char *read_all(int fd);
-static char *slurp_text_raw(const char *file);
+static char *read_all(int fd, size_t *len);
 
 extern char **environ;
 
@@ -646,33 +645,40 @@ int fl_check_sha256(const char *file, const char *sum)
     return stat(file, &st) == 0 && S_ISREG(st.st_mode) && fl_sha256_of(file, hex) == 0 && !strcmp(hex, sum);
 }
 
-/* signify's files: "untrusted comment: ...", then one line of base64 of
- * exactly LEN bytes, the first two "Ed" (its pkalg), into OUT. */
+/* signify's files, exactly as signify writes them, and nothing else (the
+ * user, 2026-12-17): "untrusted comment: " and a comment of 1 to
+ * COMMENT_MAX bytes, a newline, LEN bytes in base64 as signify's b64_ntop
+ * writes them (one line, padded), a newline, and nothing after; no CR, no
+ * blank in the base64, no NUL.  The LEN bytes, the first two "Ed" (its
+ * pkalg), into OUT. */
+#define COMMENT_HDR "untrusted comment: "
+#define COMMENT_MAX 1023 /* a comment's bytes at most: signify's COMMENTMAXLEN, with its NUL, is 1024 */
 static int signify_file(const char *file, unsigned char *out, int len)
 {
-    char *text = slurp_text_raw(file);
-    const char *prefix = "untrusted comment: ";
-    if (!text)
+    size_t n, hl = strlen(COMMENT_HDR), bl = ((size_t)len + 2) / 3 * 4;
+    int fd = open(file, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
         return fl_fail("%s: %s", file, strerror(errno));
-    char *nl = strchr(text, '\n');
-    if (strncmp(text, prefix, strlen(prefix)) || !nl) {
-        free(text);
-        return fl_fail("%s: no signify comment line", file);
-    }
-    char *b64 = nl + 1;
-    b64[strcspn(b64, "\n")] = '\0';
-    size_t n = strlen(b64);
-    unsigned char *buf = need(malloc(n / 4 * 3 + 3));
-    int got = n % 4 == 0 && n > 0 ? EVP_DecodeBlock(buf, (unsigned char *)b64, (int)n) : -1;
-    /* (EVP_DecodeBlock counts the padding's bytes too.) */
-    if (got >= 0)
-        got -= (n >= 1 && b64[n - 1] == '=') + (n >= 2 && b64[n - 2] == '=');
+    char *text = read_all(fd, &n), *nl = memchr(text, '\n', n);
+    close(fd);
+    size_t cl = nl ? (size_t)(nl - text) : 0;
+    unsigned char *buf = need(malloc(bl / 4 * 3));
+    char *b64 = need(malloc(bl + 1));
     int rc = 0;
-    if (got != len || memcmp(buf, "Ed", 2))
-        rc = fl_fail("%s: not signify's %d bytes of an Ed25519 %s", file, len, len == 42 ? "key" : "signature");
+    if (!nl || cl <= hl || cl - hl > COMMENT_MAX || strncmp(text, COMMENT_HDR, hl) || memchr(text, '\0', cl) ||
+        memchr(text, '\r', cl))
+        rc = fl_fail("%s: no signify comment line (\"%s\", 1 to %d bytes, a newline)", file, COMMENT_HDR, COMMENT_MAX);
+    /* (Decoded, then encoded again, the line must come back as it was:
+     * only b64_ntop's own line does.) */
+    else if (n != cl + 1 + bl + 1 || text[n - 1] != '\n' || EVP_DecodeBlock(buf, (unsigned char *)nl + 1, (int)bl) < 0 ||
+             EVP_EncodeBlock((unsigned char *)b64, buf, len) != (int)bl || memcmp(b64, nl + 1, bl) ||
+             memcmp(buf, "Ed", 2))
+        rc = fl_fail("%s: not signify's %d bytes of an Ed25519 %s, one line of base64 and a newline", file, len,
+                     len == 42 ? "key" : "signature");
     else
         memcpy(out, buf, (size_t)len);
     free(buf);
+    free(b64);
     free(text);
     return rc;
 }
@@ -687,14 +693,13 @@ int fl_signify_verify(const char *pub, const char *msg, const char *sig)
     int fd = open(msg, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return fl_fail("%s: %s", msg, strerror(errno)), 0;
-    struct stat st;
-    char *m = read_all(fd);
-    int ok = fstat(fd, &st) == 0;
+    size_t mlen;
+    char *m = read_all(fd, &mlen);
     close(fd);
     EVP_PKEY *key = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, k + 10, 32);
     EVP_MD_CTX *ctx = need(EVP_MD_CTX_new());
-    ok = ok && key && EVP_DigestVerifyInit_ex(ctx, NULL, NULL, NULL, NULL, key, NULL) == 1 &&
-         EVP_DigestVerify(ctx, s + 10, 64, (unsigned char *)m, (size_t)st.st_size) == 1;
+    int ok = key && EVP_DigestVerifyInit_ex(ctx, NULL, NULL, NULL, NULL, key, NULL) == 1 &&
+             EVP_DigestVerify(ctx, s + 10, 64, (unsigned char *)m, mlen) == 1;
     EVP_MD_CTX_free(ctx);
     EVP_PKEY_free(key);
     free(m);
@@ -705,7 +710,9 @@ int fl_signify_verify(const char *pub, const char *msg, const char *sig)
 
 /* ---- processes ------------------------------------------------------------------------------- */
 
-static char *read_all(int fd)
+/* read_all: FD's bytes to its end, NUL-ended, malloc'd; how many into *LEN
+ * if LEN. */
+static char *read_all(int fd, size_t *len)
 {
     size_t cap = 4096, n = 0;
     char *b = need(malloc(cap));
@@ -721,6 +728,8 @@ static char *read_all(int fd)
             b = need(realloc(b, cap *= 2));
     }
     b[n] = '\0';
+    if (len)
+        *len = n;
     return b;
 }
 
@@ -766,7 +775,7 @@ int fl_run(char *const argv[], const char *input, char **out, int both)
         close(in[1]);
     }
     if (out) {
-        *out = read_all(op[0]);
+        *out = read_all(op[0], NULL);
         close(op[0]);
     }
     while (waitpid(pid, &status, 0) < 0)
@@ -822,7 +831,7 @@ int fl_swmount_lines(const char *swmount, struct libmnt_table *t)
 static int same_bytes(const char *a, const char *b)
 {
     int fa = open(a, O_RDONLY | O_CLOEXEC), fb = open(b, O_RDONLY | O_CLOEXEC);
-    char *x = fa >= 0 ? read_all(fa) : NULL, *y = fb >= 0 ? read_all(fb) : NULL;
+    char *x = fa >= 0 ? read_all(fa, NULL) : NULL, *y = fb >= 0 ? read_all(fb, NULL) : NULL;
     struct stat sa, sb;
     int same = x && y && fstat(fa, &sa) == 0 && fstat(fb, &sb) == 0 && sa.st_size == sb.st_size &&
                !memcmp(x, y, (size_t)sa.st_size);
@@ -1009,14 +1018,9 @@ static char *slurp(const char *file)
     int fd = open(file, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return NULL;
-    char *b = read_all(fd);
+    char *b = read_all(fd, NULL);
     close(fd);
     return b;
-}
-
-static char *slurp_text_raw(const char *file)
-{
-    return slurp(file);
 }
 
 static int is_file(const char *path)
