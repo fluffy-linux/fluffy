@@ -1,0 +1,127 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.9.4
+
+# Built straight from Fluffy's branch (our commits on upstream's v1.9.4
+# tag: the special inodes, -Efragments' packed inode among them, given a
+# fixed mode, not the umask's, so that one tree gives one image under
+# any umask; zstd's fixed-output search memoized, the same output, and
+# ended within 512 bytes of the pcluster, about half its CPU for +0.2%,
+# with a test of the memo; and upstream's two fixes after 1.9.4 for
+# ztailpacking's tails of interlaced pclusters, which 1.9.4 wrote so
+# that kernels without 862427eb, the build hosts' 7.0 among them, read
+# a file's last bytes wrong, and its own liberofs did: gettext-pass1's
+# archive.dir.tar.xz): swbuild fetches the pinned commit with git.  The tag has
+# no configure or Makefile.in (nor has the release, an archive of the
+# tag), so MAKE runs autogen.sh with the autoconf, automake and libtool
+# Fluffy's other packages regenerate with (2.73, 1.18.1, 2.6.0), from
+# their Fluffy branches; pkgconf's macros (configure.ac's
+# PKG_CHECK_MODULES) are aclocal's from the package.  zstd alone, the
+# one compressor swbuild's images use (make_images); no libuuid (every
+# image's UUID is given, -U), no FUSE, no OCI or S3 sources.  As
+# erofs-utils-pass1, which cross-build's tools stay on.
+ARCHIVES=(
+    1b3ac45a36f89975d3cc68879ba80e4291bca43f https://github.com/fluffy-linux/erofs-utils.git#refs/heads/fluffy/v$VERSION
+    d956a6c0eee45c59523a7404e5ebc83705f4065c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.73
+    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
+    1284143bd700e2f33f8a9434821e61b102cc3861 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.6.0
+)
+
+# mkfs.erofs's threads end with pthread_exit, which unwinds through
+# libgcc_s; zstd, its compressor.
+NEEDS=(
+    glibc
+    libgcc
+    zstd
+)
+
+# pkgconf: configure finds zstd by its libzstd.pc; diffutils: CHECK's
+# test compares images with cmp.
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils-pass1
+        diffutils-pass1
+        gawk-pass1
+        gcc
+        glibc
+        grep
+        libgcc
+        linux-headers
+        make-pass1
+        pkgconf
+        sed
+        zstd
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils
+        diffutils
+        gawk
+        gcc
+        glibc
+        grep
+        libgcc
+        linux-headers
+        make
+        pkgconf
+        sed
+        zstd
+    )
+fi
+
+source autoconf.common
+source automake.common
+source config_shell.common
+source drop.common
+source libtool.common
+
+MAKE() {
+    config_shell
+    autoconf_build
+    automake_build
+    libtool_build
+    $CONFIG_SHELL ./autogen.sh
+    CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
+        --prefix=/sw/erofs-utils \
+        --sbindir=/sw/erofs-utils/bin \
+        --with-libzstd \
+        --disable-lz4 \
+        --disable-lzma \
+        --without-zlib \
+        --without-libdeflate \
+        --without-uuid \
+        --without-selinux \
+        --disable-fuse \
+        --without-xxhash \
+        --without-libcurl \
+        --without-openssl \
+        --without-libxml2 \
+        --without-json_c
+    make -j$(nproc)
+}
+
+# Fluffy's own tests (our commits'): tests/umask.sh, one tree, three
+# umasks, one image; tests/memo.sh, copies of a file through the zstd
+# search's memo, extracted as they were.  Run by bash: there is no
+# /bin/sh for their #! lines.
+CHECK() {
+    config_shell
+    make check SH_LOG_COMPILER=$CONFIG_SHELL
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/erofs-utils
+    drop_debug $DESTDIR/sw/erofs-utils
+}

@@ -1,0 +1,71 @@
+source host-build
+
+VERSION=1.9.4
+
+# erofs-utils for cross-build's build tool (swbuild-pass1 makes every
+# cross-built package's image with its mkfs.erofs), built from the same
+# commit and options as erofs-utils (see there) with the host's tools and
+# the cross toolchain, against the pass1 builds; pkgconf-pass1's
+# pkg-config finds zstd-pass1's libzstd.pc, and its pkg.m4 is aclocal's.
+# No CHECK, as the other pass1 builds: erofs-utils's runs the test.
+ARCHIVES=(
+    1b3ac45a36f89975d3cc68879ba80e4291bca43f https://github.com/fluffy-linux/erofs-utils.git#refs/heads/fluffy/v$VERSION
+    d956a6c0eee45c59523a7404e5ebc83705f4065c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.73
+    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
+    1284143bd700e2f33f8a9434821e61b102cc3861 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.6.0
+)
+
+# As erofs-utils's: libgcc_s for pthread_exit, zstd.
+NEEDS=(
+    glibc-pass1
+    libgcc-pass1
+    zstd-pass1
+)
+
+BUILD_NEEDS=(
+    gcc-pass1
+    glibc-pass1
+    libgcc-pass1
+    linux-headers
+    pkgconf-pass1
+    zstd-pass1
+)
+
+source autoconf.common
+source automake.common
+source config_shell.common
+source drop.common
+source libtool.common
+
+MAKE() {
+    config_shell
+    autoconf_build
+    automake_build
+    libtool_build
+    $CONFIG_SHELL ./autogen.sh
+    CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
+        --prefix=/sw/erofs-utils \
+        --sbindir=/sw/erofs-utils/bin \
+        --host=$FLUFFY_TGT \
+        --build=$($CONFIG_SHELL ./config.guess) \
+        --with-libzstd \
+        --disable-lz4 \
+        --disable-lzma \
+        --without-zlib \
+        --without-libdeflate \
+        --without-uuid \
+        --without-selinux \
+        --disable-fuse \
+        --without-xxhash \
+        --without-libcurl \
+        --without-openssl \
+        --without-libxml2 \
+        --without-json_c
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/erofs-utils
+}
