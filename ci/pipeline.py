@@ -54,7 +54,7 @@ makes all its packages, and whose check steps check that one build.
 --gates: after the steps, a wait, then CI's own policy, which the plan
 doesn't carry, for world recipes alone, each an end state (promote.py
 promotes them alone, one at a time, and refuses anything else:
-fluffyci.world.RECIPES): world, a machine's; and natively on aarch64
+fluffyci.world.RECIPES): machine-world, a machine's; and natively on aarch64
 unkernel-world too, Unkernel's (the user, 2026-12-15: "arm64 has two
 'end' states - world and unkernel-world. They are smooshed in the same
 workflow and share step dependencies but end up in different end
@@ -308,16 +308,17 @@ class Steps:
         return t if all(x in world.RECIPES for x in t) else []
 
     def end_key(self, end, name):
-        """The key of an end state's gate NAME: world's NAME, another's
-        with its name before it (unkernel-world's unkernel-NAME)."""
-        return name if end == "world" else end.removesuffix("-world") + "-" + name
+        """The key of an end state's gate NAME: machine-world's NAME,
+        another's with its name before it (unkernel-world's
+        unkernel-NAME)."""
+        return name if end == "machine-world" else end.removesuffix("-world") + "-" + name
 
     def boot_tests(self):
-        """The boot tests, each end state's.  world's, twice, the same
-        steps on two sets: world, and the package system alone
+        """The boot tests, each end state's.  machine-world's, twice, the
+        same steps on two sets: machine-world, and the package system alone
         (sw/system), the least a system boots with.  Both must reach
         login: and a running state (nitro's services settled, none
-        failed); world's also sends a report of the boot (--analyze).
+        failed); machine-world's also sends a report of the boot (--analyze).
         Each takes the world's lines (ci/step world_rows) and deploys its
         targets and all they NEED (swbuild deploy, which adds the package
         system to any targets, each set in its group: system, default).
@@ -331,8 +332,8 @@ class Steps:
         signed world)."""
         out = []
         for end in self.ends():
-            if end == "world":
-                tests = {"boot-test": " --analyze " + self.recipe("world"),
+            if end == "machine-world":
+                tests = {"boot-test": " --analyze " + self.recipe("machine-world"),
                          "boot-test-system": ""}
                 out += [self.step(label, self.cmd + " boot-test" + args, timeout_in_minutes=15,
                                   artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
@@ -389,9 +390,9 @@ class Steps:
             for end in ends:
                 out += self.publishing("--hold", end)
             # Every advance after the same: the install test (after
-            # world's publish) and every other end state's publish.
-            after = [self.end_key(end, "publish") for end in ends if end != "world"]
-            if "world" in ends:
+            # machine-world's publish) and every other end state's publish.
+            after = [self.end_key(end, "publish") for end in ends if end != "machine-world"]
+            if "machine-world" in ends:
                 out.append(self.step("install-test", self.cmd + " install-test", ["publish"], timeout_in_minutes=45,
                                      artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world",
                                                      "install-test/*.sh", "install-test/*/*.log",
@@ -405,7 +406,7 @@ class Steps:
         if self.plan["mode"] == "native":
             out.append(self.converge_trigger())
         else:
-            out += self.publishing("", "world")
+            out += self.publishing("", "machine-world")
         return out
 
     def publishing(self, hold, end):

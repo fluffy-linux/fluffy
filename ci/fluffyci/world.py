@@ -29,7 +29,9 @@ ARCHES = ("x86_64", "aarch64")
 # machine it is built on, and its OCI platform, its entry in the index
 # that joins a commit's native worlds (ci/promote.py --join), which a
 # system's swctl picks its own from (common.sh's reg_manifest).  A
-# machine's world, world, its machine's; Unkernel's, unkernel-world,
+# machine's world, machine-world (world, all of Fluffy's software, and a
+# machine's own: named world until 2026-12-17), its machine's; Unkernel's,
+# unkernel-world,
 # built on aarch64 (its guest's user mode is arm64: Unkernel's kernel
 # reports aarch64), an entry of arm64's with the variant unkernel, which
 # swctl takes on Unkernel's kernel alone (the user, 2026-12-15: "Kernel
@@ -38,16 +40,16 @@ ARCHES = ("x86_64", "aarch64")
 # for plain linux/arm64, which os.features, closer in meaning, wouldn't:
 # they ignore it on Linux.)
 PLATFORMS = {
-    "x86_64": ("world", "x86_64", {"architecture": "amd64", "os": "linux"}),
-    "aarch64": ("world", "aarch64", {"architecture": "arm64", "os": "linux"}),
+    "x86_64": ("machine-world", "x86_64", {"architecture": "amd64", "os": "linux"}),
+    "aarch64": ("machine-world", "aarch64", {"architecture": "arm64", "os": "linux"}),
     "unkernel": ("unkernel-world", "aarch64", {"architecture": "arm64", "os": "linux", "variant": "unkernel"}),
 }
 # The world recipes, each an end state of its machine's native build.
 RECIPES = tuple(dict.fromkeys(r for r, _, _ in PLATFORMS.values()))
 # The worlds a commit's build publishes, (mode, platform) each: a cross
-# world of each machine's own world (a cross build plans world alone:
-# .buildkite/pipeline.yml), then every platform's native world.
-WORLDS = tuple([("cross", p) for p, (r, _, _) in PLATFORMS.items() if r == "world"] +
+# world of each machine's own world (a cross build plans machine-world
+# alone: .buildkite/pipeline.yml), then every platform's native world.
+WORLDS = tuple([("cross", p) for p, (r, _, _) in PLATFORMS.items() if r == "machine-world"] +
                [("native", p) for p in PLATFORMS])
 # A branch CI builds (the user, 2026-12-15: "we need to keep our release
 # branches [a-z][a-z0-9]*", "I'm ok capping at 32"): its name is its

@@ -4,10 +4,11 @@ phase of a CI build (a platform's cross or native world, on its
 machine's runners), after every check step and the boot test passed: every image of the
 plan of RECIPE (a recipe file's path, as swbuild takes it) is vetted, all
 at once (a commit is all or nothing), then the world's manifest is
-published.  RECIPE must be a world recipe (fluffyci.world.RECIPES: world,
-a machine's; unkernel-world, Unkernel's, on aarch64), alone: a world's
+published.  RECIPE must be a world recipe (fluffyci.world.RECIPES:
+machine-world, a machine's; unkernel-world, Unkernel's, on aarch64),
+alone: a world's
 tags mean the whole world, so nothing else is promoted.  The rows may be
-more than its plan's (aarch64's native build plans world and
+more than its plan's (aarch64's native build plans machine-world and
 unkernel-world together, each its own promote): its plan's are taken.
 WORLDS, natively:
 --native-1 FSTAB (not at bootstrap) --cross FSTAB, the build's pinned
@@ -22,9 +23,9 @@ same promote without --hold, once the install test has passed, vets it
 and moves the branch's tag (its commit-<commit>.<platform> published
 already).  So nothing of a phase of a build is vetted until all of that
 phase's tests have passed (the user, 2026-12-06: no torn world): in
-aarch64's native build, whose end states are world and unkernel-world,
-neither is advanced until both are held and world's install test has
-passed (ci/pipeline.py).
+aarch64's native build, whose end states are machine-world and
+unkernel-world, neither is advanced until both are held and
+machine-world's install test has passed (ci/pipeline.py).
 
 The rows (FILE: the world's every line, its packages' rows, see ci/step)
 name each image: each package of the plan (swbuild plan) has the row
