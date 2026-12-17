@@ -92,6 +92,26 @@ call() {
     fatal "$1 failed: $__e (${*:2})"
 }
 
+# checkout_work DIR: the checkout DIR's work directory made, if missing, as
+# sudo's caller's when root runs this through sudo, as if they had made
+# it: swbuild's build_swmount compiles into it as them.  Root's first
+# (ci/step's bootstrap.sh, a "sudo ./swbuild" in a fresh checkout, both
+# compiling libfluffy.so there first) would leave it root's, and the
+# build's swmount refused (CI build 345: "cannot open output file
+# .../work/swmount.new: Permission denied").
+checkout_work() {
+    if test -d "$1/work"
+    then
+        return 0
+    fi
+    if (( EUID == 0 )) && test -n "${SUDO_UID:-}" && test -n "${SUDO_GID:-}"
+    then
+        install -d -o "$SUDO_UID" -g "$SUDO_GID" "$1/work"
+    else
+        mkdir -p "$1/work"
+    fi
+}
+
 # libfluffy.so: the libfluffy package's, loaded as libmount is (a
 # package's common.sh, beside swbuild); in the checkout, beside its
 # libfluffy.c, the checkout's, compiled with the host's cc into work/ when
@@ -115,7 +135,7 @@ libfluffy_load() {
     done
     if test -n "$stale"
     then
-        mkdir -p "$dir/work"
+        checkout_work "$dir"
         cc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so "$dir/libfluffy-core.c" "$dir/libfluffy.c" \
             -lmount -lcrypto -lcurl -o "$so.$$"
         mv -f -- "$so.$$" "$so"
