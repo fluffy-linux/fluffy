@@ -1,0 +1,63 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0
+
+# libfluffy: the rules swctl, swbuild, bootstrap.sh and the tests share,
+# once (libfluffy.h): swctl links it, and common.sh loads it through
+# ctypes.sh as it loads libmount.  The checkout's libfluffy.c and
+# libfluffy.h, files beside this recipe, as swmount's takes swmount.c,
+# pinned by sha256.
+ARCHIVES=(
+    e46a158e103ccdccb791d610b43ebda177ef2a5b313e68db27dd2b9af01315f1 file://../libfluffy.c
+    fe6905cfd8a41e32636816673b00c334963493a3aa3871065ccb3516b29c794e file://../libfluffy.h
+)
+
+# What it links, each named: glibc; util-linux's libmount (every fstab it
+# reads and writes; libfluffy.h includes libmount.h); openssl's libcrypto
+# (sha256s of images, worlds' Ed25519 signatures).
+NEEDS=(
+    glibc
+    openssl
+    util-linux
+)
+
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        binutils
+        coreutils-pass1
+        gcc
+        glibc
+        linux-headers
+        openssl
+        util-linux
+    )
+else
+    BUILD_NEEDS=(
+        binutils
+        coreutils
+        gcc
+        glibc
+        linux-headers
+        openssl
+        util-linux
+    )
+fi
+
+source drop.common
+
+MAKE() {
+    gcc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so libfluffy.c -lmount -lcrypto -o libfluffy.so
+}
+
+INSTALL() {
+    mkdir -p $DESTDIR/sw/libfluffy/lib $DESTDIR/sw/libfluffy/include
+    cp -v libfluffy.so $DESTDIR/sw/libfluffy/lib/libfluffy.so
+    cp -v libfluffy.h $DESTDIR/sw/libfluffy/include/libfluffy.h
+    drop_debug $DESTDIR/sw/libfluffy
+}

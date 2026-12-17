@@ -92,24 +92,25 @@ call() {
     fatal "$1 failed: $__e (${*:2})"
 }
 
-# libfluffy.so: beside this file in a package (sw/swbuild builds it from
-# the pinned libfluffy.c, as sw/swctl builds swctl from it); in the
-# checkout, compiled from its libfluffy.c with the host's cc into work/
-# when missing or older than its sources, as swbuild's build_swmount
-# compiles swmount: against the host's libmount and libcrypto.
+# libfluffy.so: the libfluffy package's, loaded as libmount is (a
+# package's common.sh, beside swbuild); in the checkout, beside its
+# libfluffy.c, the checkout's, compiled with the host's cc into work/ when
+# missing or older than its sources, as swbuild's build_swmount compiles
+# swmount: against the host's libmount and libcrypto.
 libfluffy_load() {
     local dir so
     dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-    so="$dir/libfluffy.so"
-    if ! test -e "$so"
+    if ! test -e "$dir/libfluffy.c"
     then
-        so="$dir/work/libfluffy.so"
-        if ! test -e "$so" || test "$dir/libfluffy.c" -nt "$so" || test "$dir/libfluffy.h" -nt "$so"
-        then
-            mkdir -p "$dir/work"
-            cc -O2 -Wall -Wextra -Werror -fPIC -shared "$dir/libfluffy.c" -l:libmount.so.1 -lcrypto -o "$so.$$"
-            mv -f -- "$so.$$" "$so"
-        fi
+        dlopen libfluffy.so > /dev/null
+        return 0
+    fi
+    so="$dir/work/libfluffy.so"
+    if ! test -e "$so" || test "$dir/libfluffy.c" -nt "$so" || test "$dir/libfluffy.h" -nt "$so"
+    then
+        mkdir -p "$dir/work"
+        cc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so "$dir/libfluffy.c" -lmount -lcrypto -o "$so.$$"
+        mv -f -- "$so.$$" "$so"
     fi
     dlopen "$so" > /dev/null
 }
@@ -488,7 +489,7 @@ swmount_lines() {
 build_swctl() {
     local dir
     dir="$(dirname -- "${BASH_SOURCE[0]}")"
-    cc -O2 -Wall -Wextra -Werror "$dir/swctl.c" "$dir/libfluffy.c" -l:libmount.so.1 -lcrypto -o "$1.new"
+    cc -O2 -Wall -Wextra -Werror "$dir/swctl.c" "$dir/libfluffy.c" -lmount -lcrypto -o "$1.new"
     mv -f -- "$1.new" "$1"
 }
 

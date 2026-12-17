@@ -7,29 +7,25 @@ fi
 
 VERSION=1.0
 
-# swctl, in C (swctl.c), with the rules it shares with swbuild and
-# bootstrap.sh compiled in from libfluffy.c, the one implementation of
-# them (swbuild's package builds the same sources as libfluffy.so, which
-# its common.sh calls through ctypes.sh): files of the checkout, as
+# swctl, in C (swctl.c), on libfluffy (sw/libfluffy: the rules it shares
+# with swbuild and bootstrap.sh, once), a file of the checkout, as
 # swmount's recipe takes swmount.c, pinned by sha256.
 ARCHIVES=(
     9f002dd4111ae93aba7be3efb3ef2c65df997ab5855712d0e4f4afec67fd8485 file://../swctl.c
-    e46a158e103ccdccb791d610b43ebda177ef2a5b313e68db27dd2b9af01315f1 file://../libfluffy.c
-    fe6905cfd8a41e32636816673b00c334963493a3aa3871065ccb3516b29c794e file://../libfluffy.h
 )
 
 # What swctl runs or links, each named though another brings it: glibc;
-# util-linux's libmount (every fstab read and written); openssl's
-# libcrypto (sha256: libfluffy's image checks; Ed25519: worlds'
-# signatures, in signify's format); curl (the registry, a process of its
-# own, as everywhere); nitro (nitroctl, to go live); and swmount, whose
-# image's bin/swmount it installs as the root's /swmount, which checks
-# each change and makes each generation.
+# libfluffy (its rules: sha256s and signatures by libcrypto, the
+# registry by curl); util-linux's libmount (fstabs, which swctl reads
+# itself too); curl (the registry, a process of its own, as everywhere);
+# nitro (nitroctl, to go live); and swmount, whose image's bin/swmount it
+# installs as the root's /swmount, which checks each change and makes each
+# generation.
 NEEDS=(
     curl
     glibc
+    libfluffy
     nitro
-    openssl
     swmount
     util-linux
 )
@@ -41,8 +37,8 @@ then
         coreutils-pass1
         gcc
         glibc
+        libfluffy
         linux-headers
-        openssl
         util-linux
     )
 else
@@ -51,19 +47,17 @@ else
         coreutils
         gcc
         glibc
+        libfluffy
         linux-headers
-        openssl
         util-linux
     )
 fi
 
 source drop.common
 
-# One program, libfluffy compiled in: a system has no libfluffy.so of its
-# own to load (only swbuild's package carries one), so no two packages'
-# copies meet in /sw/*/lib.  Dynamic: swctl is no PID 1.
+# Dynamic, on libfluffy.so: swctl is no PID 1.
 MAKE() {
-    gcc -O2 -Wall -Wextra -Werror swctl.c libfluffy.c -lmount -lcrypto -o swctl
+    gcc -O2 -Wall -Wextra -Werror swctl.c -lfluffy -lmount -o swctl
 }
 
 INSTALL() {

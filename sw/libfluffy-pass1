@@ -1,0 +1,41 @@
+source host-build
+
+VERSION=1.0
+
+# The cross build's libfluffy, for swbuild-pass1: libfluffy (sw/libfluffy)
+# built with the cross tools against the pass1 glibc, libmount and
+# libcrypto, as the other pass1s are.
+ARCHIVES=(
+    e46a158e103ccdccb791d610b43ebda177ef2a5b313e68db27dd2b9af01315f1 file://../libfluffy.c
+    fe6905cfd8a41e32636816673b00c334963493a3aa3871065ccb3516b29c794e file://../libfluffy.h
+)
+
+NEEDS=(
+    glibc-pass1
+    openssl-pass1
+    util-linux-pass1
+)
+
+BUILD_NEEDS=(
+    binutils-pass1
+    gcc-pass1
+    glibc-pass1
+    linux-headers
+    openssl-pass1
+    util-linux-pass1
+)
+
+
+# (The pass1 compiler searches glibc's and linux-headers' directories
+# alone: libmount's and libcrypto's named.)
+MAKE() {
+    $FLUFFY_TGT-gcc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so \
+        -I/sw/util-linux/include -I/sw/openssl/include libfluffy.c \
+        -L/sw/util-linux/lib -L/sw/openssl/lib -lmount -lcrypto -o libfluffy.so
+}
+
+INSTALL() {
+    mkdir -p $DESTDIR/sw/libfluffy/lib $DESTDIR/sw/libfluffy/include
+    cp -v libfluffy.so $DESTDIR/sw/libfluffy/lib/libfluffy.so
+    cp -v libfluffy.h $DESTDIR/sw/libfluffy/include/libfluffy.h
+}
