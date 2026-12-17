@@ -107,6 +107,12 @@ int main(int argc, char **argv)
     check("image digests without a token", fl_reg_image_digests("out", "has\n"), "no registry token");
     check_int("manifest without a token", fl_reg_manifest("w-good", &m), 2);
 
+    /* A token that would end its header line (a CR, an LF): refused, as
+     * no token, never sent. */
+    use("crlftoken", "");
+    check_int("manifest with a token holding CR LF", fl_reg_manifest("w-good", &m), 2);
+    check("image digests with a token holding CR LF", fl_reg_image_digests("out", "has\n"), "no registry token");
+
     /* Manifests: an index, its platform's entry taken; nested too deep;
      * another platform's alone; a 500; none; a plain one; the index by its
      * digest, which is no world's. */

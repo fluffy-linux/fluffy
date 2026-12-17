@@ -7,7 +7,8 @@
 // flaky (503 once), cut (half the body, then the connection dropped;
 // a Range answered 206), norange (cut, then a Range answered 200 whole:
 // curl's 33), always500, bad (served as is: not its sum); repository
-// "renew" answers 401 to its first token's requests, "noauth" has no token.
+// "renew" answers 401 to its first token's requests, "noauth" has no token,
+// "crlftoken" a token holding a CR and an LF.
 // Each request goes in DIR/server.log.  Test only: it serves what is in
 // DIR, to whoever asks on 127.0.0.1.
 import https from "node:https";
@@ -24,6 +25,7 @@ const server = https.createServer({ key: fs.readFileSync(path.join(dir, "key.pem
 	if (u.pathname === "/token") {
 		const repo = (u.searchParams.get("scope") ?? "").split(":")[1];
 		if (repo === "noauth") { res.writeHead(500); return res.end("no"); }
+		if (repo === "crlftoken") { res.writeHead(200, { "content-type": "application/json" }); return res.end('{"token":"T9\r\nX-Injected: 1"}'); }
 		tokens++;
 		res.writeHead(200, { "content-type": "application/json" });
 		return res.end(JSON.stringify({ token: `T${tokens}` }));

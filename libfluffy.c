@@ -1522,9 +1522,17 @@ static int reg_auth(void)
         free(x.mem);
         return -1;
     }
+    /* The token goes into a request's Authorization header, a line of its
+     * own, so it is a bearer token's characters alone (RFC 6750's
+     * b64token): libcurl sends a header as it is given, and a CR or LF
+     * from the registry would end that line there and make the rest
+     * header lines of the registry's own. */
     char *t = x.mem ? strstr(x.mem, "\"token\":\"") : NULL;
-    if (t)
-        reg_bearer = need(strndup(t + 9, strcspn(t + 9, "\"")));
+    size_t len = t ? strcspn(t + 9, "\"") : 0;
+    if (t && strspn(t + 9, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/=") == len)
+        reg_bearer = need(strndup(t + 9, len));
+    else if (t)
+        fl_log("registry: %s's token is no bearer token: refused", reg_host);
     free(x.mem);
     return reg_bearer && *reg_bearer ? 0 : -1;
 }
