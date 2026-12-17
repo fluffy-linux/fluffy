@@ -15,6 +15,7 @@
 #include <regex.h>
 #include <sched.h>
 #include <search.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -768,13 +769,40 @@ static char *read_all(int fd, size_t *len)
     return b;
 }
 
+/* chld_block: SIGCHLD blocked until chld_restore puts OLD back, from
+ * before a child is made until it is waited for.  A caller that catches
+ * SIGCHLD and reaps whatever child it is told of, as bash does (common.sh
+ * calls libfluffy from bash, through ctypes.sh), would otherwise reap a
+ * child that exits before its waitpid: the waitpid then fails (ECHILD),
+ * the child's status lost (CI build 345's "swmount did not mount the
+ * packages" after swmount had said it mounted them all).  Blocked, the
+ * signal waits until the child is reaped here, and the caller's handler
+ * finds nothing of ours.  The child gets OLD back. */
+static void chld_block(sigset_t *old)
+{
+    sigset_t chld;
+    sigemptyset(&chld);
+    sigaddset(&chld, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &chld, old);
+}
+static void chld_restore(const sigset_t *old)
+{
+    sigprocmask(SIG_SETMASK, old, NULL);
+}
+
 int fl_run(char *const argv[], const char *input, char **out, int both)
 {
     int in[2] = { -1, -1 }, op[2] = { -1, -1 }, status = -1;
     posix_spawn_file_actions_t fa;
+    posix_spawnattr_t attr;
+    sigset_t old;
     pid_t pid;
     if ((input && pipe2(in, O_CLOEXEC) < 0) || (out && pipe2(op, O_CLOEXEC) < 0))
         return fl_fail("pipe: %s", strerror(errno));
+    chld_block(&old);
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setsigmask(&attr, &old);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
     posix_spawn_file_actions_init(&fa);
     if (input)
         posix_spawn_file_actions_adddup2(&fa, in[0], 0);
@@ -786,8 +814,9 @@ int fl_run(char *const argv[], const char *input, char **out, int both)
             posix_spawn_file_actions_adddup2(&fa, op[1], 2);
     }
     fflush(stderr);
-    int err = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+    int err = posix_spawnp(&pid, argv[0], &fa, &attr, argv, environ);
     posix_spawn_file_actions_destroy(&fa);
+    posix_spawnattr_destroy(&attr);
     if (input)
         close(in[0]);
     if (out)
@@ -797,6 +826,7 @@ int fl_run(char *const argv[], const char *input, char **out, int both)
             close(in[1]);
         if (out)
             close(op[0]);
+        chld_restore(&old);
         return fl_fail("%s: %s", argv[0], strerror(err));
     }
     if (input) {
@@ -814,8 +844,12 @@ int fl_run(char *const argv[], const char *input, char **out, int both)
         close(op[0]);
     }
     while (waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR)
-            return fl_fail("waitpid: %s", strerror(errno));
+        if (errno != EINTR) {
+            int e = errno;
+            chld_restore(&old);
+            return fl_fail("waitpid: %s", strerror(e));
+        }
+    chld_restore(&old);
     return status;
 }
 
@@ -854,8 +888,10 @@ int fl_swmount_lines(const char *swmount, struct libmnt_table *t)
         return sys_fail("mount", "overlay /etc");
     char *argv[] = { (char *)swmount, NULL };
     int status = fl_run(argv, NULL, NULL, 0);
+    if (status < 0)
+        return -1;
     if (status != 0)
-        return fl_fail("%s did not mount the packages (above)", swmount);
+        return fl_fail("%s did not mount the packages (above; wait status %d)", swmount, status);
     if (umount2("/etc", 0) < 0)
         return sys_fail("umount2", "/etc");
     if (umount2("/run", 0) < 0)
@@ -908,13 +944,18 @@ int fl_install_swmount(const char *root, const char *image)
     char tmp[] = "/tmp/tmp.XXXXXXXXXX";
     char *new = fmt("%s/swmount.new", root), *cur = fmt("%s/swmount", root);
     int rc = 0, status;
+    sigset_t old;
     if (!mkdtemp(tmp))
         return fl_fail("mktemp: %s", strerror(errno));
     fflush(stderr);
+    chld_block(&old);
     pid_t pid = fork();
-    if (pid < 0)
+    if (pid < 0) {
+        chld_restore(&old);
         return fl_fail("fork: %s", strerror(errno));
+    }
     if (pid == 0) {
+        chld_restore(&old);
         char *bin = fmt("%s/bin/swmount", tmp);
         if (unshare(CLONE_NEWNS) < 0 || mount("none", "/", NULL, MS_REC | MS_PRIVATE, NULL) < 0)
             fl_log("unshare failed: %s", strerror(errno));
@@ -927,8 +968,12 @@ int fl_install_swmount(const char *root, const char *image)
         child_exit(1);
     }
     while (waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR)
-            return fl_fail("waitpid: %s", strerror(errno));
+        if (errno != EINTR) {
+            int e = errno;
+            chld_restore(&old);
+            return fl_fail("waitpid: %s", strerror(e));
+        }
+    chld_restore(&old);
     rmdir(tmp);
     if (status != 0) {
         unlink(new);
