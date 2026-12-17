@@ -19,261 +19,42 @@
  *     get SUM,SIZE...   fl_reg_get of images img0, img1... here, each
  *                       of its sha256 and its size (X-fluffy.size's)
  *
- * The stub answers as libcurl does: a body to the write callback, or to
- * the FILE* it was given; with FAILONERROR, a status of 400 or more is
- * error 22 and no body; a resumed transfer answered 200 is error 33; one
- * cut short (CODE not 0) hands over the body it got first.
+ * The stub (fuzz/curl-stub.h) answers as libcurl does, and aborts on a
+ * request whose URL or header lines hold a CR or an LF: what the
+ * registry sent (its token, in Authorization) adding header lines of its
+ * own.
  *
- * The oracle beyond the sanitizers: every request's URL and header lines
- * are printable, no CR or LF in any, which would let what the registry
- * sent (its token, in Authorization) add header lines to a request of its
- * own.  A violation aborts, saying which.
- *
- * Stubbed: libcurl; the clock (CLOCK_MONOTONIC, curl_multi_poll and
- * sleep move it on, so retries' waits take no time); syncfs (harness.h);
+ * Stubbed: libcurl and the clock (curl-stub.h); syncfs (harness.h);
  * uname (from SETUP); mkstemp (in the working directory, fuzz/jail's: not
  * /tmp).  Nothing leaves the process but files in the working directory.
  */
 #include "harness.h"
 #include <errno.h>
-#include <stdarg.h>
 #include <fcntl.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/utsname.h>
-#include <time.h>
-#define CURL_DISABLE_TYPECHECK
-#include <curl/curl.h>
+#include "curl-stub.h"
 #include "libfluffy.h"
 
 static struct parts P;
 static int next_part;
 static char machine[65], release[65];
-static long long fake_ms = 1000000;
 
-/* ---- the stub libcurl ---- */
-
-struct easy {
-    const char *url, *userpwd;
-    struct curl_slist *headers;
-    curl_write_callback write;
-    void *data, *priv;
-    curl_xferinfo_callback progress;
-    void *progress_data;
-    curl_off_t resume;
-    long fail, code;
-    CURLcode result;
-    curl_off_t size;
-};
-
-struct multi {
-    struct easy **h;
-    size_t n;
-    CURLMsg *msgs;
-    size_t nmsgs, next;
-};
-
-CURLcode curl_global_init(long flags)
+/* stub_answer: each request answered by the input's next part, "STATUS
+ * CODE", a newline, the body; once they run out, a connection refused. */
+static void stub_answer(const struct easy *e, long *status, int *rc, const char **body, size_t *blen)
 {
-    (void)flags;
-    return CURLE_OK;
-}
-
-CURL *curl_easy_init(void)
-{
-    return calloc(1, sizeof(struct easy));
-}
-
-void curl_easy_reset(CURL *e)
-{
-    memset(e, 0, sizeof(struct easy));
-}
-
-void curl_easy_cleanup(CURL *e)
-{
-    free(e);
-}
-
-const char *curl_easy_strerror(CURLcode rc)
-{
-    (void)rc;
-    return "stub libcurl";
-}
-
-CURLcode curl_easy_setopt(CURL *h, CURLoption opt, ...)
-{
-    struct easy *e = h;
-    va_list ap;
-    va_start(ap, opt);
-    switch (opt) {
-    case CURLOPT_URL: e->url = va_arg(ap, const char *); break;
-    case CURLOPT_USERPWD: e->userpwd = va_arg(ap, const char *); break;
-    case CURLOPT_HTTPHEADER: e->headers = va_arg(ap, struct curl_slist *); break;
-    case CURLOPT_WRITEFUNCTION: e->write = va_arg(ap, curl_write_callback); break;
-    case CURLOPT_WRITEDATA: e->data = va_arg(ap, void *); break;
-    case CURLOPT_PRIVATE: e->priv = va_arg(ap, void *); break;
-    case CURLOPT_XFERINFOFUNCTION: e->progress = va_arg(ap, curl_xferinfo_callback); break;
-    case CURLOPT_XFERINFODATA: e->progress_data = va_arg(ap, void *); break;
-    case CURLOPT_RESUME_FROM_LARGE: e->resume = va_arg(ap, curl_off_t); break;
-    case CURLOPT_FAILONERROR: e->fail = va_arg(ap, long); break;
-    default: break;
-    }
-    va_end(ap);
-    return CURLE_OK;
-}
-
-CURLcode curl_easy_getinfo(CURL *h, CURLINFO info, ...)
-{
-    struct easy *e = h;
-    va_list ap;
-    CURLcode rc = CURLE_OK;
-    va_start(ap, info);
-    if (info == CURLINFO_PRIVATE)
-        *va_arg(ap, char **) = e->priv;
-    else if (info == CURLINFO_RESPONSE_CODE)
-        *va_arg(ap, long *) = e->code;
-    else if (info == CURLINFO_SIZE_DOWNLOAD_T)
-        *va_arg(ap, curl_off_t *) = e->size;
-    else
-        rc = CURLE_UNKNOWN_OPTION;
-    va_end(ap);
-    return rc;
-}
-
-CURLM *curl_multi_init(void)
-{
-    return calloc(1, sizeof(struct multi));
-}
-
-CURLMcode curl_multi_cleanup(CURLM *h)
-{
-    struct multi *m = h;
-    free(m->h);
-    free(m->msgs);
-    free(m);
-    return CURLM_OK;
-}
-
-CURLMcode curl_multi_add_handle(CURLM *h, CURL *e)
-{
-    struct multi *m = h;
-    m->h = realloc(m->h, (m->n + 1) * sizeof(*m->h));
-    m->h[m->n++] = e;
-    return CURLM_OK;
-}
-
-CURLMcode curl_multi_remove_handle(CURLM *h, CURL *e)
-{
-    struct multi *m = h;
-    for (size_t i = 0; i < m->n; i++)
-        if (m->h[i] == e) {
-            m->h[i] = m->h[--m->n];
-            break;
-        }
-    return CURLM_OK;
-}
-
-/* printable: abort unless S is printable ASCII, no CR, no LF. */
-static void printable(const char *what, const char *s)
-{
-    for (const char *p = s; *p; p++)
-        if ((unsigned char)*p < 0x20 || (unsigned char)*p >= 0x7f) {
-            fprintf(stderr, "registry: a request's %s holds byte 0x%02x: %s\n", what, (unsigned char)*p, s);
-            abort();
-        }
-}
-
-/* answer: the request E answered by the input's next part, as libcurl
- * would hand it over. */
-static void answer(struct easy *e)
-{
-    printable("URL", e->url ? e->url : "");
-    for (struct curl_slist *l = e->headers; l; l = l->next)
-        printable("header", l->data);
+    (void)e;
     const char *a = next_part < MAX_PARTS && P.p[next_part][0] ? P.p[next_part] : "0 7\n";
     size_t alen = next_part < MAX_PARTS && P.p[next_part][0] ? P.n[next_part] : 4;
     next_part++;
-    long status = 0;
-    int rc = 0;
     const char *nl = memchr(a, '\n', alen);
-    const char *body = nl ? nl + 1 : a + alen;
-    size_t blen = (size_t)(a + alen - body);
-    sscanf(a, "%ld %d", &status, &rc);
-    e->code = status;
-    e->size = 0;
-    e->result = (CURLcode)rc;
-    if (e->fail && status >= 400) {
-        e->result = CURLE_HTTP_RETURNED_ERROR;
-        return;
-    }
-    if (e->resume > 0 && status == 200) {
-        e->result = CURLE_RANGE_ERROR;
-        return;
-    }
-    /* (A transfer cut short, CODE not 0, hands over what came before.) */
-    size_t took = e->write ? e->write((char *)body, 1, blen, e->data) : fwrite(body, 1, blen, (FILE *)e->data);
-    if (took != blen && rc == 0)
-        e->result = CURLE_WRITE_ERROR;
-    e->size = (curl_off_t)took;
-    if (e->progress && e->progress(e->progress_data, (curl_off_t)blen, (curl_off_t)took, 0, 0))
-        e->result = CURLE_ABORTED_BY_CALLBACK;
+    *body = nl ? nl + 1 : a + alen;
+    *blen = (size_t)(a + alen - *body);
+    sscanf(a, "%ld %d", status, rc);
 }
 
-CURLMcode curl_multi_perform(CURLM *h, int *running)
-{
-    struct multi *m = h;
-    for (size_t i = 0; i < m->n; i++) {
-        int queued = 0;
-        for (size_t k = m->next; k < m->nmsgs; k++)
-            queued |= m->msgs[k].easy_handle == m->h[i];
-        if (queued)
-            continue;
-        answer(m->h[i]);
-        m->msgs = realloc(m->msgs, (m->nmsgs + 1) * sizeof(*m->msgs));
-        m->msgs[m->nmsgs].msg = CURLMSG_DONE;
-        m->msgs[m->nmsgs].easy_handle = m->h[i];
-        m->msgs[m->nmsgs].data.result = m->h[i]->result;
-        m->nmsgs++;
-    }
-    *running = 0;
-    return CURLM_OK;
-}
-
-CURLMsg *curl_multi_info_read(CURLM *h, int *queued)
-{
-    struct multi *m = h;
-    *queued = (int)(m->nmsgs - m->next);
-    if (m->next == m->nmsgs)
-        return NULL;
-    (*queued)--;
-    return &m->msgs[m->next++];
-}
-
-CURLMcode curl_multi_poll(CURLM *h, struct curl_waitfd extra[], unsigned int n, int timeout_ms, int *numfds)
-{
-    (void)h, (void)extra, (void)n;
-    fake_ms += timeout_ms;
-    if (numfds)
-        *numfds = 0;
-    return CURLM_OK;
-}
-
-/* ---- the clock, the kernel, the temporary files ---- */
-
-int clock_gettime(clockid_t clk, struct timespec *ts)
-{
-    if (clk != CLOCK_MONOTONIC)
-        return (int)syscall(SYS_clock_gettime, clk, ts);
-    ts->tv_sec = fake_ms / 1000;
-    ts->tv_nsec = fake_ms % 1000 * 1000000;
-    return 0;
-}
-
-unsigned int sleep(unsigned int s)
-{
-    fake_ms += 1000LL * s;
-    return 0;
-}
+/* ---- the kernel, the temporary files ---- */
 
 int uname(struct utsname *u)
 {

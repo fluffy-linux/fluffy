@@ -3,65 +3,10 @@
  * root of the harness's own (FLUFFY=root here: a world installed, a
  * selection, a source), up to the change itself.  The input is the
  * arguments after "swctl", each ended by a NUL.  swctl.c is included
- * whole, its main renamed; each run starts from swctl's state as a new
- * process has it (its globals, its open files).
- *
- * Stubbed or stopped, so that nothing mounts, snapshots or runs:
- *   - fl_system_fstab, which install calls just before change(): the
- *     new selection is written (root/etc/sw/fstab.new) and loaded again,
- *     as swctl's next run would read it, then the run ends there; change
- *     (the snapshot, the images, swmount, the commit, going live) never
- *     runs;
- *   - fl_run: no program runs (upgrade's curl, status's nitroctl fail);
- *   - fsync (harness.h);
- *   - exit (fatal's), and atexit: the run ends, on_exit's files removed,
- *     and the next starts.  undo, apply and status refuse a FLUFFY root
- *     before they do anything.
+ * whole (swctl-run.h, which says what is stubbed or stopped).
  */
 #include "harness.h"
-#include <dlfcn.h>
-#include <setjmp.h>
-#include <dirent.h>
-#include <stdlib.h>
-
-static jmp_buf run_end;
-static _Noreturn void harness_exit(int rc)
-{
-    (void)rc;
-    longjmp(run_end, 1);
-}
-#define exit(rc) harness_exit(rc)
-#define atexit(f) ((void)(f))
-#define main swctl_main
-#include "../swctl.c"
-#undef main
-#undef atexit
-#undef exit
-
-int fl_run(char *const argv[], const char *input, char **out, int both)
-{
-    (void)input, (void)out, (void)both;
-    return fl_fail("%s: no programs run here", argv[0]);
-}
-
-int fl_system_fstab(const char *file, struct fl_groups *g, char *const *names, struct libmnt_fs *const *lines,
-                    size_t n)
-{
-    int (*real)(const char *, struct fl_groups *, char *const *, struct libmnt_fs *const *, size_t) =
-        (int (*)(const char *, struct fl_groups *, char *const *, struct libmnt_fs *const *, size_t))dlsym(
-            RTLD_NEXT, "fl_system_fstab");
-    if (real(file, g, names, lines, n) == 0) {
-        struct libmnt_table *t = fl_table_load(file);
-        struct fl_groups sg = { 0 };
-        struct fl_map sn = { 0 };
-        if (!t || fl_groups_of(t, &sg) < 0 || fl_table_names(t, &sn) < 0) {
-            fprintf(stderr, "args: the selection written does not read again: %s\n", fl_error());
-            abort();
-        }
-        mnt_unref_table(t);
-    }
-    longjmp(run_end, 1);
-}
+#include "swctl-run.h"
 
 /* The root: a small world installed from the source toushun, and a
  * selection of it. */
@@ -94,60 +39,14 @@ static void make_root(void)
     fclose(w), fclose(s), fclose(src);
 }
 
-/* A run's start: swctl's globals as a new process has them. */
-static void reset(void)
-{
-    root = "", self = NULL, new_fstab = NULL, change_how = "", change_snap = NULL;
-    change_rc = change_open = child_proc = 0;
-    memset(&exit_rm, 0, sizeof(exit_rm));
-    memset(&tree_added, 0, sizeof(tree_added));
-    world_table = NULL, world_header = NULL, installed_table = NULL;
-    memset(&w_fs, 0, sizeof(w_fs)), memset(&w_src, 0, sizeof(w_src));
-    memset(&groups, 0, sizeof(groups)), memset(&installed, 0, sizeof(installed));
-}
-
-/* A run's end: what it left open closed (lock's flock above all), as an
- * exit closes them; the files open before the first run stay. */
-static void close_new_fds(const char *before)
-{
-    DIR *d = opendir("/proc/self/fd");
-    struct dirent *e;
-    int keep = dirfd(d);
-    while ((e = readdir(d)))
-        if (*e->d_name != '.' && atoi(e->d_name) != keep && atoi(e->d_name) < 1024 && !before[atoi(e->d_name)])
-            close(atoi(e->d_name));
-    closedir(d);
-}
-
-/* run: one swctl ARGV, to its end: main's return, an exit or the change. */
-static void run(int argc, char **argv)
-{
-    reset();
-    if (setjmp(run_end) == 0)
-        swctl_main(argc, argv);
-    else
-        on_exit_rm();
-}
-
 int main(void)
 {
-    static char before[1024];
     char cwd[4096];
     make_root();
     if (!getcwd(cwd, sizeof(cwd) - 8))
         abort();
     setenv("FLUFFY", strcat(cwd, "/root"), 1);
     while (__AFL_LOOP(1000)) {
-        static int first = 1;
-        if (first) {
-            DIR *d = opendir("/proc/self/fd");
-            struct dirent *e;
-            while ((e = readdir(d)))
-                if (*e->d_name != '.' && atoi(e->d_name) != dirfd(d) && atoi(e->d_name) < 1024)
-                    before[atoi(e->d_name)] = 1;
-            closedir(d);
-            first = 0;
-        }
         unsigned char *buf = __AFL_FUZZ_TESTCASE_BUF;
         size_t len = __AFL_FUZZ_TESTCASE_LEN;
         char *copy = malloc(len + 1), *argv[66] = { "swctl" };
@@ -158,7 +57,6 @@ int main(void)
             argv[argc++] = p;
         argv[argc] = NULL;
         run(argc, argv);
-        close_new_fds(before);
         free(copy);
     }
     return 0;

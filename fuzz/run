@@ -28,6 +28,9 @@
 #   swmount    sw/swmount.c's read of /etc/sw/fstab (PID 1's)
 #   args       swctl's command line, on a root of its own, up to the
 #              change itself
+#   upgrade    swctl upgrade on a bare root, the world the input, signed
+#              and served by the stub registry: checked, its lines too,
+#              and installed, up to the change itself
 # Seeds are fuzz/seeds/TARGET/ (small, from real worlds, manifests and
 # signify files), a dictionary fuzz/TARGET.dict where one helps, and a
 # fault found and fixed leaves its input in fuzz/regress/TARGET/.
@@ -67,7 +70,7 @@ dir="$(realpath -m "${FUZZ_DIR:-$checkout/work/fuzz}")"
 aflpp_git="${FUZZ_AFLPP:-https://github.com/fluffy-linux/AFLplusplus.git}"
 AFLPP_TAG=v5.03c                                     # AFL++'s release
 AFLPP_COMMIT=dbaf11913c1b2702dee5b4d3dcfffd52f1defe50 # what that tag names
-TARGETS=(signify registry names fstab swmount args)
+TARGETS=(signify registry names fstab swmount args upgrade)
 
 log() {
     echo "fuzz: $*" >&2
@@ -216,7 +219,7 @@ campaign() {
 # any fails, a fault or a hang: 10 s, then killed (KILL: AFL++'s runtime
 # exits 0 on a TERM).
 repro() {
-    local target="$1" f rc=0 work="$dir/repro"
+    local target="$1" f rc=0 work="$dir/repro/$1"
     target_arg "$target"
     shift
     mkdir -p "$work"
@@ -234,7 +237,7 @@ repro() {
 
 # tmin TARGET FILE OUT: afl-tmin, FILE kept failing as it does.
 tmin() {
-    local target="$1" work="$dir/tmin"
+    local target="$1" work="$dir/tmin/$1"
     target_arg "$target"
     mkdir -p "$work"
     cp "$2" "$work/in"
