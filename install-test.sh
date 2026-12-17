@@ -39,9 +39,11 @@
 # With --from FROM (CI's: the branch's last native world, the build's
 # native-1), the bare image is upgraded to the world FROM instead, vim
 # added by hand with its own swctl, and then upgraded to TAG by its own
-# swctl (FROM's), as an installed system is: every line then names the
-# image TAG's world has for it, the images no line names deleted, vim
-# kept still, and it boots.
+# swctl (FROM's), as an installed system is, each in the image, booted
+# (its swctl is built for it, not for the host): every line then names
+# the image TAG's world has for it, the images no line names deleted, vim
+# kept still, and it boots.  The guest's scripts carry the checkout's
+# common.sh, which needs libfluffy in the world under test.
 #
 # Usage: sudo ./install-test.sh [--out DIR] [--from FROM] TAG
 #
@@ -103,42 +105,36 @@ give_back() {
 }
 trap give_back EXIT
 
-# on_image [--own] [--to TAG] FILE [ARG...]: swctl ARGs run on the
-# image's root (which writes its grub.cfg, by the boot test's settings,
-# and its /swmount): this checkout's swctl, or with --own the image's own
-# (its /sw/swctl line's image, mounted: what the installed system runs);
-# with --to, its one source (/etc/sw/*.fstab.image) pointed first at the
-# world TAG of the same registry.  Then the root's /etc/sw/fstab written
+# on_image [--to TAG] FILE [ARG...]: swctl ARGs run on the image's root
+# (which writes its grub.cfg, by the boot test's settings, and its
+# /swmount): this checkout's swctl, compiled; with --to, its one source
+# (/etc/sw/*.fstab.image) pointed first at the world TAG of the same
+# registry.  (The image's own swctl runs in the image, booted: own.)  Then the root's /etc/sw/fstab written
 # as FILE (by libmount), its /var/sw's images named in FILE.images, and
 # the world it installed (/var/sw/fstab, its bytes) copied to FILE.world.
 # In a mount namespace of their own, so nothing they mount reaches any
 # other.
 on_image() {
-    local own="" to=""
+    local to=""
     while true
     do
         case "$1" in
-            --own) own=1; shift ;;
             --to) to="${2:?}"; shift 2 ;;
             *) break ;;
         esac
     done
-    unshare -m --propagation private bash -s "$REPO" "$IMG" "$own" "$to" "$@" << "EOF"
+    unshare -m --propagation private bash -s "$REPO" "$IMG" "$to" "$@" << "EOF"
 set -euo pipefail
-repo="$1" img="$2" own="$3" to="$4" out="$5"
-shift 5
+repo="$1" img="$2" to="$3" out="$4"
+shift 4
 source "$repo/common.sh"
-loop="" mnt="$(mktemp -d)" sw="$(mktemp -d)"
+loop="" mnt="$(mktemp -d)"
 cleanup() {
-    local d
-    for d in "$sw" "$mnt"
-    do
-        if mountpoint -q "$d"
-        then
-            umount "$d"
-        fi
-    done
-    rmdir "$sw" "$mnt"
+    if mountpoint -q "$mnt"
+    then
+        umount "$mnt"
+    fi
+    rmdir "$mnt"
     if test -n "$loop"
     then
         losetup -d "$loop"
@@ -151,26 +147,13 @@ if test -n "$to"
 then
     source_point "$mnt" "$to"
 fi
-# (The checkout's swctl, compiled; an image's own, until worlds have a C
-# one, the bash script it ships.)
-swctl="$out.swctl"
-build_swctl "$swctl"
-run=("$swctl")
-if test -n "$own"
-then
-    fstab_source src "$mnt/etc/sw/fstab" /sw/swctl
-    if test -z "$src"
-    then
-        fatal "install-test: the image mounts no /sw/swctl"
-    fi
-    mount_squashfs "$mnt$src" "$sw" ro
-    run=(bash "$sw/bin/swctl")
-fi
 if test $# -gt 0
 then
-    FLUFFY="$mnt" "${run[@]}" "$@"
+    swctl="$out.swctl"
+    build_swctl "$swctl"
+    FLUFFY="$mnt" "$swctl" "$@"
+    rm -f "$swctl"
 fi
-rm -f "$swctl"
 table_load t "$mnt/etc/sw/fstab"
 table_save "$t" "$out"
 images=("$mnt"/var/sw/*.squashfs)
@@ -234,6 +217,17 @@ world_has() {
     fi
 }
 
+# own DIR ARG...: the image booted (boot-test.sh, its network on), and
+# its own swctl, as the installed system runs it, run with ARGs there by
+# the guest's script, which fails the boot test unless it succeeds; the
+# boot's logs in DIR.
+own() {
+    local script="$1.sh"
+    mkdir -p "$1"
+    printf '#!/sw/bash/bin/bash\nset -eu\n/sw/swctl/bin/swctl%s\n' "$(printf ' %q' "${@:2}")" > "$script"
+    "$REPO/boot-test.sh" --image "$IMG" --net --out "$1" --guest "$script"
+}
+
 # on_root SCRIPT: the bash SCRIPT run with the image's root mounted, its
 # path as $1 (and the checkout's as $2, for its common.sh), in a mount
 # namespace of its own.
@@ -269,12 +263,15 @@ then
 else
     say "1: swctl upgrade to $FROM, on a bare image; vim kept, by its own swctl; then its own swctl upgrades it to $TAG"
     "$REPO/boot-test.sh" --install "$FROM" --keep --out "$OUT/1-install"
-    on_image --own "$OUT/1-install.fstab" add vim
+    own "$OUT/1-own-add-vim" add vim
+    on_image "$OUT/1-install.fstab"
     if ! in_group "$OUT/1-install.fstab" default vim
     then
         die "vim isn't in the group default after $FROM's swctl add vim"
     fi
-    on_image --own --to "$TAG" "$OUT/1-upgrade.fstab" upgrade
+    on_image --to "$TAG" "$OUT/1-point.fstab"
+    own "$OUT/1-own-upgrade" upgrade
+    on_image "$OUT/1-upgrade.fstab"
     if ! in_group "$OUT/1-upgrade.fstab" default vim
     then
         die "vim, added by hand, isn't in the group default after the upgrade from $FROM"
@@ -321,8 +318,10 @@ cat > "$OUT/guest-lib.sh" << "EOF"
 #!/sw/bash/bin/bash
 set -u
 swctl=/sw/swctl/bin/swctl
-# (fstabs read and written by libmount: the swctl package's common.sh.)
-source /sw/swctl/bin/common.sh
+# (fstabs read and written by libmount and libfluffy, through ctypes.sh,
+# as the image has them (journald NEEDS ctypes-sh, swctl libfluffy): the
+# checkout's common.sh, put here in its place, below.)
+# @common.sh@
 sw=/proc/1/root/sw
 fail() { echo "FAIL: $*"; exit 1; }
 # journalctl's pager off: the guest has no terminal to page on.
@@ -670,6 +669,8 @@ kill_before_commit() {
     fi
 }
 EOF
+# (The checkout's common.sh in its place: the guest's scripts carry it.)
+sed -i -e "/^# @common.sh@$/{r $REPO/common.sh" -e 'd}' "$OUT/guest-lib.sh"
 cat "$OUT/guest-lib.sh" - > "$OUT/3-guest.sh" << "EOF"
 # With world, as step 2 left it: its services running since boot
 # (dbus's).
