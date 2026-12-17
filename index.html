@@ -111,9 +111,18 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #ask { padding: 12px 16px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
 #ask p { margin: 0 0 10px; }
 #ask button { font: inherit; margin: 0 8px 4px 0; }
-#bar { display: flex; align-items: center; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
-#status { flex: 1; min-width: 0; padding: 6px 16px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#reset { font: inherit; margin: 0 12px 0 0; color: var(--dim); background: none; border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 4px; padding: 2px 8px; }
+/* The power button, floating at the top right over the console: its light (red stopped, yellow on the way, green running) and the power symbol; its menu below it. */
+#power { position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); z-index: 2; display: flex; align-items: center; gap: 6px; padding: 6px 10px; font: inherit; color: var(--fg); background: color-mix(in srgb, var(--bg) 85%, transparent); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 18px; }
+#light { width: 10px; height: 10px; border-radius: 50%; background: #d9a400; }
+#light[data-light="red"] { background: #d23a2e; }
+#light[data-light="green"] { background: #2e9e4f; }
+#power svg { width: 18px; height: 18px; }
+#menu { position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 40px); right: max(8px, env(safe-area-inset-right)); z-index: 2; min-width: 12em; max-width: min(22em, calc(100vw - 16px)); background: var(--bg); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 8px; box-shadow: 0 4px 16px color-mix(in srgb, #000 25%, transparent); overflow: hidden; }
+#menu[hidden] { display: none; }
+#status { padding: 8px 12px; color: var(--dim); border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#menu button { display: block; width: 100%; text-align: left; font: inherit; color: var(--fg); background: none; border: 0; padding: 10px 12px; }
+#menu button:disabled { color: var(--dim); opacity: 0.6; }
+#menu button + button { border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
 #term { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 /* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.
    scrollbar-gutter: the console as wide with its scroll bar as without, so that its columns don't change when it starts to scroll.
@@ -130,7 +139,8 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 </style>
 </head>
 <body>
-<div id="bar"><div id="status">Starting...</div><button id="reset" hidden>Factory reset</button></div>
+<button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button>
+<div id="menu" role="menu" hidden><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button></div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><pre id="out"></pre><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <div id="keys" hidden></div>
@@ -179,12 +189,39 @@ const WISP = "wss://relay.libfluffy.so/";
 const wisp = new URL(new URLSearchParams(location.search).get("wisp") ?? WISP, location.href).href;
 
 const status = document.getElementById("status");
+const light = document.getElementById("light");
 const reset = document.getElementById("reset");
 const out = document.getElementById("out");
 const kbd = document.getElementById("kbd");
 const term = document.getElementById("term");
 const cell = document.getElementById("cell");
-const say = (m) => { status.textContent = m; };
+// say: the status, in the power button's menu, and its light: yellow
+// (on the way: loading, booting... unless said), green (running), red
+// (stopped, failed).
+const say = (m, colour = "yellow") => { status.textContent = m; light.dataset.light = colour; };
+
+// The power button (the user, 2026-12-17: "I can't reload a page from an
+// installed web app.  How about instead we replace the top status bar
+// with a floating power button top right.  It has red halt, yellow
+// loading, green booting circle on the left.  You can tap it for a drop
+// down offering stop, start, restart, factory reset?"): a tap opens its
+// menu, a tap elsewhere closes it.  What each does is the machine's, set
+// once it runs (power, below); Start works from any stop, a failed load
+// too.
+const power = document.getElementById("power");
+const menu = document.getElementById("menu");
+const item = (id) => document.getElementById(id);
+const showMenu = (open) => { menu.hidden = !open; power.setAttribute("aria-expanded", String(open)); };
+power.addEventListener("click", (e) => { e.stopPropagation(); showMenu(menu.hidden); });
+addEventListener("click", (e) => { if (!menu.hidden && !menu.contains(e.target)) showMenu(false); });
+// Start: a load of the page again (an installed app has no reload button),
+// which boots, or resumes a saved session.
+item("start").addEventListener("click", () => location.reload());
+const powered = (running) => {
+	item("stop").disabled = !running;
+	item("restart").disabled = !running;
+	item("start").disabled = running;
+};
 
 // --- The console ----------------------------------------------------------
 // The screen: rows of text, cols wide, the oldest scrolled away above
@@ -776,7 +813,7 @@ async function boot() {
 	}
 	if (saved) await forget().catch(() => {});
 	if (!vm) {
-		say("Booting...");
+		say("Booting...", "green");
 		vm = await start();
 	}
 	vm.onOutput((b) => put(decoder.decode(b, { stream: true })));
@@ -798,7 +835,7 @@ async function boot() {
 	if (kept) navigator.storage?.persist?.().catch(() => {});
 	const was = resumed ? `resumed the session saved ${resumed.toLocaleString()}; ` : "";
 	let state = "Running";
-	const show = () => say(`${state}: ${was}${disk}.`);
+	const show = () => say(`${state}: ${was}${disk}.`, state === "Running" ? "green" : "yellow");
 	show();
 	let running = true;
 
@@ -887,10 +924,30 @@ async function boot() {
 	// fifth load in a tab hung.  A held machine's session is stored; any
 	// other loses what it hadn't written (about its last two seconds).
 	addEventListener("pagehide", () => { vm.stop().catch(() => {}); });
+	// Stop and Restart ask the guest (its poweroff and reboot, nitro's:
+	// services stopped, the disk synced and unmounted), and if it hasn't
+	// gone in 30 s, the machine is stopped as a reload would (its writes
+	// asked to reach the disk first).  The kernel's exit says which: a
+	// restart (2, the guest's reboot, also typed in the console) boots
+	// again by a reload; any other stops.
+	powered(true);
+	const ask = (program) => {
+		showMenu(false);
+		powered(false);
+		say(program === "reboot" ? "Restarting..." : "Stopping...");
+		vm.exec(`/sw/nitro/bin/${program}`, [], { user: "root" }).catch(() => {});
+		setTimeout(() => { if (running) vm.sync().catch(() => {}).finally(() => vm.stop({ code: program === "reboot" ? 2 : 0, reason: "not stopped by the guest in 30 s" }).catch(() => {})); }, 30000);
+	};
+	item("stop").addEventListener("click", () => ask("poweroff"));
+	item("restart").addEventListener("click", () => ask("reboot"));
 	vm.exited.then((x) => {
 		running = false;
-		if (state === "Suspended") say("Suspended: saved in this browser; it resumes when the tab is shown.");
-		else say(`Stopped (${x.reason ?? x.code}). Reload to boot again.`);
+		powered(false);
+		if (state === "Suspended") say("Suspended: saved in this browser; it resumes when the tab is shown.", "yellow");
+		else if (x.code === 2) {
+			say("Restarting...");
+			location.reload();
+		} else say(x.code === 0 || x.code === 1 ? "Stopped. Start boots it again." : `Stopped (${x.reason ?? x.code}). Start boots it again.`, "red");
 	});
 	// Factory reset (the user, 2026-12-15: "we will give a factory reset
 	// option that loads latest"; its name, 2026-12-16: "Maybe call it
@@ -902,15 +959,18 @@ async function boot() {
 	// still open in the worker.
 	reset.hidden = !mine;
 	reset.addEventListener("click", async () => {
+		showMenu(false);
 		if (!confirm("Factory reset? This deletes Fluffy from this browser, its data disk and everything on it, and boots the newest version.")) return;
 		reset.disabled = true;
+		powered(false);
 		say("Resetting...");
 		running = false;
 		await vm.stop().catch(() => {});
 		try {
 			await factoryReset();
 		} catch (e) {
-			say(`Factory reset failed: ${e.message}. Reload to boot again.`);
+			say(`Factory reset failed: ${e.message}. Start boots it again.`, "red");
+			item("start").disabled = false;
 			return;
 		}
 		location.reload();
@@ -932,7 +992,7 @@ async function factoryReset() {
 	const root = await navigator.storage.getDirectory();
 	await root.removeEntry("kwdisk", { recursive: true }).catch((e) => { if (e.name !== "NotFoundError") throw e; });
 }
-boot().catch((e) => { console.error(e); say(`Failed: ${e.message}`); });
+boot().catch((e) => { console.error(e); say(`Failed: ${e.message}`, "red"); item("start").disabled = false; });
 </script>
 </body>
 </html>
