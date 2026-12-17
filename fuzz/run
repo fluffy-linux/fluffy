@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# fuzz/run: Fluffy's own C (libfluffy.c, sw/swmount.c) fuzzed by AFL++,
+# every fuzzer and every replay in a sandbox ("we should get afl fuzzer
+# and fuzz our c programs/libraries (sandboxes to prevent runaway)": the
+# user, 2026-12-16; NOTES, "Fuzzing").
+#
+#   fuzz/run build             AFL++, fuzz/jail and every harness, built
+#   fuzz/run TARGET MINUTES    a campaign of TARGET for MINUTES, resumed
+#                              where the last left off
+#   fuzz/run repro TARGET FILE...
+#                              FILEs replayed through TARGET's sanitized
+#                              harness, its report on stderr
+#   fuzz/run tmin TARGET FILE OUT
+#                              FILE minimized (afl-tmin) into OUT, as long
+#                              as it still fails the same way
+#   fuzz/run check             every seed and every regression input of
+#                              every target replayed: the regression test
+#                              (status 1 if one fails)
+#
+# The targets, one harness each (fuzz/TARGET.c says what it calls, what
+# it checks beyond the sanitizers, and what it stubs):
+#   signify    fl_signify_verify: a key, a signature, a message
+#   registry   what libfluffy reads from the registry, libcurl stubbed:
+#              tokens, indexes, manifests, statuses, blobs
+#   names      image names, -passN, plain names, header keys
+#   fstab      a table's round trip: load, header, groups, NEEDS walk,
+#              a system's selection written and loaded again
+#   swmount    sw/swmount.c's read of /etc/sw/fstab (PID 1's)
+#   args       swctl's command line, on a root of its own, up to the
+#              change itself
+# Seeds are fuzz/seeds/TARGET/ (small, from real worlds, manifests and
+# signify files), a dictionary fuzz/TARGET.dict where one helps, and a
+# fault found and fixed leaves its input in fuzz/regress/TARGET/.
+#
+# How a harness is built: by AFL++'s afl-gcc-fast, its gcc plugin (the
+# host needs gcc-N-plugin-dev; afl-clang-fast would need LLVM), twice:
+# TARGET.asan (ASan and UBSan, aborting on the first fault: what is
+# fuzzed and replayed) and TARGET.cmplog (AFL_CMPLOG: comparisons'
+# operands logged, for afl-fuzz -c, which feeds them back as inputs).
+# libfluffy (libfluffy-core.c and libfluffy.c) is built as the package
+# builds it, a shared library (-fPIC), once per kind, so that a harness
+# may interpose what it stubs (the registry's libcurl).  AFL++ is v5.03c,
+# from our mirror, built by its own Makefiles: the fuzzer and its tools,
+# afl-cc and the gcc plugin.
+#
+# The sandbox, every fuzzer's and every replay's:
+#   - a systemd user scope, in the slice fuzz.slice: all fuzzing
+#     together at most 4 GiB (MemoryMax), 300% CPU (CPUQuota) and 1024
+#     tasks; each campaign 1 GiB, 100% and 64 tasks, and a RuntimeMaxSec
+#     of its minutes and two more (afl-fuzz -V stops it at its minutes);
+#   - fuzz/jail: Landlock and seccomp, no network at all, the system
+#     read-only, its one writable directory the campaign's own;
+#   - nice 19 and the idle I/O class; afl-fuzz's -t (ms an input may
+#     take: more is a hang) and -m none (ASan's shadow is terabytes of
+#     address space; MemoryMax is the real cap); no core files (a
+#     harness is not dumpable: fuzz/harness.h).
+#
+# Environment: FUZZ_DIR (default work/fuzz in the checkout: AFL++, the
+# builds, each campaign's directory out/TARGET, findings and the big
+# corpora, none of it kept in git); FUZZ_AFLPP (AFL++'s git, default our
+# fork on GitHub).
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+checkout="$(dirname "$here")"
+dir="$(realpath -m "${FUZZ_DIR:-$checkout/work/fuzz}")"
+aflpp_git="${FUZZ_AFLPP:-https://github.com/fluffy-linux/AFLplusplus.git}"
+AFLPP_TAG=v5.03c                                     # AFL++'s release
+AFLPP_COMMIT=dbaf11913c1b2702dee5b4d3dcfffd52f1defe50 # what that tag names
+TARGETS=(signify registry names fstab swmount args)
+
+log() {
+    echo "fuzz: $*" >&2
+}
+
+fatal() {
+    log "$@"
+    exit 1
+}
+
+usage() {
+    sed -n '7,20s/^# \{0,1\}//p' "$0" >&2
+    exit 2
+}
+
+# ---- building ---------------------------------------------------------------
+
+low() {
+    nice -n 19 ionice -c3 "$@"
+}
+
+build_aflpp() {
+    local src="$dir/aflpp"
+    if ! test -d "$src"
+    then
+        git clone --quiet --no-checkout "$aflpp_git" "$src"
+        git -C "$src" checkout --quiet "$AFLPP_TAG"
+    fi
+    if test "$(git -C "$src" rev-parse HEAD)" != "$AFLPP_COMMIT"
+    then
+        fatal "$src is not AFL++ $AFLPP_TAG ($AFLPP_COMMIT)"
+    fi
+    if ! test -x "$src/afl-fuzz" || ! test -f "$src/afl-gcc-pass.so"
+    then
+        log "AFL++ $AFLPP_TAG built in $src"
+        low make -C "$src" -j"$(nproc)" NO_PYTHON=1 afl-fuzz afl-showmap afl-tmin >"$dir/aflpp.log" 2>&1
+        low make -C "$src" -f GNUmakefile.llvm ./afl-cc >>"$dir/aflpp.log" 2>&1
+        low make -C "$src" -f GNUmakefile.gcc_plugin >>"$dir/aflpp.log" 2>&1
+    fi
+}
+
+# What every harness is compiled with, and each kind's own.
+CFLAGS=(-g -Wall -Wextra -Werror)
+ASAN=(-O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all)
+CMPLOG=(-O2)
+
+build() {
+    local b="$dir/build" kind target cc="$dir/aflpp/afl-gcc-fast"
+    mkdir -p "$b"
+    build_aflpp
+    low cc -O2 -Wall -Wextra -Werror "$here/jail.c" -o "$b/jail"
+    for kind in asan cmplog
+    do
+        local -n flags="${kind^^}"
+        local env=(AFL_QUIET=1)
+        if test $kind = cmplog
+        then
+            env+=(AFL_CMPLOG=1)
+        fi
+        low env "${env[@]}" "$cc" "${CFLAGS[@]}" "${flags[@]}" -fPIC -shared -Wl,-soname,libfluffy-$kind.so \
+            "$checkout/libfluffy-core.c" "$checkout/libfluffy.c" -lmount -lcrypto -lcurl -o "$b/libfluffy-$kind.so"
+        for target in "${TARGETS[@]}"
+        do
+            # (A harness exports what it interposes: libfluffy.so's calls
+            # of libcurl's and libc's functions find the harness's first.)
+            low env "${env[@]}" "$cc" "${CFLAGS[@]}" "${flags[@]}" -I"$here" -I"$checkout" "$here/$target.c" \
+                -L"$b" -l:libfluffy-$kind.so -Wl,-rpath,'$ORIGIN' -Wl,--export-dynamic -lmount -lcrypto -lcurl \
+                -o "$b/$target.$kind"
+        done
+    done
+    log "built in $b"
+}
+
+# ---- the sandbox --------------------------------------------------------------
+
+# slice: fuzz.slice, the caps all fuzzing shares, made (a transient unit:
+# nothing written) unless it is there.
+slice() {
+    if test "$(systemctl --user show -P ActiveState fuzz.slice)" = active
+    then
+        return
+    fi
+    busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+        org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' fuzz.slice fail 4 \
+        MemoryMax t $((4 << 30)) CPUQuotaPerSecUSec t 3000000 TasksMax t 1024 \
+        Description s "Fluffy's fuzzing (fuzz/run): its caps" 0
+}
+
+# sandboxed SECONDS WORKDIR COMMAND...: COMMAND in its own capped scope,
+# jailed in WORKDIR, for SECONDS at most.
+sandboxed() {
+    local seconds="$1" work="$2"
+    shift 2
+    slice
+    systemd-run --user --scope --quiet --slice=fuzz.slice --collect \
+        -p MemoryMax=1G -p CPUQuota=100% -p TasksMax=64 -p RuntimeMaxSec="$seconds" \
+        nice -n 19 ionice -c3 "$dir/build/jail" "$work" "$@"
+}
+
+# What the sanitizers do on a fault: abort at once (afl-fuzz sees the
+# signal), unsymbolized while fuzzing, symbolized (gcc's libbacktrace) in
+# a replay.  Leaks aren't faults here: swctl is a process that ends.
+export ASAN_OPTIONS=abort_on_error=1:symbolize=0:detect_leaks=0:handle_abort=1
+export UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_stacktrace=1
+export AFL_NO_UI=1 AFL_SKIP_CPUFREQ=1 AFL_NO_AFFINITY=1
+# (The kernel's core_pattern hands cores to apport; cores are off anyway.)
+export AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1
+
+target_arg() {
+    local t
+    for t in "${TARGETS[@]}"
+    do
+        if test "$t" = "$1"
+        then
+            return
+        fi
+    done
+    fatal "no target $1 (${TARGETS[*]})"
+}
+
+# ---- fuzzing --------------------------------------------------------------------
+
+# campaign TARGET MINUTES: afl-fuzz on TARGET.asan, TARGET.cmplog for
+# cmplog, in out/TARGET (resumed if it is there), its log beside it.
+campaign() {
+    local target="$1" minutes="$2" work="$dir/out/$1" dict=()
+    target_arg "$target"
+    if ! [[ "$minutes" =~ ^[1-9][0-9]*$ ]]
+    then
+        fatal "minutes are a number: $minutes"
+    fi
+    mkdir -p "$work"
+    if test -f "$here/$target.dict"
+    then
+        dict=(-x "$here/$target.dict")
+    fi
+    log "$target for $minutes minutes in $work (log: $work.log)"
+    AFL_AUTORESUME=1 sandboxed $((minutes * 60 + 120)) "$work" \
+        "$dir/aflpp/afl-fuzz" -i "$here/seeds/$target" -o "$work" -m none -t 1000 -V $((minutes * 60)) \
+        "${dict[@]}" -c "$dir/build/$target.cmplog" -- "$dir/build/$target.asan" >"$work.log" 2>&1
+    grep -E '^(execs_done|execs_per_sec|corpus_count|saved_crashes|saved_hangs|bitmap_cvg|run_time) ' \
+        "$work/default/fuzzer_stats" >&2
+}
+
+# repro TARGET FILE...: each FILE through TARGET.asan, symbolized; 1 if
+# any fails, a fault or a hang: 10 s, then killed (KILL: AFL++'s runtime
+# exits 0 on a TERM).
+repro() {
+    local target="$1" f rc=0 work="$dir/repro"
+    target_arg "$target"
+    shift
+    mkdir -p "$work"
+    for f in "$@"
+    do
+        if ! ASAN_OPTIONS="${ASAN_OPTIONS/symbolize=0/symbolize=1}" \
+            sandboxed 30 "$work" timeout -s KILL 10 "$dir/build/$target.asan" < "$f"
+        then
+            log "$target fails on $f"
+            rc=1
+        fi
+    done
+    return $rc
+}
+
+# tmin TARGET FILE OUT: afl-tmin, FILE kept failing as it does.
+tmin() {
+    local target="$1" work="$dir/tmin"
+    target_arg "$target"
+    mkdir -p "$work"
+    cp "$2" "$work/in"
+    sandboxed 1800 "$work" "$dir/aflpp/afl-tmin" -m none -t 2000 -i in -o out -- "$dir/build/$target.asan"
+    cp "$work/out" "$3"
+}
+
+# check: every seed and every regression input through its harness.
+check() {
+    local target f rc=0
+    for target in "${TARGETS[@]}"
+    do
+        for f in "$here/seeds/$target"/* "$here/regress/$target"/*
+        do
+            if test -f "$f" && ! repro "$target" "$f" 2>"$dir/check.log"
+            then
+                cat "$dir/check.log" >&2
+                rc=1
+            fi
+        done
+    done
+    if test $rc = 0
+    then
+        log "every seed and regression input passes"
+    fi
+    return $rc
+}
+
+if test $# = 0
+then
+    usage
+fi
+mkdir -p "$dir"
+case "$1" in
+build) build ;;
+repro) shift; repro "$@" ;;
+tmin) shift; tmin "$@" ;;
+check) check ;;
+*)
+    if test $# != 2
+    then
+        usage
+    fi
+    campaign "$1" "$2"
+    ;;
+esac
