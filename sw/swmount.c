@@ -155,9 +155,11 @@ static int read_table(const char *path, struct table *t)
 
 /* mount_line: the image of line L mounted read-only on its mount point
  * (made if missing), through a loop device of its own; -1, said, if not.
+ * Out of kernel memory (ENOMEM: the loop device or the mount), it says
+ * nothing but puts what failed in OOM, for mount_tree to stop at.
  * The loop device stays open across mount(), so LO_FLAGS_AUTOCLEAR can't
  * detach it before the filesystem holds it. */
-static int mount_line(const struct line *l)
+static int mount_line(const struct line *l, char *oom, size_t oom_len)
 {
     char loop_dev[64];
     int loop_fd = -1;
@@ -166,13 +168,20 @@ static int mount_line(const struct line *l)
         fprintf(stderr, "swmount: open %s failed: %s\n", l->image, strerror(errno));
     else if (mkdir(l->dir, 0755) < 0 && errno != EEXIST)
         fprintf(stderr, "swmount: mkdir %s failed: %s\n", l->dir, strerror(errno));
-    else
-        loop_fd = attach_loop(file_fd, l->image, loop_dev, sizeof(loop_dev));
+    else if ((loop_fd = attach_loop(file_fd, l->image, loop_dev, sizeof(loop_dev))) < 0 && errno == ENOMEM)
+        snprintf(oom, oom_len, "a loop device for %s: %s", l->dir, strerror(ENOMEM));
     if (file_fd >= 0)
         close(file_fd);
     if (loop_fd >= 0 && mount(loop_dev, l->dir, "squashfs", MS_RDONLY, NULL) == 0) {
         close(loop_fd);
         return 0;
+    }
+    if (loop_fd >= 0 && errno == ENOMEM)
+        snprintf(oom, oom_len, "mount %s: %s", l->dir, strerror(ENOMEM));
+    if (*oom) {
+        if (loop_fd >= 0)
+            close(loop_fd);
+        return -1;
     }
     if (loop_fd >= 0) {
         fprintf(stderr, "swmount: mount %s on %s failed: %s\n", loop_dev, l->dir, strerror(errno));
@@ -250,11 +259,14 @@ static int *replace_tree(struct table *t)
 /* mount_tree: a tmpfs on /sw holding each line of T on its mount point,
  * the clone CARRY[i] where there is one and the image otherwise, then
  * made read-only.  Returns how many lines weren't mounted, each said, or
- * -1 when there is no tree.  Nothing is written to the root. */
+ * -1 when there is no tree.  Out of kernel memory, it stops: that said
+ * once, and the lines not tried counted as not mounted.  Nothing is
+ * written to the root. */
 static int mount_tree(struct table *t, const int *carry)
 {
     const unsigned long tree_flags = MS_NODEV | MS_NOSUID | MS_NOEXEC;
     int mounted = 0, carried = 0, failed = 0;
+    char oom[512] = "";
     if (mount("tmpfs", SW_DIR, "tmpfs", tree_flags, "mode=0755") < 0) {
         fprintf(stderr, "swmount: no tmpfs on %s: %s\n", SW_DIR, strerror(errno));
         return -1;
@@ -269,8 +281,15 @@ static int mount_tree(struct table *t, const int *carry)
             } else {
                 carried++;
             }
-        } else if (mount_line(l) == 0) {
+        } else if (mount_line(l, oom, sizeof(oom)) == 0) {
             mounted++;
+        } else if (*oom) {
+            /* (Out of kernel memory, every mount after would fail the
+             * same way, each said, the kernel's own lines with it: once,
+             * here, and none tried.) */
+            fprintf(stderr, "swmount: out of kernel memory after %d of %d mounts (%s)\n", mounted + carried, t->n, oom);
+            failed += t->n - i;
+            break;
         } else {
             failed++;
         }
