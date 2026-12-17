@@ -23,6 +23,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -1200,6 +1201,89 @@ static int on_progress(void *arg, curl_off_t dltotal, curl_off_t dlnow, curl_off
     return 0;
 }
 
+/* The download meter: one bar for all of a fetch's bytes, drawn on stderr
+ * only when it is a terminal (and TERM no "dumb"), at most ten times a
+ * second, then erased, so what follows reads as it would without (the
+ * user, 2026-12-16: "Just one progress bar, cumulative of all bytes";
+ * uv's, the model).  The total is the sum of the transfers' sizes, each
+ * known once its answer's headers are in: until all are, it says so
+ * ("~").  Unicode's blocks where the locale is UTF-8, else ASCII. */
+struct meter {
+    int on, utf8;
+    long long start, last;
+};
+
+static void meter_start(struct meter *m)
+{
+    const char *term = getenv("TERM"), *lc = getenv("LC_ALL");
+    if (!lc || !*lc)
+        lc = getenv("LC_CTYPE");
+    if (!lc || !*lc)
+        lc = getenv("LANG");
+    m->on = isatty(2) && term && *term && strcmp(term, "dumb");
+    m->utf8 = lc && (strcasestr(lc, "utf-8") || strcasestr(lc, "utf8"));
+    m->start = now_ms();
+    m->last = 0;
+}
+
+static void human(char *buf, size_t len, double b)
+{
+    if (b >= 1 << 30)
+        snprintf(buf, len, "%.1f GiB", b / (1 << 30));
+    else
+        snprintf(buf, len, "%.1f MiB", b / (1 << 20));
+}
+
+static void meter_draw(struct meter *m, struct xfer *x, size_t n, int force)
+{
+    long long t = now_ms();
+    if (!m->on || (!force && t - m->last < 100))
+        return;
+    m->last = t;
+    double got = 0, total = 0, fresh = 0;
+    size_t done = 0, known = 0;
+    for (size_t i = 0; i < n; i++) {
+        got += (double)(x[i].from + x[i].now);
+        fresh += (double)x[i].now;
+        if (x[i].total > 0 || x[i].done) {
+            total += (double)(x[i].from + (x[i].total > 0 ? x[i].total : x[i].now));
+            known++;
+        }
+        done += x[i].done && x[i].rc == 0;
+    }
+    if (total < got)
+        total = got;
+    char g[32], tt[32], r[32], bar[3 * 30 + 1] = "";
+    double secs = (double)(t - m->start) / 1000;
+    human(g, sizeof(g), got);
+    human(tt, sizeof(tt), total);
+    human(r, sizeof(r), secs > 0 ? fresh / secs : 0);
+    char tail[160];
+    int tl = snprintf(tail, sizeof(tail), " %s / %s%s  %s/s  %zu/%zu", g, known < n ? "~" : "", tt, r, done, n);
+    /* (The line fits the terminal, a column spare, the bar narrowed or
+     * left out: a line that wraps is erased only in part, its first row
+     * left behind.) */
+    struct winsize ws;
+    int cols = ioctl(2, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 ? ws.ws_col : 80;
+    int width = cols - 1 - tl < 30 ? cols - 1 - tl : 30;
+    if (width < 5)
+        width = 0;
+    int w = total > 0 ? (int)(width * got / total) : 0;
+    /* (U+2588 FULL BLOCK and U+2591 LIGHT SHADE, in UTF-8.) */
+    for (int i = 0; i < width; i++)
+        strcat(bar, i < w ? (m->utf8 ? "\xe2\x96\x88" : "#") : (m->utf8 ? "\xe2\x96\x91" : "-"));
+    fprintf(stderr, "\r\033[K%s%.*s", bar, cols - 1 - width, width ? tail : tail + 1);
+    fflush(stderr);
+}
+
+static void meter_end(struct meter *m)
+{
+    if (m->on) {
+        fputs("\r\033[K", stderr);
+        fflush(stderr);
+    }
+}
+
 /* curl_once: libcurl's global setup, the first time. */
 static void curl_once(void)
 {
@@ -1268,13 +1352,18 @@ static void start(CURLM *m, struct xfer *x)
 }
 
 /* transfers: the N transfers X, at most XFER_MAX at once, each tried as
- * its tries_left allow (curl's --retry: an error, or 408, 429, 5xx).  Each one's outcome in it; curl's
+ * its tries_left allow (curl's --retry: an error, or 408, 429, 5xx); with
+ * METER, the download meter drawn.  Each one's outcome in it; curl's
  * error said, as the curl program said it, for each that failed. */
-static void transfers(struct xfer *x, size_t n)
+static void transfers(struct xfer *x, size_t n, int meter)
 {
     curl_once();
     CURLM *m = need(curl_multi_init());
+    struct meter mt;
     size_t left = n, active = 0, next = 0;
+    meter_start(&mt);
+    if (!meter)
+        mt.on = 0;
     for (size_t i = 0; i < n; i++)
         x[i].due = 0, x[i].done = 0, x[i].active = 0, x[i].e = NULL;
     while (left > 0) {
@@ -1318,14 +1407,19 @@ static void transfers(struct xfer *x, size_t n)
                 xi->due = now_ms() + 1000LL * (1 << (tries - 1 < 0 ? 0 : tries - 1));
                 continue;
             }
-            if (xi->rc != 0)
+            if (xi->rc != 0) {
+                meter_end(&mt);
                 fl_log("curl: (%d) %s", xi->rc, xi->err[0] ? xi->err : curl_easy_strerror((CURLcode)xi->rc));
+                mt.last = 0;
+            }
             xi->done = 1;
             left--;
         }
+        meter_draw(&mt, x, n, 0);
         if (left > 0)
             curl_multi_poll(m, NULL, 0, 100, NULL);
     }
+    meter_end(&mt);
     for (size_t i = 0; i < n; i++)
         if (x[i].e)
             curl_easy_cleanup(x[i].e);
@@ -1406,7 +1500,7 @@ static int reg_auth(void)
     x.url = url;
     x.userpwd = user;
     x.tries_left = HTTP_TRIES - 1;
-    transfers(&x, 1);
+    transfers(&x, 1, 0);
     free(url);
     free(user);
     if (x.code != 200) {
@@ -1429,7 +1523,7 @@ static int reg_auth(void)
  * the HTTP status, "000" for none.  A manifest is each answer's body,
  * whatever its status.  A blob is kept only whole, tried here, each try
  * resuming where FILES[i] ends (curl's 33, a server that won't resume,
- * starts it again).  -1 without a token. */
+ * starts it again); blobs show the download meter.  -1 without a token. */
 static int reg_fetch(const char *kind, char *const *refs, char *const *files, size_t n, char (*codes)[4])
 {
     int blobs = !strcmp(kind, "blobs"), tries = 0, renewed = 0;
@@ -1458,7 +1552,7 @@ static int reg_fetch(const char *kind, char *const *refs, char *const *files, si
                 x[m].tries_left = blobs ? 0 : HTTP_TRIES - 1;
                 which[m++] = i;
             }
-        transfers(x, m);
+        transfers(x, m, blobs);
         int renew = 0, wait = 0;
         for (size_t k = 0; k < m; k++) {
             size_t i = which[k];
