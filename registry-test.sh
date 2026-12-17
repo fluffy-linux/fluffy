@@ -159,6 +159,18 @@ holder=$!
 sleep 0.5
 expect 0 "swctl: waiting for swctl PID" remove baz
 wait "$holder"
+# On a terminal (script(1)'s, 60 columns, no locale: ASCII), the download meter: frames
+# drawn, none wider than the terminal, and the last erased before
+# swctl's lines.
+env -u LANG -u LC_ALL -u LC_CTYPE TERM=vt220 FLUFFY="$r" script -qfec "stty cols 60; $OUT/swctl add baz" "$OUT/meter.raw" > /dev/null
+if ! grep -q $'\r\033\[K#*-* 0.0 MiB / ' "$OUT/meter.raw" ||
+    awk -v RS='\r' 'length($0) > 63 && /MiB\/s/ { bad = 1 } END { exit !bad }' "$OUT/meter.raw" ||
+    ! grep -q $'\r\033\[Kregistry: 1 images' "$OUT/meter.raw"
+then
+    echo "FAIL the download meter on a terminal ($OUT/meter.raw)" >&2
+    failed=1
+fi
+
 cp "$r/etc/sw/fstab" "$OUT/selection"
 broken() {
     { cat "$OUT/selection"; echo "$1"; } > "$r/etc/sw/fstab"
