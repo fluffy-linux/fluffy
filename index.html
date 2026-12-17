@@ -597,9 +597,23 @@ const forget = () => session("readwrite", (s) => { s.clear(); });
 // disk template, kernel and SDK.
 const ranOn = (pin) => JSON.stringify([pin.seed.sha256, pin.data.sha256, pin.kernel.sha256, pin.sdk.url]);
 
+// The files sw.js kept (its cache, by name) that this pin doesn't name,
+// deleted: a pin made anew (a Factory reset) leaves the old seed's.  A
+// file this pin names stays, whichever pin fetched it.
+async function unpinnedDropped(pin) {
+	const names = [pin.seed.url, pin.data.url, pin.kernel.url, pin.sdk.url].map((u) => /\/([a-z0-9]+-[0-9a-f]{64})[^/]*\/?$/.exec(new URL(u).pathname)?.[1]);
+	if (names.includes(undefined)) return;
+	const cache = await caches.open("fluffy-pinned");
+	for (const req of await cache.keys()) {
+		const name = /\/pinned\/([a-z0-9]+-[0-9a-f]{64})/.exec(new URL(req.url).pathname)?.[1];
+		if (!names.includes(name)) await cache.delete(req);
+	}
+}
+
 // --- The boot -------------------------------------------------------------
 async function boot() {
 	const [pin] = await Promise.all([pinned(), controlled()]);
+	void unpinnedDropped(pin);
 	// The data disk claimed before anything touches it; asked when another
 	// tab has it (and maybe waiting here).
 	const mine = await claim();
