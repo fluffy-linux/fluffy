@@ -592,22 +592,31 @@ whole() {
     echo "whole: /etc/sw/fstab ($(fstab_tree /etc/sw/fstab | wc -l) lines), PID 1's tree, the images in /var/sw, /swmount, the running kernel and grub agree"
 }
 # held CUT: whether the swctl CUT, started in a session of its own, is
-# held: its cat of /etc/sw/grub.tail (a link to /proc/kmsg, whose reader
+# held: reading /etc/sw/grub.tail (a link to /proc/kmsg, whose reader
 # waits for the kernel's next message: write_grub's, right after the
-# commit) running, in its process group.
+# commit), a process of its process group with /proc/kmsg open (swctl
+# itself, which reads the file as it writes grub.cfg).
 held() {
-    local p stat
+    local p stat fd
     local -a f
     for p in /proc/[0-9]*
     do
-        if { stat="$(< "$p/stat")"; } 2> /dev/null && [[ "$stat" == *" (cat) "* ]]
+        if ! { stat="$(< "$p/stat")"; } 2> /dev/null
         then
-            read -r -a f <<< "${stat##*) }"
-            if test "${f[2]}" == "$1"
+            continue
+        fi
+        read -r -a f <<< "${stat##*) }"
+        if test "${f[2]}" != "$1"
+        then
+            continue
+        fi
+        for fd in "$p"/fd/*
+        do
+            if test "$(readlink "$fd" 2> /dev/null)" == /proc/kmsg
             then
                 return 0
             fi
-        fi
+        done
     done
     return 1
 }
