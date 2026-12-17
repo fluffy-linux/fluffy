@@ -1,0 +1,146 @@
+# registry-test/contents.sh DIR: what registry-test.sh's registry serves,
+# made in DIR: two throwaway signify key pairs (test.*, the root's trusted
+# one, and other.*, which no root trusts), a TLS certificate for
+# 127.0.0.1 (cert.pem, key.pem: curl trusts it by CURL_CA_BUNDLE), and the
+# registry's files in DIR/reg (server.mjs's): package images, worlds of
+# the repository fluffy/test, good and each kind of bad one, an index, and
+# the library's fault blobs.  Beside them the sums the checks need
+# (KIND.sum, many.sums, index.sum) and the good world's bytes (w.fstab).
+# Signed and hashed here, so nothing is kept in the checkout but this.
+set -euo pipefail
+d="$1"
+mkdir -p "$d/reg/blobs" "$d/reg/manifests/fluffy/test" "$d/reg/manifests/lib" "$d/reg/manifests/renew"
+cd "$d"
+signify-openbsd -G -n -p test.pub -s test.sec
+signify-openbsd -G -n -p other.pub -s other.sec
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -subj /CN=127.0.0.1 \
+    -addext subjectAltName=IP:127.0.0.1 2> /dev/null
+cp cert.pem key.pem reg/
+t="$(mktemp -d -p .)"
+
+# blob FILE: FILE served as a blob, by its sha256, which is printed.
+blob() {
+    local s
+    s="$(sha256sum < "$1" | cut -d' ' -f1)"
+    cp "$1" "reg/blobs/$s"
+    echo "$s"
+}
+
+# The packages' images (a line of text each: no image is mounted here),
+# each named by its sha256 as a world names it.
+declare -A img=()
+for p in system-1.0 foo-2.1 bar-3.0 bar-pass1-3.0 baz-0.9
+do
+    printf 'image of %s\n' "$p" > "$t/i"
+    img[$p]="/var/sw/$p.$(blob "$t/i").squashfs"
+done
+
+# line IMAGE NAME [NEEDS]: a world's line of IMAGE, mounted at /sw/NAME.
+line() {
+    echo "${img[$1]} /sw/$2 squashfs ${3:+X-fluffy.needs=$3,}X-fluffy.recipe-checksum=$(printf '%064d' 7) 0 0"
+}
+# The good world: system needs foo, foo needs bar's pass (bar, as a
+# system mounts it: a cross world's pass line comes first), baz needed by
+# nothing.
+good_lines() {
+    line system-1.0 system foo
+    line bar-pass1-3.0 bar
+    line foo-2.1 foo bar-pass1
+    line bar-3.0 bar
+    line baz-0.9 baz
+}
+
+# world TAG CREATED [KEY]: the world of stdin's lines, made at CREATED and
+# signed by KEY (test's), pushed as fluffy/test's TAG: its manifest's two
+# layers, the fstab and its signature (w-nolayer and w-nosig lack one).
+world() {
+    local tag="$1" created="$2" key="${3:-test}" f s layers
+    {
+        printf '# fluffy-world 2\n# commit %040d\n# created %s\n# branch main\n# mode native\n' 1 "$created"
+        cat
+    } > "$t/w"
+    signify-openbsd -S -s "$key.sec" -m "$t/w" -x "$t/w.sig"
+    f="$(blob "$t/w")"
+    s="$(blob "$t/w.sig")"
+    case "$tag" in
+        w-nolayer) layers='{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:'$s'"}' ;;
+        w-nosig) layers='{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:'$f'"}' ;;
+        *) layers='{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:'$f'"},{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:'$s'"}' ;;
+    esac
+    printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[%s]}' "$layers" \
+        > "reg/manifests/fluffy/test/$tag"
+    if test "$tag" == w-good
+    then
+        cp "$t/w" w.fstab
+    fi
+}
+good_lines | world w-good 2026-12-16T12:00:00Z
+good_lines | world w-older 2026-12-01T12:00:00Z
+good_lines | world w-nolayer 2026-12-16T12:00:00Z
+good_lines | world w-nosig 2026-12-16T12:00:00Z
+good_lines | world w-badsig 2026-12-16T12:00:00Z other
+# (bar dropped: foo still needs it, so its installed line stays.)
+good_lines | grep -v ' /sw/bar ' | world w-drop 2026-12-17T12:00:00Z
+{ good_lines; line baz-0.9 baz; } | world w-twolines 2026-12-17T12:00:00Z
+{ good_lines; echo "${img[baz-0.9]} /opt/baz squashfs defaults 0 0"; } | world w-badtarget 2026-12-17T12:00:00Z
+{ good_lines; echo "/var/sw/quux.squashfs /sw/quux squashfs defaults 0 0"; } | world w-nosum 2026-12-17T12:00:00Z
+{ good_lines; echo "${img[baz-0.9]} /sw/zed squashfs defaults 0 0"; } | world w-otherpkg 2026-12-17T12:00:00Z
+# A signed fstab whose first line is no world's header.
+good_lines > "$t/w"
+signify-openbsd -S -s test.sec -m "$t/w" -x "$t/w.sig"
+printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"application/vnd.fluffy.fstab","digest":"sha256:%s"},{"mediaType":"application/vnd.fluffy.signify","digest":"sha256:%s"}]}' \
+    "$(blob "$t/w")" "$(blob "$t/w.sig")" > reg/manifests/fluffy/test/w-noheader
+# (A manifest whose name ends .500 is answered 500.)
+: > reg/manifests/fluffy/test/w-err.500
+
+# An index, as CI's joined worlds are: an entry of another platform, one
+# of a variant, then this machine's (amd64 or arm64), each naming the good
+# world by its digest; one whose first entry nests too deep (no world
+# found), one of another platform only, and the index by its own digest.
+gd="$(sha256sum < reg/manifests/fluffy/test/w-good | cut -d' ' -f1)"
+cp reg/manifests/fluffy/test/w-good "reg/manifests/fluffy/test/sha256_$gd"
+entry() {
+    printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:%s","size":1,"platform":{"architecture":"%s","os":"linux"%s}}' \
+        "$gd" "$1" "${2:+,\"variant\":\"$2\"}"
+}
+case "$(uname -m)" in
+    x86_64) here=amd64 other=arm64 ;;
+    aarch64) here=arm64 other=amd64 ;;
+esac
+printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[%s, %s,%s]}' \
+    "$(entry "$other")" "$(entry "$here" unkernel)" "$(entry "$here")" > reg/manifests/fluffy/test/w-index
+id="$(sha256sum < reg/manifests/fluffy/test/w-index | cut -d' ' -f1)"
+cp reg/manifests/fluffy/test/w-index "reg/manifests/fluffy/test/sha256_$id"
+echo "$id" > index.sum
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"a":{"b":{"c":1}}},%s]}' "$(entry "$here")" \
+    > reg/manifests/fluffy/test/w-deep
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[%s]}' "$(entry s390x)" \
+    > reg/manifests/fluffy/test/w-otherarch
+
+# The library's: a blob of each fault (70000 bytes, so a cut one is cut
+# halfway), one whose bytes aren't its sum, 305 small ones (more than the
+# 300 transfers curl runs at once), and the manifests reg_image_digests
+# reads.
+faults='{'
+for k in flaky cut norange always500
+do
+    head -c 70000 /dev/zero | tr '\0' "${k:0:1}" > "$t/b"
+    s="$(blob "$t/b")"
+    faults+="\"$s\":\"$k\","
+    echo "$s" > "$k.sum"
+done
+echo '"-":"-"}' | sed "s/^/$faults/" > reg/faults.json
+printf 'expected\n' | sha256sum | cut -d' ' -f1 > bad.sum
+printf 'served\n' > "reg/blobs/$(cat bad.sum)"
+: > many.sums
+for i in $(seq 305)
+do
+    printf 'small %d\n' "$i" > "$t/b"
+    blob "$t/b" >> many.sums
+done
+printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"x","digest":"sha256:%064d"}]}' 5 \
+    > reg/manifests/lib/has
+cp reg/manifests/lib/has reg/manifests/renew/has
+printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json"}' > reg/manifests/lib/nolayers
+: > reg/manifests/lib/broken.500
+rm -rf "$t"

@@ -1,0 +1,182 @@
+#!/bin/bash
+# registry-test.sh: libfluffy's registry client, and swctl's upgrade, add
+# and remove with it, against a registry of the test's own on 127.0.0.1
+# (registry-test/server.mjs, serving what registry-test/contents.sh
+# makes): retries, resumes, a token renewed or refused, more than 300
+# blobs at once, indexes and their entries, worlds signed or not, each
+# kind of bad world, a root's sources and selection broken each way, the
+# lock and what a swctl cut short leaves.  Every case checked against
+# what it must give.  Unprivileged: swctl runs on roots in directories
+# (FLUFFY), which mount nothing in what these cases do.
+#
+# Usage: ./registry-test.sh [--out DIR]
+#
+# Needs the host's cc with libmount's and libcrypto's headers, node,
+# curl, openssl and signify-openbsd (as CI's agents are provisioned).
+# Outputs, in DIR (default ./registry-test-out): the registry's files and
+# its log (reg/server.log), the driver's and each swctl case's output.
+set -euo pipefail
+
+die() { echo "registry-test: $*" >&2; exit 1; }
+say() { echo "registry-test: $*" >&2; }
+
+OUT="$PWD/registry-test-out"
+if test "${1:-}" == --out
+then
+    OUT="$(realpath -m "${2:?}")"
+    shift 2
+fi
+if test $# -ne 0
+then
+    die "Usage: $0 [--out DIR]"
+fi
+REPO="$(dirname "$(realpath "$0")")"
+rm -rf "$OUT"
+mkdir -p "$OUT"
+
+# The checkout's swctl and the driver, with the checkout's libfluffy.
+say "building swctl and the driver"
+lib=("$REPO/libfluffy-core.c" "$REPO/libfluffy.c")
+cc -O2 -Wall -Wextra -Werror -I"$REPO" "$REPO/swctl.c" "${lib[@]}" -lmount -lcrypto -o "$OUT/swctl"
+cc -O2 -Wall -Wextra -Werror -I"$REPO" "$REPO/registry-test/driver.c" "${lib[@]}" -lmount -lcrypto -o "$OUT/driver"
+
+say "the registry's contents"
+bash "$REPO/registry-test/contents.sh" "$OUT"
+node "$REPO/registry-test/server.mjs" "$OUT/reg" &
+server=$!
+trap 'kill "$server" 2> /dev/null || true' EXIT
+for _ in $(seq 100)
+do
+    if test -e "$OUT/reg/port"
+    then
+        break
+    fi
+    sleep 0.1
+done
+if ! test -e "$OUT/reg/port"
+then
+    die "the registry didn't start"
+fi
+port="$(< "$OUT/reg/port")"
+export CURL_CA_BUNDLE="$OUT/cert.pem"
+
+say "libfluffy's client (driver), against 127.0.0.1:$port"
+rc=0
+"$OUT/driver" "$port" "$OUT" > "$OUT/driver.log" 2>&1 || rc=$?
+grep '^FAIL' "$OUT/driver.log" >&2 || true
+if test "$rc" != 0
+then
+    die "the driver failed ($OUT/driver.log)"
+fi
+
+# The root, in a directory: the test's key trusted, its source the
+# registry's fluffy/test at a tag (point TAG).
+r="$OUT/root"
+fresh() {
+    rm -rf "$r"
+    mkdir -p "$r/etc/sw"
+    cp "$OUT/test.pub" "$r/etc/sw/test.fstab.pub"
+    point w-good
+}
+point() {
+    echo "127.0.0.1:$port/fluffy/test:$1" > "$r/etc/sw/test.fstab.image"
+}
+# expect RC TEXT ARG...: swctl ARGs on the root exit RC, saying TEXT.
+n=0 failed=0
+expect() {
+    local want_rc="$1" want="$2" got rc=0
+    shift 2
+    n=$(( n + 1 ))
+    got="$(FLUFFY="$r" "$OUT/swctl" "$@" 2>&1)" || rc=$?
+    printf '== %s\n%s\nrc=%s\n' "$*" "$got" "$rc" >> "$OUT/swctl.log"
+    if test "$rc" != "$want_rc" || [[ "$got" != *"$want"* ]]
+    then
+        echo "FAIL swctl $* (case $n): rc $rc, wanted $want_rc, saying: $want; it said:" >&2
+        echo "$got" >&2
+        failed=1
+    fi
+}
+
+say "swctl, against 127.0.0.1:$port"
+: > "$OUT/swctl.log"
+fresh
+expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" add foo
+expect 0 "swctl: a bare root: the group system holds the package system" upgrade
+expect 0 "packages; nothing changed" upgrade
+expect 0 "swctl: 4 packages installed; its next boot mounts it" add baz
+expect 0 "swctl: baz is in the group default already" add baz
+expect 0 "swctl: 3 packages installed; its next boot mounts it" remove baz
+expect 0 "swctl: 4 packages installed" add --group mine baz
+expect 0 "swctl: 3 packages installed" remove --group mine baz
+expect 1 "swctl: foo is in no group; it is needed by system " remove foo
+expect 1 "swctl: the installed world has no package nosuch" add nosuch
+point w-index
+expect 0 "nothing changed" upgrade
+point w-drop
+expect 0 "swctl: bar stays as installed: the world has it no longer, and a group needs it" upgrade
+expect 0 "swctl: 4 packages installed" add baz
+expect 0 "swctl: 3 packages installed" remove baz
+point w-older
+expect 1 "is older (2026-12-01T12:00:00Z) than the world installed (2026-12-17T12:00:00Z)" upgrade
+point w-twolines
+expect 1 "swctl: two lines of baz in the world" upgrade
+point w-badtarget
+expect 1 "swctl: a world's line mounts no /sw/NAME: /opt/baz" upgrade
+point w-nosum
+expect 1 "swctl: the world's line of quux names no image by its sha256" upgrade
+point w-otherpkg
+expect 1 "swctl: the world's line of zed names another package's image" upgrade
+point w-noheader
+expect 1 "is no world manifest" upgrade
+point w-nolayer
+expect 1 "has no fstab layer" upgrade
+point w-nosig
+expect 1 "swctl: no signature of the world" upgrade
+point w-badsig
+expect 1 "is not signed by a trusted key ($r/etc/sw/test.fstab.pub)" upgrade
+point w-err
+expect 1 "registry: GET manifest w-err: HTTP 500" upgrade
+point w-missing
+expect 1 "swctl: no world 127.0.0.1:$port/fluffy/test:w-missing" upgrade
+point w-deep
+expect 1 "names no world of linux/" upgrade
+point w-good
+cp "$OUT/test.pub" "$r/etc/sw/second.fstab.image"
+expect 1 "more than one source" add baz
+rm "$r/etc/sw/second.fstab.image"
+mv "$r/etc/sw/test.fstab.image" "$OUT/image"
+expect 1 "no source ($r/etc/sw/*.fstab.image)" add baz
+echo 'not a ref' > "$r/etc/sw/test.fstab.image"
+expect 1 "names no REGISTRY:TAG: not a ref" add baz
+mv "$OUT/image" "$r/etc/sw/test.fstab.image"
+mv "$r/etc/sw/test.fstab.pub" "$OUT/pub"
+expect 1 "swctl: no trusted keys ($r/etc/sw/*.fstab.pub)" upgrade
+mv "$OUT/pub" "$r/etc/sw/test.fstab.pub"
+touch "$r/var/sw/a.new" "$r/var/sw/b.put" "$r/swmount.new" "$r/etc/sw/fstab.new"
+expect 0 "swctl: $r/var/sw/b.put, left by a swctl cut short, removed" add baz
+flock "$r/var/sw/swctl.lock" sleep 2 &
+holder=$!
+sleep 0.5
+expect 0 "swctl: waiting for swctl PID" remove baz
+wait "$holder"
+cp "$r/etc/sw/fstab" "$OUT/selection"
+broken() {
+    { cat "$OUT/selection"; echo "$1"; } > "$r/etc/sw/fstab"
+}
+broken 'none mine none X-fluffy.needs=foo,X-fluffy.keep=1 0 0'
+expect 1 "the line of mine has a keep mark (X-fluffy.keep=1): groups replaced keep marks" add baz
+broken 'none .x none X-fluffy.needs=foo 0 0'
+expect 1 "a group's name is no plain name: .x" add baz
+broken 'none system none X-fluffy.needs=foo 0 0'
+expect 1 "two lines of the group system" add baz
+broken 'this line has" no end'
+expect 1 "libmount cannot parse it" add baz
+cp "$OUT/selection" "$r/etc/sw/fstab"
+rm "$r/var/sw/fstab"
+expect 1 "swctl: no world installed" add baz
+
+if test "$failed" != 0
+then
+    die "swctl failed (above; $OUT/swctl.log)"
+fi
+say "PASS: libfluffy's client ($(grep -c '^PASS' "$OUT/driver.log") cases), swctl ($n cases)"
