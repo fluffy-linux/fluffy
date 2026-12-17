@@ -29,6 +29,7 @@
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <openssl/evp.h>
+#include <curl/curl.h>
 #include "libfluffy.h"
 #include "libfluffy-private.h"
 
@@ -1122,15 +1123,21 @@ int fl_write_grub(const char *root)
 /* ---- the registry ------------------------------------------------------------------------------- */
 
 /* The OCI registry images and worlds come from, HOST/REPOSITORY, read
- * anonymously or as a token file's user.  Its HTTP is curl's (ci/'s is
- * too: NOTES, "HTTP: curl, everywhere"), its config on stdin, where every
- * header goes, a token among them: never on a command line (/proc) or in
- * the environment.  A connection gets 30 s, a transfer that moves nothing
- * for a minute is cut.  A request is tried HTTP_TRIES times in all on any
- * error but an HTTP answer, and on 408, 429 and 5xx: curl's own --retry
- * for the requests whose body is kept whole, reg_fetch's for a blob, each
- * try resuming where the last left off. */
-#define HTTP_TRIES 6 /* tries of a request in all, as ci/fluffyci/registry.py's TRIES */
+ * anonymously or as a token file's user, by libcurl (the user, 2026-12-16:
+ * "I'm pretty sure libcurl allows parallel downloads so we should be using
+ * that if we can.  Especially if it has progress call backs"): its multi
+ * interface, every transfer at once (up to XFER_MAX; HTTP/2 multiplexes
+ * them on one connection where the registry speaks it).  The policy, the
+ * curl program's that it replaces: a connection gets 30 s, a transfer that
+ * moves nothing for a minute is cut, redirects followed; a token never on
+ * a command line or in the environment.  A request is tried HTTP_TRIES
+ * times in all on any error and on HTTP 408, 429 and 5xx (curl's --retry
+ * 5 --retry-all-errors, waiting 1 s, then 2, 4...): the requests whose
+ * body is kept whole here; a blob's tries are reg_fetch's, each resuming
+ * where the last left off.  CURL_CA_BUNDLE, as the curl program reads it,
+ * names the certificates to trust instead of the system's (a test's). */
+#define HTTP_TRIES 6  /* tries of a request in all, as ci/fluffyci/registry.py's TRIES */
+#define XFER_MAX 300  /* transfers at once, as the curl program's --parallel-max allowed */
 static char *reg_name, *reg_host, *reg_repo, *reg_token_file, *reg_bearer;
 static long long reg_bytes;
 
@@ -1146,27 +1153,237 @@ int fl_registry_use(const char *name, const char *token_file)
     return 0;
 }
 
-/* curl with the policy above, ARGS after it, CONFIG on stdin; its wait
- * status, its stdout into *OUT. */
-static int http_curl(const char *config, char *const *args, size_t nargs, char **out)
+/* A transfer: URL into FILE (or, without one, into memory), as a blob
+ * (only a 2xx's body kept, resumed where FILE ends) or not; its outcome as
+ * the curl program's --write-out said it: the HTTP status (0: none),
+ * curl's code, the bytes read. */
+struct xfer {
+    const char *url, *file, *userpwd;
+    struct curl_slist *headers;
+    int blob, tries_left;
+    FILE *out;
+    char *mem;
+    size_t mlen;
+    CURL *e;
+    long code;
+    int rc;
+    long long bytes;
+    char err[CURL_ERROR_SIZE];
+    curl_off_t from, now, total;
+    long long due;
+    int active, done;
+};
+
+static long long now_ms(void)
 {
-    char *base[] = { "curl", "--config", "-", "--silent", "--show-error", "--location", "--connect-timeout", "30",
-                     "--speed-limit", "1", "--speed-time", "60" };
-    size_t nb = sizeof(base) / sizeof(*base);
-    char **argv = need(calloc(nb + nargs + 1, sizeof(*argv)));
-    memcpy(argv, base, sizeof(base));
-    memcpy(argv + nb, args, nargs * sizeof(*args));
-    int status = fl_run(argv, config, out, 0);
-    free(argv);
-    return status;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static size_t to_mem(char *p, size_t size, size_t n, void *arg)
+{
+    struct xfer *x = arg;
+    x->mem = need(realloc(x->mem, x->mlen + size * n + 1));
+    memcpy(x->mem + x->mlen, p, size * n);
+    x->mlen += size * n;
+    x->mem[x->mlen] = '\0';
+    return size * n;
+}
+
+static int on_progress(void *arg, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow)
+{
+    struct xfer *x = arg;
+    (void)ultotal, (void)ulnow;
+    x->total = dltotal;
+    x->now = dlnow;
+    return 0;
+}
+
+/* curl_once: libcurl's global setup, the first time. */
+static void curl_once(void)
+{
+    static int done;
+    if (!done) {
+        curl_global_init(CURL_GLOBAL_DEFAULT);
+        done = 1;
+    }
+}
+
+/* start: transfer X's next try handed to the multi handle M: its file
+ * opened (a blob's for appending, resumed from its end; another's
+ * anew), the policy and the progress callback set. */
+static void start(CURLM *m, struct xfer *x)
+{
+    CURL *e = x->e ? x->e : (x->e = need(curl_easy_init()));
+    curl_easy_reset(e);
+    x->from = x->now = x->total = 0;
+    x->code = 0;
+    x->rc = 0;
+    x->err[0] = '\0';
+    free(x->mem);
+    x->mem = NULL;
+    x->mlen = 0;
+    if (x->file) {
+        x->out = fopen(x->file, x->blob ? "ab" : "wb");
+        if (x->out && x->blob) {
+            fseeko(x->out, 0, SEEK_END);
+            x->from = ftello(x->out);
+        }
+    }
+    curl_easy_setopt(e, CURLOPT_URL, x->url);
+    curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(e, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(e, CURLOPT_LOW_SPEED_TIME, 60L);
+    curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(e, CURLOPT_ERRORBUFFER, x->err);
+    /* (Each waits to share a connection the registry multiplexes, as the
+     * curl program's --parallel does, rather than open its own: the 38
+     * images of a system took 2.8 s the other way, 1.6 s this way.) */
+    curl_easy_setopt(e, CURLOPT_PIPEWAIT, 1L);
+    const char *ca = getenv("CURL_CA_BUNDLE");
+    if (ca && *ca)
+        curl_easy_setopt(e, CURLOPT_CAINFO, ca);
+    if (x->headers)
+        curl_easy_setopt(e, CURLOPT_HTTPHEADER, x->headers);
+    if (x->userpwd)
+        curl_easy_setopt(e, CURLOPT_USERPWD, x->userpwd);
+    if (x->out) {
+        curl_easy_setopt(e, CURLOPT_WRITEDATA, x->out);
+    } else {
+        curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, to_mem);
+        curl_easy_setopt(e, CURLOPT_WRITEDATA, x);
+    }
+    if (x->blob) {
+        curl_easy_setopt(e, CURLOPT_FAILONERROR, 1L);
+        curl_easy_setopt(e, CURLOPT_RESUME_FROM_LARGE, x->from);
+    }
+    curl_easy_setopt(e, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(e, CURLOPT_XFERINFOFUNCTION, on_progress);
+    curl_easy_setopt(e, CURLOPT_XFERINFODATA, x);
+    curl_easy_setopt(e, CURLOPT_PRIVATE, x);
+    curl_multi_add_handle(m, e);
+    x->active = 1;
+}
+
+/* transfers: the N transfers X, at most XFER_MAX at once, each tried as
+ * its tries_left allow (curl's --retry: an error, or 408, 429, 5xx).  Each one's outcome in it; curl's
+ * error said, as the curl program said it, for each that failed. */
+static void transfers(struct xfer *x, size_t n)
+{
+    curl_once();
+    CURLM *m = need(curl_multi_init());
+    size_t left = n, active = 0, next = 0;
+    for (size_t i = 0; i < n; i++)
+        x[i].due = 0, x[i].done = 0, x[i].active = 0, x[i].e = NULL;
+    while (left > 0) {
+        long long t = now_ms();
+        /* (Retries due first, then transfers not started, up to the cap.) */
+        for (size_t i = 0; i < n && active < XFER_MAX; i++)
+            if (!x[i].done && !x[i].active && x[i].due && x[i].due <= t) {
+                x[i].due = 0;
+                start(m, &x[i]);
+                active++;
+            }
+        while (next < n && active < XFER_MAX) {
+            start(m, &x[next++]);
+            active++;
+        }
+        int running;
+        curl_multi_perform(m, &running);
+        CURLMsg *msg;
+        int q;
+        while ((msg = curl_multi_info_read(m, &q))) {
+            if (msg->msg != CURLMSG_DONE)
+                continue;
+            struct xfer *xi;
+            curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&xi);
+            curl_off_t got = 0;
+            xi->rc = (int)msg->data.result;
+            curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &xi->code);
+            curl_easy_getinfo(msg->easy_handle, CURLINFO_SIZE_DOWNLOAD_T, &got);
+            xi->bytes = got;
+            curl_multi_remove_handle(m, msg->easy_handle);
+            xi->active = 0;
+            active--;
+            if (xi->out) {
+                fclose(xi->out);
+                xi->out = NULL;
+            }
+            int transient = xi->code == 408 || xi->code == 429 || (xi->code >= 500 && xi->code < 600);
+            if ((xi->rc != 0 || transient) && xi->tries_left > 0) {
+                int tries = HTTP_TRIES - xi->tries_left;
+                xi->tries_left--;
+                xi->due = now_ms() + 1000LL * (1 << (tries - 1 < 0 ? 0 : tries - 1));
+                continue;
+            }
+            if (xi->rc != 0)
+                fl_log("curl: (%d) %s", xi->rc, xi->err[0] ? xi->err : curl_easy_strerror((CURLcode)xi->rc));
+            xi->done = 1;
+            left--;
+        }
+        if (left > 0)
+            curl_multi_poll(m, NULL, 0, 100, NULL);
+    }
+    for (size_t i = 0; i < n; i++)
+        if (x[i].e)
+            curl_easy_cleanup(x[i].e);
+    curl_multi_cleanup(m);
 }
 
 int fl_http_get(const char *url, const char *file, const char *protocols)
 {
-    char *args[] = { "--retry", "5", "--retry-all-errors", "--fail", "--proto", (char *)protocols, "--output",
-                     (char *)file, "--url", (char *)url };
-    int status = http_curl("", args, 10, NULL);
-    return status < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+    struct xfer x = { 0 };
+    x.url = url;
+    x.file = file;
+    x.tries_left = HTTP_TRIES - 1;
+    /* (--fail and --proto: only a 2xx's body, only these protocols, on a
+     * redirect too.) */
+    char *protos = sdup(protocols[0] == '=' ? protocols + 1 : protocols);
+    curl_once();
+    /* (One transfer: the policy start() sets, and these.) */
+    CURLM *m = need(curl_multi_init());
+    start(m, &x);
+    curl_easy_setopt(x.e, CURLOPT_FAILONERROR, 1L);
+    curl_easy_setopt(x.e, CURLOPT_PROTOCOLS_STR, protos);
+    curl_easy_setopt(x.e, CURLOPT_REDIR_PROTOCOLS_STR, protos);
+    int rc;
+    for (;;) {
+        int running;
+        do {
+            curl_multi_perform(m, &running);
+            if (running)
+                curl_multi_poll(m, NULL, 0, 100, NULL);
+        } while (running);
+        CURLMsg *msg;
+        int q;
+        rc = 0;
+        while ((msg = curl_multi_info_read(m, &q)))
+            if (msg->msg == CURLMSG_DONE)
+                rc = (int)msg->data.result;
+        curl_easy_getinfo(x.e, CURLINFO_RESPONSE_CODE, &x.code);
+        curl_multi_remove_handle(m, x.e);
+        if (x.out) {
+            fclose(x.out);
+            x.out = NULL;
+        }
+        int transient = x.code == 408 || x.code == 429 || (x.code >= 500 && x.code < 600);
+        if ((rc == 0 && !transient) || x.tries_left == 0)
+            break;
+        sleep(1u << (HTTP_TRIES - 1 - x.tries_left));
+        x.tries_left--;
+        start(m, &x);
+        curl_easy_setopt(x.e, CURLOPT_FAILONERROR, 1L);
+        curl_easy_setopt(x.e, CURLOPT_PROTOCOLS_STR, protos);
+        curl_easy_setopt(x.e, CURLOPT_REDIR_PROTOCOLS_STR, protos);
+    }
+    if (rc != 0)
+        fl_log("curl: (%d) %s", rc, x.err[0] ? x.err : curl_easy_strerror((CURLcode)rc));
+    curl_easy_cleanup(x.e);
+    curl_multi_cleanup(m);
+    free(protos);
+    return rc;
 }
 
 /* reg_auth: a bearer token for pulling, once, as the token file's user or
@@ -1175,50 +1392,44 @@ static int reg_auth(void)
 {
     if (reg_bearer)
         return 0;
-    char *auth = sdup(""), *out = NULL;
+    struct xfer x = { 0 };
+    char *user = NULL;
     if (*reg_token_file && access(reg_token_file, R_OK) == 0) {
         char *tok = slurp(reg_token_file);
         size_t n = strlen(tok);
         while (n > 0 && tok[n - 1] == '\n')
             tok[--n] = '\0';
-        free(auth);
-        auth = fmt("user = \"fluffy:%s\"\n", tok);
+        user = fmt("fluffy:%s", tok);
         free(tok);
     }
     char *url = fmt("https://%s/token?scope=repository:%s:pull&service=%s", reg_host, reg_repo, reg_host);
-    char *args[] = { "--retry", "5", "--retry-all-errors", "--write-out", "\n%{http_code}", "--url", url };
-    http_curl(auth, args, 7, &out);
-    free(auth);
+    x.url = url;
+    x.userpwd = user;
+    x.tries_left = HTTP_TRIES - 1;
+    transfers(&x, 1);
     free(url);
-    if (!out)
-        out = sdup("");
-    /* (The status is the last line, after the body; "$(...)" drops the
-     * output's last newlines.) */
-    size_t n = strlen(out);
-    while (n > 0 && out[n - 1] == '\n')
-        out[--n] = '\0';
-    char *nl = strrchr(out, '\n');
-    const char *code = nl ? nl + 1 : out;
-    if (strcmp(code, "200")) {
-        fl_log("registry: no token from %s (HTTP %s)", reg_host, *code ? code : "000");
-        free(out);
+    free(user);
+    if (x.code != 200) {
+        char code[8];
+        snprintf(code, sizeof(code), "%03ld", x.rc == 0 || x.code ? x.code : 0L);
+        fl_log("registry: no token from %s (HTTP %s)", reg_host, code);
+        free(x.mem);
         return -1;
     }
-    char *t = strstr(out, "\"token\":\"");
+    char *t = x.mem ? strstr(x.mem, "\"token\":\"") : NULL;
     if (t)
         reg_bearer = need(strndup(t + 9, strcspn(t + 9, "\"")));
-    free(out);
+    free(x.mem);
     return reg_bearer && *reg_bearer ? 0 : -1;
 }
 
 /* reg_fetch: each of the N REFS of KIND (manifests: a tag or a digest;
- * blobs: sha256:SUM) into FILES[i], every transfer started at once (up to
- * 300: one big image is the wait), with the bearer token, got again once
- * if the registry answers 401; into CODES[i] the HTTP status, "000" for
- * none.  A manifest is each answer's body, whatever its status.  A blob
- * is kept only whole, tried here, each try resuming where FILES[i] ends
- * (curl's 33, a server that won't resume, starts it again).  -1 without
- * a token. */
+ * blobs: sha256:SUM) into FILES[i], every transfer at once, with the
+ * bearer token, got again once if the registry answers 401; into CODES[i]
+ * the HTTP status, "000" for none.  A manifest is each answer's body,
+ * whatever its status.  A blob is kept only whole, tried here, each try
+ * resuming where FILES[i] ends (curl's 33, a server that won't resume,
+ * starts it again).  -1 without a token. */
 static int reg_fetch(const char *kind, char *const *refs, char *const *files, size_t n, char (*codes)[4])
 {
     int blobs = !strcmp(kind, "blobs"), tries = 0, renewed = 0;
@@ -1232,65 +1443,53 @@ static int reg_fetch(const char *kind, char *const *refs, char *const *files, si
             return -1;
         }
         tries++;
-        size_t cap = 256 + strlen(reg_bearer), m = 0;
-        for (size_t i = 0; i < n; i++)
-            cap += todo[i] ? 64 + strlen(reg_host) + strlen(reg_repo) + strlen(refs[i]) + strlen(files[i]) : 0;
-        char *config = need(malloc(cap)), *p = config;
-        p += sprintf(p, "header = \"Authorization: Bearer %s\"\n", reg_bearer);
+        struct xfer *x = need(calloc(left, sizeof(*x)));
+        size_t *which = need(calloc(left, sizeof(*which))), m = 0;
+        char *bearer = fmt("Authorization: Bearer %s", reg_bearer);
+        struct curl_slist *h = curl_slist_append(NULL, bearer);
+        if (!blobs)
+            h = curl_slist_append(h, "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json");
         for (size_t i = 0; i < n; i++)
             if (todo[i]) {
-                p += sprintf(p, "url = \"https://%s/v2/%s/%s/%s\"\noutput = \"%s\"\n", reg_host, reg_repo, kind, refs[i],
-                             files[i]);
-                m++;
+                x[m].url = fmt("https://%s/v2/%s/%s/%s", reg_host, reg_repo, kind, refs[i]);
+                x[m].file = files[i];
+                x[m].headers = h;
+                x[m].blob = blobs;
+                x[m].tries_left = blobs ? 0 : HTTP_TRIES - 1;
+                which[m++] = i;
             }
-        char par[16], *out = NULL;
-        snprintf(par, sizeof(par), "%zu", m > 300 ? (size_t)300 : m);
-        char *wo = "%{http_code} %{exitcode} %{size_download} %{filename_effective}\n";
-        char *margs[] = { "--retry", "5", "--retry-all-errors", "--header",
-                          "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json",
-                          "--parallel", "--parallel-max", par, "--write-out", wo };
-        char *bargs[] = { "--fail", "--continue-at", "-", "--parallel", "--parallel-max", par, "--write-out", wo };
-        if (blobs)
-            http_curl(config, bargs, 8, &out);
-        else
-            http_curl(config, margs, 10, &out);
-        free(config);
+        transfers(x, m);
         int renew = 0, wait = 0;
-        for (char *line = out, *nl; line && *line; line = nl ? nl + 1 : line + strlen(line)) {
-            nl = strchr(line, '\n');
-            if (nl)
-                *nl = '\0';
-            char code[16], file[4096];
-            int rc;
-            long long bytes;
-            if (sscanf(line, "%15s %d %lld %4095[^\n]", code, &rc, &bytes, file) != 4)
-                continue;
-            reg_bytes += bytes;
+        for (size_t k = 0; k < m; k++) {
+            size_t i = which[k];
+            char code[8];
+            reg_bytes += x[k].bytes;
+            snprintf(code, sizeof(code), "%03ld", x[k].code);
             /* (An answer whose body curl didn't take whole is none.) */
-            if (rc != 0 && atoi(code) < 400)
+            if (x[k].rc != 0 && x[k].code < 400)
                 strcpy(code, "000");
-            size_t i = 0;
-            while (i < n && (!todo[i] || strcmp(files[i], file)))
-                i++;
-            if (i == n)
-                continue;
             snprintf(codes[i], 4, "%.3s", code);
             int retry = !strcmp(code, "000") || !strcmp(code, "408") || !strcmp(code, "429") || code[0] == '5';
             if (!strcmp(code, "401") && !renewed) {
                 renew = 1;
             } else if (blobs && tries < HTTP_TRIES && retry) {
                 struct stat st;
-                if (rc == 33)
-                    unlink(file);
-                fl_log("registry: GET %s/%s: curl %d, HTTP %s: again in %d s, from byte %lld", kind, refs[i], rc, code,
-                       1 << tries, stat(file, &st) == 0 ? (long long)st.st_size : 0LL);
+                if (x[k].rc == 33)
+                    unlink(files[i]);
+                fl_log("registry: GET %s/%s: curl %d, HTTP %s: again in %d s, from byte %lld", kind, refs[i], x[k].rc,
+                       code, 1 << tries, stat(files[i], &st) == 0 ? (long long)st.st_size : 0LL);
                 wait = 1;
             } else {
                 todo[i] = 0;
                 left--;
             }
+            free((char *)x[k].url);
+            free(x[k].mem);
         }
-        free(out);
+        curl_slist_free_all(h);
+        free(bearer);
+        free(x);
+        free(which);
         if (renew) {
             free(reg_bearer);
             reg_bearer = NULL;

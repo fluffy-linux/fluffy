@@ -117,7 +117,7 @@ libfluffy_load() {
     then
         mkdir -p "$dir/work"
         cc -O2 -Wall -Wextra -Werror -fPIC -shared -Wl,-soname,libfluffy.so "$dir/libfluffy-core.c" "$dir/libfluffy.c" \
-            -lmount -lcrypto -o "$so.$$"
+            -lmount -lcrypto -lcurl -o "$so.$$"
         mv -f -- "$so.$$" "$so"
     fi
     dlopen "$so" > /dev/null
@@ -497,7 +497,7 @@ swmount_lines() {
 build_swctl() {
     local dir
     dir="$(dirname -- "${BASH_SOURCE[0]}")"
-    cc -O2 -Wall -Wextra -Werror "$dir/swctl.c" "$dir/libfluffy-core.c" "$dir/libfluffy.c" -lmount -lcrypto -o "$1.new"
+    cc -O2 -Wall -Wextra -Werror "$dir/swctl.c" "$dir/libfluffy-core.c" "$dir/libfluffy.c" -lmount -lcrypto -lcurl -o "$1.new"
     mv -f -- "$1.new" "$1"
 }
 

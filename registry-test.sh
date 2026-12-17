@@ -37,8 +37,8 @@ mkdir -p "$OUT"
 # The checkout's swctl and the driver, with the checkout's libfluffy.
 say "building swctl and the driver"
 lib=("$REPO/libfluffy-core.c" "$REPO/libfluffy.c")
-cc -O2 -Wall -Wextra -Werror -I"$REPO" "$REPO/swctl.c" "${lib[@]}" -lmount -lcrypto -o "$OUT/swctl"
-cc -O2 -Wall -Wextra -Werror -I"$REPO" "$REPO/registry-test/driver.c" "${lib[@]}" -lmount -lcrypto -o "$OUT/driver"
+cc -O2 -Wall -Wextra -Werror -I"$REPO" "$REPO/swctl.c" "${lib[@]}" -lmount -lcrypto -lcurl -o "$OUT/swctl"
+cc -O2 -Wall -Wextra -Werror -I"$REPO" "$REPO/registry-test/driver.c" "${lib[@]}" -lmount -lcrypto -lcurl -o "$OUT/driver"
 
 say "the registry's contents"
 bash "$REPO/registry-test/contents.sh" "$OUT"
