@@ -14,8 +14,9 @@ TODO: write up how each compares with Fluffy. Known so far:
 
 - **Linux From Scratch**: Fluffy's baseline (LFS 13.1-systemd) for versions,
   build steps and patches.
-- **distri** (Michael Stapelberg): one read-only SquashFS image per package,
-  mounted at run time, the closest to Fluffy's package model.  It finds
+- **distri** (Michael Stapelberg): one read-only SquashFS image per package
+  (Fluffy's are erofs), mounted at run time, the closest to Fluffy's
+  package model.  It finds
   dependencies by exact versioned paths and FUSE exchange directories, where
   Fluffy searches `/sw/*/...` globs.
 - **GoboLinux**: each package in its own tree, `/Programs/<Name>/<Version>`.
