@@ -1392,14 +1392,20 @@ static void meter_end(struct meter *m)
     }
 }
 
-/* curl_once: libcurl's global setup, the first time. */
-static void curl_once(void)
+/* curl_multi: the one multi handle every transfer is run by, libcurl's
+ * global setup and the handle made the first time.  One, so that its
+ * connections, TLS sessions and the CA store it parsed serve every
+ * request after the first: a token, a manifest, the world's blobs, each
+ * its own connection and TLS handshake when each call had a handle of
+ * its own (in the browser's guest, 30 to 600 ms a handshake). */
+static CURLM *curl_multi(void)
 {
-    static int done;
-    if (!done) {
+    static CURLM *m;
+    if (!m) {
         curl_global_init(CURL_GLOBAL_DEFAULT);
-        done = 1;
+        m = need(curl_multi_init());
     }
+    return m;
 }
 
 /* start: transfer X's next try handed to the multi handle M: its file
@@ -1465,8 +1471,7 @@ static void start(CURLM *m, struct xfer *x)
  * error said, as the curl program said it, for each that failed. */
 static void transfers(struct xfer *x, size_t n, int meter)
 {
-    curl_once();
-    CURLM *m = need(curl_multi_init());
+    CURLM *m = curl_multi();
     struct meter mt;
     size_t left = n, active = 0, next = 0;
     meter_start(&mt);
@@ -1531,7 +1536,6 @@ static void transfers(struct xfer *x, size_t n, int meter)
     for (size_t i = 0; i < n; i++)
         if (x[i].e)
             curl_easy_cleanup(x[i].e);
-    curl_multi_cleanup(m);
 }
 
 int fl_http_get(const char *url, const char *file, const char *protocols)
@@ -1543,9 +1547,8 @@ int fl_http_get(const char *url, const char *file, const char *protocols)
     /* (--fail and --proto: only a 2xx's body, only these protocols, on a
      * redirect too.) */
     char *protos = sdup(protocols[0] == '=' ? protocols + 1 : protocols);
-    curl_once();
     /* (One transfer: the policy start() sets, and these.) */
-    CURLM *m = need(curl_multi_init());
+    CURLM *m = curl_multi();
     start(m, &x);
     curl_easy_setopt(x.e, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(x.e, CURLOPT_PROTOCOLS_STR, protos);
@@ -1583,7 +1586,6 @@ int fl_http_get(const char *url, const char *file, const char *protocols)
     if (rc != 0)
         fl_log("curl: (%d) %s", rc, x.err[0] ? x.err : curl_easy_strerror((CURLcode)rc));
     curl_easy_cleanup(x.e);
-    curl_multi_cleanup(m);
     free(protos);
     return rc;
 }
