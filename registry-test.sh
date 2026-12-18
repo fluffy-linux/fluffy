@@ -97,16 +97,84 @@ expect() {
     fi
 }
 
+# listed RC ARG... <<< TEXT: swctl ARGs on the root exit RC, printing
+# exactly TEXT on stdout (a listing), nothing on stderr.
+listed() {
+    local want_rc="$1" want got rc=0
+    shift
+    want="$(cat)"
+    n=$(( n + 1 ))
+    got="$(FLUFFY="$r" "$OUT/swctl" "$@" 2> "$OUT/stderr")" || rc=$?
+    printf '== %s\n%s\nrc=%s\n' "$*" "$got" "$rc" >> "$OUT/swctl.log"
+    if test "$rc" != "$want_rc" || test "$got" != "$want" || test -s "$OUT/stderr"
+    then
+        echo "FAIL swctl $* (case $n): rc $rc, wanted $want_rc, printing:" >&2
+        echo "$want" >&2
+        echo "it printed:" >&2
+        echo "$got" >&2
+        cat "$OUT/stderr" >&2
+        failed=1
+    fi
+}
+
 say "swctl, against 127.0.0.1:$port"
 : > "$OUT/swctl.log"
 fresh
 expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" add foo
+expect 1 "swctl: nothing installed ($r/etc/sw/fstab): swctl upgrade first" list installed
+expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" list available
 expect 0 "swctl: a bare root: the group system holds the package system" upgrade
 expect 0 "packages; nothing changed" upgrade
 expect 0 "swctl: 4 packages installed; its next boot mounts it" add baz
 expect 0 "swctl: baz is in the group default already" add baz
 expect 0 "swctl: 3 packages installed; its next boot mounts it" remove baz
 expect 0 "swctl: 4 packages installed" add --group mine baz
+# The listings (NOTES, "Listing"): foo added directly to the default
+# group, and needed by system (the group system's) too; bar needed by
+# foo alone; baz in the group mine.
+expect 0 "swctl: 4 packages installed" add foo
+listed 0 list installed << 'LISTED'
+bar     3.0  (via foo; system: system)
+baz     0.9  (via mine: baz)
+foo     2.1  (via foo; system: system)
+system  1.0  (via system: system)
+LISTED
+listed 0 why bar << 'LISTED'
+bar 3.0
+  foo > bar
+  system: system > foo > bar
+LISTED
+listed 0 why foo << 'LISTED'
+foo 2.1
+  foo
+  system: system > foo
+LISTED
+listed 0 why baz << 'LISTED'
+baz 0.9
+  mine: baz
+LISTED
+listed 0 list available << 'LISTED'
+bar     3.0  installed
+baz     0.9  installed
+foo     2.1  installed
+system  1.0  installed
+LISTED
+# (An installed version other than the world's: the selection's line of
+# foo naming foo 2.0's image, by hand; the listings only read it.)
+cp "$r/etc/sw/fstab" "$OUT/selection.list"
+sed -i 's|/var/sw/foo-2\.1\.|/var/sw/foo-2.0.|' "$r/etc/sw/fstab"
+listed 0 list available << 'LISTED'
+bar     3.0  installed
+baz     0.9  installed
+foo     2.1  installed 2.0
+system  1.0  installed
+LISTED
+cp "$OUT/selection.list" "$r/etc/sw/fstab"
+expect 1 "swctl: nosuch is not installed" why nosuch
+expect 1 "Usage: $OUT/swctl why <package>" why
+expect 1 "Usage: $OUT/swctl list installed|available" list
+expect 1 "Usage: $OUT/swctl list installed|available" list everything
+expect 0 "swctl: 4 packages installed" remove foo
 expect 0 "swctl: 3 packages installed" remove --group mine baz
 expect 1 "swctl: foo is in no group; it is needed by system " remove foo
 expect 1 "swctl: the installed world has no package nosuch" add nosuch
