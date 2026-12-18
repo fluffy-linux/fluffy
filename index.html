@@ -61,20 +61,25 @@
      with the disk.  Upstream's web demo's way (web/src/data.ts,
      data-worker.ts and boot.ts, MIT, Pooya Parsa).
 
-     The console is a plain <pre>: the guest's output on a screen as wide
-     as the console, which the guest is told (its rows and columns, from
-     the <pre>'s size and a character's, on every resize, and when two
-     fingers pinch its font larger or smaller), so that a long line wraps
-     where the guest's line editing expects it to; the few
-     escape sequences a login and bash's line editing send are followed
-     (the cursor moved, the line and the screen erased), the rest are
-     dropped.  Keys go in through a textarea, so that a phone's keyboard
-     opens and its input arrives (beforeinput): an invisible line at the
-     console's bottom, which a tap on the console focuses, and which takes
-     no touch itself, so that a finger scrolls the console (and selects
-     its text); a terminal emulator is an npm package (upstream's page:
-     @wterm/dom), not mirrored.  The page is the visible part of the
-     window: when a phone's keyboard opens, Chrome shrinks the page
+     The console's terminal is libghostty-vt (Ghostty's terminal core,
+     MIT): ghostty-vt.wasm, beside this page, the fluffy repo's package
+     ghostty-vt (sw/ghostty-vt) byte for byte, and vt.js, which reads its
+     frames out as HTML.  The page draws them as rows of text in the DOM
+     (spans for colours, bold, underline, inverse; wide characters two
+     cells wide; the cursor's cell), so that the browser's own selection
+     and scrolling work on it: the rows that leave the screen are history,
+     kept as they were (5000 of them), and the screen's rows are redrawn
+     when they change.  The guest is told its size (rows and columns,
+     from the console's size and a character's, on every resize, and when
+     two fingers pinch its font larger or smaller), and the terminal is
+     resized with it (its screen reflowed); keys go through libghostty's
+     key encoder, which follows the guest's modes (cursor keys, keypad,
+     Kitty keyboard).  Keys go in through a textarea, so that a phone's
+     keyboard opens and its input arrives (beforeinput): an invisible line
+     at the console's bottom, which a tap on the console focuses, and
+     which takes no touch itself, so that a finger scrolls the console
+     (and selects its text).  The page is the visible part of the window:
+     when a phone's keyboard opens, Chrome shrinks the page
      (interactive-widget=resizes-content), and the console stays at its
      newest line while the user hasn't scrolled away from it.
 
@@ -127,11 +132,16 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 /* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.
    scrollbar-gutter: the console as wide with its scroll bar as without, so that its columns don't change when it starts to scroll.
    touch-action: a finger scrolls it up and down, two pinch its font (below), not the page.) */
-#out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; white-space: pre-wrap; overflow-wrap: anywhere; touch-action: pan-y; }
+#out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; white-space: pre; touch-action: pan-y; }
+#hist[hidden] { display: none; }
+/* A row: one line tall, empty or not.  A style run's classes: bold, italic, faint, underlines, strikethrough, overline, hidden; a wide character two cells wide; the cursor's cell. */
+.r { height: 1.35em; }
+.B { font-weight: bold; } .I { font-style: italic; } .F { opacity: 0.6; }
+.U { text-decoration: underline; } .U2 { text-decoration: underline double; } .U3 { text-decoration: underline wavy; } .U4 { text-decoration: underline dotted; } .U5 { text-decoration: underline dashed; }
+.S { text-decoration: line-through; } .O { text-decoration: overline; } .H { color: transparent; }
+.w { display: inline-block; width: 2ch; }
+.c { background: var(--fg); color: var(--bg); }
 #out, #cell { font-size: var(--font, 14px); }
-/* The cursor: its cell in reverse video, steady (no blink: nothing moves
-   that the guest didn't move). */
-#cursor { background: var(--fg); color: var(--bg); }
 #kbd { position: absolute; left: 0; bottom: 0; width: 100%; height: 1.35em; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
 #cell { position: absolute; visibility: hidden; white-space: pre; }
 /* The key row above a phone's keyboard: one line, scrolled sideways when it is wider than the screen. */
@@ -145,9 +155,10 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 <button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg></button>
 <div id="menu" role="menu" hidden><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button></div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
-<div id="term"><pre id="out"></pre><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
+<div id="term"><div id="out"><div id="hist"></div><div id="screen"></div></div><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <div id="keys" hidden></div>
 <script type="module">
+import { load } from "./vt.js";
 // The seed's site, where seed.json is: Hugging Face's dataset, as
 // published weekly (.buildkite/images.yml), or ?seed=URL (a copy laid
 // out alike, .../resolve/<ref>/<dir>/, its files at
@@ -227,116 +238,56 @@ const powered = (running) => {
 };
 
 // --- The console ----------------------------------------------------------
-// The screen: rows of text, cols wide, the oldest scrolled away above
-// the last `rows` of them; the cursor at row, col.  A character written
-// past the last column goes to the next row's first, and the cursor
-// waits at the edge until one comes (col === cols: a terminal's
-// automatic margin), so a line exactly as wide as the screen takes one
-// row, as the guest's line editing counts it.  The cursor is shown where
-// it is (the user, 2026-12-18: "Can we pretty please have a terminal
-// cursor on try.libfluffy.so.  I can't tell where I am arrow keying"):
-// its cell in reverse video, at the edge while it waits there, unless the
-// guest hides it (ESC[?25l, until ESC[?25h).
-const lines = [""];
-let row = 0, col = 0, cols = 80, rows = 24, esc = "", queued = false, shown = true;
-const decoder = new TextDecoder();
+// libghostty-vt's terminal (vt.js), cols by rows; its frames drawn once
+// per animation frame: the rows that left its screen appended to the
+// history (#hist, at most MAX_LINES rows, the oldest dropped), the
+// screen's changed rows (#screen) redrawn.  On the alternate screen
+// (vim, less, top) the history is hidden, as a terminal's is.  Replies
+// to the guest's queries (where the cursor is, ...) go to the guest.
+const hist = document.getElementById("hist");
+const screenEl = document.getElementById("screen");
 const MAX_LINES = 5000;
-// The first row on the screen (the cursor can't go above it).
-const top = () => Math.max(0, lines.length - rows);
-// The cursor to row r of the scrollback, rows made where there are none.
-function goto(r) {
-	row = r;
-	while (lines.length <= row) lines.push("");
-}
-function put(s) {
-	for (const c of s) {
-		if (esc) {
-			esc += c;
-			// CSI: ESC [, parameter and intermediate bytes (space to ?), then a
-			// final byte (@ to ~); OSC: ESC ] ... BEL; else ESC and one
-			// character.  (bash's ESC[?2004h, a private mode, has a ? among
-			// its parameters: taking it for the end printed "2004h".)
-			if (esc[1] === "[" && esc.length > 2 && c >= "@" && c <= "~") csi(esc.slice(2, -1), c);
-			else if (esc[1] === "[" && esc.length > 2 && c >= " " && c <= "?") continue;
-			else if (esc[1] === "]" && c !== "\x07") continue;
-			else if (esc.length === 2 && (c === "[" || c === "]")) continue;
-			esc = "";
-			continue;
-		}
-		if (c === "\x1b") esc = c;
-		else if (c === "\r") col = 0;
-		// (A line feed moves down a row; the guest's tty sends a carriage
-		// return with it.)
-		else if (c === "\n") goto(row + 1);
-		else if (c === "\b") col = Math.max(0, Math.min(col, cols - 1) - 1);
-		else if (c === "\t") col = Math.min(cols - 1, (Math.floor(col / 8) + 1) * 8);
-		else if (c >= " ") {
-			if (col >= cols) {
-				goto(row + 1);
-				col = 0;
-			}
-			const l = lines[row].padEnd(col);
-			lines[row] = l.slice(0, col) + c + l.slice(col + 1);
-			col++;
+let cols = 80, rows = 24, vt = null, queued = false, histRows = 0, reply = () => {};
+const vtLoaded = load("ghostty-vt.wasm").then((m) => { vt = m.newTerminal(cols, rows, (b) => reply(b)); });
+const row = (h) => `<div class="r">${h}</div>`;
+// The history in blocks, one per frame that had any: its rows as lines
+// of preformatted text (one element per frame, not per row, so that a
+// flood of output costs the DOM little), its row count kept (data-n);
+// the oldest blocks dropped while the rest hold MAX_LINES rows.
+function draw(all = false) {
+	queued = false;
+	if (!vt) return;
+	const f = vt.frame(all);
+	flood = f.history.length >= 500;
+	const h = f.history.slice(-MAX_LINES);
+	if (h.length) {
+		const b = document.createElement("div");
+		b.dataset.n = h.length;
+		b.innerHTML = h.join("\n") + (h.at(-1) === "" ? "\n" : "");
+		hist.append(b);
+		histRows += h.length;
+		while (histRows - Number(hist.firstChild.dataset.n) >= MAX_LINES) {
+			histRows -= Number(hist.firstChild.dataset.n);
+			hist.firstChild.remove();
 		}
 	}
-	if (lines.length > MAX_LINES) {
-		const n = lines.length - MAX_LINES;
-		lines.splice(0, n);
-		row = Math.max(0, row - n);
-	}
-	if (!queued) {
-		queued = true;
-		requestAnimationFrame(() => {
-			queued = false;
-			render();
-			if (atBottom) out.scrollTop = out.scrollHeight;
-		});
-	}
+	while (screenEl.children.length < f.screen.length) screenEl.insertAdjacentHTML("beforeend", row(""));
+	while (screenEl.children.length > f.screen.length) screenEl.lastChild.remove();
+	f.screen.forEach((h, y) => { if (h !== null) screenEl.children[y].innerHTML = h; });
+	const alt = vt.alternate;
+	if (hist.hidden !== alt) hist.hidden = alt;
+	if (atBottom) out.scrollTop = out.scrollHeight;
 }
-// The screen into the <pre>: its text, and the cursor's cell as a span
-// (#cursor), a space where the line is shorter; text nodes, so whatever
-// the guest wrote is text, never markup.
-const cursor = document.createElement("span");
-cursor.id = "cursor";
-function render() {
-	if (!shown) {
-		out.textContent = lines.join("\n");
-		return;
-	}
-	const at = Math.min(col, cols - 1), l = lines[row];
-	cursor.textContent = l[at] ?? " ";
-	out.replaceChildren(
-		[...lines.slice(0, row), l.slice(0, at)].join("\n"),
-		cursor,
-		[l.slice(at + 1), ...lines.slice(row + 1)].join("\n"));
-}
-
-// What a login, bash's line editing and clear send: the cursor moved
-// (up, down, forward, back, to a column, home or a place on the screen),
-// characters inserted, deleted or erased, the line or the screen erased.
-function csi(p, f) {
-	// The cursor hidden and shown again (ESC[?25l, ESC[?25h: the mode ?25,
-	// the final byte l or h).  Another private mode (ESC[?...h, bracketed
-	// paste and the like): nothing a <pre> shows.  Colours and the like
-	// (m): none.
-	if (p === "?25" && (f === "l" || f === "h")) shown = f === "h";
-	if (p.startsWith("?")) return;
-	const [a, b] = p.split(";").map((x) => Number(x) || 1);
-	const n = a ?? 1, at = Math.min(col, cols - 1);
-	const l = lines[row];
-	if (f === "A") row = Math.max(Math.min(row, top()), row - n);
-	else if (f === "B") goto(Math.min(row + n, top() + rows - 1));
-	else if (f === "C") col = Math.min(cols - 1, at + n);
-	else if (f === "D") col = Math.max(0, at - n);
-	else if (f === "G") col = Math.min(cols - 1, n - 1);
-	else if (f === "H" || f === "f") { goto(top() + Math.min(rows, p ? n : 1) - 1); col = Math.min(cols - 1, (p.includes(";") ? b : 1) - 1); }
-	else if (f === "K") lines[row] = p === "2" ? "" : p === "1" ? " ".repeat(at + 1) + l.slice(at + 1) : l.slice(0, at);
-	else if (f === "J" && (p === "2" || p === "3")) { lines.length = 0; lines.push(""); row = col = 0; }
-	else if (f === "J" && (p === "" || p === "0")) { lines[row] = l.slice(0, at); lines.length = row + 1; }
-	else if (f === "P") lines[row] = l.slice(0, at) + l.slice(at + n);
-	else if (f === "@") lines[row] = (l.slice(0, at) + " ".repeat(n) + l.slice(at)).slice(0, cols);
-	else if (f === "X") lines[row] = l.padEnd(at).slice(0, at) + " ".repeat(n) + l.slice(at + n);
+// The guest's bytes, drawn at the next frame; in a flood of output (the
+// last frame's history 500 rows or more), at most five frames a second:
+// the rows in between are never drawn (only the last MAX_LINES are kept).
+let flood = false;
+function put(bytes) {
+	vt.write(bytes);
+	if (queued) return;
+	queued = true;
+	if (flood) setTimeout(() => requestAnimationFrame(() => draw()), 200);
+	else requestAnimationFrame(() => draw());
 }
 
 // The console's size in characters: the <pre>'s inner box over one
@@ -357,6 +308,13 @@ function measure() {
 	if (c === cols && r === rows) return;
 	cols = c;
 	rows = r;
+	// What's on the screen drawn first (rows that leave it now are history),
+	// then the terminal resized (its screen reflowed) and drawn whole.
+	if (vt) {
+		draw();
+		vt.resize(cols, rows, cell.getBoundingClientRect().width / 100, parseFloat(st.lineHeight));
+		draw(true);
+	}
 	resize(cols, rows);
 }
 
@@ -424,20 +382,18 @@ term.addEventListener("pointerdown", (e) => { touch = e.pointerType !== "mouse";
 term.addEventListener("mousedown", (e) => { if (touch && document.activeElement === kbd) e.preventDefault(); });
 term.addEventListener("click", () => { if (getSelection().isCollapsed) kbd.focus(); });
 
-// Keys: what a terminal sends for them.
-const KEYS = { Enter: "\r", Backspace: "\x7f", Tab: "\t", Escape: "\x1b", ArrowUp: "\x1b[A", ArrowDown: "\x1b[B",
-	ArrowRight: "\x1b[C", ArrowLeft: "\x1b[D", Home: "\x1b[H", End: "\x1b[F", Delete: "\x1b[3~", PageUp: "\x1b[5~", PageDown: "\x1b[6~" };
+// Keys that aren't text (Enter, arrows, Esc, F1...), and any key with Ctrl
+// or Alt: what the guest's terminal sends for them, libghostty's key
+// encoder's (it follows the guest's modes: cursor keys in application mode
+// are ESC O A, not ESC [ A, as vim and less ask).  Text is beforeinput's.
 // Input for the guest; the user's, which takes the console to its
 // bottom and makes the machine one worth keeping (touched).
 let write = () => {}, touched = false;
 const send = (s) => { touched = true; toBottom(); write(s); };
 kbd.addEventListener("keydown", (e) => {
-	let s = KEYS[e.key];
-	if (e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1 && /[@-_a-z]/i.test(e.key))
-		s = String.fromCharCode(e.key.toUpperCase().charCodeAt(0) - 64);
-	if (s === undefined) return;
-	e.preventDefault();
-	typed(s);
+	if (!vt || e.isComposing || e.metaKey || /^(Unidentified|Process|Dead|Shift|Control|Alt|Meta|CapsLock|NumLock|AltGraph)$/.test(e.key)) return;
+	if (e.key.length === 1 && !e.ctrlKey && !e.altKey) return;
+	if (key(e.code, e.key.length === 1 ? e.key : "", { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey })) e.preventDefault();
 });
 
 // The key row: on a phone, while its keyboard is open, a row above it
@@ -450,9 +406,9 @@ kbd.addEventListener("keydown", (e) => {
 // pressed), and let go after it; a second tap lets go without one.  A
 // row key keeps the keyboard open: its touch doesn't take the focus
 // (pointerdown's default, which brings the mousedown that would).
-const ROW = [["Esc", "\x1b"], ["Tab", "\t"], ["Ctrl"], ["Alt"], ["←", KEYS.ArrowLeft], ["↓", KEYS.ArrowDown], ["↑", KEYS.ArrowUp],
-	["→", KEYS.ArrowRight], ["Home", KEYS.Home], ["End", KEYS.End],
-	["PgUp", KEYS.PageUp], ["PgDn", KEYS.PageDown]];
+const ROW = [["Esc", "Escape"], ["Tab", "Tab"], ["Ctrl"], ["Alt"], ["←", "ArrowLeft"], ["↓", "ArrowDown"], ["↑", "ArrowUp"],
+	["→", "ArrowRight"], ["Home", "Home"], ["End", "End"],
+	["PgUp", "PageUp"], ["PgDn", "PageDown"]];
 const keys = document.getElementById("keys");
 const held = { Ctrl: false, Alt: false };
 const buttons = {};
@@ -464,32 +420,44 @@ for (const [label, seq] of ROW) {
 	if (!seq) b.setAttribute("aria-pressed", "false");
 	b.addEventListener("pointerdown", (e) => e.preventDefault());
 	b.addEventListener("click", () => {
-		if (seq) return typed(seq);
+		if (seq) return key(seq, "");
 		held[label] = !held[label];
 		b.setAttribute("aria-pressed", String(held[label]));
 	});
 	keys.append(b);
 }
-// s as the held keys make it: Ctrl turns a letter (or @[\]^_ and ?) into
-// its control character and gives an arrow, Home, End or Delete its
-// modifier (xterm's 5, 3 for Alt, 7 for both: \x1b[1;5D); Alt puts Esc
-// before the rest (a terminal's meta).  Text of more than one character
-// (a word from the keyboard's suggestions) takes Ctrl on its first.
+// The held keys let go (after the key they were held for).
+function release() {
+	for (const k of ["Ctrl", "Alt"]) {
+		held[k] = false;
+		buttons[k].setAttribute("aria-pressed", "false");
+	}
+}
+// A key (KeyboardEvent.code's name, and the text it types) with the held
+// keys and mods, as the encoder makes it, sent; false if it sends nothing.
+function key(code, text, mods = {}) {
+	const s = vt?.encodeKey(code, text, { ...mods, ctrl: mods.ctrl || held.Ctrl, alt: mods.alt || held.Alt });
+	release();
+	if (!s) return false;
+	send(s);
+	return true;
+}
+// Text, with the held keys on its first character (a word from the
+// keyboard's suggestions takes Ctrl on its first): a letter or digit is
+// that key, through the encoder; anything else as a terminal's Ctrl
+// makes it (@[\\]^_ and ? their control characters) and Alt its meta (Esc
+// before it).
 function typed(s) {
 	if (held.Ctrl || held.Alt) {
-		const m = 1 + (held.Alt ? 2 : 0) + (held.Ctrl ? 4 : 0);
-		const csi = /^\x1b\[([A-DHF])$/.exec(s), tilde = /^\x1b\[(\d+)~$/.exec(s);
-		if (csi) s = `\x1b[1;${m}${csi[1]}`;
-		else if (tilde) s = `\x1b[${tilde[1]};${m}~`;
+		const c = s[0];
+		const code = /[a-z]/i.test(c) ? `Key${c.toUpperCase()}` : /[0-9]/.test(c) ? `Digit${c}` : null;
+		const k = code && vt?.encodeKey(code, c, { ctrl: held.Ctrl, alt: held.Alt, shift: c !== c.toLowerCase() });
+		if (k) s = k + s.slice(1);
 		else {
-			if (held.Ctrl && /^[@-_a-z?]/i.test(s))
-				s = (s[0] === "?" ? "\x7f" : String.fromCharCode(s[0].toUpperCase().charCodeAt(0) & 0x1f)) + s.slice(1);
+			if (held.Ctrl && /^[@-_?]/.test(s)) s = (s[0] === "?" ? "\x7f" : String.fromCharCode(s.charCodeAt(0) & 0x1f)) + s.slice(1);
 			if (held.Alt) s = "\x1b" + s;
 		}
-		for (const k of ["Ctrl", "Alt"]) {
-			held[k] = false;
-			buttons[k].setAttribute("aria-pressed", "false");
-		}
+		release();
 	}
 	send(s);
 }
@@ -778,7 +746,7 @@ async function unpinnedDropped(pin) {
 
 // --- The boot -------------------------------------------------------------
 async function boot() {
-	const [pin] = await Promise.all([pinned(), controlled()]);
+	const [pin] = await Promise.all([pinned(), controlled(), vtLoaded]);
 	void unpinnedDropped(pin);
 	// The data disk claimed before anything touches it; asked when another
 	// tab has it (and maybe waiting here).
@@ -832,15 +800,19 @@ async function boot() {
 		say("Resuming...");
 		try {
 			const bytes = await session("readonly", (s) => done(s.get("bytes")));
-			lines.splice(0, lines.length, ...saved.lines);
-			[row, col] = [saved.row, saved.col];
-			put("");
+			hist.innerHTML = saved.hist;
+			histRows = [...hist.children].reduce((n, b) => n + Number(b.dataset.n), 0);
+			vt.restore(saved.screen);
+			vt.resize(cols, rows, cell.getBoundingClientRect().width / 100, parseFloat(getComputedStyle(out).lineHeight));
+			draw(true);
 			vm = await start(decodeSnapshot(new Uint8Array(await bytes.arrayBuffer())));
 			resumed = new Date(saved.saved);
 		} catch (e) {
 			console.warn(`the saved session did not resume: ${e.message}`);
-			lines.splice(0, lines.length, "");
-			row = col = 0;
+			hist.textContent = "";
+			histRows = 0;
+			vt.write(new TextEncoder().encode("\x1bc"));
+			draw(true);
 		}
 	} else if (saved) {
 		console.warn("the saved session ran on another pin: not resumed");
@@ -850,8 +822,9 @@ async function boot() {
 		say("Booting...", "green");
 		vm = await start();
 	}
-	vm.onOutput((b) => put(decoder.decode(b, { stream: true })));
+	vm.onOutput(put);
 	write = (s) => vm.write(s);
+	reply = (b) => vm.write(new TextDecoder().decode(b));
 	// (A resumed machine is told the size of this page's console.)
 	resize = (c, r) => vm.resize(c, r);
 	resize(cols, rows);
@@ -893,7 +866,7 @@ async function boot() {
 		suspending = vm.snapshot({
 			commitTimeoutMs: 20000,
 			commit: async (snap, signal) => {
-				const meta = { ran: ranOn(pin), saved: Date.now(), lines: lines.slice(), row, col };
+				const meta = { ran: ranOn(pin), saved: Date.now(), hist: hist.innerHTML, screen: vt.snapshot() };
 				const bytes = new Blob([encodeSnapshot(snap)]);
 				await session("readwrite", (s) => { s.put(bytes, "bytes"); s.put(meta, "meta"); });
 				// Stored too late: the machine ran on past it.
