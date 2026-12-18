@@ -129,6 +129,9 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
    touch-action: a finger scrolls it up and down, two pinch its font (below), not the page.) */
 #out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; white-space: pre-wrap; overflow-wrap: anywhere; touch-action: pan-y; }
 #out, #cell { font-size: var(--font, 14px); }
+/* The cursor: its cell in reverse video, steady (no blink: nothing moves
+   that the guest didn't move). */
+#cursor { background: var(--fg); color: var(--bg); }
 #kbd { position: absolute; left: 0; bottom: 0; width: 100%; height: 1.35em; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
 #cell { position: absolute; visibility: hidden; white-space: pre; }
 /* The key row above a phone's keyboard: one line, scrolled sideways when it is wider than the screen. */
@@ -229,9 +232,13 @@ const powered = (running) => {
 // past the last column goes to the next row's first, and the cursor
 // waits at the edge until one comes (col === cols: a terminal's
 // automatic margin), so a line exactly as wide as the screen takes one
-// row, as the guest's line editing counts it.
+// row, as the guest's line editing counts it.  The cursor is shown where
+// it is (the user, 2026-12-18: "Can we pretty please have a terminal
+// cursor on try.libfluffy.so.  I can't tell where I am arrow keying"):
+// its cell in reverse video, at the edge while it waits there, unless the
+// guest hides it (ESC[?25l, until ESC[?25h).
 const lines = [""];
-let row = 0, col = 0, cols = 80, rows = 24, esc = "", queued = false;
+let row = 0, col = 0, cols = 80, rows = 24, esc = "", queued = false, shown = true;
 const decoder = new TextDecoder();
 const MAX_LINES = 5000;
 // The first row on the screen (the cursor can't go above it).
@@ -282,17 +289,38 @@ function put(s) {
 		queued = true;
 		requestAnimationFrame(() => {
 			queued = false;
-			out.textContent = lines.join("\n");
+			render();
 			if (atBottom) out.scrollTop = out.scrollHeight;
 		});
 	}
 }
+// The screen into the <pre>: its text, and the cursor's cell as a span
+// (#cursor), a space where the line is shorter; text nodes, so whatever
+// the guest wrote is text, never markup.
+const cursor = document.createElement("span");
+cursor.id = "cursor";
+function render() {
+	if (!shown) {
+		out.textContent = lines.join("\n");
+		return;
+	}
+	const at = Math.min(col, cols - 1), l = lines[row];
+	cursor.textContent = l[at] ?? " ";
+	out.replaceChildren(
+		[...lines.slice(0, row), l.slice(0, at)].join("\n"),
+		cursor,
+		[l.slice(at + 1), ...lines.slice(row + 1)].join("\n"));
+}
+
 // What a login, bash's line editing and clear send: the cursor moved
 // (up, down, forward, back, to a column, home or a place on the screen),
 // characters inserted, deleted or erased, the line or the screen erased.
 function csi(p, f) {
-	// A private mode (ESC[?...h, bracketed paste and the like): nothing a
-	// <pre> shows.  Colours and the like (m): none.
+	// The cursor hidden and shown again (ESC[?25l, ESC[?25h: the mode ?25,
+	// the final byte l or h).  Another private mode (ESC[?...h, bracketed
+	// paste and the like): nothing a <pre> shows.  Colours and the like
+	// (m): none.
+	if (p === "?25" && (f === "l" || f === "h")) shown = f === "h";
 	if (p.startsWith("?")) return;
 	const [a, b] = p.split(";").map((x) => Number(x) || 1);
 	const n = a ?? 1, at = Math.min(col, cols - 1);
