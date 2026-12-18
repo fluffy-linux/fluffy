@@ -329,14 +329,19 @@ char *fl_groups_text(struct libmnt_table *t)
 /* A world manifest's header is libmount's intro comment: its first line
  * "# fluffy-world N", N its format (ci/fluffyci/world.py writes it), then
  * "# KEY VALUE" lines, a commit (SHA-1), a creation time (UTC), a branch
- * and a mode (cross or native), as world.py's verify checks them. */
-int fl_world_format(struct libmnt_table *t)
+ * and a mode (cross or native), as world.py's verify checks them.
+ * format_of: the format of the intro comment IC; -1 without one. */
+static int format_of(const char *ic)
 {
-    const char *ic = mnt_table_get_intro_comment(t);
     int n, end = 0;
     if (!ic || sscanf(ic, "# fluffy-world %d%n", &n, &end) != 1 || (ic[end] && ic[end] != '\n') || n < 1)
         return -1;
     return n;
+}
+
+int fl_world_format(struct libmnt_table *t)
+{
+    return format_of(mnt_table_get_intro_comment(t));
 }
 
 int fl_world_format_current(void)
@@ -344,9 +349,8 @@ int fl_world_format_current(void)
     return FL_WORLD_FORMAT;
 }
 
-char *fl_world_header(struct libmnt_table *t)
+static char *header_of(const char *ic)
 {
-    const char *ic = mnt_table_get_intro_comment(t);
     if (!ic)
         return NULL;
     char *text = sdup(ic), *line, *save = NULL;
@@ -358,7 +362,7 @@ char *fl_world_header(struct libmnt_table *t)
     for (line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
         regmatch_t m[3];
         if (first) {
-            if (fl_world_format(t) != FL_WORLD_FORMAT)
+            if (format_of(ic) != FL_WORLD_FORMAT)
                 break;
             first = 0;
             continue;
@@ -390,6 +394,30 @@ char *fl_world_header(struct libmnt_table *t)
     regfree(&key);
     regfree(&created);
     return header;
+}
+
+char *fl_world_header(struct libmnt_table *t)
+{
+    return header_of(mnt_table_get_intro_comment(t));
+}
+
+char *fl_world_header_file(const char *file)
+{
+    FILE *f = fopen(file, "re");
+    if (!f)
+        return NULL;
+    char *line = NULL, *ic = sdup("");
+    size_t cap = 0;
+    while (getline(&line, &cap, f) > 0 && line[0] == '#') {
+        char *more = fmt("%s%s", ic, line);
+        free(ic);
+        ic = more;
+    }
+    fclose(f);
+    free(line);
+    char *h = header_of(ic);
+    free(ic);
+    return h;
 }
 
 /* (A key given twice: the last, as bash's associative array keeps.) */

@@ -1359,9 +1359,16 @@ static void cmd_upgrade(int argc, char **argv)
     fl_strv_add(&exit_rm, new_sig);
     char *files[] = { new, new_sig }, *sums[] = { fstab, sig };
     TRY(fl_reg_get(files, sums, sizes, 2));
+    /* (The installed world's date alone, from its first lines: its rows
+     * aren't read.) */
     if (is_file(cur)) {
-        world_load(cur);
-        old_created = header("created");
+        char *h = fl_world_header_file(cur);
+        if (!h) {
+            /* (world_load says why when it is another format's.) */
+            world_load(cur);
+            fatal("swctl: %s is no world manifest", cur);
+        }
+        old_created = fl_header_get(h, "created");
     }
     world_check(new);
     char *created = header("created");

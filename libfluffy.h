@@ -85,6 +85,9 @@ int fl_world_format_current(void);
 /* world_header: the world manifest T's header ("KEY VALUE" lines),
  * malloc'd; NULL unless it is one of this format. */
 char *fl_world_header(struct libmnt_table *t);
+/* world_header_file: the same of the world manifest FILE, from its first
+ * lines alone (its "#" lines), not a parse of all of it. */
+char *fl_world_header_file(const char *file);
 /* KEY's value in a header (fl_world_header's), malloc'd, or NULL. */
 char *fl_header_get(const char *header, const char *key);
 
