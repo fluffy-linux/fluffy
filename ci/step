@@ -756,30 +756,42 @@ plan)
             world_args
         fi
     fi
-    # A branch's first native build (no native-1 pinned) is seeded
-    # (below), and its seed is the machine's world's alone (the target
-    # named world): a package only another end state has is native only
-    # (unkernel-world's: llvm, unkernel), with no image to seed it from,
-    # neither native-1's nor the cross world's; the seeded plan builds it
-    # from the seed's world (rule A's (2)), as every later build does from
-    # native-1, world's.
-    planned=("$@")
-    if test -z "$verify" && ! test -v CROSS && test -z "$seeded" && ! test -e "$tmp/worlds/native-1.fstab"
+    # A seed (below) is the machine's world's alone (the target named
+    # machine-world): a package only another end state has is native only
+    # (unkernel-world's: node, llvm, unkernel), and the seeded plan builds
+    # it from the seed's world (rule A's (2)), as every later build does
+    # from native-1, the machine's world.  Planned with the rest before
+    # the seed, it has no image to come from when what it mounts isn't
+    # native-1's (a branch's first native build, with no native-1; a
+    # native-1 line its recipe's NEEDS no longer match: build 346's swbuild,
+    # which now NEEDS libfluffy, so that node, which mounts it, couldn't be
+    # built by (2)), neither native-1's nor the cross world's.  So with
+    # other end states among the targets the machine's world is planned
+    # first, alone, and is the plan, to be seeded, when it takes anything
+    # from the cross world; else every target is planned.
+    planned=("$@") world_only=() plan_made=""
+    if test -z "$verify" && ! test -v CROSS && test -z "$seeded"
     then
-        planned=()
         for t
         do
-            if test "${t##*/}" == world
+            if test "${t##*/}" == machine-world
             then
-                planned+=("$t")
+                world_only+=("$t")
             fi
         done
-        if (( ${#planned[@]} == 0 ))
+        if (( ${#world_only[@]} > 0 && ${#world_only[@]} < $# ))
         then
-            planned=("$@")
+            bash ./swbuild plan "${wargs[@]}" "${world_only[@]}" > "$tmp/plan"
+            if test -n "$(python3 -I ci/rows.py --from-cross "$tmp/plan")"
+            then
+                planned=("${world_only[@]}") plan_made=1
+            fi
         fi
     fi
-    bash ./swbuild plan "${wargs[@]}" "${planned[@]}" > "$tmp/plan"
+    if test -z "$plan_made"
+    then
+        bash ./swbuild plan "${wargs[@]}" "${planned[@]}" > "$tmp/plan"
+    fi
     # Natively, a plan that takes any mount from the cross world (the
     # branch's first native world, with no native-1; or a package whose
     # native-1 line no longer has its recipe's NEEDS) is seeded first: its
