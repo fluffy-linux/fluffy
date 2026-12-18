@@ -1,0 +1,110 @@
+# libghostty-vt (github.com/ghostty-org/ghostty, MIT: Ghostty's terminal
+# core, released on its own as vt-X.Y.Z) as WebAssembly: the terminal of
+# the page's console (the user, 2026-12-18: "Ghostty"), which the page
+# draws itself, as rows of text in the DOM.  The page is the fluffy
+# repository's branch pages, its own source: vt.js and ghostty-vt.wasm
+# there, this package's wasm byte for byte (ci/unkernel-seed checks the
+# branch's copy against its world's: ci/fluffyci/pinned.py's console).
+# In Unkernel's world, unkernel-world, which NEEDS it.  Native only: Zig
+# 0.17 builds it, sw/zig-0.17, native only.
+if test -v CROSS
+then
+    echo "sw/ghostty-vt: native only (Zig 0.17, sw/zig-0.17)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=1.1.0
+
+# Built straight from Fluffy's branch of the release (fluffy/vt-1.1.0,
+# upstream's tag vt-1.1.0 itself), then the Zig packages its build takes
+# for WebAssembly (deps/libghostty-vt.txt: build.zig.zon's, each pinned
+# there by URL and Zig package hash), here from their mirrors at the
+# commits upstream's tarballs hold (each one's git archive is that hash):
+# aro (arocc, the C front end translate-c runs on the headers at build
+# time), translate-c (Zig's C translation, a build tool) and uucode
+# (Unicode's tables, built into the library).  Highway and Wuffs, the
+# other two, only a native build takes (SIMD; PNG for Kitty's images),
+# which CHECK's tests are.  And the smoke test of the module as the page
+# uses it (beside this recipe).
+ARCHIVES=(
+    58deb5fb92503433c9da25047f9e7932b0ef1a2c https://github.com/fluffy-linux/ghostty.git#refs/heads/fluffy/vt-$VERSION
+    d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b https://github.com/fluffy-linux/arocc.git#refs/heads/fluffy/ghostty-vt-$VERSION aro
+    02ff0c523fb92a38939b04d0145c4a9602a74d56 https://github.com/fluffy-linux/translate-c.git#refs/heads/fluffy/ghostty-vt-$VERSION translate_c
+    1fb73433bba5d93366c57f23ff2e9d7939746500 https://github.com/fluffy-linux/uucode.git#refs/heads/fluffy/ghostty-vt-$VERSION uucode
+    66486a10623fa0d72fe91260f96c892e41aceb06 https://github.com/fluffy-linux/highway.git#refs/heads/fluffy/ghostty-vt-$VERSION highway
+    7411f488fe2e2c205c3d3b3d28638b7356522930 https://github.com/fluffy-linux/wuffs-mirror-release-c.git#refs/tags/v0.3.5 wuffs
+    ea8c9e74920442b7dc976d275bfda961a7379abd24866173c5b070f644a0cac3 file://ghostty-vt.smoke.mjs
+)
+
+# A WebAssembly module, data for a browser: it NEEDS nothing.
+NEEDS=()
+
+# zig-0.17: libghostty-vt takes Zig 0.17 exactly, sw/zig is Unkernel's
+# 0.16 (called by its path, as sw/zig's binary is zig too).  node:
+# CHECK's smoke test.
+BUILD_NEEDS=(
+    bash
+    coreutils
+    node
+    zig-0.17
+)
+
+# Zig's caches in the tree: CHECK runs on the published tree, whose
+# parent is read-only there.
+zig_env() {
+    export ZIG_GLOBAL_CACHE_DIR="$PWD/zig-cache" ZIG_LOCAL_CACHE_DIR="$PWD/zig-cache"
+}
+
+# Upstream's WebAssembly build (PACKAGING-LIBGHOSTTY.md: "WebAssembly"),
+# from a checkout, so -Demit-lib-vt (a source tarball's LIB_VERSION file
+# says it).  Its features cut to the page's: the terminal, the render
+# state it draws from, the key encoder, snapshots (a phone's suspended
+# tab keeps its console) and colours (OSC 4, 10 and 11, the palette);
+# not formatter, selection, search, grid_introspection or glyph_protocol
+# (the page's selection is the browser's own, and it has no other use for
+# them): 268 kB gzipped where all are 314 kB.  Their sequences are still
+# read and ignored; Kitty's images are never in a freestanding build.
+# ReleaseSmall, as upstream's -small.wasm, without its wasm-opt -O3:
+# 10% fewer bytes, 0.8% gzipped, at the cost of a second tool whose
+# version would decide the bytes.  Zig's packages where --system finds
+# them (offline: it fetches nothing), a directory each named by its
+# package hash, build.zig.zon's: the archives as they came (their trees
+# hash to those names).
+MAKE() {
+    local p
+    mkdir ../zig-packages
+    for p in aro:aro-0.0.0-JSD1QtuBNwCASyBtNF3pqTl_W3oAJQGEVyFAtrBSE_Pa \
+        translate_c:translate_c-2.0.0-Q_BUWltOBwBYABF84EUL208pIFeUIwbBs29FmVBaafN5 \
+        uucode:uucode-0.2.0-ZZjBPm6FVgBcY-79AHV8ckQj86z0JwOyVyj89VeZrEiv \
+        highway:N-V-__8AAGmZhABbsPJLfbqrh6JTHsXhY6qCaLAQyx25e0XE \
+        wuffs:N-V-__8AAP5JWgCGP_AD0teWpa4krRvE9VPZzvviGdbmN4jI
+    do
+        mv "../${p%%:*}" "../zig-packages/${p#*:}"
+    done
+    zig_env
+    /sw/zig-0.17/bin/zig build --system ../zig-packages -Demit-lib-vt \
+        -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall \
+        -Dvt-features=-all,+render-state,+input-encode,+snapshot,+color
+}
+
+# Upstream's own tests of the library (test-lib-vt: natively, every
+# feature, as its CI runs them), then the module as the page uses it.
+CHECK() {
+    zig_env
+    /sw/zig-0.17/bin/zig build test-lib-vt --system ../zig-packages -Demit-lib-vt
+    node ../ghostty-vt.smoke.mjs zig-out/bin/ghostty-vt.wasm
+}
+
+# The module, and the licences of what is built into it
+# (deps/libghostty-vt-third-party.json's "linked" of a freestanding
+# build: translate-c's and uucode's, with those of Unicode's data and the
+# UTF-8 decoder uucode carries).
+INSTALL() {
+    local l=$DESTDIR/sw/ghostty-vt/share/licenses/ghostty-vt
+    install -vDm644 zig-out/bin/ghostty-vt.wasm "$DESTDIR/sw/ghostty-vt/share/ghostty-vt/ghostty-vt.wasm"
+    install -vDm644 LICENSE $l/LICENSE
+    install -vDm644 ../zig-packages/translate_c-*/LICENSE $l/translate-c/LICENSE
+    install -vDm644 ../zig-packages/uucode-*/LICENSE.md $l/uucode/LICENSE.md
+    install -vm644 ../zig-packages/uucode-*/licenses/* $l/uucode
+}
