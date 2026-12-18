@@ -350,9 +350,10 @@ const keep = () => { if (atBottom) out.scrollTop = out.scrollHeight; };
 new ResizeObserver(() => { measure(); keep(); }).observe(out);
 globalThis.visualViewport?.addEventListener("resize", keep);
 
-// Two fingers pinching the console make its font bigger or smaller, 8 to
+// Two fingers pinching the console make its font bigger or smaller, 5 to
 // 32 px (the user, 2026-12-16: "Pinch to zoom on mobile + recalc console
-// width would be nice"): the console's own font, not the page's zoom,
+// width would be nice"; down to 5 px since 2026-12-18: "top doesn't fit even
+// at min zoom", 80 columns on a phone): the console's own font, not the page's zoom,
 // which would leave its rows and columns as they were; each change
 // measured again and told to the guest, as a resize is.  Kept in this
 // browser for the next load (localStorage: a convenience, so a browser
@@ -365,7 +366,7 @@ const font = (px) => {
 };
 let fontPx = 14;
 try {
-	fontPx = Math.min(32, Math.max(8, Number(localStorage.getItem(FONT)) || 14));
+	fontPx = Math.min(32, Math.max(5, Number(localStorage.getItem(FONT)) || 14));
 } catch {}
 font(fontPx);
 let pinch = null;
@@ -374,7 +375,7 @@ out.addEventListener("touchstart", (e) => { if (e.touches.length === 2) pinch = 
 out.addEventListener("touchmove", (e) => {
 	if (!pinch || e.touches.length !== 2) return;
 	e.preventDefault();
-	const px = Math.round(Math.min(32, Math.max(8, pinch.px * spread(e.touches) / pinch.from)) * 2) / 2;
+	const px = Math.round(Math.min(32, Math.max(5, pinch.px * spread(e.touches) / pinch.from)) * 2) / 2;
 	if (px !== fontPx) font(fontPx = px);
 }, { passive: false });
 out.addEventListener("touchend", (e) => {
