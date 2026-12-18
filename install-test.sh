@@ -475,9 +475,11 @@ login_sees() {
 # live CHANGE...: swctl CHANGE run; fails unless it succeeded as a new
 # generation: PID 1 the same process, in a namespace other than before,
 # running the new tree's nitro, and every service it ran before and still
-# runs the same process, in the namespace it was in.
+# runs the same process, in the namespace it was in.  What swctl said is
+# left in said.
+said=""
 live() {
-    local was out name up
+    local was name up
     local -A before=() after=() before_ns=()
     was="$(ns 1)"
     services before
@@ -489,21 +491,21 @@ live() {
     # emulated machine, aarch64's runners', they take far longer.)
     read -r up _ < /proc/uptime
     echo "swctl $*: at ${up} s"
-    if ! out="$("$swctl" "$@" 2>&1)"
+    if ! said="$("$swctl" "$@" 2>&1)"
     then
-        printf '%s\n' "$out"
+        printf '%s\n' "$said"
         fail "swctl $* failed"
     fi
     # (A change says what it did, no more since 2026-12-18: whether it
     # went live is PID 1's namespace's to say, below; only a change
     # committed but not live says so.)
-    if [[ "$out" == *"committed, not live"* ]]
+    if [[ "$said" == *"committed, not live"* ]]
     then
-        printf '%s\n' "$out"
+        printf '%s\n' "$said"
         fail "swctl $* made no new generation"
     fi
     read -r up _ < /proc/uptime
-    echo "swctl $*: ${out##*$'\n'} (done at ${up} s)"
+    echo "swctl $*: ${said//$'\n'/; } (done at ${up} s)"
     if ! pid1_same
     then
         fail "PID 1 is not the nitro that booted after swctl $*"
@@ -871,17 +873,26 @@ then
 fi
 whole
 running "after swctl remove world"
-# swctl status names what needs a restart: the services started at boot
-# (journald, udevd, the getty) and the processes outside nitro (?).
-if behind="$("$swctl" status)"
+# The services started at boot (journald, udevd, the getty) still run
+# on world's tree: nitro marks them pending a restart (nitroctl list's
+# "(pending restart)"), and swctl's last line counts them and names the
+# fix.  (Not compared with nitroctl list's count now: dbus, removed, may
+# have been stopping still when swctl counted.)
+pending() {
+    [[ "$(nitroctl list "$1")" == *" (pending restart)" ]]
+}
+said_pending="${said##*$'\n'}"
+if ! [[ "$said_pending" =~ ^([0-9]+)\ services\ pending\ restart:\ \'nitroctl\ list\'\ to\ list,\ \'nitroctl\ restart-pending\'\ to\ restart$ ]] ||
+    test "${BASH_REMATCH[1]}" -lt 2
 then
-    fail "swctl status says nothing needs a restart after swctl remove world"
+    fail "swctl remove world's last line doesn't count the services pending restart: $said"
 fi
-echo "swctl status after remove world: ${behind//$'\n'/, }"
-if ! [[ "$behind" == *"udevd: "*" (needs restart)"* && "$behind" == *"journald: "* && "$behind" == *"?: "* ]]
+if ! pending udevd || ! pending journald
 then
-    fail "swctl status doesn't name udevd, journald and ? as needing a restart: $behind"
+    nitroctl list
+    fail "nitroctl list doesn't mark udevd and journald pending restart after swctl remove world"
 fi
+echo "after remove world: \"$said_pending\"; udevd and journald marked: $(nitroctl list udevd); $(nitroctl list journald)"
 udevd="$(nitroctl pidof udevd)"
 nitroctl restart udevd
 for _ in $(seq 50)
@@ -892,9 +903,9 @@ do
     fi
     sleep 0.1
 done
-if test "$(ns "$(nitroctl pidof udevd)")" != "$(ns 1)" || [[ "$("$swctl" status)" == *udevd:* ]]
+if test "$(ns "$(nitroctl pidof udevd)")" != "$(ns 1)" || pending udevd
 then
-    fail "udevd, restarted, isn't in the newest generation, or swctl status still names it"
+    fail "udevd, restarted, isn't in the newest generation, or is still marked pending restart: $(nitroctl list udevd)"
 fi
 
 # swctl undo, to the snapshot before remove world: world back at once,
@@ -1174,7 +1185,8 @@ running "after the changes"
 # under another name, as an upgrade with a new kernel would name it), by
 # hand, as only a test does, and made live by swctl apply: /sw/linux
 # mounted anew, the rest carried over; /run/kernel/modules still the
-# boot's; swctl status naming the next boot's linux.  Then put back.
+# boot's; swctl's line naming it "linux (next boot)".  Then put back: the
+# booted linux again, a plain "linux upgraded".
 cp /etc/sw/fstab /run/install-test-fstab
 linux_img="$(source_of /etc/sw/fstab /sw/linux)"
 image_parts "$linux_img" pkg ver
@@ -1191,20 +1203,20 @@ if test "$(dev "$sw/linux")" == "$linux_dev" || test "$(image_name "$sw/linux")"
 then
     fail "swctl apply didn't mount the new linux ($(image_name "$sw/linux")), didn't carry bash over, or moved /run/kernel/modules"
 fi
-next="linux $linux_img → $next_img at the next boot"
-if ! [[ "$("$swctl" status)" == *"$next"* ]]
+if ! [[ $'\n'"$said"$'\n' == *$'\n'"linux (next boot) upgraded"$'\n'* ]]
 then
-    "$swctl" status
-    fail "swctl status doesn't say: $next"
+    printf '%s\n' "$said"
+    fail "swctl apply of a new linux doesn't say: linux (next boot) upgraded"
 fi
-echo "swctl status with a new linux: $next"
+echo "swctl apply with a new linux: linux (next boot) upgraded"
 cp /run/install-test-fstab /etc/sw/fstab
 live apply
 rm "$next_img"
-if test "$(image_name "$sw/linux")" != "${linux_img##*/}" || [[ "$("$swctl" status)" == *"at the next boot"* ]]
+if test "$(image_name "$sw/linux")" != "${linux_img##*/}" ||
+    ! [[ $'\n'"$said"$'\n' == *$'\n'"linux upgraded"$'\n'* ]] || [[ "$said" == *"next boot"* ]]
 then
-    "$swctl" status
-    fail "/sw/linux isn't ${linux_img##*/} again, or swctl status names something for the next boot"
+    printf '%s\n' "$said"
+    fail "/sw/linux isn't ${linux_img##*/} again, or swctl apply doesn't say a plain linux upgraded"
 fi
 running "after a new linux"
 kill "$outside" "$session"
@@ -1352,6 +1364,47 @@ nitroctl down install-test-ticker
 nitroctl down install-test-after
 rm -rf /etc/nitro/install-test-ticker /etc/nitro/install-test-child /etc/nitro/install-test-after
 nitroctl rescan
+
+# nitroctl restart-pending, the services started at boot still pending
+# after every generation: from inside the getty's cgroup, as a console
+# login runs it, it restarts the others (udevd, journald) and not the
+# getty, which would end the login, and says so; then from this
+# script's service (never pending: a setup), the getty too; then nothing
+# is pending.
+getty="$(nitroctl list | sed -n 's/^UP \(getty@[^ ]*\) .* (pending restart)$/\1/p' | head -n 1)"
+if test -z "$getty" || ! pending udevd || ! pending journald
+then
+    nitroctl list
+    fail "no getty, udevd or journald pending restart after the generations"
+fi
+getty_pid="$(nitroctl pidof "$getty")"
+declare -A was_pid=([udevd]="$(nitroctl pidof udevd)" [journald]="$(nitroctl pidof journald)")
+if ! out="$(/sw/bash/bin/bash -c 'echo $$ > "$1/cgroup.procs" && exec nitroctl restart-pending' - \
+    "/sys/fs/cgroup/system.slice/$getty.service" 2>&1)" ||
+    test "$out" != "changes pending for this session: 'logout' to upgrade"
+then
+    fail "nitroctl restart-pending in $getty's cgroup: $out"
+fi
+if test "$(nitroctl pidof "$getty")" != "$getty_pid" || ! pending "$getty"
+then
+    fail "nitroctl restart-pending in $getty's cgroup restarted it"
+fi
+for name in udevd journald
+do
+    pid="$(nitroctl pidof "$name")"
+    if test "$pid" == "${was_pid[$name]}" || test "$(ns "$pid")" != "$(ns 1)" || pending "$name"
+    then
+        fail "$name not restarted into the newest generation by nitroctl restart-pending: $(nitroctl list "$name")"
+    fi
+done
+echo "nitroctl restart-pending in $getty's cgroup: \"$out\"; udevd and journald restarted, $getty not"
+if ! out="$(nitroctl restart-pending 2>&1)" || test -n "$out" || test "$(nitroctl pidof "$getty")" == "$getty_pid" ||
+    [[ "$(nitroctl list)" == *"(pending restart)"* ]]
+then
+    nitroctl list
+    fail "nitroctl restart-pending: \"$out\", $getty not restarted, or something still pending"
+fi
+echo "nitroctl restart-pending: $getty restarted; nothing pending"
 
 # PID 1's mounts: every one shared but /sw, the anchor and the tree on
 # it, private.

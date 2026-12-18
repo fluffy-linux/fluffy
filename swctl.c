@@ -13,8 +13,6 @@
  *                        newest: the last change undone)
  *   swctl apply          the running system's tree made the selection's,
  *                        after a change that didn't go live
- *   swctl status         the processes that need a restart, and linux if
- *                        the next boot boots another
  *   swctl list installed the installed packages, their versions, and the
  *                        group members that keep each
  *   swctl list available the installed world's packages, their versions,
@@ -811,19 +809,17 @@ static void kmsg(const char *msg)
     free(line);
 }
 
-/* linux_next: "linux OLD → NEW at the next boot" when the image the
- * running kernel booted from (the source of /run/kernel/modules, which
- * swmount bound at boot) is not the one /etc/sw/fstab's /sw/linux names,
- * which grub boots next; else NULL. */
-static char *linux_next(void)
+/* linux_next: whether the running system's next boot boots another
+ * kernel: the image the running kernel booted from (the source of
+ * /run/kernel/modules, which swmount bound at boot) is not the one
+ * /etc/sw/fstab's /sw/linux names, which grub boots next. */
+static int linux_next(void)
 {
     struct fl_map sources = { 0 };
     TRY(fl_mount_sources("/proc/self/mountinfo", &sources));
     char *want = fl_fstab_source("/etc/sw/fstab", "/sw/linux"), *have = fl_mounted_image(&sources, "/run/kernel/modules");
     TRY(want ? 0 : -1);
-    if (have && *have && strcmp(have, want))
-        return xasprintf("linux %s → %s at the next boot", have, *want ? want : "none");
-    return NULL;
+    return have && *have && strcmp(have, want);
 }
 
 /* go_live: the running system moved into a new generation of the
@@ -896,7 +892,6 @@ static void go_live(void)
         snprintf(msg, sizeof(msg), "a new generation, nitro in it, in %lld ms", (now_us() - t0) / 1000);
         kmsg(msg);
         change_live = 1;
-        change_how = linux_next();
         return;
     }
     if (n)
@@ -1057,8 +1052,6 @@ static int same_text(const char *a, const char *b)
     return same;
 }
 
-static void restarts(struct fl_map *count);
-
 /* ---- what a change did, said ------------------------------------------------------------- */
 
 /* A change says what it did and nothing else (the user's votes on swctl's
@@ -1073,11 +1066,16 @@ static void restarts(struct fl_map *count);
  *     bar, baz removed
  *     qux upgraded
  *     1.4 MiB freed
- * ("N used" when it grew, or is 0).  Then, when
- * a change that removed or upgraded went live while services still run
- * the tree before (swctl status's count), one line saying so; and the
- * outcome of a change committed but not live, or a kernel the next boot
- * boots, as before.  Errors and refusals are as they were.
+ * ("N used" when it grew, or is 0).  linux upgraded on the running
+ * system, when its next boot boots another kernel (linux_next), reads
+ * "linux (next boot)": "bash, linux (next boot) upgraded", the one word
+ * on the kernel.  Then, when a change that removed or upgraded went live
+ * while services still run the tree before (nitro marks them pending a
+ * restart), one line counting them and naming the fix (the user,
+ * 2026-12-18):
+ *     3 services pending restart: 'nitroctl list' to list, 'nitroctl restart-pending' to restart
+ * and the outcome of a change committed but not live, as before.  Errors
+ * and refusals are as they were.
  *
  * The packages before and after a change: each one's image (its line's
  * source, in /var/sw) and its file's size, by name. */
@@ -1152,7 +1150,7 @@ static int said_changes(void)
             fl_strv_add(&added, an.v[i]);
             net += pkg_size(&after, an.v[i]);
         } else if (strcmp(fl_base_name(was), fl_base_name(fl_map_get(&after.src, an.v[i])))) {
-            fl_strv_add(&upgraded, an.v[i]);
+            fl_strv_add(&upgraded, !strcmp(an.v[i], "linux") && !*root && linux_next() ? "linux (next boot)" : an.v[i]);
             net += pkg_size(&after, an.v[i]) - pkg_size(&before, an.v[i]);
         }
     }
@@ -1176,19 +1174,22 @@ static int said_changes(void)
 }
 
 /* said_after: the services still on the tree before, after a change that
- * removed or upgraded went live (swctl status's count, logins aside);
- * then the outcome a change's go_live left (not live; linux next). */
+ * removed or upgraded went live: those nitroctl list marks "(pending
+ * restart)", whose process's /sw is not nitro's (nitro tells, as only
+ * root may look); then the outcome a change's go_live left (not live). */
 static void said_after(void)
 {
     if (change_live && change_removed) {
-        struct fl_map count = { 0 };
+        static const char mark[] = " (pending restart)";
+        char *out = NULL, *argvl[] = { "nitroctl", "list", NULL };
         size_t n = 0;
-        restarts(&count);
-        n = count.n - (fl_map_get(&count, "?") ? 1 : 0);
-        if (n == 1)
-            say("1 service still runs the old packages until restarted: swctl status");
-        else if (n > 1)
-            say("%zu services still run the old packages until restarted: swctl status", n);
+        if (fl_run(argvl, NULL, &out, 0) >= 0 && out)
+            for (char *line = strtok(out, "\n"); line; line = strtok(NULL, "\n"))
+                n += strlen(line) >= strlen(mark) && !strcmp(line + strlen(line) - strlen(mark), mark);
+        free(out);
+        if (n)
+            say("%zu %s pending restart: 'nitroctl list' to list, 'nitroctl restart-pending' to restart", n,
+                n == 1 ? "service" : "services");
     }
     if (change_how && *change_how)
         say("%s", change_how);
@@ -1587,87 +1588,6 @@ static void cmd_apply(int argc, char **argv)
     said_after();
 }
 
-/* swctl status: the processes that need a restart to run on the current
- * /sw, by nitro service: those whose /sw is not PID 1's, the tree they
- * started on before a later change.  Each line is "NAME: N processes
- * (needs restart)"; "?" is processes in no service (a login, say), which
- * need a new login.  nitro starts each service in a session of its own,
- * so a process's session names its service.  Then "linux OLD → NEW at the
- * next boot" if the next boot boots another kernel.  Status 0 when nothing
- * needs a restart and the running kernel is the fstab's, 1 otherwise. */
-static void restarts(struct fl_map *count)
-{
-    struct fl_map service = { 0 };
-    struct fl_strv procs = { 0 };
-    struct stat one, st;
-    char *out = NULL, *argvl[] = { "nitroctl", "list", NULL };
-    /* Each service's first process, by its PID: nitroctl list's "STATE
-     * NAME (pid PID) ...". */
-    if (fl_run(argvl, NULL, &out, 0) >= 0 && out)
-        for (char *line = strtok(out, "\n"); line; line = strtok(NULL, "\n")) {
-            char state[64], svc[256];
-            long pid;
-            if (sscanf(line, "%63s %255s (pid %ld)", state, svc, &pid) == 3) {
-                char key[32];
-                snprintf(key, sizeof(key), "%ld", pid);
-                fl_map_put(&service, key, xstrdup(svc));
-            }
-        }
-    int have_one = stat("/proc/1/root/sw", &one) == 0;
-    sorted_glob("/proc/[0-9]*", &procs);
-    for (size_t i = 0; i < procs.n; i++) {
-        char exe[16], *e = xasprintf("%s/exe", procs.v[i]), *sw = xasprintf("%s/root/sw", procs.v[i]);
-        char *statf = xasprintf("%s/stat", procs.v[i]);
-        /* (A process gone meanwhile, or a kernel thread, has no program.) */
-        int skip = readlink(e, exe, sizeof(exe)) < 0 || stat(sw, &st) < 0 ||
-                   (have_one && st.st_dev == one.st_dev && st.st_ino == one.st_ino);
-        char *s = skip ? NULL : slurp_text(statf);
-        /* The session: the sixth field of /proc/PID/stat, after the
-         * program's name in parentheses (which may hold blanks). */
-        char *rp = s ? strrchr(s, ')') : NULL;
-        char state[8];
-        long ppid, pgrp, sid;
-        if (rp && sscanf(rp + 1, " %7s %ld %ld %ld", state, &ppid, &pgrp, &sid) == 4) {
-            char key[32];
-            snprintf(key, sizeof(key), "%ld", sid);
-            const char *name = fl_map_get(&service, key);
-            name = name ? name : "?";
-            fl_map_put(count, name, (void *)((intptr_t)fl_map_get(count, name) + 1));
-        }
-        free(e), free(sw), free(statf), free(s);
-    }
-}
-static int cmd_status(int argc, char **argv)
-{
-    (void)argv;
-    if (argc != 0)
-        fatal("Usage: %s status", self);
-    if (*root)
-        fatal("swctl: status is the running system's (no FLUFFY)");
-    struct fl_map count = { 0 };
-    struct fl_strv names = { 0 }, lines = { 0 };
-    restarts(&count);
-    char *next = linux_next();
-    if (count.n == 0 && !next) {
-        say("swctl: every process runs on the current /sw, and the running kernel is the fstab's");
-        return 0;
-    }
-    fl_map_keys(&count, &names);
-    for (size_t i = 0; i < names.n; i++) {
-        intptr_t c = (intptr_t)fl_map_get(&count, names.v[i]);
-        char *l = c == 1 ? xasprintf("%s: 1 process (needs restart)", names.v[i])
-                         : xasprintf("%s: %ld processes (needs restart)", names.v[i], (long)c);
-        fl_strv_add(&lines, l);
-        free(l);
-    }
-    fl_strv_sort(&lines);
-    for (size_t i = 0; i < lines.n; i++)
-        printf("%s\n", lines.v[i]);
-    if (next)
-        printf("%s\n", next);
-    return 1;
-}
-
 /* ---- the listings ---------------------------------------------------------------------------- */
 
 /* swctl list installed|available and swctl why read the root's state and
@@ -1917,9 +1837,8 @@ int main(int argc, char *argv[])
     new_fstab = xasprintf("%s/etc/sw/fstab.new", root);
     atexit(on_exit_rm);
     if (argc < 2)
-        fatal("Usage: %s upgrade|add|remove|undo|apply|status|list|why ...", self);
+        fatal("Usage: %s upgrade|add|remove|undo|apply|list|why ...", self);
     const char *cmd = argv[1];
-    int rc = 0;
     if (!strcmp(cmd, "upgrade"))
         TIMED("cmd_upgrade", cmd_upgrade(argc - 2, argv + 2));
     else if (!strcmp(cmd, "add"))
@@ -1930,8 +1849,6 @@ int main(int argc, char *argv[])
         TIMED("cmd_undo", cmd_undo(argc - 2, argv + 2));
     else if (!strcmp(cmd, "apply"))
         TIMED("cmd_apply", cmd_apply(argc - 2, argv + 2));
-    else if (!strcmp(cmd, "status"))
-        rc = cmd_status(argc - 2, argv + 2);
     else if (!strcmp(cmd, "list"))
         cmd_list(argc - 2, argv + 2);
     else if (!strcmp(cmd, "why"))
@@ -1942,6 +1859,6 @@ int main(int argc, char *argv[])
     say("T total %lld", (now_us() - t0) / 1000);
 #endif
     fflush(stdout);
-    /* (1 after a change committed but not live: go_live; or status's.) */
-    return rc ? rc : change_rc;
+    /* (1 after a change committed but not live: go_live.) */
+    return change_rc;
 }

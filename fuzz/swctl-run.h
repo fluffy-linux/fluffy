@@ -11,10 +11,11 @@
  *     as swctl's next run would read it (a selection that doesn't read
  *     again aborts, saying so), then the run ends there; change (the
  *     snapshot, the images, swmount, the commit, going live) never runs;
- *   - fl_run: no program runs (status's nitroctl fails);
+ *   - fl_run: no program runs (swctl's one, nitroctl list after a
+ *     change gone live, is past where a run stops anyway);
  *   - exit (fatal's), and atexit: the run ends, on_exit's files removed,
- *     and the next starts.  undo, apply and status refuse a FLUFFY root
- *     before they do anything.
+ *     and the next starts.  undo and apply refuse a FLUFFY root before
+ *     they do anything.
  */
 #include <dirent.h>
 #include <dlfcn.h>
