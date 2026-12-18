@@ -3074,11 +3074,22 @@ plan_native_from() {
         # renamed) is as if native-1 had none, and taken as any such
         # (rule 2, else cross), its next round converging again (the user,
         # 2026-12-07: "per dependency" and not only "per package").
-        local n
-        local -a needs=() now=()
+        # So does one without its image's size (X-fluffy.size: every line
+        # swbuild writes has it since 2026-12-17, and a native-1 line's
+        # image is fetched by it): a world written before is as if it had
+        # no lines, and the build is seeded from the cross world, as a
+        # branch's first native build is.
+        local n size
+        local -a needs=() now=() unsized=()
         local -A had=()
         for name in "${!world_n1[@]}"
         do
+            if ! get_fs_opt "${world_n1[$name]}" X-fluffy.size size
+            then
+                unsized+=("$name")
+                unset 'world_n1[$name]'
+                continue
+            fi
             fs_needs needs "${world_n1[$name]}"
             now=(${pkg_needs[$name]:-})
             had=()
@@ -3097,6 +3108,10 @@ plan_native_from() {
                 unset 'world_n1[$name]'
             fi
         done
+        if (( ${#unsized[@]} > 0 ))
+        then
+            log "native-1's lines of ${#unsized[@]} packages give no X-fluffy.size (written before sizes): not taken from native-1"
+        fi
     fi
     world_finals world_cross "$cross_world"
     # The cross order: each recipe's cross ancestors, by pair.
