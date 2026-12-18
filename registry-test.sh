@@ -296,6 +296,38 @@ then
     failed=1
 fi
 said 0 remove big <<< $'big removed\n3.0 MiB freed'
+# On Unkernel's kernel (its release faked, -unkernel+ after the host's:
+# uname interposed by LD_PRELOAD) and a terminal, the relay's notice
+# before the first request, erased before the meter and the summary; off
+# a terminal, nothing of it.
+cat > "$OUT/unkernel-uname.c" << 'UNAME'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <string.h>
+#include <sys/utsname.h>
+int uname(struct utsname *u)
+{
+    int (*real)(struct utsname *) = (int (*)(struct utsname *))dlsym(RTLD_NEXT, "uname");
+    int rc = real(u);
+    strncat(u->release, "-unkernel+", sizeof(u->release) - strlen(u->release) - 1);
+    return rc;
+}
+UNAME
+cc -O2 -Wall -Werror -shared -fPIC "$OUT/unkernel-uname.c" -ldl -o "$OUT/unkernel-uname.so"
+env -u LANG -u LC_ALL -u LC_CTYPE TERM=vt220 FLUFFY="$r" LD_PRELOAD="$OUT/unkernel-uname.so" \
+    script -qfec "stty cols 60; $OUT/swctl add big" "$OUT/relay.raw" > /dev/null
+if ! grep -q 'starting relay (~6 s)\.\.\.'$'\r\033\[K' "$OUT/relay.raw" ||
+    ! grep -q $'\r\033\[Kbig added' "$OUT/relay.raw"
+then
+    echo "FAIL the relay's notice on a terminal, on Unkernel ($OUT/relay.raw)" >&2
+    failed=1
+fi
+n=$(( n + 1 ))
+if test "$(FLUFFY="$r" LD_PRELOAD="$OUT/unkernel-uname.so" "$OUT/swctl" remove big 2>&1)" != $'big removed\n3.0 MiB freed'
+then
+    echo "FAIL the relay's notice off a terminal, on Unkernel: said something" >&2
+    failed=1
+fi
 point w-drop
 expect 0 "bar stays as installed" upgrade
 # An upgrade: foo 2.1's image for 2.2's, 1 MiB more; bar, kept as

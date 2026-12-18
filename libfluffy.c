@@ -1362,6 +1362,47 @@ struct meter {
     long long start, last;
 };
 
+/* on_unkernel: whether the running kernel is Unkernel's (its release ends
+ * -unkernel, or -unkernel+: sw/config-7.3.8-unkernel's LOCALVERSION). */
+static int on_unkernel(void)
+{
+    struct utsname u;
+    uname(&u);
+    size_t rl = strlen(u.release);
+    return (rl >= 9 && !strcmp(u.release + rl - 9, "-unkernel")) ||
+           (rl >= 10 && !strcmp(u.release + rl - 10, "-unkernel+"));
+}
+
+/* The relay's notice: on Unkernel, the browser's network goes through a
+ * relay that may take seconds to wake, so on a terminal (the meter's
+ * test) the first request of a process says so first, with no newline
+ * (the user, 2026-12-18: "On unkernel only can swctl print 'starting
+ * relay (~6 sec)...' which is overwritten by the progress bar when the
+ * connection hits"); erased, \r and ESC[K, once a connection is up, a
+ * request ends or fails, or the meter draws over it. */
+static int relay_shown;
+static void relay_say(void)
+{
+    static int said;
+    const char *term = getenv("TERM");
+    if (said)
+        return;
+    said = 1;
+    if (on_unkernel() && isatty(2) && term && *term && strcmp(term, "dumb")) {
+        fputs("starting relay (~6 s)...", stderr);
+        fflush(stderr);
+        relay_shown = 1;
+    }
+}
+static void relay_clear(void)
+{
+    if (relay_shown) {
+        fputs("\r\033[K", stderr);
+        fflush(stderr);
+        relay_shown = 0;
+    }
+}
+
 static void meter_start(struct meter *m)
 {
     const char *term = getenv("TERM"), *lc = getenv("LC_ALL");
@@ -1408,6 +1449,7 @@ static void meter_draw(struct meter *m, struct xfer *x, size_t n, int force)
     /* (U+2588 FULL BLOCK and U+2591 LIGHT SHADE, in UTF-8.) */
     for (int i = 0; i < width; i++)
         strcat(bar, i < w ? (m->utf8 ? "\xe2\x96\x88" : "#") : (m->utf8 ? "\xe2\x96\x91" : "-"));
+    relay_shown = 0;
     fprintf(stderr, "\r\033[K%s%.*s", bar, cols - 1 - width, width ? tail : tail + 1);
     fflush(stderr);
 }
@@ -1502,6 +1544,7 @@ static void transfers(struct xfer *x, size_t n, int meter)
     CURLM *m = curl_multi();
     struct meter mt;
     size_t left = n, active = 0, next = 0;
+    relay_say();
     meter_start(&mt);
     if (!meter)
         mt.on = 0;
@@ -1548,6 +1591,7 @@ static void transfers(struct xfer *x, size_t n, int meter)
                 xi->due = now_ms() + 1000LL * (1 << (tries - 1 < 0 ? 0 : tries - 1));
                 continue;
             }
+            relay_clear();
             if (xi->rc != 0) {
                 meter_end(&mt);
                 fl_log("curl: (%d) %s", xi->rc, xi->err[0] ? xi->err : curl_easy_strerror((CURLcode)xi->rc));
@@ -1556,10 +1600,17 @@ static void transfers(struct xfer *x, size_t n, int meter)
             xi->done = 1;
             left--;
         }
+        /* (A connection up: the relay is awake.) */
+        for (size_t i = 0; relay_shown && i < n; i++) {
+            curl_off_t up = 0;
+            if (x[i].active && curl_easy_getinfo(x[i].e, CURLINFO_CONNECT_TIME_T, &up) == CURLE_OK && up > 0)
+                relay_clear();
+        }
         meter_draw(&mt, x, n, 0);
         if (left > 0)
             curl_multi_poll(m, NULL, 0, 100, NULL);
     }
+    relay_clear();
     meter_end(&mt);
     for (size_t i = 0; i < n; i++)
         if (x[i].e)
@@ -1950,9 +2001,7 @@ int fl_reg_manifest(const char *tag, char **out)
         fl_log("registry: no world is built for %s", u.machine);
         return free(m), 1;
     }
-    size_t rl = strlen(u.release);
-    int unk = (rl >= 9 && !strcmp(u.release + rl - 9, "-unkernel")) || (rl >= 10 && !strcmp(u.release + rl - 10, "-unkernel+"));
-    const char *variant = unk ? "unkernel" : "";
+    const char *variant = on_unkernel() ? "unkernel" : "";
     char *digest = NULL;
     const char *rest = strstr(m, "\"manifests\"");
     rest = rest ? strchr(rest, '[') : NULL;
