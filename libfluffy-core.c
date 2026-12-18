@@ -192,6 +192,16 @@ const char *fl_base_name(const char *path)
     return slash ? slash + 1 : path;
 }
 
+void fl_human(char *buf, size_t len, double b)
+{
+    if (b >= 1 << 30)
+        snprintf(buf, len, "%.1f GiB", b / (1 << 30));
+    else if (b >= 1 << 20)
+        snprintf(buf, len, "%.1f MiB", b / (1 << 20));
+    else
+        snprintf(buf, len, "%.0f KiB", b / (1 << 10));
+}
+
 /* A package's image is PKG-VERSION.SHA256.squashfs (its sha256 in its
  * name: two builds of one version never share a file), VERSION after the
  * last -: PKG-2x-1.0.SUM.squashfs is PKG-2x's. */

@@ -60,6 +60,9 @@ char *fl_image_path(const char *pkg, const char *ver, const char *sum);
 char *fl_image_parts_text(const char *image);
 /* The last part of PATH (its file name). */
 const char *fl_base_name(const char *path);
+/* human: BYTES as a person reads them into BUF: whole KiB under a MiB,
+ * MiB or GiB to a tenth above (the download meter's, swctl's sizes). */
+void fl_human(char *buf, size_t len, double bytes);
 
 /* ---- a group's line, a package's mount ---- */
 

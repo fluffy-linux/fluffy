@@ -246,7 +246,7 @@ static const char *self;                 /* $0, for usage */
 static char *new_fstab;                  /* the new selection, aside until the commit */
 static struct fl_strv exit_rm;           /* removed at exit */
 static const char *change_how = "";
-static int change_rc, change_open;
+static int change_rc, change_open, change_live;
 static char *change_snap;                /* the change's snapshot, once taken */
 
 /* The world's lines, by package (the name of their mount point, /sw/NAME,
@@ -299,7 +299,6 @@ static void world_check(const char *file)
         fatal("swctl: no trusted keys (%s)", pat);
     for (size_t i = 0; i < keys.n; i++)
         if (fl_signify_verify(keys.v[i], file, sig) == 1) {
-            say("swctl: %s verified, signed by %s", file, keys.v[i]);
             world_load(file);
             return;
         }
@@ -433,6 +432,7 @@ static void installed_read(void)
  * lines, or the installed line of a package the world no longer has ("if
  * a package is needed, it and it's transitive dependencies stay": the
  * user, 2026-12-12), said.  Fatal on a NEED in neither. */
+static struct fl_strv kept_installed;   /* (upgrade says them) */
 static struct libmnt_fs *install_line(const char *name, void *ctx)
 {
     (void)ctx;
@@ -449,12 +449,13 @@ static void install_set(struct fl_map *set)
     fl_map_keys(&member, &roots);
     TRY(fl_needs_closure(install_line, NULL, 1, roots.v, roots.n, &all));
     memset(set, 0, sizeof(*set));
+    fl_strv_free(&kept_installed);
     for (size_t i = 0; i < all.n; i++) {
         if (fl_map_get(&w_fs, all.v[i])) {
             fl_map_put(set, all.v[i], "world");
         } else {
             fl_map_put(set, all.v[i], "installed");
-            say("swctl: %s stays as installed: the world has it no longer, and a group needs it", all.v[i]);
+            fl_strv_add(&kept_installed, all.v[i]);
         }
     }
 }
@@ -726,7 +727,6 @@ static void snapshot_take(const char *what)
     btrfs_ioctl(FL_SNAPSHOTS, BTRFS_IOC_SNAP_CREATE_V2, name, src, BTRFS_SUBVOL_RDONLY);
     close(src);
     change_snap = xasprintf(FL_SNAPSHOTS "/%s", name);
-    say("swctl: / snapshotted read-only as %s", change_snap);
 }
 
 /* snapshots_prune: swctl's snapshots but the newest five deleted, once a
@@ -737,10 +737,8 @@ static void snapshots_prune(void)
     if (!change_snap)
         return;
     fl_snapshots_of("", &mine);
-    for (size_t s = 0; s + FL_SNAPSHOTS_KEPT < mine.n; s++) {
+    for (size_t s = 0; s + FL_SNAPSHOTS_KEPT < mine.n; s++)
         btrfs_ioctl(FL_SNAPSHOTS, BTRFS_IOC_SNAP_DESTROY, fl_base_name(mine.v[s]), 0, 0);
-        say("swctl: snapshot %s deleted (%d kept)", mine.v[s], FL_SNAPSHOTS_KEPT);
-    }
 }
 
 /* ---- the running tree ----------------------------------------------------------------------- */
@@ -793,10 +791,10 @@ static const char *tree_change(const char *fstab)
     return "other";
 }
 
-/* kmsg: MSG, "swctl: " first, in the kernel's log as well as on stderr. */
+/* kmsg: MSG, "swctl: " first, in the kernel's log (not on stderr: the
+ * user reads the change's summary there). */
 static void kmsg(const char *msg)
 {
-    say("swctl: %s", msg);
     char *line = xasprintf("swctl: %s\n", msg);
     int fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
     if (fd < 0 || write(fd, line, strlen(line)) < 0)
@@ -882,18 +880,18 @@ static void go_live(void)
             fatal("swctl: waitpid: %s", strerror(errno));
     while (n > 0 && out[n - 1] == '\n')
         out[--n] = '\0';
-    if (n)
-        say("%s", out);
+    /* (swmount's and nitroctl's lines said only when no new generation
+     * came of them.) */
     if (strcmp(ns_of("/proc/1/ns/mnt"), was)) {
         char msg[128];
         snprintf(msg, sizeof(msg), "a new generation, nitro in it, in %lld ms", (now_us() - t0) / 1000);
         kmsg(msg);
-        char *next = linux_next();
-        const char *how = "live now, a new generation: running services keep the /sw they started on until "
-                          "restarted (swctl status), new services and logins get the new one";
-        change_how = next ? xasprintf("%s; %s", how, next) : how;
+        change_live = 1;
+        change_how = linux_next();
         return;
     }
+    if (n)
+        say("%s", out);
     change_rc = 1;
     size_t en;
     char *env = slurp("/proc/1/environ", &en);
@@ -985,7 +983,6 @@ static void extend_generations(void)
     char *peer = root_peer("1");
     struct fl_strv procs = { 0 }, gens = { 0 };
     struct stat one, st, g;
-    int n = 0;
     stat("/proc/1/ns/mnt", &one);
     sorted_glob("/proc/[0-9]*", &procs);
     fl_strv_sort(&procs);
@@ -1007,13 +1004,9 @@ static void extend_generations(void)
         free(exe), free(ns);
     }
     char *added = fl_strv_join(&tree_added, " ");
-    for (size_t j = 0; j < gens.n; j++) {
-        if (in_child(generation_add, gens.v[j]))
-            n++;
-        else
+    for (size_t j = 0; j < gens.n; j++)
+        if (!in_child(generation_add, gens.v[j]))
             say("swctl: the generation of %s's processes not given %s (above)", gens.v[j] + 6, added);
-    }
-    say("swctl: %s mounted in the older generations in use too (%d): their sessions run it now", added, n);
 }
 
 /* clean_images: every image in /var/sw that no line of /etc/sw/fstab
@@ -1025,8 +1018,6 @@ static void clean_images(void)
     struct libmnt_table *t;
     struct fl_map named = { 0 };
     struct fl_strv files = { 0 };
-    long long bytes = 0;
-    size_t gone = 0;
     TRY((t = fl_table_load(f)) ? 0 : -1);
     struct libmnt_iter *it = mnt_new_iter(MNT_ITER_FORWARD);
     struct libmnt_fs *fs;
@@ -1041,10 +1032,7 @@ static void clean_images(void)
             continue;
         if (unlink(files.v[i]) < 0)
             fatal("rm: cannot remove '%s': %s", files.v[i], strerror(errno));
-        bytes += st.st_size;
-        gone++;
     }
-    say("swctl: %zu images deleted, %lld MiB; %zu named by %s/etc/sw/fstab kept", gone, bytes >> 20, named.n, root);
 }
 
 /* same_text: whether the files A and B both exist and hold the same text
@@ -1057,6 +1045,141 @@ static int same_text(const char *a, const char *b)
     int same = x && y && !strcmp(x, y);
     free(x), free(y);
     return same;
+}
+
+static void restarts(struct fl_map *count);
+
+/* ---- what a change did, said ------------------------------------------------------------- */
+
+/* A change says what it did and nothing else (the user's votes on swctl's
+ * lines, 2026-12-18: snapshots, downloads, mounts, generations, cleanup
+ * unsaid): one line a kind of change that happened, in the order added,
+ * removed, upgraded (an image changed, whether its version did or not),
+ * the packages comma-separated; then the change's net effect on the
+ * installed images, the new images' bytes less the old ones', on a line
+ * of its own (the user: "Let's put the kb on its own line in all
+ * cases"):
+ *     foo added
+ *     bar, baz removed
+ *     qux upgraded
+ *     1.4 MiB freed
+ * ("N used" when it grew, or is 0).  Then, when
+ * a change that removed or upgraded went live while services still run
+ * the tree before (swctl status's count), one line saying so; and the
+ * outcome of a change committed but not live, or a kernel the next boot
+ * boots, as before.  Errors and refusals are as they were.
+ *
+ * The packages before and after a change: each one's image (its line's
+ * source, in /var/sw) and its file's size, by name. */
+struct pkgs {
+    struct fl_map src, size;
+};
+static struct pkgs before, after;
+static void pkgs_put(struct pkgs *p, const char *name, const char *src, const char *file)
+{
+    struct stat st;
+    long long *z = malloc(sizeof(*z));
+    if (!z)
+        fatal("swctl: out of memory");
+    *z = stat(file, &st) == 0 ? (long long)st.st_size : 0;
+    fl_map_put(&p->src, name, xstrdup(src));
+    fl_map_put(&p->size, name, z);
+}
+/* pkgs_of_fstab: FILE's packages (a selection's lines). */
+static void pkgs_of_fstab(const char *file, struct pkgs *p)
+{
+    struct libmnt_table *t;
+    struct fl_map names = { 0 };
+    struct fl_strv keys = { 0 };
+    memset(p, 0, sizeof(*p));
+    TRY((t = fl_table_load(file)) ? 0 : -1);
+    TRY(fl_table_names(t, &names));
+    fl_map_keys(&names, &keys);
+    for (size_t i = 0; i < keys.n; i++) {
+        const char *src = fl_str(mnt_fs_get_source(fl_map_get(&names, keys.v[i])));
+        char *file_of = xasprintf("%s%s", root, src);
+        pkgs_put(p, keys.v[i], src, file_of);
+        free(file_of);
+    }
+}
+/* pkgs_of_tree: the packages PID 1's tree mounts (apply's before), each
+ * image as its mount's backing file names it. */
+static void pkgs_of_tree(struct pkgs *p)
+{
+    struct fl_strv dirs = { 0 };
+    memset(p, 0, sizeof(*p));
+    sorted_glob("/proc/1/root/sw/*", &dirs);
+    for (size_t i = 0; i < dirs.n; i++) {
+        char *file = fl_backing_file(dirs.v[i]);
+        if (!file)
+            continue;
+        char *src = xasprintf("/var/sw/%s", fl_base_name(file));
+        pkgs_put(p, fl_base_name(dirs.v[i]), src, file);
+        free(src), free(file);
+    }
+}
+static long long pkg_size(const struct pkgs *p, const char *name)
+{
+    long long *z = fl_map_get(&p->size, name);
+    return z ? *z : 0;
+}
+
+/* said_changes: the lines of what the change did, before to after; 0
+ * when it changed no package (the command says its no-op). */
+static int change_removed;
+static int said_changes(void)
+{
+    struct fl_strv bn = { 0 }, an = { 0 }, added = { 0 }, removed = { 0 }, upgraded = { 0 };
+    long long net = 0;
+    char h[32];
+    fl_map_keys(&before.src, &bn);
+    fl_map_keys(&after.src, &an);
+    for (size_t i = 0; i < an.n; i++) {
+        const char *was = fl_map_get(&before.src, an.v[i]);
+        if (!was) {
+            fl_strv_add(&added, an.v[i]);
+            net += pkg_size(&after, an.v[i]);
+        } else if (strcmp(fl_base_name(was), fl_base_name(fl_map_get(&after.src, an.v[i])))) {
+            fl_strv_add(&upgraded, an.v[i]);
+            net += pkg_size(&after, an.v[i]) - pkg_size(&before, an.v[i]);
+        }
+    }
+    for (size_t i = 0; i < bn.n; i++)
+        if (!fl_map_get(&after.src, bn.v[i])) {
+            fl_strv_add(&removed, bn.v[i]);
+            net -= pkg_size(&before, bn.v[i]);
+        }
+    if (!added.n && !removed.n && !upgraded.n)
+        return 0;
+    if (added.n)
+        say("%s added", fl_strv_join(&added, ", "));
+    if (removed.n)
+        say("%s removed", fl_strv_join(&removed, ", "));
+    if (upgraded.n)
+        say("%s upgraded", fl_strv_join(&upgraded, ", "));
+    fl_human(h, sizeof(h), (double)(net < 0 ? -net : net));
+    say("%s %s", h, net < 0 ? "freed" : "used");
+    change_removed = removed.n || upgraded.n;
+    return 1;
+}
+
+/* said_after: the services still on the tree before, after a change that
+ * removed or upgraded went live (swctl status's count, logins aside);
+ * then the outcome a change's go_live left (not live; linux next). */
+static void said_after(void)
+{
+    if (change_live && change_removed) {
+        struct fl_map count = { 0 };
+        size_t n = 0;
+        restarts(&count);
+        n = count.n - (fl_map_get(&count, "?") ? 1 : 0);
+        if (n == 1)
+            say("1 service still runs the old packages until restarted: swctl status");
+        else if (n > 1)
+            say("%zu services still run the old packages until restarted: swctl status", n);
+    }
+    if (change_how && *change_how)
+        say("%s", change_how);
 }
 
 /* change WHAT WORLD IMAGES ARG: the change WHAT, from the selection to the
@@ -1084,9 +1207,10 @@ static void change(const char *what, const char *world, void (*images)(void *), 
     char *cur = xasprintf("%s/etc/sw/fstab", root), *cur_world = xasprintf("%s/var/sw/fstab", root);
     if (same_text(new_fstab, cur) && (!world || same_text(world, cur_world))) {
         unlink(new_fstab);
-        change_how = "nothing changed";
         return;
     }
+    if (is_file(cur))
+        pkgs_of_fstab(cur, &before);
     /* (How PID 1's tree differs from the new fstab, read first: nothing
      * changes that tree before go_live, and the check's mounts leave the
      * kernel and udev work that slows whatever follows.) */
@@ -1106,14 +1230,11 @@ static void change(const char *what, const char *world, void (*images)(void *), 
         TIMED("check_tree", check_tree());
     TIMED("commit", commit());
     change_open = 0;
+    pkgs_of_fstab(cur, &after);
     TIMED("write_grub", TRY(fl_write_grub(root)));
     TIMED("sync_root", sync_root());
     TIMED("snapshots_prune", snapshots_prune());
-    if (*root) {
-        change_how = "its next boot mounts it";
-    } else if (!strcmp(how, "same")) {
-        change_how = "what is mounted is as it was";
-    } else {
+    if (!*root && strcmp(how, "same")) {
         TIMED("go_live", go_live());
         if (!strcmp(how, "adds"))
             TIMED("extend_generations", extend_generations());
@@ -1245,11 +1366,14 @@ static void cmd_upgrade(int argc, char **argv)
     char *sel = xasprintf("%s/etc/sw/fstab", root);
     if (!is_file(sel)) {
         fl_strv_add(&fl_group_add(&groups, "system")->members, "system");
-        say("swctl: a bare root: the group system holds the package system");
     }
     install_set(&set);
     install(&set, "upgrade", new);
-    say("swctl: upgraded to %s (%s): %zu packages; %s", header("commit"), created, set.n, change_how);
+    if (!said_changes())
+        say("nothing to upgrade");
+    for (size_t i = 0; i < kept_installed.n; i++)
+        say("%s stays as installed: the world has it no longer, and a group needs it", kept_installed.v[i]);
+    said_after();
 }
 
 /* group_arg: the group an add or remove names (--group G, first), or
@@ -1287,9 +1411,7 @@ static void cmd_add(int argc, char **argv)
     for (int i = 0; i < argc; i++) {
         if (!world_line(argv[i]))
             fatal("swctl: the installed world has no package %s", argv[i]);
-        if (fl_strv_has(&members, argv[i]))
-            say("swctl: %s is in the group %s already", argv[i], gname);
-        else
+        if (!fl_strv_has(&members, argv[i]))
             fl_strv_add(&members, argv[i]);
     }
     fl_strv_sort(&members);
@@ -1299,7 +1421,14 @@ static void cmd_add(int argc, char **argv)
     struct fl_map set;
     TIMED("install_set", install_set(&set));
     install(&set, "add", NULL);
-    say("swctl: %zu packages installed; %s", set.n, change_how);
+    if (!said_changes()) {
+        struct fl_strv named = { 0 };
+        for (int i = 0; i < argc; i++)
+            if (!fl_strv_has(&named, argv[i]))
+                fl_strv_add(&named, argv[i]);
+        say("%s %s already installed", fl_strv_join(&named, ", "), named.n == 1 ? "is" : "are");
+    }
+    said_after();
 }
 
 /* swctl remove [--group G] PKG...: PKGs taken out of the group G
@@ -1363,11 +1492,12 @@ static void cmd_remove(int argc, char **argv)
     struct fl_map set;
     TIMED("install_set", install_set(&set));
     fl_strv_sort(&gone);
+    install(&set, "remove", NULL);
+    said_changes();
     for (size_t i = 0; i < gone.n; i++)
         if (fl_map_get(&set, gone.v[i]))
-            say("swctl: %s stays: another group, or what one needs, needs it", gone.v[i]);
-    install(&set, "remove", NULL);
-    say("swctl: %zu packages installed; %s", set.n, change_how);
+            say("%s stays: another group, or what one needs, needs it", gone.v[i]);
+    said_after();
 }
 
 /* swctl undo [SNAPSHOT]: the selection, the world and /swmount put back
@@ -1400,7 +1530,9 @@ static void cmd_undo(int argc, char **argv)
     fl_strv_add(&exit_rm, new_fstab);
     copy_reflink(sel, new_fstab, 0);
     change("undo", world, restore_images, snap);
-    say("swctl: undone to %s (%s): %s", fl_base_name(snap), header("commit"), change_how);
+    if (!said_changes())
+        say("nothing to undo");
+    said_after();
 }
 
 /* swctl apply: the running system made live on the selection, when PID
@@ -1415,13 +1547,16 @@ static void cmd_apply(int argc, char **argv)
     lock();
     const char *how = tree_change("/etc/sw/fstab");
     if (!strcmp(how, "same")) {
-        say("swctl: the running tree is /etc/sw/fstab's already: nothing to apply");
+        say("nothing to apply");
         return;
     }
+    pkgs_of_tree(&before);
     go_live();
     if (!strcmp(how, "adds"))
         extend_generations();
-    say("swctl: applied: %s", change_how);
+    pkgs_of_fstab("/etc/sw/fstab", &after);
+    said_changes();
+    said_after();
 }
 
 /* swctl status: the processes that need a restart to run on the current
@@ -1432,15 +1567,10 @@ static void cmd_apply(int argc, char **argv)
  * so a process's session names its service.  Then "linux OLD → NEW at the
  * next boot" if the next boot boots another kernel.  Status 0 when nothing
  * needs a restart and the running kernel is the fstab's, 1 otherwise. */
-static int cmd_status(int argc, char **argv)
+static void restarts(struct fl_map *count)
 {
-    (void)argv;
-    if (argc != 0)
-        fatal("Usage: %s status", self);
-    if (*root)
-        fatal("swctl: status is the running system's (no FLUFFY)");
-    struct fl_map service = { 0 }, count = { 0 };
-    struct fl_strv procs = { 0 }, names = { 0 }, lines = { 0 };
+    struct fl_map service = { 0 };
+    struct fl_strv procs = { 0 };
     struct stat one, st;
     char *out = NULL, *argvl[] = { "nitroctl", "list", NULL };
     /* Each service's first process, by its PID: nitroctl list's "STATE
@@ -1474,10 +1604,21 @@ static int cmd_status(int argc, char **argv)
             snprintf(key, sizeof(key), "%ld", sid);
             const char *name = fl_map_get(&service, key);
             name = name ? name : "?";
-            fl_map_put(&count, name, (void *)((intptr_t)fl_map_get(&count, name) + 1));
+            fl_map_put(count, name, (void *)((intptr_t)fl_map_get(count, name) + 1));
         }
         free(e), free(sw), free(statf), free(s);
     }
+}
+static int cmd_status(int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 0)
+        fatal("Usage: %s status", self);
+    if (*root)
+        fatal("swctl: status is the running system's (no FLUFFY)");
+    struct fl_map count = { 0 };
+    struct fl_strv names = { 0 }, lines = { 0 };
+    restarts(&count);
     char *next = linux_next();
     if (count.n == 0 && !next) {
         say("swctl: every process runs on the current /sw, and the running kernel is the fstab's");

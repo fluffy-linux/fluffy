@@ -27,14 +27,18 @@ blob() {
 }
 
 # The packages' images (a line of text each: no image is mounted here;
-# big's, 3 MiB, the meter's), each named by its sha256 as a world names
-# it, and their sizes.
+# big's, 3 MiB, the meter's; foo 2.2's, 1 MiB more than foo 2.1's, an
+# upgrade's), each named by its sha256 as a world names it, and their
+# sizes.
 declare -A img=() size=()
-for p in system-1.0 foo-2.1 bar-3.0 bar-pass1-3.0 baz-0.9 big-1.0
+for p in system-1.0 foo-2.1 foo-2.2 bar-3.0 bar-pass1-3.0 baz-0.9 big-1.0
 do
     if test "$p" == big-1.0
     then
         head -c 3145728 /dev/zero | tr '\0' b > "$t/i"
+    elif test "$p" == foo-2.2
+    then
+        { printf 'image of %s\n' foo-2.1; head -c 1048576 /dev/zero; } > "$t/i"
     else
         printf 'image of %s\n' "$p" > "$t/i"
     fi
@@ -101,6 +105,9 @@ good_lines | grep -v ' /sw/bar ' | world w-drop 2026-12-17T12:00:00Z
 good_lines | sed '/ \/sw\/baz /s/,X-fluffy.size=[0-9]*//' | world w-nosize 2026-12-17T12:00:00Z
 good_lines | sed '/ \/sw\/baz /s/X-fluffy.size=[0-9]*/X-fluffy.size=5/' | world w-badsize 2026-12-17T12:00:00Z
 { good_lines; line big-1.0 big; } | world w-big 2026-12-17T12:00:00Z
+# foo 2.2 for 2.1: an upgrade.
+good_lines | sed "s|${img[foo-2.1]} |${img[foo-2.2]} |; s|X-fluffy.size=${size[foo-2.1]}|X-fluffy.size=${size[foo-2.2]}|" |
+    world w-newfoo 2026-12-18T12:00:00Z
 { good_lines; echo "${img[baz-0.9]} /opt/baz squashfs defaults 0 0"; } | world w-badtarget 2026-12-17T12:00:00Z
 { good_lines; echo "/var/sw/quux.squashfs /sw/quux squashfs defaults 0 0"; } | world w-nosum 2026-12-17T12:00:00Z
 { good_lines; echo "${img[baz-0.9]} /sw/zed squashfs defaults 0 0"; } | world w-otherpkg 2026-12-17T12:00:00Z

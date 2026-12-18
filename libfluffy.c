@@ -886,12 +886,22 @@ int fl_swmount_lines(const char *swmount, struct libmnt_table *t)
         return fl_fail("mnt_table_replace_file failed (/run/etc/sw/fstab)");
     if (mount("overlay", "/etc", "overlay", 0, "lowerdir=/etc,upperdir=/run/etc,workdir=/run/work") < 0)
         return sys_fail("mount", "overlay /etc");
-    char *argv[] = { (char *)swmount, NULL };
-    int status = fl_run(argv, NULL, NULL, 0);
+    /* (swmount's lines said only when it fails: a tree that mounts says
+     * nothing, the user's, 2026-12-18.) */
+    char *argv[] = { (char *)swmount, NULL }, *out = NULL;
+    int status = fl_run(argv, NULL, &out, 1);
     if (status < 0)
-        return -1;
-    if (status != 0)
+        return free(out), -1;
+    if (status != 0) {
+        size_t n = out ? strlen(out) : 0;
+        while (n > 0 && out[n - 1] == '\n')
+            out[--n] = '\0';
+        if (n)
+            fl_log("%s", out);
+        free(out);
         return fl_fail("%s did not mount the packages (above; wait status %d)", swmount, status);
+    }
+    free(out);
     if (umount2("/etc", 0) < 0)
         return sys_fail("umount2", "/etc");
     if (umount2("/run", 0) < 0)
@@ -1241,7 +1251,6 @@ int fl_write_grub(const char *root)
 #define HTTP_TRIES 6  /* tries of a request in all, as ci/fluffyci/registry.py's TRIES */
 #define XFER_MAX 300  /* transfers at once, as the curl program's --parallel-max allowed */
 static char *reg_name, *reg_host, *reg_repo, *reg_token_file, *reg_bearer;
-static long long reg_bytes;
 
 int fl_registry_use(const char *name, const char *token_file)
 {
@@ -1329,14 +1338,6 @@ static void meter_start(struct meter *m)
     m->last = 0;
 }
 
-static void human(char *buf, size_t len, double b)
-{
-    if (b >= 1 << 30)
-        snprintf(buf, len, "%.1f GiB", b / (1 << 30));
-    else
-        snprintf(buf, len, "%.1f MiB", b / (1 << 20));
-}
-
 static void meter_draw(struct meter *m, struct xfer *x, size_t n, int force)
 {
     long long t = now_ms();
@@ -1353,9 +1354,9 @@ static void meter_draw(struct meter *m, struct xfer *x, size_t n, int force)
     }
     char g[32], tt[32], r[32], bar[3 * 30 + 1] = "";
     double secs = (double)(t - m->start) / 1000;
-    human(g, sizeof(g), got);
-    human(tt, sizeof(tt), total);
-    human(r, sizeof(r), secs > 0 ? fresh / secs : 0);
+    fl_human(g, sizeof(g), got);
+    fl_human(tt, sizeof(tt), total);
+    fl_human(r, sizeof(r), secs > 0 ? fresh / secs : 0);
     char tail[160];
     int tl = snprintf(tail, sizeof(tail), " %s / %s  %s/s  %zu/%zu", g, tt, r, done, n);
     /* (The line fits the terminal, a column spare, the bar narrowed or
@@ -1638,7 +1639,6 @@ static int reg_fetch(const char *kind, char *const *refs, char *const *files, co
     char *todo = need(calloc(n ? n : 1, 1));
     size_t left = n;
     memset(todo, 1, n);
-    reg_bytes = 0;
     while (left > 0) {
         if (reg_auth() < 0) {
             free(todo);
@@ -1666,7 +1666,6 @@ static int reg_fetch(const char *kind, char *const *refs, char *const *files, co
         for (size_t k = 0; k < m; k++) {
             size_t i = which[k];
             char code[8];
-            reg_bytes += x[k].bytes;
             snprintf(code, sizeof(code), "%03ld", x[k].code);
             /* (An answer whose body curl didn't take whole is none.) */
             if (x[k].rc != 0 && x[k].code < 400)
@@ -1722,14 +1721,9 @@ int fl_reg_get(char *const *files, char *const *sums, const long long *sizes, si
         }
     if (want.n == 0)
         return free(wsize), 0;
-    struct timespec t0, t1;
-    clock_gettime(CLOCK_REALTIME, &t0);
     char (*codes)[4] = need(calloc(want.n, sizeof(*codes)));
     if (reg_fetch("blobs", refs.v, want.v, wsize, want.n, codes) < 0)
         return fl_fail("registry: no registry token");
-    clock_gettime(CLOCK_REALTIME, &t1);
-    fl_log("registry: %zu images, %lld MiB, in %lld ms", want.n, reg_bytes >> 20,
-           ((long long)(t1.tv_sec - t0.tv_sec) * 1000000 + (t1.tv_nsec - t0.tv_nsec) / 1000) / 1000);
     /* Each checked, then on disk (syncfs) before it is trusted, its sum
      * in its xattr and its name its own: a power cut must not leave a
      * short image marked as checked. */

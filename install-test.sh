@@ -466,7 +466,10 @@ live() {
         printf '%s\n' "$out"
         fail "swctl $* failed"
     fi
-    if ! [[ "$out" == *"live now, a new generation"* ]]
+    # (A change says what it did, no more since 2026-12-18: whether it
+    # went live is PID 1's namespace's to say, below; only a change
+    # committed but not live says so.)
+    if [[ "$out" == *"committed, not live"* ]]
     then
         printf '%s\n' "$out"
         fail "swctl $* made no new generation"
@@ -641,13 +644,34 @@ hold_after_commit() {
     cat "$log"
     fail "swctl $* wasn't held after its commit"
 }
+# checking SID: whether a swmount runs in the session SID (swctl's
+# check of a change's tree: it says nothing since 2026-12-18).
+checking() {
+    local p stat comm
+    local -a f
+    for p in /proc/[0-9]*
+    do
+        if ! { stat="$(< "$p/stat")"; } 2> /dev/null
+        then
+            continue
+        fi
+        comm="${stat#*(}"
+        comm="${comm%)*}"
+        read -r -a f <<< "${stat##*) }"
+        if test "${f[3]}" == "$1" && test "$comm" == swmount
+        then
+            return 0
+        fi
+    done
+    return 1
+}
 # kill_before_commit LOG CHANGE...: swctl CHANGE started in a session of
 # its own, killed (SIGKILL, its process group) the moment its check has
-# mounted the new tree (swmount's line in LOG), which is just before the
-# commit's sync and rename.  A writer keeps / busy, so that the sync
+# mounted the new tree (its swmount come and gone), which is just before
+# the commit's sync and rename.  A writer keeps / busy, so that the sync
 # takes long and the kill lands in it.  Fails if swctl ends first.
 kill_before_commit() {
-    local log="$1" writer line=""
+    local log="$1" writer seen="" rc=0
     shift
     setsid /sw/bash/bin/bash -c 'while true
         do
@@ -658,20 +682,22 @@ kill_before_commit() {
     true > "$log"
     setsid "$swctl" "$@" > "$log" 2>&1 &
     cut=$!
-    while ! [[ "$line" == *"swmount: mounted "* ]]
+    while test -e "/proc/$cut"
     do
-        if ! test -e "/proc/$cut"
+        if checking "$cut"
+        then
+            seen=1
+        elif test -n "$seen"
         then
             break
         fi
-        line="$(< "$log")"
     done
     kill -KILL -- -"$cut" 2> /dev/null
-    wait "$cut"
+    wait "$cut" || rc=$?
     kill -- -"$writer"
     wait "$writer"
     rm -f /root/install-test-dirty
-    if [[ "$(< "$log")" == *"packages installed"* ]]
+    if test "$rc" == 0
     then
         cat "$log"
         fail "swctl $* finished before it was killed"
@@ -927,7 +953,7 @@ running "after a refused swctl add which"
 
 # A change that changes nothing takes no snapshot: vim is in the group
 # default already.
-if ! out="$("$swctl" add vim 2>&1)" || ! [[ "$out" == *"nothing changed"* ]] || test "$(snapshots)" != "$n"
+if ! out="$("$swctl" add vim 2>&1)" || test "$out" != "vim is already installed" || test "$(snapshots)" != "$n"
 then
     printf '%s\n' "$out"
     fail "swctl add vim, in default already, changed something or took a snapshot"
@@ -976,7 +1002,7 @@ then
     cat /run/install-test-next.log
     fail "swctl apply didn't wait for PID $cut, or failed"
 fi
-if ! [[ "$(< /run/install-test-next.log)" == *"applied: live now, a new generation"* ]] ||
+if ! [[ "$(< /run/install-test-next.log)" == *$'\nwhich added\n'* ]] ||
     test "$(ns 1)" == "$was" || ! test -x "$sw/which/bin/which"
 then
     cat /run/install-test-next.log

@@ -64,8 +64,11 @@ int fl_system_fstab(const char *file, struct fl_groups *g, char *const *names, s
 static void reset(void)
 {
     root = "", self = NULL, new_fstab = NULL, change_how = "", change_snap = NULL;
-    change_rc = change_open = child_proc = 0;
+    change_rc = change_open = change_live = change_removed = child_proc = 0;
     memset(&exit_rm, 0, sizeof(exit_rm));
+    memset(&before, 0, sizeof(before)), memset(&after, 0, sizeof(after));
+    memset(&kept_installed, 0, sizeof(kept_installed));
+    reasons = NULL, reasons_n = 0;
     memset(&tree_added, 0, sizeof(tree_added));
     world_table = NULL, world_header = NULL, installed_table = NULL;
     memset(&w_fs, 0, sizeof(w_fs)), memset(&w_src, 0, sizeof(w_src));

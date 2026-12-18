@@ -97,6 +97,25 @@ expect() {
     fi
 }
 
+# said RC ARG... <<< TEXT: swctl ARGs on the root exit RC, saying exactly
+# TEXT (a change's summary: the user's, 2026-12-18), stdout and stderr.
+said() {
+    local want_rc="$1" want got rc=0
+    shift
+    want="$(cat)"
+    n=$(( n + 1 ))
+    got="$(FLUFFY="$r" "$OUT/swctl" "$@" 2>&1)" || rc=$?
+    printf '== %s\n%s\nrc=%s\n' "$*" "$got" "$rc" >> "$OUT/swctl.log"
+    if test "$rc" != "$want_rc" || test "$got" != "$want"
+    then
+        echo "FAIL swctl $* (case $n): rc $rc, wanted $want_rc, saying:" >&2
+        echo "$want" >&2
+        echo "it said:" >&2
+        echo "$got" >&2
+        failed=1
+    fi
+}
+
 # listed RC ARG... <<< TEXT: swctl ARGs on the root exit RC, printing
 # exactly TEXT on stdout (a listing), nothing on stderr.
 listed() {
@@ -123,16 +142,18 @@ fresh
 expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" add foo
 expect 1 "swctl: nothing installed ($r/etc/sw/fstab): swctl upgrade first" list installed
 expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" list available
-expect 0 "swctl: a bare root: the group system holds the package system" upgrade
-expect 0 "packages; nothing changed" upgrade
-expect 0 "swctl: 4 packages installed; its next boot mounts it" add baz
-expect 0 "swctl: baz is in the group default already" add baz
-expect 0 "swctl: 3 packages installed; its next boot mounts it" remove baz
-expect 0 "swctl: 4 packages installed" add --group mine baz
+# A change says what it did, one line a kind (the images here are a
+# line of text each: 0 KiB used or freed).
+said 0 upgrade <<< $'bar, foo, system added\n0 KiB used'
+said 0 upgrade <<< "nothing to upgrade"
+said 0 add baz <<< $'baz added\n0 KiB used'
+said 0 add baz <<< "baz is already installed"
+said 0 remove baz <<< $'baz removed\n0 KiB freed'
+said 0 add --group mine baz <<< $'baz added\n0 KiB used'
 # The listings (NOTES, "Listing"): foo added directly to the default
 # group, and needed by system (the group system's) too; bar needed by
 # foo alone; baz in the group mine.
-expect 0 "swctl: 4 packages installed" add foo
+said 0 add foo <<< "foo is already installed"
 listed 0 list installed << 'LISTED'
 bar     3.0  (via foo; system: system)
 baz     0.9  (via mine: baz)
@@ -174,26 +195,29 @@ expect 1 "swctl: nosuch is not installed" why nosuch
 expect 1 "Usage: $OUT/swctl why <package>" why
 expect 1 "Usage: $OUT/swctl list installed|available" list
 expect 1 "Usage: $OUT/swctl list installed|available" list everything
-expect 0 "swctl: 4 packages installed" remove foo
-expect 0 "swctl: 3 packages installed" remove --group mine baz
+said 0 remove foo <<< "foo stays: another group, or what one needs, needs it"
+said 0 remove --group mine baz <<< $'baz removed\n0 KiB freed'
 expect 1 "swctl: foo is in no group; it is needed by system " remove foo
 expect 1 "swctl: the installed world has no package nosuch" add nosuch
 point w-index
-expect 0 "nothing changed" upgrade
+said 0 upgrade <<< "nothing to upgrade"
 point w-drop
-expect 0 "swctl: bar stays as installed: the world has it no longer, and a group needs it" upgrade
-expect 0 "swctl: 4 packages installed" add baz
-expect 0 "swctl: 3 packages installed" remove baz
+said 0 upgrade << 'SAID'
+nothing to upgrade
+bar stays as installed: the world has it no longer, and a group needs it
+SAID
+said 0 add baz <<< $'baz added\n0 KiB used'
+said 0 remove baz <<< $'baz removed\n0 KiB freed'
 # A line without its size, and one whose size is wrong: refused where
 # its image is fetched (baz, added), not before.
 point w-nosize
-expect 0 "swctl: " upgrade
+said 0 upgrade <<< "nothing to upgrade"
 expect 1 "swctl: the line of /sw/baz has no X-fluffy.size" add baz
 point w-badsize
-expect 0 "swctl: " upgrade
+said 0 upgrade <<< "nothing to upgrade"
 expect 1 "is 17 bytes, not the 5 its line gives" add baz
 point w-drop
-expect 0 "swctl: " upgrade
+expect 0 "bar stays as installed" upgrade
 point w-older
 expect 1 "is older (2026-12-01T12:00:00Z) than the world installed (2026-12-17T12:00:00Z)" upgrade
 point w-twolines
@@ -233,7 +257,14 @@ mv "$r/etc/sw/test.fstab.pub" "$OUT/pub"
 expect 1 "swctl: no trusted keys ($r/etc/sw/*.fstab.pub)" upgrade
 mv "$OUT/pub" "$r/etc/sw/test.fstab.pub"
 touch "$r/var/sw/a.new" "$r/var/sw/b.put" "$r/swmount.new" "$r/etc/sw/fstab.new"
-expect 0 "swctl: $r/var/sw/b.put, left by a swctl cut short, removed" add baz
+said 0 add baz << SAID
+swctl: $r/etc/sw/fstab.new, left by a swctl cut short, removed
+swctl: $r/var/sw/a.new, left by a swctl cut short, removed
+swctl: $r/var/sw/b.put, left by a swctl cut short, removed
+swctl: $r/swmount.new, left by a swctl cut short, removed
+baz added
+0 KiB used
+SAID
 flock "$r/var/sw/swctl.lock" sleep 2 &
 holder=$!
 sleep 0.5
@@ -242,21 +273,26 @@ wait "$holder"
 # On a terminal (script(1)'s, 60 columns, no locale: ASCII), the
 # download meter, big's 3 MiB: frames drawn, the first one's total exact
 # (its line's X-fluffy.size) as every one's, none wider than the
-# terminal, and the last erased before swctl's lines.
+# terminal, and the last erased before swctl's summary.  (A frame ends
+# "RATE/s  DONE/ALL".)
 point w-big
-expect 0 "swctl: " upgrade
+said 0 upgrade <<< "nothing to upgrade"
 env -u LANG -u LC_ALL -u LC_CTYPE TERM=vt220 FLUFFY="$r" script -qfec "stty cols 60; $OUT/swctl add big" "$OUT/meter.raw" > /dev/null
-if ! grep -q $'\r\033\[K#*-* 0.0 MiB / 3.0 MiB ' "$OUT/meter.raw" ||
-    awk -v RS='\r' '/MiB\/s/ && !/ \/ 3\.0 MiB / { bad = 1 } END { exit !bad }' "$OUT/meter.raw" ||
-    awk -v RS='\r' 'length($0) > 63 && /MiB\/s/ { bad = 1 } END { exit !bad }' "$OUT/meter.raw" ||
-    ! grep -q $'\r\033\[Kregistry: 1 images' "$OUT/meter.raw"
+if ! grep -q $'\r\033\[K#*-* 0 KiB / 3.0 MiB ' "$OUT/meter.raw" ||
+    awk -v RS='\r' '/\/s  [0-9]+\/[0-9]+/ && !/ \/ 3\.0 MiB / { bad = 1 } END { exit !bad }' "$OUT/meter.raw" ||
+    awk -v RS='\r' 'length($0) > 63 && /\/s  [0-9]+\/[0-9]+/ { bad = 1 } END { exit !bad }' "$OUT/meter.raw" ||
+    ! grep -q $'\r\033\[Kbig added' "$OUT/meter.raw"
 then
     echo "FAIL the download meter on a terminal ($OUT/meter.raw)" >&2
     failed=1
 fi
-expect 0 "swctl: 3 packages installed" remove big
+said 0 remove big <<< $'big removed\n3.0 MiB freed'
 point w-drop
-expect 0 "swctl: " upgrade
+expect 0 "bar stays as installed" upgrade
+# An upgrade: foo 2.1's image for 2.2's, 1 MiB more; bar, kept as
+# installed, the world's again, the same image.
+point w-newfoo
+said 0 upgrade <<< $'foo upgraded\n1.0 MiB used'
 point w-good
 
 cp "$r/etc/sw/fstab" "$OUT/selection"
