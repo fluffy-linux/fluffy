@@ -1,8 +1,8 @@
 // Fluffy in the browser: the loader's service worker, sw.js beside its
-// index.html (sw/unkernel-page.html; NOTES, "Unkernel in the browser: the
-// pin").  The site's sdk/ is the SDK this browser is pinned to: each
-// request under it answered with that file of the pinned SDK, fetched
-// from its revision on Hugging Face, as JavaScript.
+// index.html (NOTES, "Unkernel in the browser: the pin").  The site's sdk/
+// is the SDK this browser is pinned to: each request under it answered
+// with that file of the pinned SDK, fetched from its directory on Hugging
+// Face, as JavaScript.
 //
 // Why: the page imports the SDK, ES modules, and a browser runs a module
 // only when its server says it is JavaScript; Hugging Face serves every
@@ -16,43 +16,54 @@
 // is refused), and a worker's script and imports come through here too.
 //
 // What it is pinned to is the page's record (the IndexedDB database
-// "fluffy", store "pin", record "seed": its sdk.url, the SDK's directory
-// at the pinned revision), read on each request: a pin is made once, by
+// "fluffy", store "pin", record "seed": the directory's URL and its
+// seed.json, the manifest), read on each request: a pin is made once, by
 // the page, before it imports anything from sdk/.  This file is the
 // site's (it changes with the page); what it serves never does.
 //
-// And every pinned file is kept here, in the cache CACHE, once fetched,
-// by its name (the user, 2026-12-16: "should have always been cached
-// because they're immutable"; "you should know by file name/URL because
-// they should be unique and serve the same content forever"): each is
-// named by its content's sha256 (seed-<sha256>.btrfs,
-// vmlinux32-<sha256>.wasm, data-<sha256>..., sdk-<sha256>/...,
-// ci/unkernel-publish), so a copy is never stale, whichever revision's
-// URL it came by.  The browser's HTTP cache can't keep them:
-// Hugging Face answers each by a redirect to a CDN URL signed anew each
-// time, a new cache entry each time, so every load fetched the kernel
-// (11 MB) and the SDK again, and the seed's blocks (28 MB by the time of
-// the login prompt), one Range request after another while the guest
-// waited: most of the boot, on a phone's network.  The seed is read
-// lazily by the SDK (HttpBase: Range requests, the ETag of its first
-// held to by every later one); it is kept as CHUNK-sized pieces, each
-// fetched once, and each request answered from them as the server would
-// (206, Content-Range, the server's ETag).  The kernel, the data disk's
-// template and the SDK's files are kept whole.  The page deletes the
-// ones its pin doesn't name (a pin made anew, after a Factory reset).
+// And every pinned file is kept here, in the cache CACHE, once fetched
+// (the user, 2026-12-16: "should have always been cached because they're
+// immutable"), by its content as the manifest gives it, not by its URL:
+// the seed, the template and the kernel by their sha256s, the SDK's
+// files by the SDK's tree and their paths in it.  So a copy is never
+// stale, and a newer directory's kernel or SDK of the same bytes (a
+// factory reset pins the newest) is found here, with no request.  The
+// browser's HTTP cache can't keep them: Hugging Face answers each by a
+// redirect to a CDN URL signed anew each time, a new cache entry each
+// time.  Every answer Hugging Face gives for a pinned file is held to the
+// manifest: its ETag (Hugging Face's: a file's Xet hash, or a small text
+// file's git blob id; the publisher read each back from the Hub) must be
+// the one the manifest gives (the user, 2026-12-18: "use huggingface etag
+// for cache check"), else it is refused, not kept, and the page told (a
+// file changed under its name); a 404 tells the page its directory is
+// gone (deleted a year after its publish: the page offers a factory
+// reset).
+//
+// The seed is read lazily by the SDK (HttpBase: Range requests); it is
+// kept as CHUNK-sized pieces, each fetched once, and each request
+// answered from them as the server would (206, Content-Range, the
+// manifest's ETag).  The kernel, the data disk's template and the SDK's
+// files are kept whole.  The page loads the pieces the guest hasn't read
+// yet, one at a time, while the guest reads nothing (load, below; the
+// user, 2026-12-18: "proactive disk load in client"), so that a seed,
+// once whole here, boots with no network.  The page deletes what its pin
+// doesn't name (a pin made anew, after a Factory reset).
 const PIN = "fluffy";
 const SDK = new URL("sdk/", self.registration.scope).href;
-const TYPES = { js: "text/javascript", mjs: "text/javascript", json: "application/json", wasm: "application/wasm" };
 const CACHE = "fluffy-pinned";
-// A pinned file of the images: its name (and, in the SDK's directory, its
-// path there), which names its content: the name it is kept by, under
-// KEPT (a URL of this site's, never fetched).
-const NAMED = /^https:\/\/huggingface\.co\/datasets\/fluffy-linux\/images\/resolve\/[^/]+\/(?:[^?#]*\/)?([a-z0-9]+-[0-9a-f]{64}(?:[./][^?#]*)?)$/;
+// A pinned file is kept under KEPT (a URL of this site's, never fetched)
+// by its content: KEPT<sha256> (a seed's piece N: KEPT<sha256>?piece=N),
+// an SDK's file KEPT sdk-<tree>/<path>.
 const KEPT = new URL("pinned/", self.registration.scope).href;
-const keyOf = (url) => { const m = NAMED.exec(url); return m ? KEPT + m[1] : null; };
+// The page's proactive load: LOAD?piece=N (load, below).
+const LOAD = new URL("load", self.registration.scope).href;
 // The seed's pieces: 1 MiB, a multiple of the SDK's 256 KiB chunks, so
 // that a range it asks for is a few pieces, each a cache entry.
 const CHUNK = 1024 * 1024;
+// How long the guest must have read nothing before the load fetches a
+// piece: its reads come in bursts (a boot, a command), and the next read
+// of a burst finds the network free.
+const IDLE = 1000;
 
 // A new service worker takes over at once, and the pages there are now:
 // it does as the old one did.  The page asks for a claim when it finds
@@ -66,89 +77,148 @@ self.addEventListener("message", (e) => {
 
 self.addEventListener("fetch", (e) => {
 	if (e.request.method !== "GET") return;
-	if (e.request.url.startsWith(SDK))
-		e.respondWith(pinned(new URL(e.request.url).pathname.slice(new URL(SDK).pathname.length)));
-	else {
-		// (The file itself, whatever the query: the SDK asks for the
-		// seed's blocks as ?kwb=N, one HTTP cache entry each.)
-		const u = new URL(e.request.url);
-		const file = u.origin + u.pathname;
-		const key = keyOf(file);
-		if (!key) return;
-		const range = e.request.headers.get("range");
-		e.respondWith(range ? ranged(file, key, range) : kept(file, key));
-	}
+	const url = e.request.url;
+	if (url.startsWith(SDK)) e.respondWith(sdk(new URL(url).pathname.slice(new URL(SDK).pathname.length)));
+	else if (url.startsWith(LOAD)) e.respondWith(load(Number(new URL(url).searchParams.get("piece"))));
+	// A file of a Hugging Face dataset (or of a copy laid out alike: the
+	// page's ?seed=): the pinned directory's, kept here; any other (the
+	// newest seed.json, which a first visit reads) the network's.
+	else if (/\/resolve\/[^/]+\/./.test(new URL(url).pathname)) e.respondWith(resolved(e.request));
 });
 
+// The pin, or undefined.
+const pinned = () => new Promise((ok, fail) => {
+	const q = indexedDB.open(PIN, 1);
+	q.onupgradeneeded = () => q.result.createObjectStore("pin");
+	q.onerror = () => fail(q.error);
+	q.onsuccess = () => {
+		const db = q.result;
+		const g = db.transaction("pin").objectStore("pin").get("seed");
+		g.onsuccess = () => { db.close(); ok(g.result); };
+		g.onerror = () => { db.close(); fail(g.error); };
+	};
+});
+
+// The pinned file at url (the file itself, whatever the query: the SDK asks
+// for the seed's blocks as ?kwb=N): its key, its ETag, and the seed's
+// size; null for a URL that isn't one (or a pin of before 2026-12-18,
+// which has no directory: the page refuses it).
+function entry(pin, url) {
+	const u = new URL(url);
+	const file = u.origin + u.pathname;
+	if (!pin?.directory || !file.startsWith(pin.url)) return null;
+	const rest = file.slice(pin.url.length), man = pin.manifest;
+	if (rest === man.seed.file) return { key: KEPT + man.seed.sha256, etag: man.seed.etag, size: man.seed.size };
+	for (const k of ["template", "kernel"])
+		if (rest === man[k].file) return { key: KEPT + man[k].sha256, etag: man[k].etag };
+	const path = rest.startsWith(man.sdk.dir) ? rest.slice(man.sdk.dir.length) : null;
+	if (path && Object.hasOwn(man.sdk.etags, path)) return { key: `${KEPT}sdk-${man.sdk.sha256}/${path}`, etag: man.sdk.etags[path] };
+	return null;
+}
+
+// A message to the site's pages.
+async function tell(m) {
+	for (const c of await self.clients.matchAll({ type: "window" })) c.postMessage(m);
+}
+
+// Hugging Face's answer r for the pinned file at url, held to its manifest
+// entry e: a 404 tells the pages the pinned directory is gone; an answer
+// whose ETag isn't the manifest's is refused (502), and the pages told.
+// Any other answer is r.
+async function held(r, url, e) {
+	if (r.status === 404) {
+		void tell({ t: "gone", url });
+		return r;
+	}
+	const etag = r.headers.get("etag");
+	if (r.ok && etag !== `"${e.etag}"`) {
+		void tell({ t: "refused", url, etag, want: e.etag });
+		return new Response(`sw.js: ${url}: its ETag is ${etag}, not "${e.etag}" as its seed.json says: refused`, { status: 502 });
+	}
+	return r;
+}
+
+// A request for a dataset's file: the pinned seed's, from its pieces; the
+// pin's other files, whole; anything else, the network's.
+async function resolved(request) {
+	const e = entry(await pinned(), request.url);
+	if (!e) return fetch(request);
+	const u = new URL(request.url);
+	const file = u.origin + u.pathname;
+	if (e.size === undefined) return whole(file, e);
+	return guest(() => ranged(file, e, request.headers.get("range")));
+}
+
 // The pinned SDK's file at path (its path in the SDK's directory).
-async function pinned(path) {
-	const pin = await new Promise((ok, fail) => {
-		const q = indexedDB.open(PIN, 1);
-		q.onupgradeneeded = () => q.result.createObjectStore("pin");
-		q.onerror = () => fail(q.error);
-		q.onsuccess = () => {
-			const db = q.result;
-			const g = db.transaction("pin").objectStore("pin").get("seed");
-			g.onsuccess = () => { db.close(); ok(g.result); };
-			g.onerror = () => { db.close(); fail(g.error); };
-		};
-	});
-	if (!pin) return new Response("sw.js: this browser has no pin yet, so no SDK", { status: 404 });
-	const url = new URL(path, pin.sdk.url).href;
-	const key = keyOf(url);
-	const r = key ? await kept(url, key) : await fetch(url);
+async function sdk(path) {
+	const pin = await pinned();
+	if (!pin?.directory) return new Response("sw.js: this browser has no pin yet, so no SDK", { status: 404 });
+	const url = new URL(pin.manifest.sdk.dir + path, pin.url).href;
+	const e = entry(pin, url);
+	if (!e) return new Response(`sw.js: ${path}: not a file of the pinned SDK`, { status: 404 });
+	const r = await whole(url, e);
 	if (!r.ok) return new Response(`sw.js: ${url}: HTTP ${r.status}`, { status: r.status === 404 ? 404 : 502 });
-	const type = TYPES[path.slice(path.lastIndexOf(".") + 1)] ?? r.headers.get("content-type") ?? "application/octet-stream";
+	const types = { js: "text/javascript", mjs: "text/javascript", json: "application/json", wasm: "application/wasm" };
+	const type = types[path.slice(path.lastIndexOf(".") + 1)] ?? r.headers.get("content-type") ?? "application/octet-stream";
 	return new Response(r.body, { headers: { "content-type": type } });
 }
 
-// The pinned file at url, whole: CACHE's copy (by key, its name), else
-// fetched and kept.  Only a 200 is kept: an error is answered and asked
-// again next time.
-async function kept(url, key) {
+// The pinned file at url, whole: CACHE's copy, else fetched, held to its
+// manifest entry e, and kept.  Only a 200 is kept: anything else is
+// answered and asked again next time.
+async function whole(url, e) {
 	const cache = await caches.open(CACHE);
-	const hit = await cache.match(key);
+	const hit = await cache.match(e.key);
 	if (hit) return hit;
-	const r = await fetch(url, { cache: "no-store" });
+	const r = await held(await fetch(url, { cache: "no-store" }), url, e);
 	if (r.status !== 200) return r;
 	const headers = { "content-type": r.headers.get("content-type") ?? "application/octet-stream" };
 	const body = await r.arrayBuffer();
-	await cache.put(key, new Response(body, { headers }));
+	await cache.put(e.key, new Response(body, { headers }));
 	return new Response(body, { headers });
 }
 
-// The bytes `range` names (one "bytes=A-B" or "bytes=A-") of the seed at
-// url, answered as Hugging Face answers it, from CACHE's pieces; the
-// pieces it lacks fetched (each run of them in one Range request) and
-// kept, by its key (key?piece=N).  Its size and ETag are kept with them
-// (key?meta) from the
-// first answer: the SDK holds every range to that ETag.  Anything else
-// (another form of range, an answer that isn't the range asked for)
-// goes to the network as it is, and nothing of it is kept.
-const flight = new Map(); // "url#piece" -> its bytes, while fetched
-async function ranged(url, key, range) {
-	const m = /^bytes=(\d+)-(\d*)$/.exec(range);
-	if (!m) return fetch(url, { headers: { range }, cache: "no-store" });
-	const cache = await caches.open(CACHE);
-	const metaKey = `${key}?meta`;
-	let meta = await cache.match(metaKey).then((r) => r?.json());
-	const start = Number(m[1]);
-	let end = m[2] === "" ? Infinity : Number(m[2]) + 1; // exclusive
-	if (meta) {
-		end = Math.min(end, meta.size);
-		if (start >= meta.size) return new Response(null, { status: 416, headers: { "content-range": `bytes */${meta.size}` } });
+// The guest's reads of the seed: how many are being answered, and when the
+// last one ended.  The load waits until none is, and none was for IDLE
+// ms (the guest's reads always win), and gives up the piece it is
+// fetching to one that wants the network (loading: its pieces, and its
+// fetch's AbortController).
+let reading = 0, lastRead = 0, loading = null;
+async function guest(read) {
+	reading++;
+	try {
+		return await read();
+	} finally {
+		reading--;
+		lastRead = Date.now();
 	}
-	const p0 = Math.floor(start / CHUNK);
-	const p1 = Math.ceil((end === Infinity ? start + 1 : end) / CHUNK);
-	// Each piece: CACHE's, one being fetched, or part of a run fetched here.
-	const pieces = [];
-	let run = null;
-	const runs = [];
+}
+
+// The bytes `range` names (one "bytes=A-B" or "bytes=A-") of the seed at
+// url (its manifest entry e), answered as Hugging Face answers it, from
+// CACHE's pieces; the pieces it lacks fetched (each run of them in one
+// Range request) and kept.  Anything else (another form of range, pieces
+// that failed) goes to the network as it is, held to the manifest, and
+// nothing of it is kept.
+const flight = new Map(); // "key#piece" -> its bytes, while fetched
+async function ranged(url, e, range) {
+	const direct = async () => held(await fetch(url, { headers: range ? { range } : {}, cache: "no-store" }), url, e);
+	const m = /^bytes=(\d+)-(\d*)$/.exec(range ?? "");
+	if (!m) return direct();
+	const start = Number(m[1]);
+	if (start >= e.size) return new Response(null, { status: 416, headers: { "content-range": `bytes */${e.size}` } });
+	const end = Math.min(m[2] === "" ? Infinity : Number(m[2]) + 1, e.size); // exclusive
+	const cache = await caches.open(CACHE);
+	const p0 = Math.floor(start / CHUNK), p1 = Math.ceil(end / CHUNK);
+	// Each piece: CACHE's, one being fetched (the load's, maybe), or part of
+	// a run fetched here.
+	const pieces = [], runs = [];
+	let run = null, waits = false;
 	for (let p = p0; p < p1; p++) {
-		const busy = `${key}#${p}`;
-		let got = flight.get(busy);
-		if (!got) {
-			const hit = await cache.match(`${key}?piece=${p}`);
+		let got = flight.get(`${e.key}#${p}`);
+		if (got) waits = waits || !!loading?.pieces.has(p);
+		else {
+			const hit = await cache.match(`${e.key}?piece=${p}`);
 			if (hit) got = hit.arrayBuffer().then((b) => new Uint8Array(b));
 		}
 		if (got) {
@@ -156,23 +226,20 @@ async function ranged(url, key, range) {
 			pieces.push(got);
 			continue;
 		}
-		if (!run) runs.push(run = { from: p, to: p, done: [] });
+		if (!run) runs.push(run = { from: p, to: p });
 		run.to = p + 1;
-		const piece = new Promise((ok, fail) => run.done.push({ ok, fail }));
-		piece.catch(() => {});
-		flight.set(busy, piece);
-		pieces.push(piece);
+		pieces.push(null);
 	}
-	for (const r of runs) void fetchRun(cache, url, key, r, metaKey);
+	// The network wanted: the load's piece gives way, unless this read
+	// waits for it.
+	if (runs.length && !waits) loading?.abort.abort();
+	for (const r of runs) fetchRun(cache, url, e, r.from, r.to).forEach((got, i) => { pieces[r.from + i - p0] = got; });
 	let bytes;
 	try {
 		bytes = await Promise.all(pieces);
-	} catch {
-		return fetch(url, { headers: { range }, cache: "no-store" });
+	} catch (err) {
+		return err.response ?? direct();
 	}
-	meta ??= await cache.match(metaKey).then((r) => r?.json());
-	if (!meta) return fetch(url, { headers: { range }, cache: "no-store" });
-	end = Math.min(end, meta.size);
 	const body = new Uint8Array(end - start);
 	for (let i = 0, p = p0; i < bytes.length; i++, p++) {
 		const at = p * CHUNK;
@@ -181,36 +248,73 @@ async function ranged(url, key, range) {
 	}
 	return new Response(body, { status: 206, headers: {
 		"content-type": "application/octet-stream",
-		"content-range": `bytes ${start}-${end - 1}/${meta.size}`,
+		"content-range": `bytes ${start}-${end - 1}/${e.size}`,
 		"accept-ranges": "bytes",
-		...(meta.etag ? { etag: meta.etag } : {}),
+		etag: `"${e.etag}"`,
 	} });
 }
 
-// The pieces [r.from, r.to) of the seed at url (kept by key), in one Range request:
-// each settled in r.done, and kept, with the seed's size and ETag the
-// first time.  An answer that isn't that range fails them (the requests
-// waiting for them go to the network as they are).
-async function fetchRun(cache, url, key, r, metaKey) {
-	const settle = (f) => { for (let p = r.from; p < r.to; p++) flight.delete(`${key}#${p}`); r.done.forEach(f); };
-	try {
-		const res = await fetch(url, { headers: { range: `bytes=${r.from * CHUNK}-${r.to * CHUNK - 1}` }, cache: "no-store" });
+// The pieces [from, to) of the seed at url (its manifest entry e), in one
+// Range request, each kept, and the pages told: a promise of each one's
+// bytes, in `flight` while fetched.  An answer that isn't that range, or
+// isn't held to the manifest, fails them (err.response: the answer to
+// give, when it was Hugging Face's refusal or the manifest's).
+function fetchRun(cache, url, e, from, to, signal) {
+	const done = [], got = [];
+	for (let p = from; p < to; p++) {
+		const piece = new Promise((ok, fail) => done.push({ ok, fail }));
+		piece.catch(() => {});
+		flight.set(`${e.key}#${p}`, piece);
+		got.push(piece);
+	}
+	const settle = (f) => { for (let p = from; p < to; p++) flight.delete(`${e.key}#${p}`); done.forEach(f); };
+	(async () => {
+		const res = await held(await fetch(url, { headers: { range: `bytes=${from * CHUNK}-${to * CHUNK - 1}` }, cache: "no-store", signal }), url, e);
 		const cr = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(res.headers.get("content-range") ?? "");
-		if (res.status !== 206 || !cr || Number(cr[1]) !== r.from * CHUNK) throw new Error(`HTTP ${res.status}`);
-		const size = Number(cr[3]), etag = res.headers.get("etag") ?? "";
+		if (res.status !== 206 || !cr || Number(cr[1]) !== from * CHUNK || Number(cr[3]) !== e.size)
+			throw Object.assign(new Error(`HTTP ${res.status}`), res.ok ? {} : { response: res });
 		const all = new Uint8Array(await res.arrayBuffer());
-		if (all.length !== Math.min(r.to * CHUNK, size) - r.from * CHUNK) throw new Error("short answer");
-		const meta = await cache.match(metaKey).then((m) => m?.json());
-		if (meta && (meta.size !== size || meta.etag !== etag)) throw new Error("the seed changed");
-		if (!meta) await cache.put(metaKey, new Response(JSON.stringify({ size, etag })));
+		if (all.length !== Math.min(to * CHUNK, e.size) - from * CHUNK) throw new Error("short answer");
 		const out = [];
-		for (let p = r.from; p < r.to; p++) {
-			const piece = all.slice((p - r.from) * CHUNK, Math.min((p - r.from + 1) * CHUNK, all.length));
+		for (let p = from; p < to; p++) {
+			const piece = all.slice((p - from) * CHUNK, Math.min((p - from + 1) * CHUNK, all.length));
 			out.push(piece);
-			await cache.put(`${key}?piece=${p}`, new Response(piece));
+			await cache.put(`${e.key}?piece=${p}`, new Response(piece));
+			void tell({ t: "piece", key: e.key, piece: p });
 		}
 		settle((d, i) => d.ok(out[i]));
-	} catch (e) {
-		settle((d) => d.fail(e));
+	})().catch((err) => settle((d) => d.fail(err)));
+	return got;
+}
+
+// The page's proactive load of the pinned seed's piece p: 204 once it is
+// here (fetched, or here already); 503 when it gave way to the guest, or
+// the guest kept reading for a minute (the page asks again); 504 when the
+// network failed (the page asks again later); else Hugging Face's answer
+// (404: gone; 502: refused).  Fetched only once the guest has read
+// nothing for IDLE ms, and given up (aborted) as soon as the guest wants
+// the network for another piece.
+async function load(p) {
+	const pin = await pinned();
+	const e = pin?.directory ? entry(pin, pin.url + pin.manifest.seed.file) : null;
+	if (!e || !(p >= 0 && p * CHUNK < e.size)) return new Response("sw.js: no such piece of a pinned seed", { status: 404 });
+	const cache = await caches.open(CACHE);
+	const busy = () => new Response(null, { status: 503 });
+	for (const t = Date.now(); reading > 0 || Date.now() - lastRead < IDLE;) {
+		if (Date.now() - t > 60000) return busy();
+		await new Promise((later) => setTimeout(later, 100));
+	}
+	if (await cache.match(`${e.key}?piece=${p}`)) return new Response(null, { status: 204 });
+	const ongoing = flight.get(`${e.key}#${p}`);
+	if (ongoing) return ongoing.then(() => new Response(null, { status: 204 }), () => busy());
+	const abort = new AbortController();
+	loading = { pieces: new Set([p]), abort };
+	try {
+		await fetchRun(cache, pin.url + pin.manifest.seed.file, e, p, p + 1, abort.signal)[0];
+		return new Response(null, { status: 204 });
+	} catch (err) {
+		return err.response ?? (err.name === "AbortError" ? busy() : new Response(null, { status: 504 }));
+	} finally {
+		if (loading?.abort === abort) loading = null;
 	}
 }
