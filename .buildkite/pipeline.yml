@@ -146,6 +146,29 @@ steps:
     concurrency_group: "fluffy/ci"
     allow_dependency_failure: true
 
+  # A green build of main publishes its Unkernel world's disk (the user,
+  # 2026-12-18: "if huggingface is so cheap maybe we should just always
+  # publish at the end of CI"): a build of the images pipeline
+  # (.buildkite/images.yml) for this commit, not waited for (async: its
+  # boot and upload hold nothing of this build's).  Green: the join
+  # passed (a build that failed before it never ran it, and this step is
+  # then never run either); after the unlock, so that the next build of
+  # main never waits for it.  Not a verify build's (FLUFFY_VERIFY=1,
+  # which publishes nothing), nor another branch's.  The images pipeline
+  # publishes one at a time (its concurrency group), skips a queued build
+  # when a newer one is queued, and publishes nothing when the newest
+  # disk is of the same world; its own first step tells the scaler it
+  # wants a runner.
+  - label: ":hugging_face: images"
+    depends_on: ["join", "unlock"]
+    if: build.branch == "main" && build.env("FLUFFY_VERIFY") != "1"
+    trigger: "images"
+    async: true
+    build:
+      commit: "${BUILDKITE_COMMIT}"
+      branch: "${BUILDKITE_BRANCH}"
+      message: "images (fluffy #${BUILDKITE_BUILD_NUMBER})"
+
   # The scaler told the build is ending (infra's terraform/scaler.tf; the
   # pipeline's own first step told it the build began): this build no
   # longer counts, and the runner runs still queued that nothing else
