@@ -1451,6 +1451,59 @@ clear_work() (
 erofs_block=(-b4096)
 erofs_zip=(-zzstd,level=15 -C131072 -Eztailpacking,fragments)
 
+# link_duplicates DIR: the files of DIR of the same bytes and mode made
+# one file, by hard links: stored once in the image, as mksquashfs
+# stored a duplicate file once by itself (mkfs.erofs's -Ededupe would
+# share blocks, but runs on one thread).  A language pack holds many
+# copies of a locale's file (lang-es: 21 of one 2.5 MiB LC_COLLATE); the
+# world, 361 of its 1,954 MB.  Each such set's names all become links to
+# its first name in byte order, whatever order the tree was made in, so
+# the image is the same.  Candidates are found by size and mode (find),
+# then by sha256 (sha256sum, one for them all); names go NUL-separated,
+# so none is too strange.  (Extended attributes aren't compared: no
+# package sets any.)
+link_duplicates() {
+    local rec path size mode key sum
+    local -A by_path=() seen=() first=()
+    local -a cand=()
+    while IFS= read -r -d '' rec
+    do
+        size="${rec%% *}" rec="${rec#* }"
+        mode="${rec%% *}" path="${rec#* }"
+        by_path["$path"]="$size $mode"
+        seen["$size $mode"]=$(( ${seen["$size $mode"]:-0} + 1 ))
+    done < <(find "$1" -type f -size +0 -printf '%s %m %p\0')
+    # (A package of no files, a group's or a pseudopackage's: none.)
+    if (( ${#by_path[@]} == 0 ))
+    then
+        return 0
+    fi
+    while IFS= read -r -d '' path
+    do
+        if (( ${seen[${by_path[$path]}]} > 1 ))
+        then
+            cand+=("$path")
+        fi
+    done < <(printf '%s\0' "${!by_path[@]}" | LC_ALL=C sort -z)
+    if (( ${#cand[@]} == 0 ))
+    then
+        return 0
+    fi
+    # (sha256sum keeps its arguments' order: cand's, by name.)
+    while IFS= read -r -d '' rec
+    do
+        sum="${rec:0:64}" path="${rec:66}"
+        key="${by_path[$path]#* } $sum"
+        if test -z "${first[$key]:-}"
+        then
+            first["$key"]="$path"
+        elif ! test "$path" -ef "${first[$key]}"
+        then
+            ln -f -- "${first[$key]}" "$path"
+        fi
+    done < <(printf '%s\0' "${cand[@]}" | xargs -0 sha256sum -z --)
+}
+
 # make_images DIR IMAGE PKG...: for each PKG, what INSTALL installed
 # into its root, DIR, as the image IMAGE, as it installed it (what a
 # package doesn't ship, its recipe deletes: drop.common).  Byte for byte
@@ -1471,6 +1524,7 @@ make_images() {
         then
             zip=()
         fi
+        link_duplicates "$1"
         rm -f "$2"
         mkfs.erofs --quiet "${erofs_block[@]}" -T1 -U 00000000-0000-0000-0000-000000000000 --all-root "${zip[@]}" "$2" "$1"
         shift 3
