@@ -42,6 +42,15 @@ source config_shell.common
 source drop.common
 source libtool.common
 
+# Trusted roots, curl's and libcurl's by default: no bundle, a CA path,
+# OpenSSL's hash directories, /etc's first (a local CA overrides, as /etc
+# overrides /sw/*/etc), then every package's (ca-certificates' roots, one
+# file each, and any package's own), which OpenSSL's by_dir takes as a
+# list and Fluffy's OpenSSL globs.  A handshake loads the root it needs:
+# the bundle, 118 roots, was parsed whole in every process, the most of
+# a first handshake in the browser's guest (382 to 423 ms to ghcr.io, 152
+# to 160 ms by the directory; the user, 2026-12-18: "B it is").  The
+# bundle stays, for everything else.
 MAKE() {
     config_shell
     autoconf_build
@@ -55,8 +64,8 @@ MAKE() {
         --disable-static \
         --with-openssl \
         --without-libpsl \
-        --with-ca-bundle='/sw/*/etc/ssl/certs/ca-certificates.crt' \
-        --with-ca-path='/sw/*/etc/ssl/certs' \
+        --without-ca-bundle \
+        --with-ca-path='/etc/ssl/certs:/sw/*/etc/ssl/certs' \
         --with-ca-fallback
     make -j$(nproc)
 }
