@@ -1389,7 +1389,7 @@ static void relay_say(void)
         return;
     said = 1;
     if (on_unkernel() && isatty(2) && term && *term && strcmp(term, "dumb")) {
-        fputs("starting relay (~6 s)...", stderr);
+        fputs("starting relay (~6 s)... (browser only)", stderr);
         fflush(stderr);
         relay_shown = 1;
     }

@@ -316,7 +316,7 @@ UNAME
 cc -O2 -Wall -Werror -shared -fPIC "$OUT/unkernel-uname.c" -ldl -o "$OUT/unkernel-uname.so"
 env -u LANG -u LC_ALL -u LC_CTYPE TERM=vt220 FLUFFY="$r" LD_PRELOAD="$OUT/unkernel-uname.so" \
     script -qfec "stty cols 60; $OUT/swctl add big" "$OUT/relay.raw" > /dev/null
-if ! grep -q 'starting relay (~6 s)\.\.\.'$'\r\033\[K' "$OUT/relay.raw" ||
+if ! grep -q 'starting relay (~6 s)\.\.\. (browser only)'$'\r\033\[K' "$OUT/relay.raw" ||
     ! grep -q $'\r\033\[Kbig added' "$OUT/relay.raw"
 then
     echo "FAIL the relay's notice on a terminal, on Unkernel ($OUT/relay.raw)" >&2
