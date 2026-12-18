@@ -46,21 +46,19 @@
 # manifest, which swctl upgrade put in the root and checked, or the
 # store's), their images fetched by sha256 (the source's registry, or the
 # cache) and unpacked (ci/fluffyci/pinned.py): the page boots the seed
-# with them, read from the seed's revision too, so that a browser's seed,
+# with them, read from the seed's directory too, so that a browser's seed,
 # kernel and SDK are always of one world (the user, 2026-12-15: a
 # visitor is locked to exactly what booted on the first visit).
 #
-# Outputs, in OUT, named by their content (a week's seed never takes
-# another's name): seed-<sha256>.btrfs, data-<sha256>.kwsparse.gz,
-# vmlinux32-<sha256>.wasm, the directory sdk-<sha256 of its tree>/
-# (pinned.py's tree), and seed.json, which names them all (with their
-# sizes and sha256s, the SDK's file count, the disk's size, the world and
-# its commit, null from --deploy, the package count) and the revision,
-# null here: the dataset commit the files are in, the publisher's to give
-# once it has uploaded them (ci/unkernel-publish), which the page pins a
-# visitor to (the loader, index.html on the fluffy repo's branch pages).  seed.json is the only file whose
-# name says nothing of its content, the one the page reads on a first
-# visit.
+# Outputs, in OUT, by the names they are published by (the publisher,
+# ci/unkernel-publish, uploads them as one directory of their own, named
+# by its time and world, which the page pins a visitor to: the loader,
+# index.html on the fluffy repo's branch pages): seed.btrfs,
+# template.kwsparse.gz (the data disk's template), vmlinux32.wasm, the
+# directory sdk/, and seed.json, which names them all, with their sizes
+# and sha256s, the SDK's file count and tree (pinned.py's), the disk's
+# size, the world and its commit (null from --deploy), and the package
+# count.
 #
 # As root (sudo): bootstrap.sh and swctl's /swmount mount erofs
 # images, every file of the seed is root's, and the sprout needs loop
@@ -294,19 +292,18 @@ for k, v in pinned.stage(*sys.argv[2:]).items():
 pinned.console(sys.argv[2], sys.argv[3], sys.argv[5])
 PY
 
-# Named by content, and seed.json, which names them.
-s="$(sha256sum < "$seed" | cut -d' ' -f1)"
-d="$(sha256sum < "$work/data.kwsparse.gz" | cut -d' ' -f1)"
-mv "$seed" "$OUT/seed-$s.btrfs"
-mv "$work/data.kwsparse.gz" "$OUT/data-$d.kwsparse.gz"
+# The seed and the template, and seed.json, which names them all.
+mv "$seed" "$OUT/seed.btrfs"
+mv "$work/data.kwsparse.gz" "$OUT/template.kwsparse.gz"
+s="$(sha256sum < "$OUT/seed.btrfs" | cut -d' ' -f1)"
+d="$(sha256sum < "$OUT/template.kwsparse.gz" | cut -d' ' -f1)"
 cat > "$OUT/seed.json" << JSON
 {
-	"seed": { "file": "seed-$s.btrfs", "size": $(stat -c %s "$OUT/seed-$s.btrfs"), "sha256": "$s" },
-	"data": { "file": "data-$d.kwsparse.gz", "size": $(stat -c %s "$OUT/data-$d.kwsparse.gz"), "sha256": "$d", "disk": $(stat -c %s "$data") },
+	"seed": { "file": "seed.btrfs", "size": $(stat -c %s "$OUT/seed.btrfs"), "sha256": "$s" },
+	"template": { "file": "template.kwsparse.gz", "size": $(stat -c %s "$OUT/template.kwsparse.gz"), "sha256": "$d", "disk": $(stat -c %s "$data") },
 $(< "$work/pinned.json")
 	"world": $world_json,
-	"packages": $packages,
-	"revision": null
+	"packages": $packages
 }
 JSON
-say "$OUT/seed-$s.btrfs ($(stat -c %s "$OUT/seed-$s.btrfs") bytes), $OUT/data-$d.kwsparse.gz ($(stat -c %s "$OUT/data-$d.kwsparse.gz") bytes), the kernel and the SDK, $OUT/seed.json"
+say "$OUT/seed.btrfs ($(stat -c %s "$OUT/seed.btrfs") bytes), $OUT/template.kwsparse.gz ($(stat -c %s "$OUT/template.kwsparse.gz") bytes), the kernel and the SDK, $OUT/seed.json"

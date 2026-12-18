@@ -1,21 +1,25 @@
-# The weekly disk publisher (NOTES, "Unkernel in the browser: the
-# publisher"; the user, 2026-12-15: "Like mirror, but just a new weekly
-# disk to huggingface"): the seed of the signed world main.unkernel, made
-# and booted with that world's kernel and SDK, then the seed, its data
-# disk's template, the kernel and the SDK published together to the
-# Hugging Face dataset fluffy-linux/images, where the page
+# The disk publisher (NOTES, "Unkernel in the browser: the publisher"):
+# the seed of the signed world main.unkernel, made and booted with that
+# world's kernel and SDK, then the seed, its data disk's template, the
+# kernel and the SDK published together to the Hugging Face dataset
+# fluffy-linux/images, a directory of their own, where the page
 # (try.libfluffy.so) reads them, and pins a browser to them for good.
-# Uploaded by the images pipeline's own step (the infra repo's
-# terraform/images.tf: its schedule, Sunday 10:00 UTC, and builds by hand),
-# on the gha-arm64 queue, whose runner the scaler starts for an images
-# build (one): aarch64, as the boot test runs Fluffy's own aarch64 node,
-# with sudo (the seed's loop devices and mounts).
+# Run at the end of every green build of main (the user, 2026-12-18: "if
+# huggingface is so cheap maybe we should just always publish at the end
+# of CI"): the fluffy pipeline's last step triggers a build of this one,
+# for its commit, and doesn't wait for it (.buildkite/pipeline.yml); and
+# builds by hand (the infra repo's terraform/images.tf).  On the
+# gha-arm64 queue, whose runner the scaler starts for an images build
+# (one): aarch64, as the boot test runs Fluffy's own aarch64 node, with
+# sudo (the seed's loop devices and mounts).
 #
 # One step, one publish at a time: concurrency 1 in a group of its own
-# (fluffy/images), so a build by hand and the schedule's never upload
-# together (the pipeline also skips queued intermediate builds: infra),
-# and the dataset's commits refuse a publish that raced another anyway
-# (ci/unkernel-publish: each commit's parent given).
+# (fluffy/images), so that two builds never upload together (the pipeline
+# also skips queued intermediate builds: infra), and the dataset's commit
+# refuses a publish that raced another anyway (ci/unkernel-publish: its
+# parent given).  A world already published (the newest directory's) is
+# not published again: main's builds whose Unkernel world didn't move
+# publish nothing.
 #
 #   - The seed, of main.unkernel (ci/unkernel-seed, its world mode, as it
 #     is), with that world's kernel and SDK beside it, booted under Node
@@ -25,11 +29,13 @@
 #     (2.7.0, 2026-12-10, the newest on 2026-12-15), installed in a venv
 #     of the job's own, images/venv in the checkout (which the next
 #     job's checkout cleans): nothing on the host's Python.  Its
-#     dependencies are what that release asks of pip.
+#     dependencies are what that release asks of pip (hf_xet among them,
+#     which the publisher hashes the files with).
 #   - The upload (ci/unkernel-publish): the seed, its data disk's
-#     template, the kernel and the SDK, then seed.json last, naming the
-#     commit they are in, in a commit of its own, with the older ones
-#     deleted from main.
+#     template, the kernel and the SDK in a directory named by the time
+#     and the world's commit, its seed.json and the dataset's (a copy:
+#     the newest), and the directories past a year deleted, in one
+#     commit, then the dataset's history squashed to it.
 #
 # The token: the cluster secret HF_IMAGES_TOKEN (a token that may write
 # fluffy-linux/images alone; only this pipeline's gha-arm64 jobs may read

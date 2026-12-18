@@ -1,7 +1,7 @@
 // ci/unkernel-boot.mjs SEEDDIR: what ci/unkernel-seed made in SEEDDIR
 // (its seed.json names it), booted as the page boots it, under Node:
-// Unkernel's kernel beside the seed (vmlinux32-<sha256>.wasm,
-// sw/unkernel's) through the SDK beside it (sdk-<tree>/, sw/unkernel's
+// Unkernel's kernel beside the seed (vmlinux32.wasm,
+// sw/unkernel's) through the SDK beside it (sdk/, sw/unkernel's
 // part unkernel-sdk: its js/node.js), the two a browser pins with the
 // seed, of its world (so that what is published has booted), with no
 // initramfs, the seed the first disk, read-only, and a data disk made
@@ -45,7 +45,7 @@ const kernel = path.join(dir, man.kernel.file);
 const { createKernel, openDisk, createImageFromKwsparse, NetStack } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unkernel-boot-"));
 const data = path.join(tmp, "data.img");
-await createImageFromKwsparse(data, fs.readFileSync(path.join(dir, man.data.file)));
+await createImageFromKwsparse(data, fs.readFileSync(path.join(dir, man.template.file)));
 
 const t0 = performance.now();
 const s = () => ((performance.now() - t0) / 1000).toFixed(1) + " s";

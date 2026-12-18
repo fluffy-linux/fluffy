@@ -1,43 +1,75 @@
 #!/usr/bin/env python3
-"""ci/unkernel-publish DIR: what ci/unkernel-seed made in DIR, booted by
-ci/unkernel-boot-test (the seed, its data disk's template, and the kernel
-and SDK it booted with, of the seed's world), published to the Hugging
-Face dataset fluffy-linux/images under unkernel/, with Hugging Face's own
-client, huggingface_hub (the images pipeline runs it with the client's
-pinned release in a venv of its own: .buildkite/images.yml).  NOTES,
+"""ci/unkernel-publish [--repo REPO] [--branch BRANCH] DIR: what
+ci/unkernel-seed made in DIR, booted by ci/unkernel-boot-test (the seed,
+its data disk's template, and the kernel and SDK it booted with, of the
+seed's world), published to the Hugging Face dataset fluffy-linux/images
+(or REPO, a dataset, and BRANCH, not main: a test's) under unkernel/,
+with Hugging Face's own client, huggingface_hub (the images pipeline runs
+it with the client's pinned release in a venv of its own:
+.buildkite/images.yml), at the end of every green build of main.  NOTES,
 "Unkernel in the browser: the publisher".
 
+The dataset (the user, 2026-12-18: "1 years worth, 1 commit forever
+amended, new directory format, ... no sha256 in filenames"):
+
+    unkernel/<YYYY-MM-DDTHHMMZ>-<commit>/seed.btrfs
+                                         template.kwsparse.gz
+                                         vmlinux32.wasm
+                                         sdk/...
+                                         seed.json
+    unkernel/seed.json
+
+A directory per publish, named by its time (UTC, to the minute) and its
+world's fluffy commit (7 hex), written once, by the publish that makes it
+(one there already is refused), and only ever deleted after: a browser
+that pinned it reads it by that name for good, at main, the only
+revision the page knows.  Its seed.json names its files, each with its
+size, its sha256 and its ETag, the one Hugging Face serves it with (the
+page holds every answer to it: a file that changed under its name is
+refused); unkernel/seed.json is a copy of the newest directory's, which a
+first visit reads, and pins, in one request.
+
 DIR's seed.json is read and checked first: a seed of a signed world (its
-world named; a --deploy seed, of a build's rows, is never published),
-not published yet (its revision null), and each thing it names there,
-named by its content: the seed, the template and the kernel each of the
-size and sha256 seed.json gives it, the SDK's directory of the file count
-and tree (ci/fluffyci/pinned.py's) it gives.  Then two commits to the
-dataset's main, each with the one before as its parent (parent_commit: a
-publish that raced another fails, and changes nothing):
+world named; a --deploy seed, of a build's rows, is never published), and
+each file it names of the size and sha256 it gives, the SDK's directory of
+the file count and tree (ci/fluffyci/pinned.py's) it gives.  Nothing is
+published when the newest directory is of the same world (its tag and
+commit): a build of main whose Unkernel world didn't move, or a second
+build of one commit.
 
-1. the seed and its data disk's template, unkernel/seed-<sha256>.btrfs
-   and unkernel/data-<sha256>.kwsparse.gz, the kernel,
-   unkernel/vmlinux32-<sha256>.wasm, and the SDK, unkernel/sdk-<tree>/,
-   added (a file there already, unchanged, the client leaves out: an SDK
-   or a kernel of the week before);
-2. unkernel/seed.json, its revision the first commit's id (the commit the
-   files are in: the page pins a visitor's seed, kernel and SDK by it,
-   https://huggingface.co/datasets/fluffy-linux/images/resolve/<revision>/unkernel/<file>),
-   and every other seed, template, kernel and SDK on main deleted.
+Then ONE commit to the branch, its parent the head read first (a publish
+that raced another fails, and changes nothing), holding the new
+directory, the new unkernel/seed.json, and the deletes: every directory
+older than RETAIN by its name's date, and anything else in unkernel/ but
+seed.json (the flat files of before 2026-12-18, seed-<sha256>.btrfs and
+the rest, the first time).  Then the branch's history squashed to that
+one commit (super_squash_history): the dataset keeps a year of
+directories and no history, so the storage of what's deleted goes with
+the history that held it (bytes in another directory too stay: Xet keeps
+them by content).
 
-So seed.json comes last, and no visitor reads one naming files that
-aren't there, on main or at its revision; and main holds one of each, the
-ones its seed.json names (the old ones go in the commit that stops naming
-them, not before: main's seed.json never names a file main lacks).  A
-visitor pinned to an older seed reads it, its kernel and its SDK by its
-revision, which the dataset's history keeps.  A publish cut short between
-the two leaves files on main that no seed.json names, which the next one
-deletes.
+The ETags: Hugging Face serves a file it keeps in Xet (by the dataset's
+.gitattributes, or over 10 MB) with its Xet hash as its ETag (at the CDN
+its resolve URL redirects to), and one it keeps in git (a small text
+file: the SDK's modules) with its git blob id (both measured
+2026-12-18).  The manifest is in the commit it describes, so both are
+worked out before it: the files uploaded first (preupload_lfs_files,
+which asks the Hub which way each is kept), each one's hash by the code
+the client uploads it with (hf_xet's hash_files; git's blob id), then
+the commit, then each read back from the Hub (its xet_hash, or its
+blob_id), before the squash: one that differs fails the publish, saying
+which.
+
+The dataset's .gitattributes: the Hub adds a line naming each file over
+10 MB that no pattern there makes Xet's, one per seed, and a line naming
+a deleted file stays: so every btrfs file is made Xet's by a pattern
+(BTRFS), and the lines naming unkernel/ files dropped, the first time.
 
 The token is the client's own: HF_TOKEN in its environment (never an
 argument, never printed).
 """
+import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -45,17 +77,32 @@ import re
 import sys
 import tempfile
 
+import hf_xet
 from huggingface_hub import CommitOperationAdd, CommitOperationDelete, HfApi
+from huggingface_hub.errors import EntryNotFoundError
+from huggingface_hub.hf_api import RepoFile, RepoFolder
+from huggingface_hub.utils.sha import git_hash
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import pinned  # noqa: E402
 
 REPO = "fluffy-linux/images"
 KIND = "dataset"
-DIR = "unkernel"
-# What the files are named (ci/unkernel-seed): by their content, an SDK's
-# every file by its directory's.
-FILES = re.compile(r"seed-[0-9a-f]{64}\.btrfs|data-[0-9a-f]{64}\.kwsparse\.gz|vmlinux32-[0-9a-f]{64}\.wasm|sdk-[0-9a-f]{64}/.+")
+TOP = "unkernel"
+# How long a directory is kept: a year by its name's date (the user,
+# 2026-12-18: "1 years worth").  A browser pinned to an older one finds
+# its seed gone: the page says so, and offers a factory reset.
+RETAIN = datetime.timedelta(days=365)
+# A directory's name: its publish time, UTC, to the minute, and its world's
+# fluffy commit.
+NAME = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{4}Z)-[0-9a-f]{7}")
+STAMP = "%Y-%m-%dT%H%MZ"
+# The files a directory holds, as ci/unkernel-seed names them: seed.json's
+# key for each, and its name; and the SDK's directory.
+FILES = {"seed": "seed.btrfs", "template": "template.kwsparse.gz", "kernel": "vmlinux32.wasm"}
+SDK = "sdk/"
+# The .gitattributes line that keeps every btrfs file in Xet.
+BTRFS = "*.btrfs filter=lfs diff=lfs merge=lfs -text"
 
 
 def fatal(msg):
@@ -76,72 +123,136 @@ def sha256(path):
 
 
 def checked(src, man):
-    """The files seed.json names, each checked against it (named by its
-    content, of its size and sha256; the SDK's of its count and tree), by
-    their paths in DIR."""
+    """The files seed.json names, each checked against it (of its size and
+    sha256; the SDK's of its count and tree): their paths in DIR."""
     if not man.get("world"):
         fatal("seed.json names no world: a seed of a build's rows (--deploy) is not published")
-    if "revision" not in man or man["revision"] is not None:
-        fatal(f"seed.json's revision is {man.get('revision', 'missing')}, not null: not ci/unkernel-seed's, or published already")
     files = []
-    for key, prefix, suffix in (("seed", "seed-", ".btrfs"), ("data", "data-", ".kwsparse.gz"),
-                                ("kernel", "vmlinux32-", ".wasm")):
+    for key, name in FILES.items():
         e = man[key]
-        if e["file"] != f"{prefix}{e['sha256']}{suffix}":
-            fatal(f"seed.json's {key} file is {e['file']}, not named by its sha256")
-        path = os.path.join(src, e["file"])
+        if e["file"] != name:
+            fatal(f"seed.json's {key} is {e['file']}, not {name}")
+        path = os.path.join(src, name)
         if os.path.getsize(path) != e["size"] or sha256(path) != e["sha256"]:
             fatal(f"{path} is not what seed.json says (its size or sha256)")
-        files.append(e["file"])
+        files.append(name)
     e = man["sdk"]
-    if e["dir"] != f"sdk-{e['sha256']}/":
-        fatal(f"seed.json's sdk directory is {e['dir']}, not named by its tree")
-    top = os.path.join(src, e["dir"])
+    if e["dir"] != SDK:
+        fatal(f"seed.json's sdk is {e['dir']}, not {SDK}")
+    top = os.path.join(src, SDK)
     if pinned.tree(top) != (e["sha256"], e["files"]):
         fatal(f"{top} is not what seed.json says (its files or its tree)")
     for d, _, names in os.walk(top):
-        files += [os.path.relpath(os.path.join(d, n), src) for n in names]
+        files += sorted(os.path.relpath(os.path.join(d, n), src) for n in names)
     return files
 
 
-def main(args):
-    if len(args) != 1:
-        fatal("Usage: ci/unkernel-publish DIR")
-    src = args[0]
+def read(api, repo, head, path, tmp):
+    """The text of the dataset's file path at head, or None without one."""
+    try:
+        with open(api.hf_hub_download(repo, path, repo_type=KIND, revision=head, local_dir=tmp)) as f:
+            return f.read()
+    except EntryNotFoundError:
+        return None
+
+
+def publish(src, api, repo, branch, now):
+    """DIR src published to repo's branch at the time now: the new
+    directory's name, or None when the newest is of the same world."""
     with open(os.path.join(src, "seed.json")) as f:
         man = json.load(f)
     files = checked(src, man)
     world = f"{man['world']['tag']} ({man['world']['commit']})"
-    named = ", ".join([man["seed"]["file"], man["data"]["file"], man["kernel"]["file"], man["sdk"]["dir"]])
-    api = HfApi()
-    head = api.repo_info(REPO, repo_type=KIND, revision="main").sha
-    old = [p for p in api.list_repo_files(REPO, repo_type=KIND, revision=head)
-           if p.startswith(DIR + "/") and FILES.fullmatch(p[len(DIR) + 1:]) and p[len(DIR) + 1:] not in files]
-    # (By name: a file's, or an SDK's directory's.)
-    gone = sorted({re.sub(r"/.*", "/", p[len(DIR) + 1:]) for p in old})
-    log(f"{REPO} main at {head}: older on main: {', '.join(gone) or 'nothing'}")
+    name = now.strftime(STAMP) + "-" + man["world"]["commit"][:7]
 
-    first = api.create_commit(
-        REPO, repo_type=KIND, revision="main", parent_commit=head,
-        operations=[CommitOperationAdd(f"{DIR}/{n}", os.path.join(src, n)) for n in files],
-        commit_message=f"unkernel: the seed of {world}, its kernel and its SDK",
-        commit_description=f"{named}: seed.json names them in the next commit.")
-    log(f"{named} in {first.oid}")
-
-    man["revision"] = first.oid
+    head = api.repo_info(repo, repo_type=KIND, revision=branch).sha
+    try:
+        there = {p.path[len(TOP) + 1:]: p for p in api.list_repo_tree(repo, TOP, repo_type=KIND, revision=head)}
+    except EntryNotFoundError:
+        there = {}
     with tempfile.TemporaryDirectory(prefix="unkernel-publish.") as tmp:
+        newest = json.loads(read(api, repo, head, f"{TOP}/seed.json", tmp) or "{}") if "seed.json" in there else {}
+        if newest.get("directory") and newest.get("world") == man["world"]:
+            log(f"{repo} {branch} at {head}: its newest, {newest['directory']}, is of {world} already: nothing published")
+            return None
+        if name in there:
+            fatal(f"{repo} {branch} at {head} has {TOP}/{name} already: a directory is written once")
+
+        # The deletes: the directories past RETAIN, and anything else but
+        # seed.json (before 2026-12-18's flat files).
+        old = []
+        for n in sorted(there):
+            m = NAME.fullmatch(n)
+            dated = m and datetime.datetime.strptime(m[1], STAMP).replace(tzinfo=datetime.timezone.utc)
+            if n != "seed.json" and not (isinstance(there[n], RepoFolder) and dated and now - dated <= RETAIN):
+                old.append(n)
+        log(f"{repo} {branch} at {head}: {TOP}/{name} to add; to delete: {', '.join(old) or 'nothing'}")
+
+        # The files uploaded (the Hub saying which it keeps in Xet), and
+        # each one's ETag to be.
+        adds = {n: CommitOperationAdd(f"{TOP}/{name}/{n}", os.path.join(src, n)) for n in files}
+        api.preupload_lfs_files(repo, additions=list(adds.values()), repo_type=KIND, revision=branch)
+        xet = dict(zip(files, (i.hash for i in hf_xet.hash_files([os.path.join(src, n) for n in files]))))
+        etags = {}
+        for n, op in adds.items():
+            # (_upload_mode: the Hub's answer, where huggingface_hub
+            # 2.7.0 keeps it: "lfs", kept in Xet, or "regular", in git.)
+            if op._upload_mode == "lfs":
+                etags[n] = xet[n]
+            else:
+                with open(os.path.join(src, n), "rb") as f:
+                    etags[n] = git_hash(f.read())
+
+        out = {"directory": name}
+        for key, n in FILES.items():
+            out[key] = {**man[key], "etag": etags[n]}
+        out["sdk"] = {**man["sdk"], "etags": {n[len(SDK):]: etags[n] for n in files if n.startswith(SDK)}}
+        out["world"] = man["world"]
+        out["packages"] = man["packages"]
         path = os.path.join(tmp, "seed.json")
         with open(path, "w") as f:
-            json.dump(man, f, indent="\t")
+            json.dump(out, f, indent="\t")
             f.write("\n")
-        second = api.create_commit(
-            REPO, repo_type=KIND, revision="main", parent_commit=first.oid,
-            operations=[CommitOperationAdd(f"{DIR}/seed.json", path)]
-            + [CommitOperationDelete(p) for p in old],
-            commit_message=f"unkernel: seed.json names the seed of {world}",
-            commit_description=f"Its files are at revision {first.oid}; "
-            + (f"older ones deleted from main: {', '.join(gone)}." if gone else "nothing older on main."))
-    log(f"seed.json in {second.oid}: https://huggingface.co/datasets/{REPO}/resolve/{first.oid}/{DIR}/")
+
+        ops = list(adds.values()) + [CommitOperationAdd(f"{TOP}/{name}/seed.json", path),
+                                     CommitOperationAdd(f"{TOP}/seed.json", path)]
+        ops += [CommitOperationDelete(f"{TOP}/{n}/" if isinstance(there[n], RepoFolder) else f"{TOP}/{n}") for n in old]
+        attrs = (read(api, repo, head, ".gitattributes", tmp) or "").splitlines()
+        lines = [line for line in attrs if not line.startswith(TOP + "/")]
+        if BTRFS not in lines:
+            lines.append(BTRFS)
+        if lines != attrs:
+            gitattributes = os.path.join(tmp, "gitattributes")
+            with open(gitattributes, "w") as f:
+                f.write("".join(line + "\n" for line in lines))
+            ops.append(CommitOperationAdd(".gitattributes", gitattributes))
+        commit = api.create_commit(
+            repo, ops, repo_type=KIND, revision=branch, parent_commit=head,
+            commit_message=f"unkernel: {name}, the seed of {world}",
+            commit_description=f"{TOP}/{name}/: the seed, its data disk's template, its kernel and its SDK; "
+            + f"{TOP}/seed.json names it.  Deleted: {', '.join(old) or 'nothing'}.")
+        log(f"{TOP}/{name} in {commit.oid}")
+
+        # Each ETag as the Hub has it.
+        got = {p.path[len(f"{TOP}/{name}/"):]: p.xet_hash or p.blob_id
+               for p in api.list_repo_tree(repo, f"{TOP}/{name}", recursive=True, repo_type=KIND, revision=commit.oid)
+               if isinstance(p, RepoFile)}
+        wrong = [f"{n} ({etags[n]}, the Hub's {got.get(n)})" for n in files if got.get(n) != etags[n]]
+        if wrong:
+            fatal(f"{commit.oid}: not the ETags seed.json gives: {', '.join(wrong)}; not squashed")
+
+    api.super_squash_history(repo, repo_type=KIND, branch=branch, commit_message=f"unkernel: {name}, the seed of {world}")
+    log(f"{repo} {branch} squashed: https://huggingface.co/datasets/{repo}/resolve/{branch}/{TOP}/{name}/")
+    return name
+
+
+def main(args):
+    p = argparse.ArgumentParser(prog="ci/unkernel-publish")
+    p.add_argument("--repo", default=REPO)
+    p.add_argument("--branch", default="main")
+    p.add_argument("dir")
+    a = p.parse_args(args)
+    publish(a.dir, HfApi(), a.repo, a.branch, datetime.datetime.now(datetime.timezone.utc))
 
 
 if __name__ == "__main__":

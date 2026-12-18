@@ -2,13 +2,12 @@
 "Unkernel in the browser: the pin"; the user, 2026-12-15: a visitor is
 locked to exactly what booted on the first visit, the seed, the kernel and
 the SDK): unkernel's vmlinux32.wasm, and unkernel-sdk's tree, the modules
-the page imports, both of the seed's own world, each named by its content
-as the seed and its template are: the kernel vmlinux32-<sha256>.wasm, the
-SDK the directory sdk-<sha256 of its tree>/ (tree).  ci/unkernel-seed puts
-them beside the seed (stage) and names them in seed.json;
-ci/unkernel-boot.mjs boots them; ci/unkernel-publish checks each against
-its name and uploads them in the seed's commit, at whose revision the
-page reads them for good.
+the page imports, both of the seed's own world, by the names they are
+published by: the kernel vmlinux32.wasm, the SDK the directory sdk/, its
+tree's sha256 (tree) in seed.json.  ci/unkernel-seed puts them beside the
+seed (stage) and names them in seed.json; ci/unkernel-boot.mjs boots
+them; ci/unkernel-publish checks each against seed.json and uploads them
+in the seed's directory, where the page reads them for good.
 
 And the console's terminal, which isn't pinned: the page's own
 (libghostty-vt's wasm, ghostty-vt's), a file of the page's source on the
@@ -76,18 +75,17 @@ def stage(lines_path, name, out, tmp):
         reg.unpack(lines[pkg], root[pkg])
     kernel = os.path.join(root[KERNEL[0]], KERNEL[1])
     k = sha256(kernel)
-    kfile = f"vmlinux32-{k}.wasm"
+    kfile = "vmlinux32.wasm"
     shutil.copyfile(kernel, os.path.join(out, kfile))
     sdk = os.path.join(root[SDK[0]], SDK[1])
     t, n = tree(sdk)
-    sdir = f"sdk-{t}"
-    # (One there already, of a run before into out, is kept if it is
-    # that tree: a name is its content.)
+    sdir = "sdk"
+    # (One there already is a run's before into out: a seed's files are
+    # of one run.)
     dst = os.path.join(out, sdir)
-    if not os.path.exists(dst):
-        shutil.copytree(sdk, dst)
-    elif tree(dst) != (t, n):
-        fatal(f"pinned: {dst} is there, and not that tree (a run cut short: look, then remove it)")
+    if os.path.exists(dst):
+        fatal(f"pinned: {dst} is there already (a run before into {out}: look, then remove it)")
+    shutil.copytree(sdk, dst)
     return {
         "kernel": {"file": kfile, "size": os.path.getsize(kernel), "sha256": k},
         "sdk": {"dir": sdir + "/", "files": n, "sha256": t},
