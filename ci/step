@@ -295,12 +295,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# took PART: how long PART took since the last part (or the start),
-# printed after the last part as one line: where a step's time goes.
-last="${EPOCHREALTIME/./}" spent=""
+# took PART: how long PART took since the last part (or the start), a
+# line said as each part ends, "ci/step: PART: T s": where a step's time
+# goes (swbuild says its own parts so: "swbuild: PHASE: ...").  By bash's
+# clock, EPOCHREALTIME: no process.
+last="${EPOCHREALTIME/./}"
 took() {
-    local now="${EPOCHREALTIME/./}"
-    spent+="${spent:+, }$1 $(( (now - last) / 1000 ))ms"
+    local now="${EPOCHREALTIME/./}" t
+    printf -v t '%d.%d s' $(( (now - last) / 1000000 )) $(( (now - last) / 100000 % 10 ))
+    echo "ci/step: $1: $t"
     last="$now"
 }
 
@@ -898,7 +901,6 @@ plan)
     summary="$arch $phase: $(wc -l < "$tmp/states") packages, ${#cached[@]} cached ($vetted vetted, ${#built[@]} .built), $(( ${#cone[@]} / 2 )) in the affected cone; $jobs jobs in $uploads uploads; the build's jobs, with every retry, at most $(( held + reserved )) of Buildkite's 4,000"
     echo "ci/step: $summary"
     printf '%s\n' "$summary" | buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-plan}" --style info || true
-    echo "ci/step: $spent"
     ;;
 build)
     if test $# -ne 1
@@ -907,13 +909,16 @@ build)
     fi
     recipe="$1"
     enter_build
+    took "the agent's state"
     worlds
+    took worlds
     if test -n "$verify"
     then
         # The world verified, whole, as the rows.
         python3 -I ci/rows.py "$tmp/in" "$tmp/worlds/own.fstab"
     else
         needs "${recipe##*/}"
+        took "what its build mounts"
         rows "${pkgs[@]}"
     fi
     took rows
@@ -925,15 +930,13 @@ build)
     took cache.py
     if test -n "$verify"
     then
-        echo "ci/step: $spent"
-        exit 0
+            exit 0
     fi
     # Its rows: each package's own line, its own and its parts', from the
     # store's fstab.
     own "${recipe##*/}"
     store_rows "$fstab" "${made[@]}"
     took "meta-data set"
-    echo "ci/step: $spent"
     ;;
 check|checked)
     if test "$kind" == check
@@ -950,7 +953,9 @@ check|checked)
     fi
     recipe="$1"
     enter_build
+    took "the agent's state"
     worlds
+    took worlds
     own "${recipe##*/}"
     if test -n "$round"
     then
@@ -974,7 +979,6 @@ check|checked)
     took fstab
     sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py "$kind" "${wargs[@]}" "$@"
     took cache.py
-    echo "ci/step: $spent"
     ;;
 converge|converged)
     if (( $# == 0 ))
@@ -1102,7 +1106,6 @@ converge|converged)
     agent "$tmp/reserved" /dev/null meta-data set "$jobs_key"
     upload "$tmp/up"
     took upload
-    echo "ci/step: $spent"
     ;;
 converge-build)
     if test $# -ne 1
@@ -1146,7 +1149,6 @@ converge-build)
     own "${recipe##*/}"
     this_round store_rows "$fstab" "${made[@]}"
     took "meta-data set"
-    echo "ci/step: $spent"
     ;;
 boot-test)
     analyze=()

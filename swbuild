@@ -50,6 +50,29 @@ bk_section() {
     export FLUFFY_BK_SECTION="$1"
 }
 
+# Where a step's time goes (the user, 2026-12-17: "add finer logging so
+# we know where the time is going"): each real sub-step of a phase says,
+# once done, what it did and how long it took, one line in the phase's
+# output (on Buildkite, its section), "swbuild: PHASE: WHAT: DETAIL, T s".
+# Timed by bash's own clock (EPOCHREALTIME), no process.
+# clock VAR: the time now, in microseconds, into VAR.  took_step START
+# WHAT [DETAIL]: WHAT said, with DETAIL and the seconds since START (a
+# clock's), in the phase phase_now (run_phase's; PREPARE until the first).
+# mib VAR BYTES: BYTES in MiB, to a tenth, into VAR.
+phase_now=PREPARE
+clock() {
+    local -n __ck="$1"
+    __ck="${EPOCHREALTIME/./}"
+}
+took_step() {
+    local d=$(( ${EPOCHREALTIME/./} - $1 )) t
+    printf -v t '%d.%d s' $(( d / 1000000 )) $(( d / 100000 % 10 ))
+    log "swbuild: ${phase_now,,}: $2: ${3:+$3, }$t"
+}
+mib() {
+    printf -v "$1" '%d.%d MiB' $(( $2 / 1048576 )) $(( $2 * 10 / 1048576 % 10 ))
+}
+
 # link_in_root LINK: where the symlink LINK, a path in FLUFFY's root, points,
 # as a host path; fatal if outside the root.
 link_in_root() {
@@ -983,7 +1006,8 @@ fstab_register() {
 mount_pkgs() {
     local -a order=()
     local -A lines=()
-    local name src t
+    local name src t n=0 t0
+    clock t0
     if test -v CROSS
     then
         table_load t "$FSTAB"
@@ -1057,10 +1081,12 @@ mount_pkgs() {
         fs_str "$fs" source src
         table_add line "$out" "$fs"
         log "mounting $src on $tgt"
+        n=$(( n + 1 ))
     done
     dlcall mnt_free_table "$t"
     swmount_lines "$swmount_bin" "$out"
     dlcall mnt_free_table "$out"
+    took_step "$t0" "mounted" "$n packages"
 }
 
 # swmount_bin: the swmount mount_pkgs runs.  The checkout's, which
@@ -1116,6 +1142,7 @@ format_elapsed() {
 run_phase() {
     local phase_name="$1" start_sec=$SECONDS
     shift
+    phase_now="$phase_name"
     trap 'report_phase_err "$phase_name"' ERR
     if test -v BUILDKITE
     then
@@ -1336,7 +1363,10 @@ lockdown_exec() (
             export "${var}_DESTDIR=/sw/.build/parts/$part"
         done
     fi
+    local t
+    clock t
     "$@"
+    took_step "$t" "the recipe's $*"
 )
 
 # image_exec STEP [ARG...]: STEP ARGs, as root, in a sandbox
@@ -1450,6 +1480,8 @@ make_images() {
 # build_in_root: the package built by swbuild run again in FLUFFY's root
 # (build-one), in a mount namespace of its own.
 build_in_root() (
+    local t
+    clock t
     as_root
 
     call unshare "int:$(( CLONE_NEWNS ))"
@@ -1460,17 +1492,20 @@ build_in_root() (
     call mount "string:$FLUFFY" "string:$FLUFFY" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     root_mounts
     root_enter
+    took_step "$t" "the root entered"
     # The build tool's tree, swmount's, on the root's /sw, by the root's
     # lines (its /var/sw: the store).  In a subshell: mount_pkgs fails by
     # fatal, whose exit would otherwise end this one; its mounts are this
     # namespace's.  What it says kept, and said only if it fails: the
-    # root has none of the host's tools, and no tree yet.
+    # root has none of the host's tools, and no tree yet; but for its
+    # time, its last line (took_step's).
     local out
     if ! out="$( ( mount_pkgs "$SWBUILD" ) 2>&1 )"
     then
         printf '%s\n' "$out" >&2
         fatal "chroot mount setup ($pkg) failed"
     fi
+    log "${out##*$'\n'}"
 
     unset FLUFFY
     export PATH='/sw/*/bin'
@@ -1484,10 +1519,15 @@ build_in_root() (
 # read-only lower layer.
 check_tree() {
     mount_tree() {
+        local t
         as_root
+        clock t
         clear_work
+        took_step "$t" "the last build's work cleared"
+        clock t
         mkdir -p "$work_dir/src"
         mount_image "$tree_file" "$work_dir/src"
+        took_step "$t" "the tree mounted"
     }
     run_phase TREE mount_tree
     cd "$src_dir"
@@ -1563,23 +1603,30 @@ place_archive() {
 # fetch_sources (PREPARE): the archives fetched and placed under
 # $work_dir/src.
 fetch_sources() {
-    local i
+    local i t
+    clock t
     clear_work
+    took_step "$t" "the last build's work cleared"
     mkdir -p "$work_dir/src" "$work_dir/installed" "${recipe_parts[@]/#/$work_dir/parts/}"
     # Saved-uid and saved-gid 0 dropped for good before any download or
     # extraction.
     (
+        local t
         call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
         call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" "uint32:$SUDO_UID"
+        clock t
         for i in "${!arc_url[@]}"
         do
             fetch_archive "$i"
         done
+        took_step "$t" "sources fetched" "${#arc_url[@]} archives"
         cd "$work_dir/src"
+        clock t
         for i in "${!arc_url[@]}"
         do
             place_archive "$i"
         done
+        took_step "$t" "sources unpacked" "${#arc_url[@]} archives"
     )
 }
 
@@ -1587,9 +1634,13 @@ fetch_sources() {
 # files' owners and times kept (no -T, no --all-root, no
 # SOURCE_DATE_EPOCH, to which mkfs.erofs would clamp every time).
 make_tree() {
+    local t size
+    clock t
     unset SOURCE_DATE_EPOCH
     rm -f "$tree_file"
     mkfs.erofs --quiet "${erofs_block[@]}" "${erofs_zip[@]}" "$tree_file" "$work_dir/src"
+    mib size "$(stat -c %s -- "$tree_file")"
+    took_step "$t" "the tree made" "$size"
 }
 
 # package_image (PACKAGE): for the package and each part, the notices
@@ -1619,13 +1670,25 @@ package_image() {
     fi
     # Each image, until its sha256 names it, PKG-VERSION.erofs.new: all
     # in one sandbox.
+    local t bytes=0 size
+    local -a new=()
     for i in "${!pkgs[@]}"
     do
         images+=("${dirs[i]}" "/var/sw/${pkgs[i]}-$VERSION.erofs.new" "${pkgs[i]}")
+        new+=("/var/sw/${pkgs[i]}-$VERSION.erofs.new")
     done
+    clock t
     image_exec make_images "${images[@]}"
+    # (Their sizes by one stat.)
+    for size in $(stat -c %s -- "${new[@]}")
+    do
+        bytes=$(( bytes + size ))
+    done
+    mib size "$bytes"
+    took_step "$t" "images made" "${#pkgs[@]}, $size"
     (
         as_root
+        clock t
         for i in "${!pkgs[@]}"
         do
             # Named by its sha256 (image_path); the same image keeps its file.
@@ -1640,7 +1703,10 @@ package_image() {
             lines+=("${pkgs[i]}" "$img" "${needs[i]}")
         done
         fstab_register "$recipe_chk" "${lines[@]}"
+        took_step "$t" "images named by their sha256s and registered" "${#pkgs[@]}"
+        clock t
         clear_work
+        took_step "$t" "the build's work cleared"
     )
     rm -f "$phase_log"
 }
@@ -2286,8 +2352,13 @@ build_start() {
     fi
     lower_priority
     bk_section PREPARE
+    local t
+    clock t
     build_swmount
+    took_step "$t" "swmount compiled"
+    clock t
     plan_pkgs "$@"
+    took_step "$t" "planned" "${#order[@]} packages"
 }
 
 # root_recipes: fatal, when the build is into a root (FLUFFY), unless every
@@ -2737,8 +2808,9 @@ system_set() {
 # plan_fetch PKG...: the images of PKGs resolved line or cache made here:
 # a line's checked (by its xattr), else all fetched at once and registered.
 plan_fetch() {
-    local pkg img
+    local pkg img t here=0 bytes=0 size
     local -a fetch=()
+    clock t
     for pkg
     do
         case "${plan_state[$pkg]:-}" in
@@ -2749,6 +2821,7 @@ plan_fetch() {
         if test "${plan_state[$pkg]}" == "line" && check_sha256 "$img" "${pkg_img_chk[$pkg]}"
         then
             plan_state["$pkg"]=here
+            here=$(( here + 1 ))
             log "$pkg $(plan_label "$pkg"): UP-TO-DATE"
         else
             if ! cache_enabled
@@ -2756,9 +2829,17 @@ plan_fetch() {
                 fatal "$pkg $(plan_label "$pkg"): the image its line names, $img, is not here, and no cache (FLUFFY_CACHE_REGISTRY) is set to fetch it from"
             fi
             fetch+=("$pkg")
+            bytes=$(( bytes + ${pkg_img_size[$pkg]:-0} ))
         fi
     done
+    took_step "$t" "images checked" "$here here, ${#fetch[@]} to fetch"
+    clock t
     cache_fetch "${fetch[@]}"
+    if (( ${#fetch[@]} > 0 ))
+    then
+        mib size "$bytes"
+        took_step "$t" "images fetched" "${#fetch[@]}, $size"
+    fi
     if (( ${#fetch[@]} > 0 ))
     then
         plan_register "${fetch[@]}"
@@ -2846,9 +2927,10 @@ pkg_tag() {
 # looked up together (reg_image_digests: vetted, and with cache_unvetted
 # .built, at once), and another pass follows while any was looked up.
 plan_resolve() {
-    local pkg chk b ready tag t mime="$FSTAB.recipe.$$" pass=1 q suffix all
+    local pkg chk b ready tag t mime="$FSTAB.recipe.$$" pass=1 q suffix all t0 t1 sums=0
     local -a ask=() tags=() made=()
     local -A lines=() found=() sizes=() l=() img=() size=()
+    clock t0
     table_load t "$FSTAB"
     table_names lines "$t"
     while test -n "$pass"
@@ -2878,6 +2960,7 @@ plan_resolve() {
             # (The manifest in a file, sha256sum its one process: no subshells.)
             format_recipe_mime "$pkg" > "$mime"
             read -r chk _ < <(sha256sum < "$mime")
+            sums=$(( sums + 1 ))
             made=("$pkg" ${pkg_parts[$pkg]:-})
             all=1 img=() size=()
             for q in "${made[@]}"
@@ -2930,9 +3013,17 @@ plan_resolve() {
                     done
                 done
             done
+            if (( sums > 0 ))
+            then
+                took_step "$t0" "recipe checksums" "$sums worked out"
+            fi
             mkdir "$mime.d"
+            clock t1
             reg_image_digests found sizes "$mime.d" "${tags[@]}"
+            took_step "$t1" "cache looked up" "${#tags[@]} tags, ${#found[@]} found"
             rmdir "$mime.d"
+            clock t0
+            sums=0
             for pkg in "${ask[@]}"
             do
                 made=("$pkg" ${pkg_parts[$pkg]:-})
@@ -2963,6 +3054,10 @@ plan_resolve() {
         fi
     done
     rm -f -- "$mime"
+    if (( sums > 0 ))
+    then
+        took_step "$t0" "recipe checksums" "$sums worked out"
+    fi
 }
 
 # world_opts ARG...: natively (no CROSS), plan_native set and the leading

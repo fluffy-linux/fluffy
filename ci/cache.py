@@ -208,10 +208,11 @@ class Cache(registry.Registry):
             log(f"{tag} is there already" + ("" if sha256 else ": kept as it is"))
             return
         d, f = os.path.split(path)
+        t = time.monotonic()
         if not self.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}",
                           f"{f}:application/vnd.fluffy.erofs"], cwd=d):
             fatal(f"cache: could not publish {tag}")
-        log(f"published {tag}")
+        log(f"published {tag}: {mib(os.path.getsize(path))}, {time.monotonic() - t:.1f} s")
 
 
 def swbuild(*args):
@@ -292,11 +293,13 @@ def build(cache, worlds, recipe, before=None):
             return
     # Cached: every image's tag there, all vetted or all .built.
     cached = None
+    t = time.monotonic()
     for k in (None, "built"):
         tags = [tag(name, p, x, k) for p, x in lines.items()]
         if all(each(lambda xt: found(cache, *xt), zip(lines.values(), tags))):
             cached = tags
             break
+    log(f"cache: {len(lines)} images looked up: {time.monotonic() - t:.1f} s")
     if cached:
         log(f"CACHED({' '.join(cached)})")
     else:
@@ -317,6 +320,11 @@ def build(cache, worlds, recipe, before=None):
                 log(f"CONVERGED: {p} built in round {ROUND} as round {ROUND - 1}'s image, {x['image']}")
             else:
                 log(f"ROUND 2 DIFFERS: {differs(p, x, before[p])}; published, round 3 decides")
+
+
+def mib(n):
+    """n bytes, in MiB to a tenth, as swbuild says sizes."""
+    return f"{n / 1048576:.1f} MiB"
 
 
 def differs(name, l, before):
@@ -419,7 +427,9 @@ def check(cache, worlds, recipe, piece=None):
             fatal("\n".join(bad))
         cache.push(TREE, tree, "application/vnd.fluffy.tree.v1", None)
         d = cache.digest(tree)
+    t = time.monotonic()
     cache.blob("sha256:" + d, TREE)
+    log(f"cache: the tree fetched: {mib(os.path.getsize(TREE))}, {time.monotonic() - t:.1f} s")
     swbuild("check", *worlds, recipe, *([piece] if piece else []))
     if piece:
         # A piece alone checks nothing: checked marks the package, once
