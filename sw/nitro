@@ -32,9 +32,14 @@ VERSION=0.9
 # - a service with an fd store stopped last, once the others are down;
 # - what a stopped service leaves in its cgroup killed (cgroup.kill) and
 #   waited for before it is down or starts again, unless it has a
-#   keep-leftovers file, as a getty has.
+#   keep-leftovers file, as a getty has;
+# - a service whose process's /sw is not nitro's, one a generation left
+#   behind, pending a restart: nitroctl list marks it "(pending
+#   restart)", nitroctl restart-pending restarts each, but the one it is
+#   run in (a login's getty), for which it says "changes pending for
+#   this session: 'logout' to upgrade".
 ARCHIVES=(
-    16ff7ea25af1c9c124d3d1ddccc4498e094bd88b https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
+    1b802d1dcd1aa9941ac5244aae6ba5b73df13cc0 https://github.com/fluffy-linux/nitro.git#refs/heads/fluffy/v$VERSION
 )
 
 # Static, so nothing: PID 1 runs it whatever its /sw holds.
@@ -74,9 +79,9 @@ MAKE() {
 
 # No CHECK: nitro's test suite (t/*.rb, make check) is Ruby, which the
 # world doesn't have.  The suite, upstream's 46 tests and our commits'
-# t/1700, t/1900 to 1904 and t/2000 to 2007, passes with a static nitro
-# on a host's Ruby, as a user and as root, which the namespace and cgroup
-# tests need.
+# t/1700, t/1900 to 1904, t/2000 to 2007 and t/2100, passes with a static
+# nitro on a host's Ruby, as a user and as root, which the namespace and
+# cgroup tests need.
 
 # nitro and nitroctl; nitroctl also as halt, poweroff and reboot, which
 # it acts on by the name it is run as.
