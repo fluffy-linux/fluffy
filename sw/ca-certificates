@@ -16,19 +16,47 @@ ARCHIVES=(
     6d8c1f050a3d0a4af2559566bdeae71a643fc74c https://github.com/fluffy-linux/curl-ca-certificates.git#refs/heads/fluffy/cacert-${VERSION//./-}
 )
 
+# Beside the bundle, the same roots as a CA directory, which curl and
+# libcurl trust by default (sw/curl's CA path; the bundle stays for
+# everything else): one file a root, ca-NNN.pem in the bundle's order
+# (coreutils' csplit), and OpenSSL's hash links to them, <subject
+# hash>.0 (openssl rehash: Fluffy's openssl, a BUILD_NEED for it).  A
+# client given the directory loads the root its handshake needs, where the
+# bundle is parsed whole, 118 roots, in every process: in the browser's
+# guest the first TLS handshake to ghcr.io took 382 to 423 ms by the
+# bundle, 152 to 160 ms by the directory (the user, 2026-12-18: "B it
+# is").  The bundle's roots have 118 distinct subject hashes, so every
+# link is .0, the same whatever order rehash reads the directory in.
 if test -v CROSS
 then
     BUILD_NEEDS=(
         coreutils-pass1
+        openssl-pass1
     )
 else
     BUILD_NEEDS=(
         coreutils
+        openssl
     )
 fi
 
 INSTALL() {
-    install -vdm755 $DESTDIR/sw/ca-certificates/etc/ssl/certs
-    install -vm644 cacert.pem $DESTDIR/sw/ca-certificates/etc/ssl/certs/ca-certificates.crt
+    local d=$DESTDIR/sw/ca-certificates/etc/ssl/certs f
+    install -vdm755 $d
+    install -vm644 cacert.pem $d/ca-certificates.crt
     ln -sfv certs/ca-certificates.crt $DESTDIR/sw/ca-certificates/etc/ssl/cert.pem
+    # (Each piece starts at a root's BEGIN line; the bundle's own header
+    # before the first is no root, and goes.)
+    csplit --quiet --elide-empty-files --prefix=$d/ca- --suffix-format='%03d.pem' cacert.pem \
+        '/^-----BEGIN CERTIFICATE-----$/' '{*}'
+    for f in $d/ca-*.pem
+    do
+        if ! [[ "$(< "$f")" == *"-----BEGIN CERTIFICATE-----"* ]]
+        then
+            rm -v "$f"
+        fi
+    done
+    chmod 644 $d/ca-*.pem
+    # (rehash skips the bundle, many roots in one file, saying so.)
+    openssl rehash $d
 }
