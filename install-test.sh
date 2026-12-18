@@ -644,30 +644,17 @@ hold_after_commit() {
     cat "$log"
     fail "swctl $* wasn't held after its commit"
 }
-# checking SID: whether a swmount runs in the session SID (swctl's
-# check of a change's tree: it says nothing since 2026-12-18).
+# checking PID: whether swctl (PID) waits for a child (the kernel's
+# do_wait): its check of the change's tree, the one child swctl add makes
+# before its commit (it says nothing since 2026-12-18).
 checking() {
-    local p stat comm
-    local -a f
-    for p in /proc/[0-9]*
-    do
-        if ! { stat="$(< "$p/stat")"; } 2> /dev/null
-        then
-            continue
-        fi
-        comm="${stat#*(}"
-        comm="${comm%)*}"
-        read -r -a f <<< "${stat##*) }"
-        if test "${f[3]}" == "$1" && test "$comm" == swmount
-        then
-            return 0
-        fi
-    done
-    return 1
+    local w=""
+    { read -r w < "/proc/$1/wchan"; } 2> /dev/null
+    test "$w" == do_wait
 }
 # kill_before_commit LOG CHANGE...: swctl CHANGE started in a session of
 # its own, killed (SIGKILL, its process group) the moment its check has
-# mounted the new tree (its swmount come and gone), which is just before
+# mounted the new tree (its check's child come and gone), which is just before
 # the commit's sync and rename.  A writer keeps / busy, so that the sync
 # takes long and the kill lands in it.  Fails if swctl ends first.
 kill_before_commit() {
