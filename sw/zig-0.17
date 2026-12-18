@@ -1,0 +1,75 @@
+# Native only: a second Zig, 0.17, beside sw/zig's 0.16, for one
+# package: libghostty-vt (sw/ghostty-vt, the page's console), which takes
+# its Zig's major and minor exactly (build.zig.zon's minimum_zig_version,
+# checked by its build), every vt-1.x release 0.17's.  A special case
+# (the user, 2026-12-18): Unkernel's build tools stay on 0.16, sw/zig,
+# Unkernel's own pin, until Unkernel moves (its port to 0.17 needed more
+# than small fork patches: kwemu's multiply-high, which 0.17's LLVM makes
+# a call to the kernel's bit-by-bit __multi3, and its test runner).  The
+# day both take one Zig, this package goes.  Installed where its name
+# says, /sw/zig-0.17, and called by that path (sw/zig's binary is zig on
+# PATH too).
+if test -v CROSS
+then
+    echo "sw/zig-0.17: native only (libghostty-vt's build tool)" >&2
+    exit 1
+fi
+source fluffy-build
+
+VERSION=0.17.1
+
+# Zig's own release binary, pinned by its sha256 (ziglang.org's
+# download index), not built: a named exception to building every
+# source from git (user, 2026-12-13: Zig and Node as pinned binaries,
+# "and we make a note in our notes to do it from Source eventually";
+# NOTES).  Bootstrapping Zig from source is its own project (its
+# compiler is written in Zig: zig-bootstrap, by way of a wasm build of
+# an older Zig and LLVM).  The binary is static: it NEEDS nothing.
+case "$HOSTTYPE" in
+x86_64)
+    ARCHIVES=(
+        3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a https://ziglang.org/download/$VERSION/zig-x86_64-linux-$VERSION.tar.xz
+    )
+    ;;
+aarch64)
+    ARCHIVES=(
+        a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 https://ziglang.org/download/$VERSION/zig-aarch64-linux-$VERSION.tar.xz
+    )
+    ;;
+esac
+
+NEEDS=()
+
+BUILD_NEEDS=(
+    bash
+    coreutils
+    glibc
+)
+
+source drop.common
+
+MAKE() {
+    true
+}
+
+# The binary runs, says its version, and compiles and links a program
+# with its own libc for this machine (zig cc's: no gcc), which runs.
+# Its caches in the build's tree, not $HOME.
+CHECK() {
+    export ZIG_GLOBAL_CACHE_DIR="$PWD/check-cache" ZIG_LOCAL_CACHE_DIR="$PWD/check-cache"
+    test "$(./zig version)" == "$VERSION"
+    printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("zig cc"); return 0; }' > check.c
+    ./zig cc -target $HOSTTYPE-linux-musl -o check check.c
+    test "$(./check)" == "zig cc"
+}
+
+# The binary in bin, its library (the standard library and libcs' sources
+# it builds from) in lib/zig, where the binary looks for it: lib/zig/std
+# in an ancestor of its own directory.
+INSTALL() {
+    install -vDm755 zig "$DESTDIR/sw/zig-0.17/bin/zig"
+    mkdir -p "$DESTDIR/sw/zig-0.17/lib"
+    cp -R lib "$DESTDIR/sw/zig-0.17/lib/zig"
+    install -vDm644 LICENSE "$DESTDIR/sw/zig-0.17/share/licenses/zig-0.17/LICENSE"
+    drop_docs $DESTDIR/sw/zig-0.17
+}
