@@ -53,6 +53,17 @@ BUILD_NEEDS=("${NEEDS[@]}" coreutils)
 # core-services' getty@ reads it (/sw/*/etc/getty/TTY.autologin); an
 # empty /etc/getty/hvc0.autologin turns it off.
 #
+# And its terminal, what it is (the user, 2026-12-18, adopting
+# libghostty-vt for the page's console): an xterm with 256 colours and
+# more, so TERM xterm-256color (getty@ reads /sw/*/etc/getty/TTY.term,
+# hvc0's; a machine's serial line stays vt220, whoever is at its other
+# end), whose entry ncurses has; and UTF-8, as the page decodes the
+# console's bytes, so LANG C.UTF-8 for its login (glibc's own locale,
+# always there, no language pack needed), in the profile every login
+# shell reads (/sw/*/etc/profile): without it, bash's line editing counts
+# a wide character's bytes as columns.  The console is the only login
+# Unkernel's system has; vm.exec's commands are no login.
+#
 # The guest's network, static (the user, 2026-12-16: "I think a static
 # setup makes probably the most sense? It's the single machine on the
 # network we completely control"): no DHCP client (a machine's dhcpcd is
@@ -66,6 +77,8 @@ INSTALL() {
     local d=$DESTDIR/sw/unkernel-system/etc
     install -vdm0755 $d/getty
     echo root > $d/getty/hvc0.autologin
+    echo xterm-256color > $d/getty/hvc0.term
+    echo 'export LANG=C.UTF-8' > $d/profile
     install -vDm0755 unkernel-system.nitro-kwnet $d/nitro/kwnet/setup
     echo 'nameserver 10.0.2.3' > $d/resolv.conf
 }

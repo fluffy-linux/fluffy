@@ -11,6 +11,13 @@
 # until it logs out.  Every other mount is shared both ways with the
 # system's (core-services' SYS/setup).
 #
+# A console's terminal type, TERM, where a package says so: the name in
+# TTY.term, /etc/getty's first, else a package's (/sw/*/etc/getty), as
+# for TTY.autologin below; unkernel-system's hvc0: xterm-256color, the
+# page's console (libghostty-vt, an xterm-compatible terminal).  Else
+# linux on a virtual terminal (the kernel's own), vt220 on a serial
+# line, whose other end is anyone's: the least a terminal there follows.
+#
 # A console logged in with no password where a package says so: the user
 # in TTY.autologin, /etc/getty's first, else a package's
 # (/sw/*/etc/getty), as the system's other fragments are found; an empty
@@ -36,12 +43,25 @@ do
 done
 case "$1" in
 tty[0-9]*)
-    line=("$1" linux)
+    term=linux line=("$1")
     ;;
 *)
-    line=(--keep-baud 115200,57600,38400,9600 "$1" vt220)
+    term=vt220 line=(--keep-baud 115200,57600,38400,9600 "$1")
     ;;
 esac
+for f in /etc/getty/"$1".term /sw/*/etc/getty/"$1".term
+do
+    if test -f "$f"
+    then
+        read -r t < "$f" || true
+        if test -n "${t:-}"
+        then
+            term="$t"
+        fi
+        break
+    fi
+done
+line+=("$term")
 exec agetty --login-program /sw/util-linux/bin/nsenter \
     --login-options "--mount=/proc/1/ns/mnt -- $login \\u" \
     --noreset --noclear "${auto[@]}" "${line[@]}"
