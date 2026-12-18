@@ -1329,8 +1329,10 @@ static void on_exit_rm(void)
 /* ---- the commands -------------------------------------------------------------------------- */
 
 /* swctl upgrade: the newest world of the root's source fetched and
- * checked; refused if it is older than the one installed (a registry
- * serving an old signed world); then installed: its images fetched, the
+ * checked, unless it is the one installed (its manifest names the
+ * installed world's sha256: nothing to upgrade); refused if it is older
+ * than the one installed (a registry serving an old signed world); then
+ * installed: its images fetched, the
  * world kept as /var/sw/fstab, and /etc/sw/fstab the groups as they are
  * and the lines of all their members need. */
 static void cmd_upgrade(int argc, char **argv)
@@ -1352,6 +1354,14 @@ static void cmd_upgrade(int argc, char **argv)
         fatal("swctl: %s has no fstab layer", ref);
     if (fl_reg_layer(m, "application/vnd.fluffy.signify", sig, &sizes[1]) < 0)
         fatal("swctl: no signature of the world %s", ref);
+    /* The world installed already, its very bytes (the manifest names its
+     * sha256): nothing to fetch, verify or install (the user, 2026-12-18:
+     * its bytes were checked when they were installed). */
+    char *sel = xasprintf("%s/etc/sw/fstab", root);
+    if (is_file(sel) && fl_check_sha256(cur, fstab)) {
+        say("nothing to upgrade");
+        return;
+    }
     mkdir_p(strndup(cur, strlen(cur) - 6));
     unlink(new), unlink(new_sig);
     /* (A world refused, or one installed, leaves nothing behind: on_exit.) */
@@ -1382,7 +1392,6 @@ static void cmd_upgrade(int argc, char **argv)
      * group"), so that a plain swctl remove system can't take it away.
      * Here, not in bootstrap.sh, which also readies build roots, where no
      * system is installed. */
-    char *sel = xasprintf("%s/etc/sw/fstab", root);
     if (!is_file(sel)) {
         fl_strv_add(&fl_group_add(&groups, "system")->members, "system");
     }

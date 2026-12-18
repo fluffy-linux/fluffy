@@ -145,7 +145,14 @@ expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" list
 # A change says what it did, one line a kind (the images here are a
 # line of text each: 0 KiB used or freed).
 said 0 upgrade <<< $'bar, foo, system added\n0 KiB used'
+# The world installed already: its manifest read, nothing fetched.
+seen="$(wc -l < "$OUT/reg/server.log")"
 said 0 upgrade <<< "nothing to upgrade"
+if tail -n +"$(( seen + 1 ))" "$OUT/reg/server.log" | grep -q '/blobs/'
+then
+    echo "FAIL swctl upgrade, the world installed already, fetched a blob" >&2
+    failed=1
+fi
 said 0 add baz <<< $'baz added\n0 KiB used'
 said 0 add baz <<< "baz is already installed"
 said 0 remove baz <<< $'baz removed\n0 KiB freed'
