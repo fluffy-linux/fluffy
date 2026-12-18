@@ -1452,8 +1452,8 @@ erofs_block=(-b4096)
 erofs_zip=(-zzstd,level=15 -C131072 -Eztailpacking,fragments)
 
 # link_duplicates DIR: the files of DIR of the same bytes and mode made
-# one file, by hard links: stored once in the image, as mksquashfs
-# stored a duplicate file once by itself (mkfs.erofs's -Ededupe would
+# one file, by hard links: stored once in the image (make_images), as
+# mksquashfs stored a duplicate file once by itself (mkfs.erofs's -Ededupe would
 # share blocks, but runs on one thread).  A language pack holds many
 # copies of a locale's file (lang-es: 21 of one 2.5 MiB LC_COLLATE); the
 # world, 361 of its 1,954 MB.  Each such set's names all become links to
@@ -1524,7 +1524,6 @@ make_images() {
         then
             zip=()
         fi
-        link_duplicates "$1"
         rm -f "$2"
         mkfs.erofs --quiet "${erofs_block[@]}" -T1 -U 00000000-0000-0000-0000-000000000000 --all-root "${zip[@]}" "$2" "$1"
         shift 3
@@ -1698,11 +1697,14 @@ make_tree() {
 }
 
 # package_image (PACKAGE): for the package and each part, the notices
-# added, the image made; then their lines registered, together.
-# install_notices runs as the build user, whose INSTALL left the tree,
-# with swbuild's tools: as root it would follow a source's symlink to a
-# file only root may read.  (The notices go into every image, a part's
-# too: each is a package, shipped on its own.)
+# added and duplicates linked, the image made; then their lines
+# registered, together.  install_notices and link_duplicates run as the
+# build user, whose INSTALL left the tree, with swbuild's tools: as root
+# install_notices would follow a source's symlink to a file only root
+# may read; and in make_images' sandbox the tree is read-only (/ is, and
+# the work directory is on /'s file system, as on CI's runners).  (The
+# notices go into every image, a part's too: each is a package, shipped
+# on its own.)
 package_image() {
     local img_chk img i part dir
     local -a pkgs=("$pkg") dirs=("$work_dir/installed") needs=("${NEEDS[*]}") lines=() images=()
@@ -1712,16 +1714,17 @@ package_image() {
     done
     # Out of the sources, which clear_work removes.
     cd "$work_dir"
-    if test -n "${arc_into[0]:-}"
-    then
-        (
-            umask 022
-            for dir in "${dirs[@]}"
-            do
+    (
+        umask 022
+        for dir in "${dirs[@]}"
+        do
+            if test -n "${arc_into[0]:-}"
+            then
                 install_notices "$src_dir" "$dir"
-            done
-        )
-    fi
+            fi
+            link_duplicates "$dir"
+        done
+    )
     # Each image, until its sha256 names it, PKG-VERSION.erofs.new: all
     # in one sandbox.
     local t bytes=0 size
