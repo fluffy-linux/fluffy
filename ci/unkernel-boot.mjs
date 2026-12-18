@@ -112,7 +112,10 @@ try {
 	// The line's writeback and commit took (the kernel's sysctl.*, btrfs's commit=).
 	check(await sh("cat /proc/sys/vm/dirty_expire_centisecs /proc/sys/vm/dirty_writeback_centisecs | tr '\\n' ' '") === "100 100", "dirty data written back after a second, each second");
 	check(/(^|,)commit=1(,|$)/.test(await sh("findmnt -no OPTIONS /")), "btrfs commits each second");
-	check(await sh("awk '$1 == \"none\"' /etc/sw/fstab") === 'none system none X-fluffy.needs="unkernel-system" 0 0', "the group system holds unkernel-system alone");
+	// (Lines filtered here, not by awk or grep: the seed has neither since
+	// the C swctl, which needs no gawk, and base has no grep.)
+	const groups = (await sh("cat /etc/sw/fstab")).split("\n").filter((l) => l.split(" ")[0] === "none");
+	check(groups.join("\n") === 'none system none X-fluffy.needs="unkernel-system" 0 0', "the group system holds unkernel-system alone");
 	const release = await sh("uname -r");
 	check(/-unkernel\+?$/.test(release), `the kernel's release names it Unkernel's, swctl's pick (${release})`);
 	// (nitro starts it with the rest; up within seconds.  Read here:
@@ -128,7 +131,7 @@ try {
 	for (let i = 0; i < 30 && !/^ONESHOT kwnet /m.test(list); i++)
 		list = await sh("sleep 1; nitroctl list");
 	check(/^ONESHOT kwnet /m.test(list), "kwnet set the network up, once");
-	check(await sh("ip -4 -o address show dev eth0 | awk '{ print $4 }'") === "10.0.2.15/24", "the guest's address, 10.0.2.15/24");
+	check((await sh("ip -4 -o address show dev eth0")).split(/\s+/)[3] === "10.0.2.15/24", "the guest's address, 10.0.2.15/24");
 	check(await sh("ip -4 route show default") === "default via 10.0.2.2 dev eth0", "its route, by the gateway 10.0.2.2");
 	check(await sh(`getent hosts ${NAME} | tr -s " "`) === `${ADDR} ${NAME}`, "a name resolved by the SDK's DNS server, 10.0.2.3");
 	// The machine can be saved, as the page saves it when a phone hides
