@@ -90,9 +90,24 @@ MAKE() {
 
 # Upstream's own tests of the library (test-lib-vt: natively, every
 # feature, as its CI runs them), then the module as the page uses it.
+# The tests natively against Fluffy's glibc, named: Zig learns the
+# host's C library and loader from /usr/bin/env's ELF header (or
+# Android's /system/bin/env), which Fluffy has neither of, and then
+# guesses musl and /lib/ld-musl-*.so.1, which isn't there (build 357:
+# "the host system is unable to execute binaries from the target");
+# given glibc and the loader's path, it runs what it built when that
+# loader exists, as Fluffy's does: one C library (the user: "we should
+# not have two C libraries").
 CHECK() {
+    local ld
+    case "$HOSTTYPE" in
+        x86_64) ld=/sw/glibc/lib/ld-linux-x86-64.so.2 ;;
+        aarch64) ld=/sw/glibc/lib/ld-linux-aarch64.so.1 ;;
+        *) fatal "ghostty-vt: no loader known for $HOSTTYPE" ;;
+    esac
     zig_env
-    /sw/zig-0.17/bin/zig build test-lib-vt --system ../zig-packages -Demit-lib-vt
+    /sw/zig-0.17/bin/zig build test-lib-vt --system ../zig-packages -Demit-lib-vt \
+        -Dtarget="$HOSTTYPE"-linux-gnu -Ddynamic-linker="$ld"
     node ../ghostty-vt.smoke.mjs zig-out/bin/ghostty-vt.wasm
 }
 
