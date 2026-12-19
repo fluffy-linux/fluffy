@@ -1,12 +1,12 @@
-# Native only: CMake is one of Unkernel's build tools (LLVM's and
-# binaryen's build system), built by aarch64's native build for
-# unkernel-world (CI, .buildkite/pipeline.yml); no cross build makes it.
+# CMake: one of Unkernel's build tools (LLVM's and binaryen's build
+# system), and sw/ccache's, the native build's compile cache, which a
+# cross build makes too (sw/swbuild NEEDS it).
 if test -v CROSS
 then
-    echo "sw/cmake: native only (Unkernel's build tools)" >&2
-    exit 1
+    source cross-build
+else
+    source fluffy-build
 fi
-source fluffy-build
 
 VERSION=4.4.2
 
@@ -25,24 +25,48 @@ NEEDS=(
     libstdcpp
 )
 
-BUILD_NEEDS=(
-    bash
-    binutils
-    coreutils
-    diffutils
-    file
-    findutils
-    gawk
-    gcc
-    glibc
-    grep
-    libgcc
-    libstdcpp
-    linux-headers
-    make
-    sed
-    tar
-)
+# Cross, the final libstdcpp: libstdcpp-pass1, gcc-pass1's, has no
+# threads (no std::thread or std::mutex), which CMake uses.
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash-pass1
+        binutils-pass2
+        coreutils-pass1
+        diffutils-pass1
+        file
+        findutils-pass1
+        gawk-pass1
+        gcc-pass2
+        glibc
+        grep-pass1
+        libgcc
+        libstdcpp
+        linux-headers
+        make-pass1
+        sed-pass1
+        tar-pass1
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils
+        diffutils
+        file
+        findutils
+        gawk
+        gcc
+        glibc
+        grep
+        libgcc
+        libstdcpp
+        linux-headers
+        make
+        sed
+        tar
+    )
+fi
 
 source config_shell.common
 source drop.common
