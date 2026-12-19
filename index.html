@@ -507,12 +507,17 @@ function keyRow() {
 	const t = Math.max(tallest.get(turn) ?? 0, h);
 	tallest.set(turn, t);
 	const show = phone && document.activeElement === kbd && t - h > 150;
-	if (show === !keys.hidden) return;
 	keys.hidden = !show;
 	// (iOS shrinks only the visual viewport: the page made that tall, so
-	// that the row sits on the keyboard, not behind it.)
-	document.documentElement.style.height = show && vv ? `${vv.height}px` : "";
-	document.body.style.height = show && vv ? `${vv.height}px` : "";
+	// that the row sits on the keyboard, not behind it.  On every resize,
+	// not only when the row comes and goes: a keyboard changes its height
+	// while open (Gboard's strip of suggestions or tools), and a page left
+	// at the old height leaves a gap between the row and the keyboard, or
+	// the row behind it.)
+	const px = show && vv ? `${vv.height}px` : "";
+	if (document.body.style.height === px) return;
+	document.documentElement.style.height = px;
+	document.body.style.height = px;
 	keep();
 }
 if (phone) {
