@@ -1363,9 +1363,14 @@ lockdown_exec() (
             export "${var}_DESTDIR=/sw/.build/parts/$part"
         done
     fi
+    # The recipe's phase in a subshell of its own: a variable it sets
+    # stays its own, and can't be lockdown_exec's (bash's CHECK, whose
+    # loop "for t in run-glob-test ..." set t, the clock's start, to a
+    # test's name: took_step's $(( ... - run-extglob3 )) was "run:
+    # unbound variable", and a check that had passed failed).
     local t
     clock t
-    "$@"
+    ( "$@" )
     took_step "$t" "the recipe's $*"
 )
 
