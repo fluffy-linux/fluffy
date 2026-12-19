@@ -1309,6 +1309,130 @@ tool_env() {
     export PATH='/sw/*/bin'
 }
 
+# The compile cache (see NOTES, "A compile cache beside each package's
+# image"): with FLUFFY_CCACHE set, the phases of a build with a build
+# tool compile through ccache, the tool's (swbuild-pass1 NEEDS
+# ccache-pass1, swbuild ccache: so it is a mount of every such build, in
+# its recipe checksum), with the package's cache in
+# $checkout/work/ccache/PKG, which outlives the build: CI's step fills it
+# from the cache layer of the package's previous image and pushes it
+# beside the new one.  Never part of the image: a build without it (CI's
+# verify) must give the same bytes.  The host's tools (no SWBUILD) have
+# none.  The tool's ccache and ccache-name (its prefix command) are
+# copied into the work area at the build's start (work/ccache.bin,
+# work/ccache-name), since a phase's /sw holds its BUILD_NEEDS alone.
+# MAKE and INSTALL compile through it; CHECK runs as without it, as a
+# deferred check does (a test suite may test the compiler, or ccache).
+ccache_dir="" ccache_t0="" ccache_bin=/sw/.build/ccache/ccache
+ccache_on() {
+    test -n "$ccache_dir"
+}
+
+# ccache_links: with the compile cache, a phase's compilers made ccache
+# where they are: each compiler by one of these names in /sw's bin
+# directories has ccache bound over it, and its directory, as it was,
+# bound at /sw/.build/ccache/PKG, where ccache (CCACHE_PATH) finds the
+# compiler it stands for.  So a phase finds every compiler, and nothing
+# else, where it would without: a configure script that records a
+# compiler's path (Python's sysconfig) records the same one, and /sw
+# holds no package more (Python's configure looks through /sw/*; meson
+# uses a ccache it finds on PATH).
+ccache_links() {
+    local name d pkg
+    if ! ccache_on
+    then
+        return 0
+    fi
+    make_dirs /sw/.build/ccache
+    : > /sw/.build/ccache/ccache
+    : > /sw/.build/ccache/ccache-name
+    call mount "string:$work_dir/ccache.bin" string:/sw/.build/ccache/ccache "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+    call mount "string:$work_dir/ccache-name" string:/sw/.build/ccache/ccache-name "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+    for d in /sw/*/bin
+    do
+        for name in cc c++ gcc g++ "$HOSTTYPE"-fluffy-linux-gnu-{cc,c++,gcc,g++}
+        do
+            if ! test -x "$d/$name"
+            then
+                continue
+            fi
+            pkg="${d#/sw/}" pkg="${pkg%/bin}" pkg="${pkg//\//_}"
+            if ! test -d "/sw/.build/ccache/$pkg"
+            then
+                make_dirs "/sw/.build/ccache/$pkg"
+                call mount "string:$d" "string:/sw/.build/ccache/$pkg" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+            fi
+            call mount string:/sw/.build/ccache/ccache "string:$d/$name" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+        done
+    done
+}
+
+# ccache_zero: with the compile cache, its counters zeroed for a phase
+# (ccache_said).
+ccache_zero() {
+    if ccache_on
+    then
+        "$ccache_bin" --zero-stats > /dev/null
+    fi
+}
+
+# ccache_said PHASE: with the compile cache, after PHASE, how many of its
+# compiles were found in the cache, of how many.  After INSTALL, the
+# build's last, the entries this build didn't use are removed (a hit
+# refreshes its entry's time; ccache_t0, the build's start), and the
+# cache's size said: what the step publishes is the cache of this build
+# alone.
+ccache_said() {
+    local k v hit=0 miss=0 kib=0 size=""
+    if ! ccache_on
+    then
+        return 0
+    fi
+    if test "$1" == INSTALL
+    then
+        "$ccache_bin" --evict-older-than "$(( EPOCHSECONDS - ccache_t0 + 1 ))s" > /dev/null
+    fi
+    while IFS=$'\t' read -r k v
+    do
+        case "$k" in
+            direct_cache_hit|preprocessed_cache_hit) hit=$(( hit + v )) ;;
+            cache_miss) miss="$v" ;;
+            cache_size_kibibyte) kib="$v" ;;
+        esac
+    done < <("$ccache_bin" --print-stats)
+    if test "$1" == INSTALL
+    then
+        mib size $(( kib * 1024 ))
+    fi
+    log "swbuild: ${1,,}: the compile cache: $hit of $(( hit + miss )) compiles found${size:+, $size}"
+}
+
+# ccache_env: with the compile cache, ccache's settings: CCACHE_PATH, the
+# compilers' own directories (ccache_links), each run by ccache-name
+# (CCACHE_PREFIX) by its path in /sw, as without the cache (gcc finds
+# its programs and headers relative to the path it is run by, and records
+# them: the headers in debug information; GCC_EXEC_PREFIX would reorder
+# its search: perl's Config.pm differed); the compiler known by its
+# bytes (compiler_check=content: a rebuilt compiler that is byte for byte
+# the same keeps every entry); its type other than gcc (as gcc, ccache
+# adds -fdiagnostics-urls=always, which gcc records in DW_AT_producer:
+# another image); no size limit (the cache holds one package's
+# compiles, and the step keeps only this build's).
+ccache_env() {
+    local d path=""
+    if ! ccache_on
+    then
+        return 0
+    fi
+    for d in /sw/.build/ccache/*/
+    do
+        path+="${path:+:}${d%/}"
+    done
+    export CCACHE_PATH="$path" CCACHE_DIR="$ccache_dir" CCACHE_COMPILERCHECK=content \
+        CCACHE_PREFIX=/sw/.build/ccache/ccache-name CCACHE_PREFIX_CPP=/sw/.build/ccache/ccache-name \
+        CCACHE_COMPILERTYPE=other CCACHE_MAXSIZE=0
+}
+
 # phase_mounts PHASE DIR SUB: what a phase sees: /sw read-only, its
 # /sw/.build behind a tmpfs (writable only for INSTALL's DESTDIR, and each
 # part's NAME_DESTDIR, /sw/.build/parts/PART), /work
@@ -1323,6 +1447,7 @@ phase_mounts() {
     if test "$phase" == "INSTALL"
     then
         call mount string:tmpfs string:/sw/.build string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
+        ccache_links
         make_dirs "/sw/.build/destdir/sw/$mount_pkg"
         call mount "string:$work_dir/installed" "string:/sw/.build/destdir/sw/$mount_pkg" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
         local part name
@@ -1334,7 +1459,13 @@ phase_mounts() {
         done
         call mount string:none string:/sw/.build "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
     else
-        call mount string:tmpfs string:/sw/.build string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV | MS_RDONLY ))" string:mode=0555
+        call mount string:tmpfs string:/sw/.build string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0555
+        ccache_links
+        call mount string:none string:/sw/.build "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
+    fi
+    if ccache_on
+    then
+        call mount "string:$ccache_dir" "string:$ccache_dir" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     fi
     local dir=/work
     if test -n "$sub"
@@ -1381,7 +1512,7 @@ lockdown_exec() (
         *) fatal "phase $1 starts outside $src_root: $wd" ;;
     esac
     case "$1" in
-        CHECK) mkdir -p "$work_dir/test-results" "$work_dir/test-work" ;;
+        CHECK) mkdir -p "$work_dir/test-results" "$work_dir/test-work"; ccache_dir="" ;;
         INSTALL) mkdir -p "$work_dir/installed" "${recipe_parts[@]/#/$work_dir/parts/}" ;;
     esac
     sandbox_tools "${BUILD_NEEDS[@]}"
@@ -1392,6 +1523,7 @@ lockdown_exec() (
     call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
     call setresuid "uint32:$SUDO_UID" "uint32:$SUDO_UID" "uint32:$SUDO_UID"
     sandbox_env
+    ccache_env
     if test "$1" == "INSTALL"
     then
         export DESTDIR=/sw/.build/destdir
@@ -1409,8 +1541,10 @@ lockdown_exec() (
     # unbound variable", and a check that had passed failed).
     local t
     clock t
+    ccache_zero
     ( "$@" )
     took_step "$t" "the recipe's $*"
+    ccache_said "$1"
 )
 
 # image_exec STEP [ARG...]: STEP ARGs, as root, in a sandbox
@@ -1866,6 +2000,15 @@ build_single_pkg() {
         then
             check_tree
             exit 0
+        fi
+        # The compile cache: a build tool's builds, but a deferred
+        # check's (ccache_on).
+        if test -n "${FLUFFY_CCACHE:-}" && test -n "$SWBUILD"
+        then
+            ccache_dir="$work_dir/ccache/$pkg" ccache_t0="$EPOCHSECONDS"
+            mkdir -p "$ccache_dir"
+            cp /sw/ccache/bin/ccache "$work_dir/ccache.bin"
+            cp /sw/ccache/libexec/ccache-name "$work_dir/ccache-name"
         fi
         run_phase PREPARE fetch_sources
         cd "$src_dir"
