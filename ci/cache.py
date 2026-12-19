@@ -104,6 +104,19 @@ may delete a tag it names.  The file is read only if it is root's
 and no one else can write it (a planted .checked tag would skip a
 package's tests), and a line that doesn't match is skipped.
 
+The compile cache (see NOTES, "A compile cache beside each package's
+image"): a build step builds with FLUFFY_CCACHE set, its package's cache,
+swbuild's work/ccache/PKG, taken first from its previous image: PKG's
+row in the branch's last world of the build's mode (natively native-1;
+cross, the branch's cross world, <branch>.<platform>.cross), whose
+vetted manifest carries it as a second layer
+(application/vnd.fluffy.ccache.v1.tar+zstd) beside the image; none
+there, an empty cache.  The cache this build leaves is pushed as the
+same layer of its .built manifest.  Nothing else reads it: an image is
+its manifest's first layer everywhere (Registry.digest, libfluffy), and
+the cache is never compared.  A verify build takes none, which proves
+that the cache changed no image.
+
 A verify build's build step (FLUFFY_VERIFY=1; see ci/pipeline.py)
 publishes nothing: swbuild builds PKG again even when its image is cached
 (swbuild build --rebuild), and the image is compared with the one PKG's
@@ -113,11 +126,13 @@ REPRODUCED.  Another: the step fails, the image built kept as its artifact
 compared with the vetted image's.
 
 Environment: FLUFFY, CROSS, FLUFFY_VERIFY, FLUFFY_CI_ROUND (converge,
-converged); FLUFFY_CACHE_REGISTRY and a
+converged); BUILDKITE_BRANCH (a cross build's compile cache);
+FLUFFY_CACHE_REGISTRY and a
 readable FLUFFY_CACHE_TOKEN_FILE.  Run as root; unsettled and converged
 as anyone, with no token.
 """
 import concurrent.futures
+import json
 import os
 import re
 import shutil
@@ -129,7 +144,7 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
-from fluffyci import REPO, fstab, plan, registry  # noqa: E402
+from fluffyci import REPO, fstab, plan, registry, world  # noqa: E402
 
 # swbuild's store, the checkout's work/sw (its /var/sw, where its lines
 # say the images are): the images, by name, the build's lines, the
@@ -143,6 +158,10 @@ VERIFY = os.environ.get("FLUFFY_VERIFY") == "1"
 # The converge build's round: 2, or 3, the last (ci/step).
 ROUND = 3 if os.environ.get("FLUFFY_CI_ROUND") == "3" else 2
 POOL = 8  # registry requests at once, for a recipe's images (lang's 210 packs)
+# swbuild's compile caches, one directory per package (FLUFFY_CCACHE), and
+# their layer's media type.
+CCACHE = os.path.join(REPO, "work", "ccache")
+CCACHE_TYPE = "application/vnd.fluffy.ccache.v1.tar+zstd"
 
 
 def each(f, items):
@@ -200,19 +219,23 @@ class Cache(registry.Registry):
                 pass
         return d
 
-    def push(self, path, tag, artifact_type, sha256):
-        """path, whose sha256 is sha256, as the tag's single layer, unless
+    def push(self, path, tag, artifact_type, sha256, ccache=None):
+        """path, whose sha256 is sha256, as the tag's first layer, unless
         the tag is there already (there: as that image, or fatal; with
-        sha256 None, as any, which is kept)."""
+        sha256 None, as any, which is kept); ccache, a compile cache's
+        tar (ccache_pack) beside path, its second."""
         if self.there(tag, sha256):
             log(f"{tag} is there already" + ("" if sha256 else ": kept as it is"))
             return
         d, f = os.path.split(path)
+        files = [f"{f}:application/vnd.fluffy.erofs"]
+        if ccache:
+            files.append(f"{os.path.relpath(ccache, d)}:{CCACHE_TYPE}")
         t = time.monotonic()
-        if not self.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}",
-                          f"{f}:application/vnd.fluffy.erofs"], cwd=d):
+        if not self.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}", *files], cwd=d):
             fatal(f"cache: could not publish {tag}")
-        log(f"published {tag}: {mib(os.path.getsize(path))}, {time.monotonic() - t:.1f} s")
+        size = sum(os.path.getsize(x) for x in [path] + ([ccache] if ccache else []))
+        log(f"published {tag}: {mib(size)}{' with its compile cache' if ccache else ''}, {time.monotonic() - t:.1f} s")
 
 
 def swbuild(*args):
@@ -266,10 +289,82 @@ def found(cache, l, tag):
     return bool(d)
 
 
+def previous(cache, worlds, name):
+    """name's row in the branch's last world of the build's mode (its
+    previous image), or None: natively native-1 (or converge's round
+    before), pinned; cross, the branch's cross world, fetched and
+    verified (none yet: None)."""
+    files = dict(zip(worlds[::2], worlds[1::2]))
+    path = files.get("--round-1") or files.get("--native-1")
+    if "CROSS" in os.environ:
+        tag = world.branch_tag(os.environ.get("BUILDKITE_BRANCH", ""), "cross", world.platform("machine-world"))
+        status, _, _ = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+        if status == 404:
+            return None
+        if status != 200:
+            fatal(f"cache: GET manifest {tag}: HTTP {status}")
+        path = os.path.join(CCACHE, "cross.fstab")
+        # (A world of another format, an older one's: as none, as
+        # ci/worlds.py's pin takes it.)
+        if not world.get(cache, tag, path):
+            if os.path.exists(path) and world.format_of(path) not in (None, world.FORMAT_N):
+                log(f"compile cache: {tag} is a world of format {world.format_of(path)}, not {world.FORMAT_N}: as none")
+                return None
+            fatal(f"cache: {tag} is not a world manifest signed by a trusted key")
+    return fstab.by_package(path).get(name) if path else None
+
+
+def ccache_take(cache, worlds, name):
+    """name's compile cache, swbuild's CCACHE/name, as its previous
+    image's manifest carries it (previous: vetted, the tag a world's
+    row names), the build user's; empty when there is none.  Whatever
+    an earlier step on the agent left there goes first.  Said in one
+    line."""
+    d = os.path.join(CCACHE, name)
+    shutil.rmtree(CCACHE, ignore_errors=True)
+    os.makedirs(d)
+    t = time.monotonic()
+    l, layer = previous(cache, worlds, name), None
+    if l:
+        tag = registry.recipe_tag(l["recipe"])
+        status, _, body = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+        if status not in (200, 404):
+            fatal(f"cache: GET manifest {tag}: HTTP {status}")
+        if status == 200:
+            layer = next((x for x in json.loads(body).get("layers") or [] if x.get("mediaType") == CCACHE_TYPE), None)
+    if layer:
+        tz = d + ".tar.zst"
+        cache.blob(layer["digest"], tz)
+        if subprocess.run(["tar", "--zstd", "--no-same-owner", "-C", d, "-xf", tz]).returncode:
+            fatal(f"cache: {name}'s compile cache, {layer['digest']}, doesn't unpack")
+        os.remove(tz)
+    subprocess.run(["chown", "-R", f"{os.environ['SUDO_UID']}:{os.environ['SUDO_GID']}", d], check=True)
+    if layer:
+        log(f"compile cache: {name}'s previous image's, {mib(layer['size'])}, {time.monotonic() - t:.1f} s")
+    else:
+        log(f"compile cache: {name}'s previous image has none ({l['image'] if l else 'no previous image'}): empty")
+
+
+def ccache_pack(name):
+    """name's compile cache, as the build left it (swbuild keeps only
+    what it used), as a tar for its image's manifest (CCACHE/name.tar.zst):
+    sorted, numeric owners 0 (the times stay: ccache's eviction reads
+    them)."""
+    d, tz = os.path.join(CCACHE, name), os.path.join(CCACHE, name + ".tar.zst")
+    r = subprocess.run(f"tar --sort=name --numeric-owner --owner=0 --group=0 -C '{d}' -cf - . | zstd -q -3 -T0 -o '{tz}'",
+                       shell=True)
+    if r.returncode:
+        fatal(f"cache: {name}'s compile cache doesn't pack")
+    return tz
+
+
 def build(cache, worlds, recipe, before=None):
     """before, converge's: the lines of PKG's packages in the round
     before's world (own), which their images must be."""
     name = os.path.basename(recipe)
+    if not VERIFY:
+        ccache_take(cache, worlds, name)
+        os.environ["FLUFFY_CCACHE"] = "1"
     swbuild("build", "--defer-check", "--resolve-unvetted", *(["--rebuild"] if VERIFY else []), *worlds, recipe)
     lines = own(name)
     l = lines[name]
@@ -310,10 +405,13 @@ def build(cache, worlds, recipe, before=None):
         # image is: it is kept, whatever its digest (a retried step's, say).
         if os.path.exists(TREE):
             cache.push(TREE, registry.recipe_tag(l["recipe"], "tree"), "application/vnd.fluffy.tree.v1", None)
-        each(lambda px: cache.push(image_file(px[1]), tag(name, *px, "built"), "application/vnd.fluffy.image.v1", px[1]["image"]),
+        cc = ccache_pack(name)
+        each(lambda px: cache.push(image_file(px[1]), tag(name, *px, "built"), "application/vnd.fluffy.image.v1", px[1]["image"],
+                                   cc if px[0] == name else None),
              lines.items())
     if os.path.exists(TREE):
         os.remove(TREE)
+    shutil.rmtree(CCACHE, ignore_errors=True)
     if before:
         for p, x in lines.items():
             if x["image"] == before[p]["image"]:
