@@ -16,6 +16,8 @@ checkout="$here"
 shopt -u sourcepath
 
 CLONE_NEWNET=0x40000000 # unshare: a network namespace of our own
+CLOSE_RANGE_CLOEXEC=4 # close_range: the fds kept, each made close-on-exec
+FD_MAX=4294967295 # close_range: the last fd, ~0U, every fd from the first
 
 # bring_up_lo's: a socket(AF_INET, SOCK_DGRAM) to ioctl SIOCGIFFLAGS and
 # SIOCSIFFLAGS on, with a struct ifreq (IFREQ_SIZE bytes, its flags a
@@ -1175,12 +1177,21 @@ make_dirs() {
 # A phase runs in a sandbox of its own, entered in steps:
 #
 # sandbox_ns: root again, in new network and mount namespaces, lo up, /
-# private: the sandbox's own, its mounts gone with it.
+# private: the sandbox's own, its mounts gone with it; and every fd past
+# 0, 1 and 2 close-on-exec, so that what the sandbox runs gets those
+# three alone.  An fd open here is one swbuild inherited or holds: the
+# host's libcurl makes its sockets without close-on-exec before 8.19
+# (its multi handle's pipe before 8.14), and libfluffy keeps its
+# connections for the next request, so every program a phase ran held
+# the cache's connections to the registry, past the network namespace
+# (build 351: lsfd's --inet tests listed them; bash's vredir6.sub found
+# fds 3 to 5 taken).
 sandbox_ns() {
     as_root
     call unshare "int:$(( CLONE_NEWNET | CLONE_NEWNS ))"
     bring_up_lo
     call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+    call close_range uint32:3 "uint32:$FD_MAX" "int:$CLOSE_RANGE_CLOEXEC"
 }
 
 # sandbox_tools TOOL...: in a sandbox (sandbox_ns), /sw exactly TOOLs
