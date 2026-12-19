@@ -1487,13 +1487,15 @@ clear_work() (
 )
 
 # How swbuild makes an erofs image (mkfs.erofs), the same everywhere:
-# 4 KiB blocks; zstd at level 15 in clusters of up to 128 KiB, files'
-# tails packed into the clusters (ztailpacking) and small files and
-# tails together into a packed inode (fragments); no -Ededupe, which
-# turns mkfs.erofs's threads off for 0.6% (NOTES, "Packages are erofs
-# images").
+# 4 KiB blocks; zstd at level 15 in clusters of up to 128 KiB, each
+# file compressed on its own: upstream's plain path, nothing packed
+# across files or into clusters' tails (no -Eztailpacking, -Efragments
+# or -Ededupe: the user, 2026-12-19, after a corrupt image: "Let's go
+# back to stock and not mess with files image formats.  At this point I
+# just want to get a stable working system"; "Go with the most generic
+# common supported version"; NOTES, "Packages are erofs images").
 erofs_block=(-b4096)
-erofs_zip=(-zzstd,level=15 -C131072 -Eztailpacking,fragments)
+erofs_zip=(-zzstd,level=15 -C131072)
 
 # link_duplicates DIR: the files of DIR of the same bytes and mode made
 # one file, by hard links: stored once in the image (make_images), as
