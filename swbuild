@@ -1412,14 +1412,18 @@ ccache_said() {
 # (CCACHE_PREFIX) by its path in /sw, as without the cache (gcc finds
 # its programs and headers relative to the path it is run by, and records
 # them: the headers in debug information; GCC_EXEC_PREFIX would reorder
-# its search: perl's Config.pm differed); the compiler known by its
-# bytes (compiler_check=content: a rebuilt compiler that is byte for byte
-# the same keeps every entry); its type other than gcc (as gcc, ccache
+# its search: perl's Config.pm differed); the compiler known by the
+# images it is made of (compiler_check=string:, ccache_toolchain): every
+# package mounted in /sw with a compiler or an assembler, gcc's (driver,
+# cc1, specs) and binutils' (as), by its image's name, which is its
+# sha256: content would hash the driver alone, and a gcc that changed
+# only cc1 would reuse objects cc1 never made; an image that is byte for
+# byte the same keeps every entry; its type other than gcc (as gcc, ccache
 # adds -fdiagnostics-urls=always, which gcc records in DW_AT_producer:
 # another image); no size limit (the cache holds one package's
 # compiles, and the step keeps only this build's).
 ccache_env() {
-    local d path=""
+    local d path="" toolchain
     if ! ccache_on
     then
         return 0
@@ -1428,9 +1432,69 @@ ccache_env() {
     do
         path+="${path:+:}${d%/}"
     done
-    export CCACHE_PATH="$path" CCACHE_DIR="$ccache_dir" CCACHE_COMPILERCHECK=content \
+    ccache_toolchain toolchain
+    if test "$phase_now" == MAKE
+    then
+        log "swbuild: make: the compile cache keyed on: $toolchain"
+    fi
+    export CCACHE_PATH="$path" CCACHE_DIR="$ccache_dir" CCACHE_COMPILERCHECK="string:$toolchain" \
         CCACHE_PREFIX=/sw/.build/ccache/ccache-name CCACHE_PREFIX_CPP=/sw/.build/ccache/ccache-name \
         CCACHE_COMPILERTYPE=other CCACHE_MAXSIZE=0
+}
+
+# ccache_toolchain VAR: into VAR, the images of the packages mounted in
+# /sw that hold a compiler or an assembler (bin/gcc, cc, as, or the
+# triplet's gcc, cc, as), each "MOUNT=IMAGE", sorted, space-separated:
+# read from /proc/self/mountinfo, the image file each /sw mount is made
+# from (its name carries its sha256).  Fatal with none: the cache then
+# keys on nothing that changes with the compiler.
+ccache_toolchain() {
+    local -n out="$1"
+    local id parent dev root mnt rest fs src name
+    local -a found=()
+    local LC_ALL=C
+    while read -r id parent dev root mnt rest
+    do
+        if [[ "$mnt" != /sw/* || "$mnt" == /sw/.build* ]]
+        then
+            continue
+        fi
+        rest="${rest#* - }"
+        read -r fs src _ <<< "$rest"
+        if test "$fs" != erofs
+        then
+            continue
+        fi
+        for name in gcc cc as "$HOSTTYPE"-fluffy-linux-gnu-{gcc,cc,as}
+        do
+            if test -x "$mnt/bin/$name"
+            then
+                found+=("$mnt=${src##*/}")
+                break
+            fi
+        done
+    done < /proc/self/mountinfo
+    if (( ${#found[@]} == 0 ))
+    then
+        fatal "the compile cache: no compiler or assembler among /sw's mounts"
+    fi
+    # (Sorted in bash, byte order, an insertion sort of a few: a phase's
+    # /sw may hold no sort.)
+    local i j x
+    for (( i = 1; i < ${#found[@]}; i++ ))
+    do
+        x="${found[i]}"
+        for (( j = i - 1; j >= 0; j-- ))
+        do
+            if ! [[ "${found[j]}" > "$x" ]]
+            then
+                break
+            fi
+            found[j + 1]="${found[j]}"
+        done
+        found[j + 1]="$x"
+    done
+    out="${found[*]}"
 }
 
 # phase_mounts PHASE DIR SUB: what a phase sees: /sw read-only, its
