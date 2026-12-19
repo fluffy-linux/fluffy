@@ -1,0 +1,51 @@
+# ccache's and ccache-pass1's: the build they share, from ccache's
+# source with xxHash's and zstd's beside it (ARCHIVES' xxhash and zstd),
+# and ccache-name (ccache-name.c beside the recipe), the compile cache's
+# prefix command, which swbuild runs the compilers by.
+#
+# ccache_version: the version ccache --version says.  cmake/
+# CcacheVersion.cmake takes it from a line git archive fills in
+# (export-subst: the commit and the refs naming it), and swbuild's store
+# names the commit by refs of its own, which differ from store to store:
+# the line is written as git archive would write it from upstream's tag.
+ccache_version() {
+    sed -i "s/^set(version_info .*/set(version_info \"${ARCHIVES[0]} tag: v$VERSION\")/" cmake/CcacheVersion.cmake
+    grep -q "^set(version_info \"${ARCHIVES[0]} tag: v$VERSION\")" cmake/CcacheVersion.cmake
+}
+
+# ccache_configure ARG...: cmake's configuration, both builds' and then
+# ARGs.  A release build, static (STATIC_LINK: libstdc++ and libgcc;
+# -static: glibc too), installed in /sw/ccache; no documentation; the
+# file cache only (no Redis or HTTP storage: a build here has no network,
+# and the cache is a directory).  xxHash and zstd as ccache's own build of
+# them (DEP_*=DOWNLOAD, whose FetchContent takes the source directory
+# given instead of downloading), blake3, fmt and tl-expected bundled
+# (DEPS=LOCAL).
+ccache_configure() {
+    ccache_version
+    cmake -S . -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/sw/ccache \
+        -DCMAKE_EXE_LINKER_FLAGS=-static \
+        -DSTATIC_LINK=ON \
+        -DDEPS=LOCAL \
+        -DDEP_XXHASH=DOWNLOAD \
+        -DDEP_ZSTD=DOWNLOAD \
+        -DFETCHCONTENT_SOURCE_DIR_XXHASH=$PWD/../xxhash \
+        -DFETCHCONTENT_SOURCE_DIR_ZSTD=$PWD/../zstd \
+        -DREDIS_STORAGE_BACKEND=OFF \
+        -DHTTP_STORAGE_BACKEND=OFF \
+        -DENABLE_DOCUMENTATION=OFF \
+        "$@"
+}
+
+# ccache_name: ccache-name, static, as ccache is, into build/.
+ccache_name() {
+    gcc -static -O2 -Wall -Wextra -Werror -o build/ccache-name ../ccache-name.c
+}
+
+# ccache_install: ccache, and ccache-name in libexec.
+ccache_install() {
+    make -C build install
+    install -v -D -m 0755 build/ccache-name $DESTDIR/sw/ccache/libexec/ccache-name
+}

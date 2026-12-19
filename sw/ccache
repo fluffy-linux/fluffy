@@ -1,0 +1,117 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.14.4
+XXHASH_VERSION=0.8.4
+ZSTD_VERSION=1.5.7
+DOCTEST_VERSION=2.5.3
+
+# The native build's compile cache, which its build tool, swbuild,
+# brings to every phase (see NOTES, "A compile cache beside each
+# package's image"); ccache-pass1 is the cross build's.  Static, with
+# xxHash and zstd compiled in from their sources and nothing in NEEDS, as
+# ccache-pass1 is (ccache.common): a phase mounts it beside its
+# BUILD_NEEDS, and it must bring nothing else there.
+#
+# Built straight from Fluffy's branches (upstream's v4.14.4, v0.8.4,
+# v1.5.7 and v2.5.3 tags): swbuild fetches the pinned commits with git.
+# doctest, a header, is the unit tests' framework.
+ARCHIVES=(
+    e85c3432d7f3bed7a8da6646ca11bd7e3853c5ba https://github.com/fluffy-linux/ccache.git#refs/heads/fluffy/v$VERSION
+    c87183a77d67f7d37e3d2d1b7eaac5e7c695e4f0 https://github.com/fluffy-linux/xxhash.git#refs/heads/fluffy/v$XXHASH_VERSION xxhash
+    47e70f96b26f7c5eba829ee3f111af5213231e79 https://github.com/fluffy-linux/zstd.git#refs/heads/fluffy/v$ZSTD_VERSION zstd
+    45fbc469dd4cf4e99a7b3a287a8e57d3bbd253bfc25577dbcb0875929cd6a544 file://ccache-name.c
+    2d0a9359a60c51affe2a9bebb1be1dca47868151 https://github.com/fluffy-linux/doctest.git#refs/heads/fluffy/v$DOCTEST_VERSION doctest
+)
+
+# Cross, the final libstdcpp: libstdcpp-pass1 has no threads (std::mutex),
+# which ccache uses.  The test suite is bash scripts that run the
+# compiler, with coreutils, diffutils, findutils, grep and sed, and perl
+# (test/run's find_compiler).
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash-pass1
+        binutils-pass2
+        cmake
+        coreutils-pass1
+        diffutils-pass1
+        findutils-pass1
+        gawk-pass1
+        gcc-pass2
+        glibc
+        grep-pass1
+        libgcc
+        libstdcpp
+        linux-headers
+        make-pass1
+        perl-pass1
+        sed-pass1
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        binutils
+        cmake
+        coreutils
+        diffutils
+        findutils
+        gawk
+        gcc
+        glibc
+        grep
+        libgcc
+        libstdcpp
+        linux-headers
+        make
+        perl
+        sed
+    )
+fi
+
+source ccache.common
+source config_shell.common
+source drop.common
+
+# The tests write shell scripts that start #!/bin/sh (fake compilers, the
+# unit tests' command.sh), and Fluffy has no /bin/sh: bash's sh.
+MAKE() {
+    config_shell
+    sed -i 's|#!/bin/sh|#!/sw/bash/bin/sh|' unittest/test_hashutil.cpp test/run test/suites/*.bash
+    ccache_configure -DDOCTEST_INCLUDE_DIR=$PWD/../doctest
+    make -C build -j$(nproc)
+    ccache_name
+}
+
+# The unit tests and the test suite (ctest), on gcc.  The suites for
+# compilers or storage Fluffy hasn't (clang, nvcc, Redis, HTTP) say they
+# are skipped (125).  Left out: the nine that compare object files with
+# elfutils' eu-elfcmp, which Fluffy's libelf doesn't install (it builds
+# elfutils' libelf alone): base, depend, direct, fileclone, hardlink,
+# masquerading, no_compression, pch, split_dwarf (owed: elfcmp in a
+# package of its own).  ccache searches PATH itself, entry by entry, and
+# Fluffy's PATH is a glob(GLOB_PATHS) list (/sw/*/bin): its tests run with
+# the directories it names, one by one.  (swbuild gives ccache its
+# compilers' directories so, CCACHE_PATH; a fork commit searching PATH as
+# execvp does, as CMake's, is owed.)
+CHECK() {
+    config_shell
+    local d path=""
+    for d in /sw/*/bin
+    do
+        path+="${path:+:}$d"
+    done
+    PATH="$path" CC=gcc ctest --test-dir build -j$(nproc) --output-on-failure \
+        -E '^test\.(base|depend|direct|fileclone|hardlink|masquerading|no_compression|pch|split_dwarf)$'
+}
+
+INSTALL() {
+    config_shell
+    ccache_install
+    drop_docs $DESTDIR/sw/ccache
+    drop_debug $DESTDIR/sw/ccache
+}

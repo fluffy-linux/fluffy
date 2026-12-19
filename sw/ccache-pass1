@@ -1,0 +1,43 @@
+source host-build
+
+VERSION=4.14.4
+XXHASH_VERSION=0.8.4
+ZSTD_VERSION=1.5.7
+
+# The cross build's compile cache, which its build tool, swbuild-pass1,
+# brings to every phase (see NOTES, "A compile cache beside each
+# package's image"); sw/ccache is the native build's.  Built with the
+# host's tools, cmake among them (host-build's untracked tools: NOTES,
+# "host-build stays the seed"), and static, as swbuild's work/swmount is:
+# it runs in FLUFFY's root as it is.  Not with gcc-pass1: its thread
+# model is single, and libstdcpp-pass1 has no std::mutex, which ccache
+# uses.
+#
+# Built straight from Fluffy's branches (upstream's v4.14.4, v0.8.4 and
+# v1.5.7 tags): swbuild fetches the pinned commits with git.  With
+# xxHash and zstd compiled in from their sources (ccache's FetchContent,
+# pointed at ../xxhash and ../zstd) and its bundled blake3, fmt and
+# tl-expected, and nothing else: a phase mounts this package beside its
+# BUILD_NEEDS, and with NEEDS it would bring them too (a libzstd that
+# zstd-aware configure scripts find, a libstdc++ that makes a C++
+# compiler work), changing what the phase builds.
+ARCHIVES=(
+    e85c3432d7f3bed7a8da6646ca11bd7e3853c5ba https://github.com/fluffy-linux/ccache.git#refs/heads/fluffy/v$VERSION
+    c87183a77d67f7d37e3d2d1b7eaac5e7c695e4f0 https://github.com/fluffy-linux/xxhash.git#refs/heads/fluffy/v$XXHASH_VERSION xxhash
+    47e70f96b26f7c5eba829ee3f111af5213231e79 https://github.com/fluffy-linux/zstd.git#refs/heads/fluffy/v$ZSTD_VERSION zstd
+    45fbc469dd4cf4e99a7b3a287a8e57d3bbd253bfc25577dbcb0875929cd6a544 file://ccache-name.c
+)
+
+source ccache.common
+source drop.common
+
+MAKE() {
+    ccache_configure -DENABLE_TESTING=OFF
+    make -C build -j$(nproc)
+    ccache_name
+}
+
+INSTALL() {
+    ccache_install
+    drop_docs $DESTDIR/sw/ccache
+}
