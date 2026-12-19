@@ -564,7 +564,7 @@ worlds() {
     then
         # A seeded build's native-1: the seed's world (seed_world).
         agent /dev/null "$tmp/worlds/seed.got" meta-data get "${native_build[@]}" "seed:world"
-        python3 -I ci/rows.py "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got"
+        python3 -I ci/rows.py --world "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got"
     fi
     world_args
 }
@@ -572,13 +572,15 @@ worlds() {
 # seed_world: the seeded-plan step's: the seed's world, every seed
 # package's row (as world_rows takes a native world's), stored as the
 # meta-data seed:world, and as this plan's native-1 (in place of the
-# one pinned, if any: world_args passes it on).
+# one pinned, if any: world_args passes it on), headed by the world
+# format's line (rows.py --world), else swbuild takes it for an older
+# world's and not at all.
 seed_world() {
     local ns_was="$ns"
     ns="seed:"
     world_rows
     ns="$ns_was"
-    cp "$tmp/in" "$tmp/worlds/native-1.fstab"
+    python3 -I ci/rows.py --world "$tmp/worlds/native-1.fstab" "$tmp/in"
     agent "$tmp/worlds/native-1.fstab" /dev/null meta-data set "seed:world"
 }
 

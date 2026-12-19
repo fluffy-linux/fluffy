@@ -6,6 +6,12 @@ replaced whole, with no comment: so that a step's rows are the same
 whatever order they came in.  Through libmount (fluffyci.fstab), as every
 fstab ci/ reads and writes.  Two different lines of one image are fatal.
 
+rows.py --world OUT FSTAB...: as OUT FSTAB..., headed by this world
+format's first line ("# fluffy-world N", fluffyci.world.FORMAT): a
+seeded build's native-1, the seed's world, which swbuild and libfluffy
+take only of the current format (a file with no such line is format -1:
+"not taken, as at bootstrap", build 356's seeded plan).
+
 rows.py --split FSTAB DIR PKG...: each PKG's line in FSTAB (the one
 naming its image: fluffyci.fstab.by_package) as the fstab DIR/PKG,
 alone: the row CI stores for it.
@@ -30,16 +36,17 @@ import sys
 
 # (-I leaves the script's directory off sys.path.)
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from fluffyci import fatal, fstab, plan  # noqa: E402
+from fluffyci import fatal, fstab, plan, world  # noqa: E402
 
 
-def merge(out, paths, rows=()):
-    """The lines of the fstabs paths, and rows, each once, as out."""
+def merge(out, paths, rows=(), intro=""):
+    """The lines of the fstabs paths, and rows, each once, as out, after
+    intro."""
     by_file = {}
     for path, row in [(p, r) for p in paths for r in fstab.lines(p)] + [("", r) for r in rows]:
         if by_file.setdefault(row["source"], row) != row:
             fatal(f"rows: two lines of {row['source']} ({path or 'over'})")
-    fstab.write(out, [by_file[s] for s in sorted(by_file)])
+    fstab.write(out, [by_file[s] for s in sorted(by_file)], intro)
 
 
 def over(out, base, paths):
@@ -83,9 +90,12 @@ def own(plan_file, pkg):
 
 
 def main(args):
-    usage = (f"Usage: {sys.argv[0]} OUT FSTAB... | --split FSTAB DIR PKG... | --over OUT BASE FSTAB... "
+    usage = (f"Usage: {sys.argv[0]} OUT FSTAB... | --world OUT FSTAB... | --split FSTAB DIR PKG... "
+             "| --over OUT BASE FSTAB... "
              "| --of PLAN PKG... | --own PLAN PKG | --every PLAN | --from-cross PLAN")
-    if args[:1] == ["--split"] and len(args) >= 3:
+    if args[:1] == ["--world"] and len(args) >= 2:
+        merge(args[1], args[2:], intro=world.FORMAT + "\n")
+    elif args[:1] == ["--split"] and len(args) >= 3:
         split(args[1], args[2], args[3:])
     elif args[:1] == ["--over"] and len(args) >= 4:
         over(args[1], args[2], args[3:])
