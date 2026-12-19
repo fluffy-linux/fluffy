@@ -523,6 +523,34 @@ store_ref() {
     fi
 }
 
+# store_fetch URL REF LOCAL_REF: URL's REF into the store as LOCAL_REF,
+# shallow, tried up to four times, 15, 30 and 60 s apart: GitHub drops
+# connections now and then (a night of builds 350-352, 2026-12-18: a
+# dozen fetches refused, timed out or cut mid-transfer; the user: "Maybe
+# we should put some retries in for network operations").  Each failed
+# try is said, after git's own words; the fourth fails the build, as an
+# outage should.  A transfer stalled below 1 KB/s for a minute is given
+# up (git's low-speed limit), so that a try doesn't hang; a connection
+# that never opens takes curl's own five minutes.
+store_fetch() {
+    local try wait
+    for try in 1 2 3 4
+    do
+        if store_git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+            fetch --quiet --no-tags --depth=1 -- "$1" "+$2:$3"
+        then
+            return 0
+        fi
+        if test "$try" = 4
+        then
+            fatal "$1: $2 not fetched in 4 tries"
+        fi
+        wait=$(( 15 << (try - 1) ))
+        log "swbuild: $1: $2 not fetched (try $try of 4); again in $wait s"
+        sleep "$wait"
+    done
+}
+
 fetch_git() {
     local want="$1" url="$2" repo ref local_ref got
     if [[ ! "$url" =~ ^$git_repo_re#refs/(heads|tags)/[^#]+$ ]]
@@ -544,7 +572,7 @@ fetch_git() {
         then
             fatal "$url was fetched as $got, but the recipe pins $want: tags never move"
         fi
-        store_git fetch --quiet --no-tags --depth=1 -- "$repo" "+$ref:$local_ref"
+        store_fetch "$repo" "$ref" "$local_ref"
         got="$(store_git rev-parse --quiet --verify "$local_ref" || true)"
         if test "$got" != "$want"
         then
@@ -666,7 +694,7 @@ fetch_git_submodules() {
         store_ref local_ref "$url" "commits/$sub"
         if ! store_git rev-parse --quiet --verify "$local_ref" > /dev/null
         then
-            store_git fetch --quiet --no-tags --depth=1 -- "$url" "+$sub:$local_ref"
+            store_fetch "$url" "$sub" "$local_ref"
         fi
         if test "$(store_git rev-parse --quiet --verify "$local_ref^{commit}")" != "$sub"
         then
