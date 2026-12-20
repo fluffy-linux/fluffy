@@ -2,7 +2,7 @@
 # ci/unkernel-boot-test: Unkernel's boot test, of a seed made from a
 # world as ci/unkernel-seed makes it, in either of its modes, as root.
 #
-# Usage: sudo ci/unkernel-boot-test [--world TAG | --deploy] OUT
+# Usage: sudo ci/unkernel-boot-test [--world TAG [--source TAG] [--add PKG] | --deploy] OUT
 #
 # The seed of unkernel-system, made by ci/unkernel-seed in the mode given
 # (its own flags, passed on as they are) into OUT/seed, and kept there
@@ -31,6 +31,14 @@
 # (commit-<commit>.unkernel, the commit the seed's seed.json names),
 # which never moves: TAG, a branch's, may move between the two.
 #
+# A light world's TAG (.light: ci/promote.py's light worlds), OUT/root
+# from its commit's light world (commit-<commit>.unkernel.light).
+# --source, ci/unkernel-seed's: where the seed's source points.  --add
+# PKG (the light lane's test, its seed's source the world tested), the
+# boot's network the real one and PKG added and removed by the seed's own
+# swctl (ci/unkernel-boot.mjs --add), with more time for the boot (40
+# minutes, not 15).
+#
 # --deploy: the seed is the store's lines' (work/sw/fstab: a build's own
 # unkernel-world's rows, as the boot tests take them, before it is
 # promoted), CI's unkernel-boot-test step (ci/step), its seed, data
@@ -48,18 +56,20 @@ die() { echo "unkernel-boot-test: $*" >&2; exit 1; }
 say() { echo "unkernel-boot-test: $*" >&2; }
 usage() { sed -n '/^# Usage:/{s/^# //; p}' "$0" >&2; exit 2; }
 
-TAG="" DEPLOY=""
+TAG="" DEPLOY="" SOURCE="" ADD=""
 while test $# -gt 0
 do
     case "$1" in
         --world) TAG="${2:?}"; shift 2 ;;
+        --source) SOURCE="${2:?}"; shift 2 ;;
+        --add) ADD="${2:?}"; shift 2 ;;
         --deploy) DEPLOY=1; shift ;;
         -h|--help) usage ;;
         -*) usage ;;
         *) break ;;
     esac
 done
-if test $# -ne 1 || { test -n "$TAG" && test -n "$DEPLOY"; }
+if test $# -ne 1 || { test -n "$TAG" && test -n "$DEPLOY"; } || { test -n "$DEPLOY$ADD$SOURCE" && test -z "$TAG"; }
 then
     usage
 fi
@@ -71,6 +81,16 @@ then
 elif test -n "$TAG"
 then
     mode=(--world "$TAG")
+    if test -n "$SOURCE"
+    then
+        mode+=(--source "$SOURCE")
+    fi
+fi
+# The boot's (ci/unkernel-boot.mjs's) own flags, and its time.
+boot=() secs=900
+if test -n "$ADD"
+then
+    boot=(--add "$ADD") secs=2400
 fi
 if test "$(id -u)" != "0"
 then
@@ -129,7 +149,12 @@ else
     # ci/unkernel-seed installs one: bootstrap.sh, the groups, the source
     # pointed at the world, swctl upgrade.
     commit="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["world"]["commit"])' "$OUT/seed/seed.json")"
-    tag="$(python3 -I ci/worlds.py tag commit "$commit" unkernel)"
+    light=()
+    if [[ "$TAG" == *.light ]]
+    then
+        light=(light)
+    fi
+    tag="$(python3 -I ci/worlds.py tag commit "$commit" unkernel "${light[@]}")"
     if ! FLUFFY="$root" ./bootstrap.sh > "$OUT/bootstrap.log" 2>&1
     then
         cat "$OUT/bootstrap.log" >&2
@@ -152,12 +177,12 @@ say "the seed booted under Node, with the kernel and the SDK beside it"
 rc=0
 # (The seed bound in a namespace of the test's own, which in_root's
 # copies.)
-timeout 900 unshare -m --propagation private bash -c '
+timeout "$secs" unshare -m --propagation private bash -c '
     source "$1/common.sh" &&
     mount --bind "$2" "$3/run/unkernel-boot" &&
     in_root "$3" "${@:4}"' \
     bash "$REPO" "$OUT/seed" "$root" /sw/node/bin/node /tmp/unkernel-boot.mjs \
-    /run/unkernel-boot > "$OUT/console.log" || rc=$?
+    /run/unkernel-boot "${boot[@]}" > "$OUT/console.log" || rc=$?
 if test "$rc" != 0
 then
     tail -n 30 "$OUT/console.log" >&2

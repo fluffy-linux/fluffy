@@ -37,6 +37,13 @@
 #     the newest), and the directories past a year deleted, in one
 #     commit, then the dataset's history squashed to it.
 #
+# The light seed (FLUFFY_IMAGES_LIGHT=1: the build the fluffy pipeline's
+# light join triggers, NOTES, "Light: a small browser world first, the
+# full world behind it"): the same, of the branch's light Unkernel world
+# (main.unkernel.light), its source the light index (main.light, which
+# the light browser's swctl upgrades from), published under
+# unkernel-light/ (try.libfluffy.so/light reads it).
+#
 # The token: the cluster secret HF_IMAGES_TOKEN (a token that may write
 # fluffy-linux/images alone; only this pipeline's gha-arm64 jobs may read
 # it), fetched once the seed has booted and given to the client alone,
@@ -48,11 +55,16 @@ steps:
   - label: ":hugging_face: images"
     command: |
       set -euo pipefail
-      sudo --preserve-env=BUILDKITE ./ci/unkernel-boot-test images
+      world=() top=unkernel
+      if test "$${FLUFFY_IMAGES_LIGHT:-}" == 1
+      then
+        world=(--world "$$BUILDKITE_BRANCH.unkernel.light" --source "$$BUILDKITE_BRANCH.light") top=unkernel-light
+      fi
+      sudo --preserve-env=BUILDKITE ./ci/unkernel-boot-test "$${world[@]}" images
       python3 -m venv images/venv
       images/venv/bin/pip install --quiet --disable-pip-version-check --no-cache-dir huggingface_hub==2.7.0
       token="$$(buildkite-agent secret get HF_IMAGES_TOKEN)"
-      HF_TOKEN="$$token" images/venv/bin/python -I ci/unkernel-publish images/seed
+      HF_TOKEN="$$token" images/venv/bin/python -I ci/unkernel-publish --top "$$top" images/seed
     env:
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HUB_DISABLE_PROGRESS_BARS: "1"

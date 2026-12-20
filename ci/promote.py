@@ -144,6 +144,25 @@ branch fast-forwarded to it) makes commit-<commit> again, of its own; the
 branch's tag moves as a platform's does.  The same policy: only a
 branch's build, and with every platform's world published.
 
+A light world (fluffyci.world.LIGHT's recipes: light-world, a machine's,
+built cross; unkernel-light-world, Unkernel's, by the light lane's native
+round: NOTES, "Light: a small browser world first, the full world behind
+it") is promoted as --hold promotes, whatever the flags, but without its
+checks (the light lane runs none; the full build behind it runs them
+all: the user, 2026-12-19, "The unchecked packages would simply be the
+cost of getting it out sooner to try"): every image .built and its row's,
+nothing vetted, ever, and its world published as
+commit-<commit>.<platform>.light alone, for the light lane's tests.
+
+ci/promote.py --join --light: the light lane's last step, once every
+platform's light world is published and tested: the index of the
+commit's light worlds, commit-<commit>.light, as --join makes the
+native one's, and the branch's light tags, <branch>.light and each
+<branch>.<platform>.light, moved to this commit's (the user, 2026-12-20:
+"All three pass, publish light manifest that try.libfluffy.so/light can
+grab from a swctl upgrade").  Nothing of main's: a light world is never
+anyone's main.
+
 Environment: FLUFFY_CACHE_REGISTRY; FLUFFY_CACHE_TOKEN_FILE; CROSS, as for
 the build; BUILDKITE_BRANCH, BUILDKITE_COMMIT, BUILDKITE_PULL_REQUEST;
 FLUFFY_CI_SEEDED=1 in a seeded native build, whose
@@ -238,13 +257,15 @@ def publish(reg, packages, the_plan, native, hold, out):
     branch, commit = built
     mode, targets = the_plan["mode"], the_plan["targets"]
     platform = world.platform(targets[0])
-    name, btag = world.commit_tag(commit, mode, platform), world.branch_tag(branch, mode, platform)
+    # (A light world's tags the light ones, whatever its mode.)
+    tmode = "light" if world.light(targets[0]) else mode
+    name, btag = world.commit_tag(commit, tmode, platform), world.branch_tag(branch, tmode, platform)
     section("WORLD")
     if reg.digest(name):
         log(f"world: {name} is published already")
         write_json(os.path.join(out, "world.json"), nothing)
         if hold:
-            log(f"world: {btag} not moved: held for the install test")
+            log(f"world: {btag} not moved: held for the {'light lane' if tmode == 'light' else 'install'} test")
             return
         advance_branch(reg, btag, name, commit)
         return
@@ -357,11 +378,14 @@ def advance_branch(reg, btag, name, commit):
     log(f"world: {btag} is now {name}" + (f" (was {cur[:12]})" if cur else ""))
 
 
-def join(reg):
-    """--join (see the module's doc): commit-<commit>, the index of the
-    commit's native worlds of every platform, each
-    commit-<commit>.<platform>, and the branch's tag moved to it."""
-    platforms = list(world.PLATFORMS)
+def join(reg, light):
+    """--join [--light] (see the module's doc): commit-<commit>, the index
+    of the commit's native worlds of every platform, each
+    commit-<commit>.<platform>, and the branch's tag moved to it; light,
+    of its light worlds (.light), and the branch's light tags too, the
+    index's and each platform's."""
+    platforms = list(world.LIGHT if light else world.PLATFORMS)
+    tmode = "light" if light else "native"
     built = branch_build()
     if not built:
         log("world: nothing joined: not a build of a branch")
@@ -369,15 +393,16 @@ def join(reg):
     branch, commit = built
     entries, created = [], None
     for p in platforms:
-        tag = world.commit_tag(commit, "native", p)
+        tag = world.commit_tag(commit, tmode, p)
+        mode = world.LIGHT[p][1] if light else "native"
         status, _, body = reg.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
         if status != 200:
             fatal(f"world: no {tag} to join (HTTP {status})")
         m = json.loads(body)
         ann = m.get("annotations") or {}
         if m.get("artifactType") != "application/vnd.fluffy.world.v1" or \
-                ann.get("org.opencontainers.image.revision") != commit or ann.get("vnd.fluffy.world.mode") != "native":
-            fatal(f"world: {tag} is not {commit[:12]}'s native world")
+                ann.get("org.opencontainers.image.revision") != commit or ann.get("vnd.fluffy.world.mode") != mode:
+            fatal(f"world: {tag} is not {commit[:12]}'s {'light' if light else 'native'} world")
         created = created or ann.get("org.opencontainers.image.created")
         # The manifest's very bytes' digest and size, as the index names it.
         platform = world.PLATFORMS[p][2]
@@ -390,8 +415,8 @@ def join(reg):
              "artifactType": "application/vnd.fluffy.world.v1", "manifests": entries,
              "annotations": {"org.opencontainers.image.revision": commit,
                              "org.opencontainers.image.created": created,
-                             "vnd.fluffy.world.mode": "native", "vnd.fluffy.world.branch": branch}}
-    name, btag = world.commit_tag(commit, "native"), world.branch_tag(branch, "native")
+                             "vnd.fluffy.world.mode": tmode, "vnd.fluffy.world.branch": branch}}
+    name, btag = world.commit_tag(commit, tmode), world.branch_tag(branch, tmode)
     section("JOIN")
     status, _, body = reg.get(f"manifests/{name}", "application/vnd.oci.image.index.v1+json")
     if status == 200 and [e.get("digest") for e in json.loads(body).get("manifests") or []] == \
@@ -406,6 +431,10 @@ def join(reg):
                              f"{reg.name}:{name}", f]):
                 fatal(f"cache: could not publish {name}")
         log(f"world: published {name}, the index of {' '.join(platforms)}")
+    if light:
+        # Each platform's light world, held by its promote until now.
+        for p in platforms:
+            advance_branch(reg, world.branch_tag(branch, "light", p), world.commit_tag(commit, "light", p), commit)
     advance_branch(reg, btag, name, commit)
 
 
@@ -442,9 +471,9 @@ def registry_of():
 
 def main(args):
     if args[:1] == ["--join"]:
-        if len(args) != 1:
-            fatal(f"Usage: {sys.argv[0]} --join (every platform's: {' '.join(world.PLATFORMS)})")
-        join(registry_of())
+        if args[1:] not in ([], ["--light"]):
+            fatal(f"Usage: {sys.argv[0]} --join [--light] (every platform's: {' '.join(world.PLATFORMS)})")
+        join(registry_of(), args[1:] == ["--light"])
         return
     if args[:1] == ["--publish"]:
         if len(args) != 2:
@@ -462,6 +491,9 @@ def main(args):
         fatal(f"promote: only a world is promoted, one recipe named {' or '.join(world.RECIPES)}, not {' '.join(targets)}")
     if not os.path.isfile(rows):
         fatal(f"promote: no file {rows}")
+    # A light world: held, whatever the flags, and unchecked (above).
+    light = world.light(os.path.basename(targets[0]))
+    hold = hold or light
     reg = registry_of()
     section("PREPARE")
     the_plan = plan.load(targets, worlds=worlds)
@@ -479,7 +511,8 @@ def main(args):
                       "but not as the image its row names")
             n_vetted += 1
             continue
-        for tag in (registry.recipe_tag(p["recipe"], k, p["part"]) for k in ["built"] + (["checked"] if p["check"] else [])):
+        for tag in (registry.recipe_tag(p["recipe"], k, p["part"])
+                    for k in ["built"] + (["checked"] if p["check"] and not light else [])):
             d = reg.digest(tag)
             if not d:
                 fatal(f"promote: {p['name']} has no {tag}")
@@ -487,7 +520,11 @@ def main(args):
                 fatal(f"promote: {tag} is not the image {p['name']}'s row names")
         todo.append(p)
     section("PUBLISH")
-    if hold:
+    if light:
+        log(f"promote: a light world: {len(todo)} images unchecked and left unvetted, {n_vetted} vetted already, "
+            f"of {len(packages)}")
+        todo = []
+    elif hold:
         log(f"promote: {len(todo)} images to vet once the install test passes, {n_vetted} vetted already, of {len(packages)}")
         todo = []
     # The .built version tagged as vetted (a tag never moves), 8 at once:

@@ -13,7 +13,9 @@ pin DIR: native-1, the native world the branch's tag (<branch>.<arch>)
 names, by its own tag, commit-<commit>.<arch>, which never moves (the
 same manifest, or fatal); and cross, this commit's cross world
 (commit-<BUILDKITE_COMMIT>.<arch>.cross), published by this commit's
-cross build.  Each is fetched and verified (fluffyci.world.fetch: signed
+cross build; in the light lane's native round (FLUFFY_CI_LIGHT=1), its
+light cross world instead (commit-<BUILDKITE_COMMIT>.<arch>.light,
+published by its light cross build).  Each is fetched and verified (fluffyci.world.fetch: signed
 by a trusted key, its header the tag's mode and commit, native-1's of the
 branch), into DIR/native-1.fstab and DIR/cross.fstab, beside its
 signature (.sig); and the record, a line "NAME TAG DIGEST" per world (its
@@ -42,16 +44,17 @@ branch: the build's branch (BUILDKITE_BRANCH), refused unless its name
 is one CI builds (fluffyci.world.BRANCH, its tags' name): the plan
 step's first check, before anything is built.
 
-tag commit COMMIT PLATFORM | tag branch BRANCH PLATFORM: the tag of the
-native world of PLATFORM (fluffyci.world.PLATFORMS) of the commit
-COMMIT (commit-<commit>.<platform>, which never moves) or of the branch
-BRANCH (<branch>.<platform>, its newest), printed: world.py names every
+tag commit COMMIT PLATFORM [light] | tag branch BRANCH PLATFORM [light]:
+the tag of the native world of PLATFORM (fluffyci.world.PLATFORMS) of the
+commit COMMIT (commit-<commit>.<platform>, which never moves) or of the
+branch BRANCH (<branch>.<platform>, its newest), or with light its light
+world's (.light after it), printed: world.py names every
 world's tag, for the scripts that ask one (ci/step's install test,
 ci/unkernel-seed).
 
 Environment: FLUFFY_CACHE_REGISTRY, read anonymously (the step runs
 without sudo, and the token file is root's); BUILDKITE_BRANCH and
-BUILDKITE_COMMIT (pin, own, branch); CROSS (own).
+BUILDKITE_COMMIT (pin, own, branch); CROSS (own); FLUFFY_CI_LIGHT (pin).
 """
 import os
 import re
@@ -72,7 +75,8 @@ def want(tag, platforms):
     m = world.TAG.fullmatch(tag)
     if not m or not m.group("name").startswith("commit-") or m.group("platform") not in platforms:
         fatal(f"worlds: {tag} is not a commit's world of {' or '.join(platforms)}")
-    return {"commit": m.group("name").removeprefix("commit-"), "mode": "cross" if m.group("cross") else "native"}
+    mode = world.LIGHT[m.group("platform")][1] if m.group("light") else "cross" if m.group("cross") else "native"
+    return {"commit": m.group("name").removeprefix("commit-"), "mode": mode}
 
 
 def mine():
@@ -106,7 +110,7 @@ def pin(reg, d):
         log(f"worlds: no native world of {branch} ({btag}): bootstrap, no native-1")
     else:
         fatal(f"worlds: GET manifest {btag}: HTTP {status}")
-    tag = world.commit_tag(commit, "cross", a)
+    tag = world.commit_tag(commit, "light" if os.environ.get("FLUFFY_CI_LIGHT") == "1" else "cross", a)
     digest, _ = world.fetch(reg, tag, os.path.join(d, "cross.fstab"), want(tag, [a]))
     out.append(f"cross {tag} {digest}")
     return out
@@ -183,14 +187,14 @@ def branch():
     world.branch_tag(b, "native")
     log(f"worlds: {b}, a branch CI builds")
 
-def tag(kind, name, platform):
+def tag(kind, name, platform, mode="native"):
     if platform not in world.PLATFORMS:
         fatal(f"worlds: no platform {platform} (only {' '.join(world.PLATFORMS)})")
     if kind == "commit":
         if not re.fullmatch(r"[0-9a-f]{40}", name):
             fatal(f"worlds: {name!r} is no commit (a SHA-1)")
-        return world.commit_tag(name, "native", platform)
-    return world.branch_tag(name, "native", platform)
+        return world.commit_tag(name, mode, platform)
+    return world.branch_tag(name, mode, platform)
 
 
 def main(args):
@@ -198,12 +202,12 @@ def main(args):
         branch()
         return
     if args[:1] == ["tag"]:
-        if len(args) != 4 or args[1] not in ("commit", "branch"):
-            fatal(f"Usage: {sys.argv[0]} tag commit|branch <name> <platform>")
-        print(tag(*args[1:]))
+        if len(args) not in (4, 5) or args[1] not in ("commit", "branch") or args[4:] not in ([], ["light"]):
+            fatal(f"Usage: {sys.argv[0]} tag commit|branch <name> <platform> [light]")
+        print(tag(*args[1:4], *args[4:]))
         return
     if len(args) != 2 or args[0] not in ("pin", "own", "fetch") or not os.path.isdir(args[1]):
-        fatal(f"Usage: {sys.argv[0]} pin|own|fetch <directory> | branch | tag commit|branch <name> <platform>")
+        fatal(f"Usage: {sys.argv[0]} pin|own|fetch <directory> | branch | tag commit|branch <name> <platform> [light]")
     name = os.environ.get("FLUFFY_CACHE_REGISTRY")
     if not name:
         fatal("worlds: FLUFFY_CACHE_REGISTRY names no cache")

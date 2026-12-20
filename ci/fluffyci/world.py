@@ -45,13 +45,27 @@ PLATFORMS = {
     "aarch64": ("machine-world", "aarch64", {"architecture": "arm64", "os": "linux"}),
     "unkernel": ("unkernel-world", "aarch64", {"architecture": "arm64", "os": "linux", "variant": "unkernel"}),
 }
-# The world recipes, each an end state of its machine's native build.
-RECIPES = tuple(dict.fromkeys(r for r, _, _ in PLATFORMS.values()))
-# The worlds a commit's build publishes, (mode, platform) each: a cross
-# world of each machine's own world (a cross build plans machine-world
-# alone: .buildkite/pipeline.yml), then every platform's native world.
+# The light lane's world recipe of each platform (NOTES, "Light: a small
+# browser world first, the full world behind it"): the light world it
+# publishes before the full one, a machine's built cross alone, Unkernel's
+# by the lane's native round (the user, 2026-12-20: "A"), none of it
+# checked; each published under the light tags (the tag mode light:
+# commit-<commit>.<platform>.light, <branch>.<platform>.light, and the
+# index joining them, commit-<commit>.light and <branch>.light), never
+# under a full world's.  Each with the mode its header has: a machine's
+# light world is its light cross build's world, which the lane's native
+# round pins as its cross world too; Unkernel's is native.
+LIGHT = {"x86_64": ("light-world", "cross"), "aarch64": ("light-world", "cross"),
+         "unkernel": ("unkernel-light-world", "native")}
+# The world recipes, each an end state of its machine's native build or
+# of the light lane.
+RECIPES = tuple(dict.fromkeys([r for r, _, _ in PLATFORMS.values()] + [r for r, _ in LIGHT.values()]))
+# The worlds a commit's build publishes, (tag mode, platform) each: a
+# cross world of each machine's own world (a cross build plans
+# machine-world alone: .buildkite/pipeline.yml), every platform's native
+# world, and every platform's light world.
 WORLDS = tuple([("cross", p) for p, (r, _, _) in PLATFORMS.items() if r == "machine-world"] +
-               [("native", p) for p in PLATFORMS])
+               [("native", p) for p in PLATFORMS] + [("light", p) for p in LIGHT])
 # A branch CI builds (the user, 2026-12-15: "we need to keep our release
 # branches [a-z][a-z0-9]*", "I'm ok capping at 32"): its name is its
 # tags' (branch_tag), as OCI tags allow it ([A-Za-z0-9_][A-Za-z0-9._-]
@@ -59,11 +73,12 @@ WORLDS = tuple([("cross", p) for p, (r, _, _) in PLATFORMS.items() if r == "mach
 # checksum's, and a commit's, commit-<id>).
 BRANCH = re.compile(r"[a-z][a-z0-9]{0,31}")
 # A world's tag, as commit_tag and branch_tag make it: a platform's world
-# (its platform the group platform, a cross world's with .cross after it),
-# or with none the index joining a commit's or a branch's native worlds
-# (group name: commit-<id>, or the branch).
+# (its platform the group platform, a cross world's with .cross after it,
+# a light world's with .light), or with none the index joining a commit's
+# or a branch's native worlds (group name: commit-<id>, or the branch), or
+# its light worlds (.light after it).
 TAG = re.compile(r"(?P<name>commit-[0-9a-f]{40}|" + BRANCH.pattern + r")"
-                 r"(?:\.(?P<platform>" + "|".join(PLATFORMS) + r")(?P<cross>\.cross)?)?")
+                 r"(?:\.(?P<platform>" + "|".join(PLATFORMS) + r")(?P<cross>\.cross(?!\.light))?)?(?P<light>\.light)?")
 
 
 def write(path, rows, commit, created, branch, mode, targets, native=None):
@@ -89,21 +104,28 @@ def arch():
 def platform(recipe):
     """The platform whose world the world recipe recipe's plan is, built
     on this machine: world, this machine's; unkernel-world, unkernel,
-    on aarch64 alone."""
+    on aarch64 alone; a light world recipe likewise (LIGHT)."""
     a = arch()
     for p, (r, m, _) in PLATFORMS.items():
-        if r == recipe and m == a:
+        if (r == recipe or LIGHT[p][0] == recipe) and m == a:
             return p
-    fatal(f"world: {recipe} is no world built on {a} ({', '.join(f'{r} on {m}' for r, m, _ in PLATFORMS.values())})")
+    fatal(f"world: {recipe} is no world built on {a} ({', '.join(f'{r} on {m}' for r, m, _ in PLATFORMS.values())}, "
+          f"and their light worlds)")
+
+
+def light(recipe):
+    """Whether the world recipe recipe is a light world's (LIGHT)."""
+    return recipe in (r for r, _ in LIGHT.values())
 
 
 def commit_tag(commit, mode, platform=None):
     """A commit's world's tag: commit-<commit>, then .<platform> for a
     platform's (each its own recipe checksums: its machine's), and .cross
-    after it for a cross world; without a platform, the index of the
-    commit's native worlds, joined once every platform's is promoted
-    (ci/promote.py --join), which a system's swctl reads its own
-    platform's from.  The prefix keeps a commit's tags apart from the
+    after it for a cross world, .light for a light one (the tag mode
+    light, whatever its header's mode); without a platform, the index of
+    the commit's native worlds (or, .light, of its light worlds), joined
+    once every platform's is promoted (ci/promote.py --join), which a
+    system's swctl reads its own platform's from.  The prefix keeps a commit's tags apart from the
     cache's, bare 64-digit recipe checksums, whether git's ids are SHA-1's
     or SHA-256's."""
     return tag("commit-" + commit, mode, platform)
@@ -119,8 +141,8 @@ def branch_tag(branch, mode, platform=None):
 
 def tag(name, mode, platform):
     if not platform and mode == "cross":
-        fatal("world: an index joins native worlds alone")
-    return name + ("." + platform if platform else "") + (".cross" if mode == "cross" else "")
+        fatal("world: an index joins native or light worlds alone")
+    return name + ("." + platform if platform else "") + {"cross": ".cross", "light": ".light"}.get(mode, "")
 
 
 def signify():

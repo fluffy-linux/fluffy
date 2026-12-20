@@ -4,7 +4,7 @@
 # "Unkernel in the browser: the seed"): what a browser pins on its first
 # visit, for good.
 #
-# Usage: sudo ci/unkernel-seed [--world TAG | --deploy] [--size SIZE] OUT
+# Usage: sudo ci/unkernel-seed [--world TAG [--source TAG] | --deploy] [--size SIZE] OUT
 #
 # The seed is what an installed system starts as (boot-test.sh's
 # --install): a root made by bootstrap.sh, its group system holding
@@ -18,7 +18,10 @@
 # world from it (its kernel decides: common.sh's reg_manifest).  Then
 # the root's source is pointed back where bootstrap.sh points a new one
 # (common.sh's source_point: the joined world, whose Unkernel entry the
-# guest's swctl takes, on Unkernel's kernel), and the root is made a btrfs file system of its own
+# guest's swctl takes, on Unkernel's kernel), or with --source at the
+# world that TAG names (the light seed's: the light index, <branch>.light;
+# the light lane's test's: the very world it tests, which no branch's tag
+# names yet), and the root is made a btrfs file system of its own
 # size, every file root's, with the seeding flag (btrfstune -S 1): the
 # read-only first disk Unkernel's kernel is given, /dev/wda.
 #
@@ -74,12 +77,13 @@ die() { echo "unkernel-seed: $*" >&2; exit 1; }
 say() { echo "unkernel-seed: $*" >&2; }
 usage() { sed -n '/^# Usage:/{s/^# //; p}' "$0" >&2; exit 2; }
 
-TAG="" DEPLOY=""
+TAG="" DEPLOY="" SOURCE=""
 SIZE=4G
 while test $# -gt 0
 do
     case "$1" in
         --world) TAG="${2:?}"; shift 2 ;;
+        --source) SOURCE="${2:?}"; shift 2 ;;
         --deploy) DEPLOY=1; shift ;;
         --size) SIZE="${2:?}"; shift 2 ;;
         -h|--help) usage ;;
@@ -87,7 +91,7 @@ do
         *) break ;;
     esac
 done
-if test $# -ne 1 || { test -n "$TAG" && test -n "$DEPLOY"; }
+if test $# -ne 1 || { test -n "$TAG" && test -n "$DEPLOY"; } || { test -n "$SOURCE" && test -n "$DEPLOY"; }
 then
     usage
 fi
@@ -174,7 +178,7 @@ then
     say "swctl upgrade from ${ref%:*}:$TAG"
     build_swctl "$work/swctl"
     FLUFFY="$tree" "$work/swctl" upgrade 2>&1 | tee "$work/swctl.log" >&2
-    source_point "$tree" "${ref##*:}"
+    source_point "$tree" "${SOURCE:-${ref##*:}}"
     table_load t "$tree/var/sw/fstab"
     if ! world_header "$t" head
     then

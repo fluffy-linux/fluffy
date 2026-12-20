@@ -105,6 +105,25 @@ step's, or a converged step's), after its steps:
 A seed's gate is its seeded-plan, after the wait (see Steps).  No
 pipeline is written when there is no step.
 
+The light lane's builds (FLUFFY_CI_LIGHT=1; NOTES, "Light: a small
+browser world first, the full world behind it"): its build steps alone,
+no check (the full build behind it runs every one); and its own gates,
+for its light world recipes (fluffyci.world.LIGHT), no boot test of
+their own and no converge build, each its world's promote (unchecked,
+held: ci/promote.py) and then its test, on the world as published:
+  light-promote, light-sign, light-publish, light-test
+                the light cross build's, light-world's: swctl installs
+                it on a bare VM, adds vim, removes it, each booted
+                (install-test.sh --light)
+  unkernel-light-promote, unkernel-light-sign, unkernel-light-publish,
+  unkernel-light-test
+                its native round's, unkernel-light-world's: its seed
+                booted under Node, as the page boots it, vim added and
+                removed by its swctl, over the network
+                (ci/unkernel-boot-test --light)
+The lane's join (ci/promote.py --join --light) moves the light tags once
+every platform's light test has passed: .buildkite/pipeline.yml.
+
 The converge build's round 3 (FLUFFY_CI_ROUND=3: round 2 changed an
 image, ci/step converge), whose steps' keys have round-3- before them
 (its converge-<pkg> steps would meet round 2's): its converge-<pkg> steps
@@ -130,7 +149,8 @@ we add more packages").  So a step's key is its own within its build:
 build-gcc, promote.  A phase runs on its architecture's runners (swbuild's
 recipe checksums are the machine's architecture's: X-Fluffy-Arch).
 
-Environment: FLUFFY, FLUFFY_CI_ARCH and CROSS, passed on to every step;
+Environment: FLUFFY, FLUFFY_CI_ARCH, CROSS and FLUFFY_CI_LIGHT, passed
+on to every step;
 FLUFFY_CI_SEED and FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_ROUND, 3 in
 the converge build's round 3, passed on to every step uploaded then;
 FLUFFY_CI_STEP, the
@@ -207,6 +227,10 @@ class Steps:
         if os.environ.get("FLUFFY"):
             env += "FLUFFY=" + shlex.quote(os.environ["FLUFFY"]) + " "
         env += "FLUFFY_CI_ARCH=" + self.arch + " "
+        # The light lane's (see the module's doc).
+        self.light = os.environ.get("FLUFFY_CI_LIGHT") == "1"
+        if self.light:
+            env += "FLUFFY_CI_LIGHT=1 "
         self.native_env = env
         self.seeded = os.environ.get("FLUFFY_CI_SEEDED") == "1"
         if "CROSS" in os.environ:
@@ -270,6 +294,8 @@ class Steps:
         after build-PKG when built."""
         if self.seed:
             fatal("ci/pipeline.py: the seed is built, not checked")
+        if self.light:
+            fatal("ci/pipeline.py: the light lane builds, and checks nothing")
         out = []
         for s in self.plan["steps"]:
             if s["pkg"] != pkg or s["kind"] == "build":
@@ -375,6 +401,19 @@ class Steps:
         if not ends:
             return []
         out = [{"wait": None}]
+        if self.light:
+            # The light lane's: each light world promoted, held and
+            # unchecked, then tested as published (see the module's doc).
+            for end in ends:
+                if not world.light(end):
+                    fatal(f"ci/pipeline.py: the light lane promotes light worlds alone, not {end}")
+                test = "unkernel-light-test" if end == "unkernel-light-world" else "light-test"
+                out += self.publishing("", end)
+                out.append(self.step(self.end_key(end, "test"), f"{self.cmd} {test} {self.recipe(end)}",
+                                     [self.end_key(end, "publish")], timeout_in_minutes=60,
+                                     artifact_paths=[f"{test}/*.log", f"{test}/*/*.log", f"{test}/*.fstab",
+                                                     f"{test}/seed/seed.json"]))
+            return out
         if self.converging:
             # The converge build's: each end state's promote holds
             # (--hold: commit-<commit>.<platform> published alone), world's

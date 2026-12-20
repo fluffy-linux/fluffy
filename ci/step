@@ -95,6 +95,18 @@
 #                       must be round 2's; its rows of the round stored
 #                       (round-2:fstab:PKG, round-3:fstab:PKG), for the
 #                       converge-build steps after it
+#   light-test RECIPE   the light lane's (FLUFFY_CI_LIGHT=1), of a machine's
+#                       light world (light-world) once promoted (held:
+#                       commit-<commit>.<arch>.light): install-test.sh
+#                       --light, swctl's upgrade, add vim and remove vim,
+#                       each booted; each boot's annotation posted
+#   unkernel-light-test RECIPE
+#                       the light lane's, of Unkernel's light world
+#                       (unkernel-light-world) once promoted (held:
+#                       commit-<commit>.unkernel.light): its seed, its
+#                       source that world, booted under Node, vim added
+#                       and removed by its own swctl over the network
+#                       (ci/unkernel-boot-test --add vim)
 #   install-test        natively, install-test.sh of this build's world,
 #                       once promoted (held: commit-<commit>.<arch>): swctl's
 #                       upgrade, add world and remove world, each
@@ -106,12 +118,15 @@
 #                       state of the build (world, or unkernel-world);
 #                       --hold, commit-<commit>.<platform> published
 #                       alone, for the install test
-#   join                the commit's build's last step, of no
+#   join [--light]      the commit's build's last step, of no
 #                       architecture: once every phase's build has
 #                       passed, ci/promote.py --join, every platform's
 #                       world (fluffyci.world.PLATFORMS) joined as one
 #                       index, commit-<commit>; a verify build's joins
-#                       nothing
+#                       nothing.  --light, the light lane's last step,
+#                       once its every test has passed: its light worlds
+#                       joined (commit-<commit>.light) and the branch's
+#                       light tags moved (ci/promote.py --join --light)
 #
 # A RECIPE is a recipe file's path, as swbuild takes it; PKG, its package's
 # name (the file's), names the meta-data: PKG's row is fstab:PKG.  A
@@ -216,7 +231,7 @@ refuse() {
     exit 2
 }
 
-kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|unkernel-boot-test|install-test|promote|join ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|unkernel-boot-test|light-test|unkernel-light-test|install-test|promote|join ARG...}"
 shift
 # The phase's architecture: this machine's, for every step but the join,
 # which has none.
@@ -731,6 +746,13 @@ plan)
     then
         refuse "Usage: ci/step plan RECIPE..."
     fi
+    # A verify build's light lane does nothing: a verify build builds a
+    # promoted world again, and a light world is never vetted.
+    if test -n "$verify" && test "${FLUFFY_CI_LIGHT:-}" == 1
+    then
+        echo "ci/step: a verify build's light lane: nothing to do"
+        exit 0
+    fi
     # The branch, first: its name is its worlds' tags', so a build of one
     # CI can't name is refused before anything is built.
     python3 -I ci/worlds.py branch
@@ -774,9 +796,17 @@ plan)
     # other end states among the targets the machine's world is planned
     # first, alone, and is the plan, to be seeded, when it takes anything
     # from the cross world; else every target is planned.
+    # The light lane's native round (FLUFFY_CI_LIGHT=1) has Unkernel's
+    # light world alone as its target, whose pieces are native only too:
+    # its seed, when it seeds, is the machine's light world, light-world
+    # (the light lane's cross build's target), beside it.
     planned=("$@") world_only=() plan_made=""
     if test -z "$verify" && ! test -v CROSS && test -z "$seeded"
     then
+        if test "${FLUFFY_CI_LIGHT:-}" == 1
+        then
+            world_only=("$(dirname "$1")/light-world")
+        fi
         for t
         do
             if test "${t##*/}" == machine-world
@@ -784,7 +814,7 @@ plan)
                 world_only+=("$t")
             fi
         done
-        if (( ${#world_only[@]} > 0 && ${#world_only[@]} < $# ))
+        if (( ${#world_only[@]} > 0 )) && { test "${FLUFFY_CI_LIGHT:-}" == 1 || (( ${#world_only[@]} < $# )); }
         then
             bash ./swbuild plan "${wargs[@]}" "${world_only[@]}" > "$tmp/plan"
             if test -n "$(python3 -I ci/rows.py --from-cross "$tmp/plan")"
@@ -866,9 +896,10 @@ plan)
     took "rows set (${#cached[@]})"
     # The checks: a cached image neither vetted nor .checked, at once; a
     # package of the cone, after its build (the seed's none: it is built,
-    # not checked).
+    # not checked; nor the light lane's, whose builds the full build
+    # behind it checks).
     checks=()
-    if test "${FLUFFY_CI_SEED:-}" != 1
+    if test "${FLUFFY_CI_SEED:-}" != 1 && test "${FLUFFY_CI_LIGHT:-}" != 1
     then
         checks+=(--check-builds)
         if (( ${#built[@]} > 0 ))
@@ -895,6 +926,10 @@ plan)
     if test -v CROSS
     then
         phase=cross
+    fi
+    if test "${FLUFFY_CI_LIGHT:-}" == 1
+    then
+        phase="light $phase"
     fi
     if test -n "$ns"
     then
@@ -1191,6 +1226,36 @@ unkernel-boot-test)
     as_fstab
     sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./ci/unkernel-boot-test --deploy unkernel-boot-test
     ;;
+light-test)
+    if test $# -ne 1 || test "${1##*/}" != light-world
+    then
+        refuse "Usage: ci/step light-test RECIPE (light-world's)"
+    fi
+    tag="$(python3 -I ci/worlds.py tag commit "${BUILDKITE_COMMIT:?}" "$arch" light)"
+    rc=0
+    sudo --preserve-env=BUILDKITE ./install-test.sh --light --out light-test "$tag" || rc=$?
+    for phase in light-test/*/
+    do
+        if test -s "$phase/annotation.md"
+        then
+            buildkite-agent annotate --context "light-test-$(basename "$phase")-$arch" \
+                --style "$(cat "$phase/annotation-style")" < "$phase/annotation.md" || true
+        fi
+    done
+    exit "$rc"
+    ;;
+unkernel-light-test)
+    if test $# -ne 1 || test "${1##*/}" != unkernel-light-world
+    then
+        refuse "Usage: ci/step unkernel-light-test RECIPE (unkernel-light-world's)"
+    fi
+    # The seed of the light world as published, its source that very
+    # world (no branch's tag names it yet: the light join moves them once
+    # every light test has passed), and vim added and removed by its
+    # swctl from it.
+    tag="$(python3 -I ci/worlds.py tag commit "${BUILDKITE_COMMIT:?}" unkernel light)"
+    sudo --preserve-env=BUILDKITE "${env[@]}" ./ci/unkernel-boot-test --world "$tag" --source "$tag" --add vim unkernel-light-test
+    ;;
 install-test)
     if test $# -ne 0
     then
@@ -1274,9 +1339,15 @@ publish)
         python3 -I ci/promote.py --publish world
     ;;
 join)
+    light=()
+    if test "${1:-}" == --light
+    then
+        light=(--light)
+        shift
+    fi
     if test $# -ne 0
     then
-        refuse "Usage: ci/step join"
+        refuse "Usage: ci/step join [--light]"
     fi
     if test -n "$verify"
     then
@@ -1287,7 +1358,7 @@ join)
     # and unkernel), every one of whose builds has passed by now: the
     # join comes after them all.
     sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST" \
-        python3 -I ci/promote.py --join
+        python3 -I ci/promote.py --join "${light[@]}"
     ;;
 *)
     echo "ci/step: no such step: $kind" >&2

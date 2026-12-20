@@ -25,13 +25,25 @@
 // The seed job's boot test (NOTES, "Unkernel boots Fluffy as a machine
 // does": a recipe's CHECK has its packages only as mounts, not as a
 // seed).  Exits 0 when every check passed; the console goes to stdout.
+//
+// With --add PKG (the light lane's test: NOTES, "Light: a small browser
+// world first, the full world behind it"; the user, 2026-12-20: "Light
+// mode should do a boot, add, remove, for x86_64, arm64, unkernel"), the
+// network is the real one (the SDK's directBackend: this machine's
+// sockets and resolver, as the page's relay gives a browser's), a name
+// resolved through it, and then the seed's own swctl adds PKG from the
+// world its source names, as a visitor's does: PKG in PID 1's /sw (the
+// new generation's: the shell that ran swctl keeps its own until it ends,
+// as a console's does until logout), its bin/PKG --version run there; and
+// removes it, PKG gone from PID 1's /sw.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [dir] = process.argv.slice(2);
-if (!dir) {
-	console.error("usage: node ci/unkernel-boot.mjs SEEDDIR");
+const [dir, ...more] = process.argv.slice(2);
+const add = more[0] === "--add" ? more[1] : null;
+if (!dir || (more.length && (!add || more.length !== 2 || !/^[a-z0-9][a-z0-9+._-]*$/.test(add)))) {
+	console.error("usage: node ci/unkernel-boot.mjs SEEDDIR [--add PKG]");
 	process.exit(2);
 }
 // The page's line (the loader's, index.html on the branch pages): the seed /dev/wda, its sprout
@@ -42,7 +54,7 @@ const CMDLINE = "console=hvc0 loglevel=4 root=/dev/wdb rootfstype=btrfs rootflag
 	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
 const man = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
 const kernel = path.join(dir, man.kernel.file);
-const { createKernel, openDisk, createImageFromKwsparse, NetStack } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
+const { createKernel, openDisk, createImageFromKwsparse, NetStack, directBackend } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unkernel-boot-"));
 const data = path.join(tmp, "data.img");
 await createImageFromKwsparse(data, fs.readFileSync(path.join(dir, man.template.file)));
@@ -57,9 +69,10 @@ const check = (ok, what) => {
 	if (!ok) failed++;
 };
 // The network's backend (NetStack's: the host side of the guest's
-// connections and its DNS lookups): one name, no connection.
+// connections and its DNS lookups): one name, no connection; with --add,
+// this machine's own.
 const NAME = "fluffy.test", ADDR = "192.0.2.1";
-const backend = {
+const backend = add ? directBackend() : {
 	lookup: async (name) => {
 		if (name === NAME) return [ADDR];
 		throw Object.assign(new Error(name), { code: "ENOTFOUND" });
@@ -95,6 +108,11 @@ const until = (re, secs) => new Promise((resolve, reject) => {
 const sh = async (cmd) => {
 	const r = await vm.exec("/sw/bash/bin/bash", ["-c", `export PATH='/sw/*/bin'; ${cmd}`], { user: "root", timeout: 60000 });
 	return Buffer.from(r.stdout).toString().trim();
+};
+// A command's status and its output (stderr into stdout), within secs.
+const run = async (cmd, secs) => {
+	const r = await vm.exec("/sw/bash/bin/bash", ["-c", `export PATH='/sw/*/bin'; ${cmd} 2>&1`], { user: "root", timeout: secs * 1000 });
+	return { code: r.exitCode, out: Buffer.from(r.stdout).toString().trim() };
 };
 try {
 	await until(/login: root \(automatic login\)/, 300);
@@ -133,7 +151,25 @@ try {
 	check(/^ONESHOT kwnet /m.test(list), "kwnet set the network up, once");
 	check((await sh("ip -4 -o address show dev eth0")).split(/\s+/)[3] === "10.0.2.15/24", "the guest's address, 10.0.2.15/24");
 	check(await sh("ip -4 route show default") === "default via 10.0.2.2 dev eth0", "its route, by the gateway 10.0.2.2");
-	check(await sh(`getent hosts ${NAME} | tr -s " "`) === `${ADDR} ${NAME}`, "a name resolved by the SDK's DNS server, 10.0.2.3");
+	if (add) {
+		const name = "ghcr.io", got = await sh(`getent hosts ${name} | tr -s " "`);
+		check(new RegExp(`^[0-9a-f.:]+ ${name.replace(".", "\\.")}$`, "m").test(got), `${name} resolved through the SDK's DNS server, 10.0.2.3 (${got.split("\n")[0]})`);
+	} else
+		check(await sh(`getent hosts ${NAME} | tr -s " "`) === `${ADDR} ${NAME}`, "a name resolved by the SDK's DNS server, 10.0.2.3");
+	if (add) {
+		// The seed's own swctl, from the world its source names, over the
+		// network (minutes: the kernel is WebAssembly).  PID 1's /sw, the
+		// new generation's, read through its root (chroot: coreutils').
+		let r = await run(`swctl add ${add}`, 1200);
+		console.error(r.out);
+		check(r.code === 0, `swctl add ${add} (${r.code})`);
+		r = await run(`chroot /proc/1/root /sw/${add}/bin/${add} --version | head -n 1`, 120);
+		check(r.code === 0 && r.out !== "", `${add} in the new generation's /sw runs (${r.out.split("\n")[0]})`);
+		r = await run(`swctl remove ${add}`, 1200);
+		console.error(r.out);
+		check(r.code === 0, `swctl remove ${add} (${r.code})`);
+		check(await sh(`if test -e /proc/1/root/sw/${add}; then echo there; else echo gone; fi`) === "gone", `${add} gone from the new generation's /sw`);
+	}
 	// The machine can be saved, as the page saves it when a phone hides
 	// its tab: every task parks (btrfs's kernel threads too: our Unkernel
 	// fork's park points), and it runs on from the snapshot.  (Tried

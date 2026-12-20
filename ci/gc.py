@@ -4,10 +4,12 @@
 
 The binary cache's garbage collector.  It keeps:
   - the roots: for each world a build publishes (fluffyci.world.WORLDS:
-    cross and native x86_64 and aarch64, native unkernel), the N (10) newest vetted
+    cross and native x86_64 and aarch64, native unkernel, and each
+    platform's light world), the N (10) newest vetted
     world manifests of the branch (main), each tagged
-    commit-<commit>.<platform>[.cross], and the one its moving tag
-    (<branch>.<platform>[.cross]) names, with every image their rows
+    commit-<commit>.<platform>[.cross|.light], and the one its moving tag
+    (<branch>.<platform>[.cross|.light]) names (a light world, never
+    vetted, is a root by its moving tag alone), with every image their rows
     name: a tag <recipe-checksum>, or
     that with .built, .checked or .tree (the deferred checks' tree), and a
     part's (PARTS), <recipe-checksum>-PART and its .built, whose
@@ -228,7 +230,9 @@ def roots_of(reg, vers, manifests, tmp, branch, keep):
     roots, kind_n, unvetted = {}, {}, {}
     for digest, created, mode, wbranch, rev, f in sorted(
             worlds(reg, vers, manifests, tmp), key=lambda w: (-w[1], "\t".join(map(str, w)))):
-        k = next(((m, p) for m, p in kinds if m == mode and world.commit_tag(rev, mode, p) in tags_of.get(digest, [])), None)
+        # (A light world's tag mode is light, whatever its header's.)
+        k = next(((m, p) for m, p in kinds
+                  if m in (mode, "light") and world.commit_tag(rev, m, p) in tags_of.get(digest, [])), None)
         if not k:
             continue
         if moving.get(k) == digest:

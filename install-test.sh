@@ -45,7 +45,15 @@
 # kept still, and it boots.  The guest's scripts carry the checkout's
 # common.sh, which needs libfluffy in the world under test.
 #
-# Usage: sudo ./install-test.sh [--out DIR] [--from FROM] TAG
+# With --light (the light lane's test, of a light world: NOTES, "Light: a
+# small browser world first, the full world behind it"; the user,
+# 2026-12-20: "Light mode should do a boot, add, remove"), only: the bare
+# image upgraded to TAG and booted; vim added by the image's own swctl,
+# booted, and booted again; vim removed by its own swctl, booted, and
+# booted again: vim in the group default and its image in /var/sw after
+# the add, neither after the remove.
+#
+# Usage: sudo ./install-test.sh [--out DIR] [--from FROM | --light] TAG
 #
 # Outputs, in DIR (default ./install-test): a directory per boot,
 # boot-test.sh's (a guest.log of the guest's own checks in 3 to 6), each
@@ -67,18 +75,19 @@ say() { echo "install-test: $*" >&2; }
 usage() { sed -n '/^# Usage:/,/^# Outputs/{/^# Outputs/q; s/^# \{0,1\}//; p}' "$0" >&2; exit 2; }
 
 OUT="$PWD/install-test"
-FROM=""
+FROM="" LIGHT=""
 while test $# -gt 0
 do
     case "$1" in
         --out) OUT="${2:?}"; shift 2 ;;
         --from) FROM="${2:?}"; shift 2 ;;
+        --light) LIGHT=1; shift ;;
         -h|--help) usage ;;
         -*) usage ;;
         *) break ;;
     esac
 done
-if test $# -ne 1
+if test $# -ne 1 || { test -n "$FROM" && test -n "$LIGHT"; }
 then
     usage
 fi
@@ -254,6 +263,42 @@ mount -o subvol=@ "${loop}p2" "$mnt"
 bash -c "$script" bash "$mnt" "$repo"
 EOF
 }
+
+# vim_image VAR FSTAB: into VAR, the image FSTAB's line of vim names,
+# when FSTAB.images (on_image's) has it.
+vim_image() {
+    local -n img="$1"
+    local src=""
+    fstab_source src "$2" /sw/vim
+    img="${src##*/}"
+    test -n "$img" && grep -qxF -- "$img" "$2.images"
+}
+
+if test -n "$LIGHT"
+then
+    say "1: swctl upgrade to $TAG, on a bare image; it boots"
+    "$REPO/boot-test.sh" --install "$TAG" --keep --out "$OUT/1-install"
+    on_image "$OUT/1-install.fstab"
+    say "2: its own swctl adds vim, booted; it boots"
+    own "$OUT/2-own-add-vim" add vim
+    on_image "$OUT/2-add-vim.fstab"
+    vim=""
+    if ! in_group "$OUT/2-add-vim.fstab" default vim || ! vim_image vim "$OUT/2-add-vim.fstab"
+    then
+        die "vim isn't in the group default, or its image isn't in /var/sw, after swctl add vim"
+    fi
+    "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/2-add-vim"
+    say "3: its own swctl removes vim, booted; it boots"
+    own "$OUT/3-own-remove-vim" remove vim
+    on_image "$OUT/3-remove-vim.fstab"
+    if in_group "$OUT/3-remove-vim.fstab" default vim || grep -qxF -- "$vim" "$OUT/3-remove-vim.fstab.images"
+    then
+        die "vim is in the group default, or its image ($vim) in /var/sw, after swctl remove vim"
+    fi
+    "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/3-remove-vim"
+    say "PASS: $TAG installed ($(lines_of "$OUT/1-install.fstab") packages), vim added ($(lines_of "$OUT/2-add-vim.fstab")) and removed ($(lines_of "$OUT/3-remove-vim.fstab")) by its own swctl, booted each time"
+    exit 0
+fi
 
 if test -z "$FROM"
 then
