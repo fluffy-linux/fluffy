@@ -172,6 +172,16 @@ else
 fi
 cp ci/unkernel-boot.mjs "$root/tmp/unkernel-boot.mjs"
 mkdir -p "$root/run/unkernel-boot"
+# Node's own names (with --add, the SDK's directBackend looks the guest's
+# up by getaddrinfo) by the host's resolver, its /etc/resolv.conf bound
+# on the root's: the root's system group is the guest's, unkernel-system,
+# whose resolv.conf names the SDK's DNS server, 10.0.2.3, which is there
+# for the guest alone (build #364: "Could not resolve host: ghcr.io").
+if test -L "$root/etc/resolv.conf"
+then
+    die "$root/etc/resolv.conf is a symbolic link: not bound over"
+fi
+touch "$root/etc/resolv.conf"
 
 say "the seed booted under Node, with the kernel and the SDK beside it"
 rc=0
@@ -180,6 +190,7 @@ rc=0
 timeout "$secs" unshare -m --propagation private bash -c '
     source "$1/common.sh" &&
     mount --bind "$2" "$3/run/unkernel-boot" &&
+    mount --bind /etc/resolv.conf "$3/etc/resolv.conf" &&
     in_root "$3" "${@:4}"' \
     bash "$REPO" "$OUT/seed" "$root" /sw/node/bin/node /tmp/unkernel-boot.mjs \
     /run/unkernel-boot "${boot[@]}" > "$OUT/console.log" || rc=$?
