@@ -103,7 +103,8 @@ set -euo pipefail
 # (Parsed again after the re-exec into a mount namespace, below.)
 args=("$@")
 RECIPES=()
-TIMEOUT=180 OUT="$PWD/boot-test" KEEP=0 ANALYZE=0 INSTALL="" IMAGE="" GUEST="" NET=none
+TIMEOUT=180 OUT="$PWD/boot-test" KEEP=0 ANALYZE=0 INSTALL="" IMAGE="" GUEST=""
+net=(-nic none)
 
 die() { echo "boot-test: $*" >&2; exit 1; }
 say() { echo "boot-test: $*" >&2; }
@@ -121,7 +122,11 @@ do
         --install) INSTALL="${2:?}"; shift 2 ;;
         --image) IMAGE="${2:?}"; shift 2 ;;
         --guest) GUEST="${2:?}"; shift 2 ;;
-        --net) NET=user,model=virtio-net-pci; shift ;;
+        # The card has no boot ROM (romfile=): the machine boots from its
+        # disk, and Linux drives the card itself; QEMU would otherwise
+        # need iPXE's ROM for it, which the runners' QEMU (installed
+        # without its recommends) has not on aarch64.
+        --net) net=(-netdev user,id=net0 -device virtio-net-pci,netdev=net0,romfile=); shift ;;
         -h|--help) usage ;;
         -*) echo "boot-test: unknown argument: $1" >&2; usage ;;
         *) RECIPES+=("$1"); shift ;;
@@ -570,7 +575,7 @@ fi
 timeout --kill-after=5 "$limit" \
     "${machine[@]}" -accel "$accel" -cpu max -smp "$SMP" -m "$MEM" \
     -drive "file=$IMG,format=raw,if=virtio" \
-    -nic "$NET" -no-reboot \
+    "${net[@]}" -no-reboot \
     -nographic -monitor none -serial "file:$LOG" \
     -device virtio-serial-pci \
     -chardev "file,id=report,path=$REPORT" -device virtconsole,chardev=report \
