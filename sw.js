@@ -124,14 +124,17 @@ async function tell(m) {
 // Hugging Face's answer r for the pinned file at url, held to its manifest
 // entry e: a 404 tells the pages the pinned directory is gone; an answer
 // whose ETag isn't the manifest's is refused (502), and the pages told.
-// Any other answer is r.
+// Any other answer is r.  Weak or strong: a small text file (the SDK's
+// modules) comes brotli-compressed to a browser, which always asks for
+// it, and then with the same tag weak, W/"<sha1>"; plain, as curl gets
+// it, strong.  The tag is the file's git blob either way.
 async function held(r, url, e) {
 	if (r.status === 404) {
 		void tell({ t: "gone", url });
 		return r;
 	}
 	const etag = r.headers.get("etag");
-	if (r.ok && etag !== `"${e.etag}"`) {
+	if (r.ok && etag?.replace(/^W\//, "") !== `"${e.etag}"`) {
 		void tell({ t: "refused", url, etag, want: e.etag });
 		return new Response(`sw.js: ${url}: its ETag is ${etag}, not "${e.etag}" as its seed.json says: refused`, { status: 502 });
 	}
