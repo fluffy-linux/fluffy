@@ -928,6 +928,7 @@ async function boot() {
 	if (!pin.directory)
 		return cannot("This browser's Fluffy was pinned by an older version of this page, which can't boot it. Factory reset deletes it, with its data disk, and boots the newest.");
 	void unpinnedDropped(pin);
+	void storageWatched();
 	// The data disk claimed before anything touches it; asked when another
 	// tab has it (and maybe waiting here).
 	const mine = await claim();
@@ -1216,6 +1217,23 @@ navigator.serviceWorker?.addEventListener("message", ({ data: m }) => {
 	}
 });
 navigator.serviceWorker?.startMessages();
+
+// Site data deleted while the page is open (the user, 2026-12-20: "when
+// they delete site data when the page is open, we should treat it like a
+// factory reset.  Just total reload"): a connection to the pin's database
+// held for the page's life.  The browser closes it unasked ("close") only
+// when the storage under it goes (Clear site data, or the browser
+// evicting it), and then the page reloads: a first visit, as after a
+// Factory reset.  The page's own deletes (Factory reset, an old pin's)
+// ask it to let go first ("versionchange"), and it does, reloading
+// nothing.
+async function storageWatched() {
+	const q = indexedDB.open(PIN, 1);
+	q.onupgradeneeded = () => q.result.createObjectStore("pin");
+	const db = await done(q);
+	db.onversionchange = () => db.close();
+	db.onclose = () => location.reload();
+}
 
 // factoryReset: everything this page keeps in the browser, deleted.
 async function factoryReset() {
