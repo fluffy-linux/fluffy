@@ -71,6 +71,9 @@ zig_env() {
 # them (offline: it fetches nothing), a directory each named by its
 # package hash, build.zig.zon's: the archives as they came (their trees
 # hash to those names).
+# Its version said (-Dlib-version-string): the tree comes without git,
+# so Ghostty can't see the tag it is, and calls itself build.zig's
+# 1.1.0-dev, in the module's bytes too.
 MAKE() {
     local p
     mkdir ../zig-packages
@@ -85,7 +88,8 @@ MAKE() {
     zig_env
     /sw/zig-0.17/bin/zig build --system ../zig-packages -Demit-lib-vt \
         -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall \
-        -Dvt-features=-all,+render-state,+input-encode,+snapshot,+color
+        -Dvt-features=-all,+render-state,+input-encode,+snapshot,+color \
+        -Dlib-version-string="$VERSION"
 }
 
 # Upstream's own tests of the library (test-lib-vt: natively, every
@@ -107,7 +111,7 @@ CHECK() {
     esac
     zig_env
     /sw/zig-0.17/bin/zig build test-lib-vt --system ../zig-packages -Demit-lib-vt \
-        -Dtarget="$HOSTTYPE"-linux-gnu -Ddynamic-linker="$ld"
+        -Dtarget="$HOSTTYPE"-linux-gnu -Ddynamic-linker="$ld" -Dlib-version-string="$VERSION"
     node ../ghostty-vt.smoke.mjs zig-out/bin/ghostty-vt.wasm
 }
 
