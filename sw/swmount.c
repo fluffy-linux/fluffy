@@ -224,7 +224,14 @@ static int mount_tree(struct table *t, const int *carry)
  * the root's /sw, which is empty at boot.  The kernel's /dev, the only
  * mount there is yet, moves into the overlay, and the overlay becomes the
  * root as switch_root makes one: moved onto /, then chroot.  What is
- * written goes at the next boot; the snapshot stays as it was. */
+ * written goes at the next boot; the snapshot stays as it was.  The
+ * snapshot's own /var/sw is bound over the overlay's: erofs refuses to
+ * mount an image file that is on a stacked file system, the overlay
+ * ("file-backed mounts cannot be applied to stacked fses": install-test
+ * 7, every package), and the images, named by their sha256s, never
+ * change, so they are read from the snapshot as they are.  (This boot
+ * can't write a new image: the snapshot is read-only.  It is a rescue
+ * boot; a change is made after booting the system again.) */
 #define OVERLAY_DIR "/sw" /* where the overlay is built */
 static int overlay_root(void)
 {
@@ -238,6 +245,10 @@ static int overlay_root(void)
     if (mount("overlay", OVERLAY_DIR "/root", "overlay", 0,
               "lowerdir=/,upperdir=" OVERLAY_DIR "/upper,workdir=" OVERLAY_DIR "/work") < 0) {
         fprintf(stderr, "swmount: no overlay of the snapshot: %s\n", strerror(errno));
+        return -1;
+    }
+    if (mount("/var/sw", OVERLAY_DIR "/root/var/sw", NULL, MS_BIND, NULL) < 0) {
+        fprintf(stderr, "swmount: the snapshot's /var/sw not bound into the overlay: %s\n", strerror(errno));
         return -1;
     }
     if (mount("/dev", OVERLAY_DIR "/root/dev", NULL, MS_MOVE, NULL) < 0) {
