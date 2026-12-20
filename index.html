@@ -149,12 +149,14 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #ring .track { opacity: 0.2; }
 #ring .fill { transition: stroke-dasharray 0.6s linear; }
 #ring[hidden], #load[hidden] { display: none; }
+/* At 100%, the ring fades out (the user, 2026-12-20: "When it reaches 100%, just have it fade out instead of just disappearing"): the fill's last step drawn first (its 0.6 s), then 0.8 s to nothing. */
+#ring.done { opacity: 0; transition: opacity 0.8s ease 0.6s; }
 #load { padding: 8px 12px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
 #load-head { display: flex; justify-content: space-between; gap: 8px; }
 #load-bar { height: 4px; margin: 6px 0; border-radius: 2px; background: color-mix(in srgb, var(--load) 20%, transparent); overflow: hidden; }
 #load-bar div { width: 0; height: 100%; background: var(--load); transition: width 0.6s linear; }
 #load-detail { color: var(--dim); }
-@media (prefers-reduced-motion: reduce) { #ring .fill, #load-bar div { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #ring .fill, #ring.done, #load-bar div { transition: none; } }
 #term { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 /* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.
    scrollbar-gutter: the console as wide with its scroll bar as without, so that its columns don't change when it starts to scroll.
@@ -830,8 +832,17 @@ function diskLoad(pin) {
 		document.getElementById("load-detail").textContent = [`${mb(got)}\u00a0/\u00a0${mb(m.size)}\u00a0MB`, rate >= 1000 && `${mb(rate)}\u00a0MB/s`, left].filter(Boolean).join(" · ");
 	};
 	const shown = (on) => {
+		ring.classList.remove("done");
 		ring.toggleAttribute("hidden", !on);
 		loadBox.hidden = !on;
+	};
+	// Whole: the ring drawn full, then faded out (#ring.done), and only
+	// then hidden; the menu's bar goes at once.
+	const finished = () => {
+		show();
+		loadBox.hidden = true;
+		ring.classList.add("done");
+		setTimeout(() => shown(false), 1500);
 	};
 	const run = async () => {
 		const cache = await caches.open(CACHE);
@@ -858,10 +869,11 @@ function diskLoad(pin) {
 					}
 				}
 			} finally {
-				// (Done, or stopped: a load that can't go on shows no
-				// progress; the status says why.)
+				// (Done: faded out; or stopped: a load that can't go on
+				// shows no progress at once; the status says why.)
 				clearInterval(tick);
-				shown(false);
+				if (have.size === n) finished();
+				else shown(false);
 			}
 		}
 		if (!pin.complete) await pins("readwrite", (s) => done(s.put({ ...pin, complete: true }, "seed")));
