@@ -16,7 +16,7 @@
 // is refused), and a worker's script and imports come through here too.
 //
 // What it is pinned to is the page's record (the IndexedDB database
-// "fluffy", store "pin", record "seed": the directory's URL and its
+// PIN, store "pin", record "seed": the directory's URL and its
 // seed.json, the manifest), read on each request: a pin is made once, by
 // the page, before it imports anything from sdk/.  This file is the
 // site's (it changes with the page); what it serves never does.
@@ -48,9 +48,13 @@
 // user, 2026-12-18: "proactive disk load in client"), so that a seed,
 // once whole here, boots with no network.  The page deletes what its pin
 // doesn't name (a pin made anew, after a Factory reset).
-const PIN = "fluffy";
+// The lane's name (the page's NAME): "fluffy", or what light/sw.js set
+// before it imported this file ("fluffylight"); its pin's database and
+// its cache are named by it.
+const NAME = self.NAME ?? "fluffy";
+const PIN = NAME;
 const SDK = new URL("sdk/", self.registration.scope).href;
-const CACHE = "fluffy-pinned";
+const CACHE = `${NAME}-pinned`;
 // A pinned file is kept under KEPT (a URL of this site's, never fetched)
 // by its content: KEPT<sha256> (a seed's piece N: KEPT<sha256>?piece=N),
 // an SDK's file KEPT sdk-<tree>/<path>.
