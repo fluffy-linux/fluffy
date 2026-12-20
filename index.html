@@ -142,21 +142,23 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #menu button:disabled { color: var(--dim); opacity: 0.6; }
 #menu button + button { border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
 /* The disk's load, while it runs (the user, 2026-12-18: "a little loading circle around the power button apple style blue from 0 to 100"): a thin ring around the power button, filling clockwise from the top in Apple's system blue; in the menu, above its items, a bar with the size, the rate and the time left.  Neither once the disk is whole: the UI as it was. */
-:root { --load: #007aff; }
-@media (prefers-color-scheme: dark) { :root { --load: #0a84ff; } }
+:root { --load: #007aff; --kload: #5ac8fa; }
+@media (prefers-color-scheme: dark) { :root { --load: #0a84ff; --kload: #64d2ff; } }
 #power #ring { position: absolute; left: -4px; top: -4px; width: calc(100% + 8px); height: calc(100% + 8px); overflow: visible; pointer-events: none; }
 #ring path { fill: none; stroke: var(--load); stroke-width: 2.5px; }
 #ring .track { opacity: 0.2; }
-#ring .fill { transition: stroke-dasharray 0.6s linear; }
+#ring .kfill { stroke: var(--kload); }
+#ring .fill, #ring .kfill { transition: stroke-dasharray 0.6s linear; }
 #ring[hidden], #load[hidden] { display: none; }
 /* At 100%, the ring fades out (the user, 2026-12-20: "When it reaches 100%, just have it fade out instead of just disappearing"): the fill's last step drawn first (its 0.6 s), then 0.8 s to nothing. */
 #ring.done { opacity: 0; transition: opacity 0.8s ease 0.6s; }
 #load { padding: 8px 12px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
 #load-head { display: flex; justify-content: space-between; gap: 8px; }
-#load-bar { height: 4px; margin: 6px 0; border-radius: 2px; background: color-mix(in srgb, var(--load) 20%, transparent); overflow: hidden; }
-#load-bar div { width: 0; height: 100%; background: var(--load); transition: width 0.6s linear; }
+#load-bar { position: relative; height: 4px; margin: 6px 0; border-radius: 2px; background: color-mix(in srgb, var(--load) 20%, transparent); overflow: hidden; }
+#load-bar div { position: absolute; top: 0; left: 0; width: 0; height: 100%; background: var(--load); transition: width 0.6s linear; }
+#load-bar .k { background: var(--kload); }
 #load-detail { color: var(--dim); }
-@media (prefers-reduced-motion: reduce) { #ring .fill, #ring.done, #load-bar div { transition: none; } }
+@media (prefers-reduced-motion: reduce) { #ring .fill, #ring .kfill, #ring.done, #load-bar div { transition: none; } }
 #term { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 /* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.
    scrollbar-gutter: the console as wide with its scroll bar as without, so that its columns don't change when it starts to scroll.
@@ -181,8 +183,8 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 </style>
 </head>
 <body>
-<button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><svg id="ring" aria-hidden="true" hidden><path class="track"/><path class="fill" pathLength="100" stroke-dasharray="0 100"/></svg></button>
-<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span>Loading the disk</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button></div>
+<button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><svg id="ring" aria-hidden="true" hidden><path class="track"/><path class="kfill" pathLength="100" stroke-dasharray="0 100"/><path class="fill" pathLength="100" stroke-dasharray="0 100"/></svg></button>
+<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span id="load-what">Loading the kernel</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button></div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><div id="out"><div id="hist"></div><div id="screen"></div></div><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <div id="keys" hidden></div>
@@ -795,41 +797,54 @@ new ResizeObserver(() => {
 	const d = `M ${w / 2} ${s} H ${w - s - r} A ${r} ${r} 0 0 1 ${w - s - r} ${h - s} H ${s + r} A ${r} ${r} 0 0 1 ${s + r} ${s} Z`;
 	for (const path of ring.children) path.setAttribute("d", d);
 }).observe(ring);
-// sw.js's word of each piece it keeps (the message listener, below).
+// sw.js's word of each piece it keeps, and of the kernel's bytes as they
+// come (the message listener, below).
 const pieces = new Set();
+const kernelBytes = new Set();
+let loading = null; // the boot's diskLoad
 const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
 // The load of the pinned seed: start() it (once); started.
 function diskLoad(pin) {
-	const m = pin.manifest.seed;
+	const m = pin.manifest.seed, km = pin.manifest.kernel;
 	const key = new URL(`pinned/${m.sha256}`, location.href).href;
+	const kkey = new URL(`pinned/${km.sha256}`, location.href).href;
 	const n = Math.ceil(m.size / CHUNK);
+	const total = km.size + m.size;
 	const have = new Set();
-	let got = 0, rate = 0, before = null;
+	let got = 0, kgot = 0, rate = 0, before = null, tick = null;
 	const add = (p) => {
 		if (have.has(p)) return;
 		have.add(p);
 		got += Math.min(CHUNK, m.size - p * CHUNK);
 	};
 	pieces.add((k, p) => { if (k === key) add(p); });
+	kernelBytes.add((k, b) => { if (k === kkey) kgot = Math.min(km.size, Math.max(kgot, b)); });
+	const whole = () => kgot === km.size && have.size === n;
 	// (Each part of the bar's line kept whole: a narrow menu breaks it at
 	// the dots alone.)
 	const mb = (b) => (b / 1e6).toFixed(1);
 	const time = (s) => s < 60 ? `${Math.ceil(s)}\u00a0s` : `${Math.floor(s / 60)}\u00a0min\u00a0${Math.floor(s % 60)}\u00a0s`;
 	// Each second: the rate (bytes kept a second, smoothed over the last
-	// few), and what the ring and the bar show.
+	// few), and what the ring and the bar show: the kernel's share first,
+	// in its own blue (the user, 2026-12-20: "add the kernel to the ring
+	// with a slightly different color"), then the disk's.
 	const show = () => {
-		const now = performance.now();
-		const r = before && (got - before.got) / ((now - before.at) / 1000);
+		const now = performance.now(), all = kgot + got;
+		const r = before && (all - before.all) / ((now - before.at) / 1000);
 		if (before) rate = rate ? rate * 0.8 + r * 0.2 : r;
-		before = { at: now, got };
-		const pct = 100 * got / m.size;
-		ring.querySelector(".fill").setAttribute("stroke-dasharray", `${pct} 100`);
-		bar.firstElementChild.style.width = `${pct}%`;
+		before = { at: now, all };
+		const K = 100 * km.size / total, k = 100 * kgot / total, d = 100 * got / total, pct = k + d;
+		ring.querySelector(".kfill").setAttribute("stroke-dasharray", `${k} 100`);
+		ring.querySelector(".fill").setAttribute("stroke-dasharray", `0 ${K} ${d} 100`);
+		bar.children[0].style.width = `${k}%`;
+		bar.children[1].style.left = `${K}%`;
+		bar.children[1].style.width = `${d}%`;
 		bar.setAttribute("aria-valuenow", String(Math.floor(pct)));
-		const left = rate >= 1000 ? `${time((m.size - got) / rate)}\u00a0left` : null;
-		bar.setAttribute("aria-valuetext", `${mb(got)} of ${mb(m.size)} MB${left ? `, ${left}` : ""}`.replace(/\u00a0/g, " "));
+		const left = rate >= 1000 ? `${time((total - all) / rate)}\u00a0left` : null;
+		bar.setAttribute("aria-valuetext", `${mb(all)} of ${mb(total)} MB${left ? `, ${left}` : ""}`.replace(/\u00a0/g, " "));
+		document.getElementById("load-what").textContent = kgot < km.size ? "Loading the kernel" : "Loading the disk";
 		document.getElementById("load-pct").textContent = `${Math.floor(pct)}%`;
-		document.getElementById("load-detail").textContent = [`${mb(got)}\u00a0/\u00a0${mb(m.size)}\u00a0MB`, rate >= 1000 && `${mb(rate)}\u00a0MB/s`, left].filter(Boolean).join(" · ");
+		document.getElementById("load-detail").textContent = [`${mb(all)}\u00a0/\u00a0${mb(total)}\u00a0MB`, rate >= 1000 && `${mb(rate)}\u00a0MB/s`, left].filter(Boolean).join(" · ");
 	};
 	const shown = (on) => {
 		ring.classList.remove("done");
@@ -844,36 +859,43 @@ function diskLoad(pin) {
 		ring.classList.add("done");
 		setTimeout(() => shown(false), 1500);
 	};
-	const run = async () => {
+	// What this browser has already: the kernel kept, and which pieces of
+	// the seed.
+	const held = (async () => {
 		const cache = await caches.open(CACHE);
 		for (const req of await cache.keys()) {
 			const u = new URL(req.url);
 			if (u.origin + u.pathname === key) add(Number(u.searchParams.get("piece")));
+			else if (u.href === kkey) kgot = km.size;
 		}
-		if (have.size < n) {
+	})();
+	// The ring and the bar from the start, while anything is missing (the
+	// kernel comes before the boot, the guest's boot reads count): drawn
+	// each second until both are whole, then faded out.
+	const watch = async () => {
+		await held;
+		if (whole()) return;
+		show();
+		shown(true);
+		tick = setInterval(() => {
 			show();
-			shown(true);
-			const tick = setInterval(show, 1000);
-			try {
-				for (let p = 0; p < n; p++) {
-					while (!have.has(p)) {
-						// 204: kept; 503: it gave way to the guest (asked
-						// again: sw.js waits for the guest); 504: the network
-						// failed (asked again a little later); else Hugging
-						// Face's answer, which sw.js told the page of (gone,
-						// refused): the load stops.
-						const r = await fetch(`load?piece=${p}`).catch(() => null);
-						if (r?.status === 204) add(p);
-						else if (!r || r.status === 504) await sleep(5000);
-						else if (r.status !== 503) return;
-					}
-				}
-			} finally {
-				// (Done: faded out; or stopped: a load that can't go on
-				// shows no progress at once; the status says why.)
-				clearInterval(tick);
-				if (have.size === n) finished();
-				else shown(false);
+			if (!whole()) return;
+			clearInterval(tick);
+			finished();
+		}, 1000);
+	};
+	const run = async () => {
+		await held;
+		for (let p = 0; p < n; p++) {
+			while (!have.has(p)) {
+				// 204: kept; 503: it gave way to the guest (asked again:
+				// sw.js waits for the guest); 504: the network failed (asked
+				// again a little later); else Hugging Face's answer, which
+				// sw.js told the page of (gone, refused): the load stops.
+				const r = await fetch(`load?piece=${p}`).catch(() => null);
+				if (r?.status === 204) add(p);
+				else if (!r || r.status === 504) await sleep(5000);
+				else if (r.status !== 503) throw new Error(`piece ${p}: HTTP ${r.status}`);
 			}
 		}
 		if (!pin.complete) await pins("readwrite", (s) => done(s.put({ ...pin, complete: true }, "seed")));
@@ -884,9 +906,19 @@ function diskLoad(pin) {
 		start() {
 			if (load.started) return;
 			load.started = true;
-			run().catch((e) => console.warn(`the disk's load stopped: ${e.message}`));
+			run().catch((e) => {
+				console.warn(`the disk's load stopped: ${e.message}`);
+				load.stop();
+			});
+		},
+		// (Stopped: a load that can't go on, or a boot that failed, shows
+		// no progress; the status says why.)
+		stop() {
+			clearInterval(tick);
+			shown(false);
 		},
 	};
+	void watch();
 	return load;
 }
 
@@ -912,6 +944,8 @@ async function boot() {
 		if (db.name?.startsWith(`kwdisk:${STORE}-`) && db.name !== `kwdisk:${STORE}-${version}`)
 			await new Promise((gone) => { const q = indexedDB.deleteDatabase(db.name); q.onsuccess = q.onerror = q.onblocked = gone; });
 
+	// The ring from here: the kernel's download, then the seed's.
+	const load = loading = diskLoad(pin);
 	const template = await fetchPinned(file(pin, "template"), "the data disk's template");
 	const kernel = await fetchPinned(file(pin, "kernel"), "the kernel");
 	// The tab with the disk keeps it in OPFS (moved there first if the page
@@ -974,7 +1008,6 @@ async function boot() {
 	// The disk's load, once the guest has printed its login prompt (or
 	// resumed: it has, before), or a minute after the start (a guest that
 	// prints none): the guest's boot reads first.
-	const load = diskLoad(pin);
 	const heard = new TextDecoder();
 	let tail = "";
 	vm.onOutput((b) => {
@@ -1161,6 +1194,7 @@ reset.addEventListener("click", async () => {
 // reset or stopped: what it has read stays.
 let why = null;
 async function cannot(msg) {
+	loading?.stop();
 	why = msg;
 	say(msg, "red");
 	item("start").disabled = false;
@@ -1174,6 +1208,7 @@ async function cannot(msg) {
 // ETag not its seed.json's (a file changed under its name).
 navigator.serviceWorker?.addEventListener("message", ({ data: m }) => {
 	if (m?.t === "piece") pieces.forEach((f) => f(m.key, m.piece));
+	else if (m?.t === "bytes") kernelBytes.forEach((f) => f(m.key, m.got));
 	else if (m?.t === "gone" && !why) void cannot("This disk's seed is no longer published. Factory reset deletes Fluffy from this browser, with its data disk, and boots the newest.");
 	else if (m?.t === "refused") {
 		why ??= `${m.url} was refused: its ETag is ${m.etag}, not "${m.want}" as its seed.json says.`;
@@ -1196,7 +1231,7 @@ async function factoryReset() {
 	const root = await navigator.storage.getDirectory();
 	await root.removeEntry("kwdisk", { recursive: true }).catch((e) => { if (e.name !== "NotFoundError") throw e; });
 }
-boot().catch((e) => { console.error(e); if (!why) say(`Failed: ${e.message}`, "red"); item("start").disabled = false; });
+boot().catch((e) => { console.error(e); loading?.stop(); if (!why) say(`Failed: ${e.message}`, "red"); item("start").disabled = false; });
 </script>
 </body>
 </html>

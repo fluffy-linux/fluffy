@@ -109,8 +109,10 @@ function entry(pin, url) {
 	if (!pin?.directory || !file.startsWith(pin.url)) return null;
 	const rest = file.slice(pin.url.length), man = pin.manifest;
 	if (rest === man.seed.file) return { key: KEPT + man.seed.sha256, etag: man.seed.etag, size: man.seed.size };
-	for (const k of ["template", "kernel"])
-		if (rest === man[k].file) return { key: KEPT + man[k].sha256, etag: man[k].etag };
+	if (rest === man.template.file) return { key: KEPT + man.template.sha256, etag: man.template.etag };
+	// (The kernel's bytes told the pages as they come: the page's ring
+	// counts them.)
+	if (rest === man.kernel.file) return { key: KEPT + man.kernel.sha256, etag: man.kernel.etag, told: true };
 	const path = rest.startsWith(man.sdk.dir) ? rest.slice(man.sdk.dir.length) : null;
 	if (path && Object.hasOwn(man.sdk.etags, path)) return { key: `${KEPT}sdk-${man.sdk.sha256}/${path}`, etag: man.sdk.etags[path] };
 	return null;
@@ -168,7 +170,9 @@ async function sdk(path) {
 
 // The pinned file at url, whole: CACHE's copy, else fetched, held to its
 // manifest entry e, and kept.  Only a 200 is kept: anything else is
-// answered and asked again next time.
+// answered and asked again next time.  An entry that is told (the
+// kernel's): how many of its bytes have come, told the pages as they
+// come, at most every 256 KiB, and at the end.
 async function whole(url, e) {
 	const cache = await caches.open(CACHE);
 	const hit = await cache.match(e.key);
@@ -176,9 +180,32 @@ async function whole(url, e) {
 	const r = await held(await fetch(url, { cache: "no-store" }), url, e);
 	if (r.status !== 200) return r;
 	const headers = { "content-type": r.headers.get("content-type") ?? "application/octet-stream" };
-	const body = await r.arrayBuffer();
+	const body = e.told ? await counted(r, e.key) : await r.arrayBuffer();
 	await cache.put(e.key, new Response(body, { headers }));
 	return new Response(body, { headers });
+}
+
+async function counted(r, key) {
+	const parts = [], reader = r.body.getReader();
+	let got = 0, told = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		parts.push(value);
+		got += value.length;
+		if (got - told >= 256 * 1024) {
+			told = got;
+			void tell({ t: "bytes", key, got });
+		}
+	}
+	void tell({ t: "bytes", key, got });
+	const body = new Uint8Array(got);
+	let at = 0;
+	for (const p of parts) {
+		body.set(p, at);
+		at += p.length;
+	}
+	return body.buffer;
 }
 
 // The guest's reads of the seed: how many are being answered, and when the
