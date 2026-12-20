@@ -358,6 +358,135 @@ erofs_mounts() {
         done
     done
 }
+# sbs: how many erofs superblocks there are, each /sys/fs/erofs/MAJ:MIN:
+# one for each mount of an image made anew.
+sbs() {
+    local -a s=(/sys/fs/erofs/*:*)
+    if test -e "${s[0]}"
+    then
+        echo "${#s[@]}"
+    else
+        echo 0
+    fi
+}
+# sbs_of NAME: how many erofs superblocks are of the image file NAME, by
+# the mounts of every mount namespace a process is in; one no process
+# mounts counted too (it may be NAME's).
+sbs_of() {
+    local p m src f n=0
+    local -A spaces=() named=() first=()
+    for p in /proc/[0-9]*
+    do
+        # Each namespace's mounts through its lowest-PID process with a
+        # program (not a kernel thread, whose mountinfo is empty), the
+        # longest-lived: the last one seen was mostly a kernel thread
+        # (/proc's names in text order: 99 after 1908), and the boot
+        # generation's mounts then counted as no one's (build 358: every
+        # image of world, "274 erofs superblocks").
+        if test -e "$p/exe" && m="$(readlink "$p/ns/mnt" 2> /dev/null)"
+        then
+            if test -z "${spaces[$m]:-}" || (( ${p#/proc/} < ${first[$m]} ))
+            then
+                spaces["$m"]="$p/mountinfo"
+                first["$m"]="${p#/proc/}"
+            fi
+        fi
+    done
+    while read -r m src
+    do
+        named["$m"]="${src##*/}"
+    done < <(erofs_mounts "${spaces[@]}")
+    for f in /sys/fs/erofs/*:*
+    do
+        if test -e "$f" && test "${named[${f##*/}]:-$1}" == "$1"
+        then
+            n=$(( n + 1 ))
+        fi
+    done
+    echo "$n"
+}
+# unnamed_holders: what holds the erofs superblocks no process's mount
+# namespace mounts (sbs_of counts them as maybe NAME's): every mapping
+# (/proc/PID/maps: its device is the superblock's MAJ:MIN, in hex) and
+# every open file of one, and every mount namespace a process holds
+# open but isn't in (a file descriptor on /proc/PID/ns/mnt or the like).
+# A failure's evidence only: a superblock with no mount is held by one
+# of these, or by the kernel.
+unnamed_holders() {
+    local p m src f l dev rest hex n=0
+    local -A spaces=() named=() unnamed=() in_ns=() first=()
+    for p in /proc/[0-9]*
+    do
+        if test -e "$p/exe" && m="$(readlink "$p/ns/mnt" 2> /dev/null)"
+        then
+            if test -z "${spaces[$m]:-}" || (( ${p#/proc/} < ${first[$m]} ))
+            then
+                spaces["$m"]="$p/mountinfo"
+                first["$m"]="${p#/proc/}"
+            fi
+            in_ns["$m"]=1
+        fi
+    done
+    while read -r m src
+    do
+        named["$m"]=1
+    done < <(erofs_mounts "${spaces[@]}")
+    for f in /sys/fs/erofs/*:*
+    do
+        f="${f##*/}"
+        if test -z "${named[$f]:-}"
+        then
+            printf -v hex '%02x:%02x' "${f%%:*}" "${f#*:}"
+            unnamed["$hex"]="$f"
+            n=$(( n + 1 ))
+        fi
+    done
+    echo "unnamed erofs superblocks: $n of $(sbs); mount namespaces with a process: ${#spaces[@]}"
+    for m in "${!spaces[@]}"
+    do
+        echo "namespace $m read through ${spaces[$m]}: $(erofs_mounts "${spaces[$m]}" | wc -l) erofs mounts, $(wc -l < "${spaces[$m]}" 2> /dev/null) lines"
+    done
+    for f in "${!unnamed[@]}"
+    do
+        f="${unnamed[$f]}"
+        echo "one unnamed, $f: in the mountinfo of $(grep -l " $f " /proc/[0-9]*/mountinfo 2> /dev/null | wc -l) processes, e.g. $(grep -l " $f " /proc/[0-9]*/mountinfo 2> /dev/null | head -n 3 | tr '\n' ' ')"
+        grep -h " $f " /proc/[0-9]*/mountinfo 2> /dev/null | head -n 2
+        break
+    done
+    for p in /proc/[0-9]*
+    do
+        while read -r _ _ _ dev _ rest
+        do
+            if test -n "${unnamed[$dev]:-}"
+            then
+                echo "maps: ${p#/proc/} $(< "$p/comm") ${unnamed[$dev]} $rest"
+            fi
+        done < "$p/maps" 2> /dev/null | sort -u | head -n 5
+        for f in "$p"/fd/*
+        do
+            l="$(readlink "$f" 2> /dev/null)" || continue
+            case "$l" in
+                mnt:\[*\])
+                    if test -z "${in_ns[$l]:-}"
+                    then
+                        echo "fd: ${p#/proc/} $(< "$p/comm") ${f##*/} -> $l (no process in it)"
+                    fi ;;
+                /*)
+                    dev="$(stat -L -c '%Hd:%Ld' "$f" 2> /dev/null)" || continue
+                    printf -v hex '%02x:%02x' "${dev%%:*}" "${dev#*:}"
+                    if test -n "${unnamed[$hex]:-}"
+                    then
+                        echo "fd: ${p#/proc/} $(< "$p/comm") ${f##*/} -> $l (${unnamed[$hex]})"
+                    fi ;;
+            esac
+        done
+    done 2> /dev/null | head -n 200
+    echo "threads in another mount namespace than their process: $(for p in /proc/[0-9]*; do m="$(readlink "$p/ns/mnt" 2> /dev/null)"; for t in "$p"/task/*; do test "$(readlink "$t/ns/mnt" 2> /dev/null)" != "$m" && echo "${t#/proc/}"; done; done 2> /dev/null | head -n 20 | tr '\n' ' ')"
+    echo "nsfs mounts: $(cat /proc/[0-9]*/mountinfo 2> /dev/null | grep -c ' - nsfs ')"
+    /sw/util-linux/bin/lsns -t mnt 2> /dev/null | head -n 20
+    sleep 30
+    echo "unnamed erofs superblocks 30 s later: $(sbs_of /none) of $(sbs)"
+}
 # image_name PATH: the file name of the image the package mounted on PATH
 # (in PID 1's mount namespace, or one it shares) is from: its mount's
 # source, the image's path as swmount mounted it.
@@ -1051,105 +1180,6 @@ running "after swctl apply"
 # share it; it is freed once no generation has which.  (The count of all
 # erofs superblocks changes as older generations end: an undo that brings
 # world back gives world to udevd's, below.)
-# sbs: how many erofs superblocks there are, each /sys/fs/erofs/MAJ:MIN:
-# one for each mount of an image made anew.
-sbs() {
-    local -a s=(/sys/fs/erofs/*:*)
-    if test -e "${s[0]}"
-    then
-        echo "${#s[@]}"
-    else
-        echo 0
-    fi
-}
-# sbs_of NAME: how many erofs superblocks are of the image file NAME, by
-# the mounts of every mount namespace a process is in; one no process
-# mounts counted too (it may be NAME's).
-sbs_of() {
-    local p m src f n=0
-    local -A spaces=() named=()
-    for p in /proc/[0-9]*
-    do
-        if m="$(readlink "$p/ns/mnt" 2> /dev/null)"
-        then
-            spaces["$m"]="$p/mountinfo"
-        fi
-    done
-    while read -r m src
-    do
-        named["$m"]="${src##*/}"
-    done < <(erofs_mounts "${spaces[@]}")
-    for f in /sys/fs/erofs/*:*
-    do
-        if test -e "$f" && test "${named[${f##*/}]:-$1}" == "$1"
-        then
-            n=$(( n + 1 ))
-        fi
-    done
-    echo "$n"
-}
-# unnamed_holders: what holds the erofs superblocks no process's mount
-# namespace mounts (sbs_of counts them as maybe NAME's): every mapping
-# (/proc/PID/maps: its device is the superblock's MAJ:MIN, in hex) and
-# every open file of one, and every mount namespace a process holds
-# open but isn't in (a file descriptor on /proc/PID/ns/mnt or the like).
-# A failure's evidence only: a superblock with no mount is held by one
-# of these, or by the kernel.
-unnamed_holders() {
-    local p m src f l dev rest hex n=0
-    local -A spaces=() named=() unnamed=() in_ns=()
-    for p in /proc/[0-9]*
-    do
-        if m="$(readlink "$p/ns/mnt" 2> /dev/null)"
-        then
-            spaces["$m"]="$p/mountinfo"
-            in_ns["$m"]=1
-        fi
-    done
-    while read -r m src
-    do
-        named["$m"]=1
-    done < <(erofs_mounts "${spaces[@]}")
-    for f in /sys/fs/erofs/*:*
-    do
-        f="${f##*/}"
-        if test -z "${named[$f]:-}"
-        then
-            printf -v hex '%02x:%02x' "${f%%:*}" "${f#*:}"
-            unnamed["$hex"]="$f"
-            n=$(( n + 1 ))
-        fi
-    done
-    echo "unnamed erofs superblocks: $n of $(sbs); mount namespaces with a process: ${#spaces[@]}"
-    for p in /proc/[0-9]*
-    do
-        while read -r _ _ _ dev _ rest
-        do
-            if test -n "${unnamed[$dev]:-}"
-            then
-                echo "maps: ${p#/proc/} $(< "$p/comm") ${unnamed[$dev]} $rest"
-            fi
-        done < "$p/maps" 2> /dev/null | sort -u | head -n 5
-        for f in "$p"/fd/*
-        do
-            l="$(readlink "$f" 2> /dev/null)" || continue
-            case "$l" in
-                mnt:\[*\])
-                    if test -z "${in_ns[$l]:-}"
-                    then
-                        echo "fd: ${p#/proc/} $(< "$p/comm") ${f##*/} -> $l (no process in it)"
-                    fi ;;
-                /*)
-                    dev="$(stat -L -c '%Hd:%Ld' "$f" 2> /dev/null)" || continue
-                    printf -v hex '%02x:%02x' "${dev%%:*}" "${dev#*:}"
-                    if test -n "${unnamed[$hex]:-}"
-                    then
-                        echo "fd: ${p#/proc/} $(< "$p/comm") ${f##*/} -> $l (${unnamed[$hex]})"
-                    fi ;;
-            esac
-        done
-    done 2> /dev/null | head -n 200
-}
 live remove which
 cp -a /root/install-test-which "$which_img"
 # A login's stand-in started on the tree without which, in PID 1's
@@ -1430,18 +1460,27 @@ nitroctl rescan
 
 # nitroctl restart-pending, the services started at boot still pending
 # after every generation: from inside the getty's cgroup, as a console
-# login runs it, it restarts the others (udevd, journald) and not the
-# getty, which would end the login, and says so; then from this
-# script's service (never pending: a setup), the getty too; then nothing
-# is pending.
+# login runs it, it restarts every other pending one and not the getty,
+# which would end the login, and says so; then from this script's
+# service (never pending: a setup), the getty too; then nothing is
+# pending.  Which others are pending is read, not assumed: journald,
+# killed above (kill -9) and started again by nitro on the newest tree,
+# is not (build 358); udevd, started at boot, is.
 getty="$(nitroctl list | sed -n 's/^UP \(getty@[^ ]*\) .* (pending restart)$/\1/p' | head -n 1)"
-if test -z "$getty" || ! pending udevd || ! pending journald
+if test -z "$getty" || ! pending udevd
 then
     nitroctl list
-    fail "no getty, udevd or journald pending restart after the generations"
+    fail "no getty or udevd pending restart after the generations"
 fi
 getty_pid="$(nitroctl pidof "$getty")"
-declare -A was_pid=([udevd]="$(nitroctl pidof udevd)" [journald]="$(nitroctl pidof journald)")
+declare -A was_pid=()
+for name in $(nitroctl list | sed -n 's/^UP \([^ ]*\) .* (pending restart)$/\1/p')
+do
+    if test "$name" != "$getty"
+    then
+        was_pid["$name"]="$(nitroctl pidof "$name")"
+    fi
+done
 if ! out="$(/sw/bash/bin/bash -c 'echo $$ > "$1/cgroup.procs" && exec nitroctl restart-pending' - \
     "/sys/fs/cgroup/system.slice/$getty.service" 2>&1)" ||
     test "$out" != "changes pending for this session: 'logout' to upgrade"
@@ -1452,7 +1491,7 @@ if test "$(nitroctl pidof "$getty")" != "$getty_pid" || ! pending "$getty"
 then
     fail "nitroctl restart-pending in $getty's cgroup restarted it"
 fi
-for name in udevd journald
+for name in "${!was_pid[@]}"
 do
     pid="$(nitroctl pidof "$name")"
     if test "$pid" == "${was_pid[$name]}" || test "$(ns "$pid")" != "$(ns 1)" || pending "$name"
@@ -1460,7 +1499,7 @@ do
         fail "$name not restarted into the newest generation by nitroctl restart-pending: $(nitroctl list "$name")"
     fi
 done
-echo "nitroctl restart-pending in $getty's cgroup: \"$out\"; udevd and journald restarted, $getty not"
+echo "nitroctl restart-pending in $getty's cgroup: \"$out\"; ${!was_pid[*]} restarted, $getty not"
 if ! out="$(nitroctl restart-pending 2>&1)" || test -n "$out" || test "$(nitroctl pidof "$getty")" == "$getty_pid" ||
     [[ "$(nitroctl list)" == *"(pending restart)"* ]]
 then
