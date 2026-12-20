@@ -1088,6 +1088,68 @@ sbs_of() {
     done
     echo "$n"
 }
+# unnamed_holders: what holds the erofs superblocks no process's mount
+# namespace mounts (sbs_of counts them as maybe NAME's): every mapping
+# (/proc/PID/maps: its device is the superblock's MAJ:MIN, in hex) and
+# every open file of one, and every mount namespace a process holds
+# open but isn't in (a file descriptor on /proc/PID/ns/mnt or the like).
+# A failure's evidence only: a superblock with no mount is held by one
+# of these, or by the kernel.
+unnamed_holders() {
+    local p m src f l dev rest hex n=0
+    local -A spaces=() named=() unnamed=() in_ns=()
+    for p in /proc/[0-9]*
+    do
+        if m="$(readlink "$p/ns/mnt" 2> /dev/null)"
+        then
+            spaces["$m"]="$p/mountinfo"
+            in_ns["$m"]=1
+        fi
+    done
+    while read -r m src
+    do
+        named["$m"]=1
+    done < <(erofs_mounts "${spaces[@]}")
+    for f in /sys/fs/erofs/*:*
+    do
+        f="${f##*/}"
+        if test -z "${named[$f]:-}"
+        then
+            printf -v hex '%02x:%02x' "${f%%:*}" "${f#*:}"
+            unnamed["$hex"]="$f"
+            n=$(( n + 1 ))
+        fi
+    done
+    echo "unnamed erofs superblocks: $n of $(sbs); mount namespaces with a process: ${#spaces[@]}"
+    for p in /proc/[0-9]*
+    do
+        while read -r _ _ _ dev _ rest
+        do
+            if test -n "${unnamed[$dev]:-}"
+            then
+                echo "maps: ${p#/proc/} $(< "$p/comm") ${unnamed[$dev]} $rest"
+            fi
+        done < "$p/maps" 2> /dev/null | sort -u | head -n 5
+        for f in "$p"/fd/*
+        do
+            l="$(readlink "$f" 2> /dev/null)" || continue
+            case "$l" in
+                mnt:\[*\])
+                    if test -z "${in_ns[$l]:-}"
+                    then
+                        echo "fd: ${p#/proc/} $(< "$p/comm") ${f##*/} -> $l (no process in it)"
+                    fi ;;
+                /*)
+                    dev="$(stat -L -c '%Hd:%Ld' "$f" 2> /dev/null)" || continue
+                    printf -v hex '%02x:%02x' "${dev%%:*}" "${dev#*:}"
+                    if test -n "${unnamed[$hex]:-}"
+                    then
+                        echo "fd: ${p#/proc/} $(< "$p/comm") ${f##*/} -> $l (${unnamed[$hex]})"
+                    fi ;;
+            esac
+        done
+    done 2> /dev/null | head -n 200
+}
 live remove which
 cp -a /root/install-test-which "$which_img"
 # A login's stand-in started on the tree without which, in PID 1's
@@ -1168,6 +1230,7 @@ then
             echo "has which: ${p#/proc/} $(< "$p/comm") $(ns "${p#/proc/}") $(dev "$p/root/sw/which")"
         fi
     done
+    unnamed_holders
     fail "swctl remove which: $(sbs_of "${which_img##*/}") erofs superblocks of which's image, $(which_held) held by a generation"
 fi
 echo "erofs superblocks: $sbs_before, $(( sbs_before + 1 )) with which (one for every generation), then which's only those a generation has: $(which_held)"
