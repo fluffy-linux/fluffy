@@ -1014,7 +1014,10 @@ converge|converged)
     started="${round:-2}" steps=() waited=0
     while true
     do
-        cp "$tmp/in" "$tmp/before.fstab"
+        # (Headed as a world of this format, as a seeded build's
+        # native-1 is, else swbuild takes none: "not taken, as at
+        # bootstrap", every converge before build 361.)
+        python3 -I ci/rows.py --world "$tmp/before.fstab" "$tmp/in"
         cp "$tmp/in" "$tmp/after.fstab"
         wargs=(--round-1 "$tmp/before.fstab" --cross "$tmp/worlds/cross.fstab")
         round_plan "$tmp/before.fstab"
@@ -1125,7 +1128,7 @@ converge-build)
     took world
     # The round before's world as native-1 (--round-1, as converge's), in
     # place of the pinned one; the cross world as pinned.
-    cp "$tmp/in" "$tmp/before.fstab"
+    python3 -I ci/rows.py --world "$tmp/before.fstab" "$tmp/in"
     wargs=(--round-1 "$tmp/before.fstab" --cross "$tmp/worlds/cross.fstab")
     # The store's fstab: that world, but this round's rows of the cross
     # ancestors its build mounts, all the way down (the round's plan:
