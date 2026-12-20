@@ -680,11 +680,25 @@ live() {
 # tree: PID 1's tree, each package's mount point and image name, sorted;
 # fstab_tree FSTAB: FSTAB's lines the same way.
 tree() {
-    local d
-    for d in "$sw"/*
+    local m src d dev
+    local -A name=()
+    # PID 1's mounts read once, into a table by device, the first mount
+    # of each (image_name's for one path): image_name for each package
+    # read them all again, 320 times with world, and in an emulated
+    # aarch64 guest each whole took minutes (build 362's step 3, against
+    # under a minute on x86_64; 22 s natively for the lookups alone,
+    # 0.08 s so).
+    while read -r m src
     do
-        echo "/sw/${d##*/} $(image_name "$d")"
-    done | LC_ALL=C sort
+        if test -z "${name[$m]:-}"
+        then
+            name["$m"]="${src##*/}"
+        fi
+    done < <(erofs_mounts /proc/1/mountinfo)
+    while read -r d dev
+    do
+        echo "/sw/${d##*/} ${name[$dev]:-}"
+    done < <(stat -L -c '%n %Hd:%Ld' "$sw"/*) | LC_ALL=C sort
 }
 fstab_tree() {
     local t
