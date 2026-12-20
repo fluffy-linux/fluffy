@@ -28,7 +28,7 @@ VERSION=1.1.0
 # which CHECK's tests are.  And the smoke test of the module as the page
 # uses it (beside this recipe).
 ARCHIVES=(
-    58deb5fb92503433c9da25047f9e7932b0ef1a2c https://github.com/fluffy-linux/ghostty.git#refs/heads/fluffy/vt-$VERSION
+    43e9ab173271bf1b9c76b18865e1bc81bd9dfe24 https://github.com/fluffy-linux/ghostty.git#refs/heads/fluffy/vt-$VERSION
     d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b https://github.com/fluffy-linux/arocc.git#refs/heads/fluffy/ghostty-vt-$VERSION aro
     02ff0c523fb92a38939b04d0145c4a9602a74d56 https://github.com/fluffy-linux/translate-c.git#refs/heads/fluffy/ghostty-vt-$VERSION translate_c
     1fb73433bba5d93366c57f23ff2e9d7939746500 https://github.com/fluffy-linux/uucode.git#refs/heads/fluffy/ghostty-vt-$VERSION uucode
@@ -94,6 +94,19 @@ MAKE() {
 
 # Upstream's own tests of the library (test-lib-vt: natively, every
 # feature, as its CI runs them), then the module as the page uses it.
+# In four pieces, each its own CI step (CHECK PIECE; the user,
+# 2026-12-20: "We should probably split ghostty test suite up like
+# gcc"): the fork's -Dtest-piece=K/4 (fluffy/vt-1.1.0) runs the K-th
+# block of four of the tests' sixteen shards (upstream's test runner:
+# test I to shard I % 16), each a process of its own; between them, every
+# test once.  Its two test binaries' runs took 28 of check-ghostty-vt's
+# 31 minutes on an arm64 runner (build 361: four shards each on its four
+# CPUs); a piece builds them again (about two minutes) and runs a
+# quarter.  Four shards a piece, said: not -Dtest-shards' default, the
+# CPU count, as the pieces' runners needn't have the same, and the
+# pieces cut the same sixteen only with the same four.  The version
+# test, the headers' compile checks and the smoke test, seconds, in
+# every piece.
 # The tests natively against Fluffy's glibc, named: Zig learns the
 # host's C library and loader from /usr/bin/env's ELF header (or
 # Android's /system/bin/env), which Fluffy has neither of, and then
@@ -102,6 +115,8 @@ MAKE() {
 # given glibc and the loader's path, it runs what it built when that
 # loader exists, as Fluffy's does: one C library (the user: "we should
 # not have two C libraries").
+CHECKS=(1 2 3 4)
+
 CHECK() {
     local ld
     case "$HOSTTYPE" in
@@ -111,7 +126,8 @@ CHECK() {
     esac
     zig_env
     /sw/zig-0.17/bin/zig build test-lib-vt --system ../zig-packages -Demit-lib-vt \
-        -Dtarget="$HOSTTYPE"-linux-gnu -Ddynamic-linker="$ld" -Dlib-version-string="$VERSION"
+        -Dtarget="$HOSTTYPE"-linux-gnu -Ddynamic-linker="$ld" -Dlib-version-string="$VERSION" \
+        -Dtest-shards=4 -Dtest-piece="$1/${#CHECKS[@]}"
     node ../ghostty-vt.smoke.mjs zig-out/bin/ghostty-vt.wasm
 }
 
