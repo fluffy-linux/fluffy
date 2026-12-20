@@ -285,6 +285,15 @@ else
         die "$(wc -l < "$OUT/1-upgrade.fstab.images") images after the upgrade from $FROM, for $(lines_of "$OUT/1-upgrade.fstab") lines"
     fi
     "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/1-upgrade"
+    # Its own swctl's two changes on the running system left a snapshot
+    # each, add's then upgrade's; step 3 counts its own changes'
+    # snapshots from none, so these go once seen.
+    if ! on_root 's=("$1"/.snapshots/*.swctl-*)
+        test "${#s[@]}" == 2 && [[ "${s[0]}" == *.swctl-add && "${s[1]}" == *.swctl-upgrade ]] &&
+            btrfs -q subvolume delete "${s[@]}"'
+    then
+        die "not the two snapshots of its own swctl add vim and upgrade, or they weren't deleted"
+    fi
 fi
 # No /etc/fstab: the kernel mounts / read-write from grub's line.
 if ! on_root 'test ! -e "$1/etc/fstab" && grep -q "init=/swmount rw" "$1/boot/grub/grub.cfg"'
@@ -491,16 +500,24 @@ unnamed_holders() {
 # (in PID 1's mount namespace, or one it shares) is from: its mount's
 # source, the image's path as swmount mounted it.
 image_name() {
-    local d m src
+    local d m src name=""
     d="$(stat -L -c %Hd:%Ld "$1")"
+    # Every line read, none left: the guest's script runs with SIGPIPE
+    # ignored (nitro gives every service that, as systemd does), so an
+    # early return here made erofs_mounts' echo fail loudly on each line
+    # still to come ("echo: write error: Broken pipe", thousands of them
+    # with world).
     while read -r m src
     do
-        if test "$m" == "$d"
+        if test "$m" == "$d" && test -z "$name"
         then
-            echo "${src##*/}"
-            return 0
+            name="${src##*/}"
         fi
     done < <(erofs_mounts /proc/1/mountinfo)
+    if test -n "$name"
+    then
+        echo "$name"
+    fi
 }
 # source_of FSTAB MOUNTPOINT: the image FSTAB's line of MOUNTPOINT names
 # (fstab_source); 1 without one.
