@@ -1,0 +1,58 @@
+:root { --bg: #fdfcf8; --fg: #1d1c1a; --dim: #6b6862; }
+@media (prefers-color-scheme: dark) { :root { --bg: #111110; --fg: #e8e6e1; --dim: #8f8b84; } }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); }
+body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+#ask { padding: 12px 16px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#ask p { margin: 0 0 10px; }
+#ask button { font: inherit; margin: 0 8px 4px 0; }
+/* The power button, floating at the top right over the console: its light (red stopped, yellow on the way, green running) and the power symbol; its menu below it. */
+#power { position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); z-index: 2; display: flex; align-items: center; gap: 6px; padding: 6px 10px; font: inherit; color: var(--fg); background: color-mix(in srgb, var(--bg) 85%, transparent); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 18px; }
+#light { width: 10px; height: 10px; border-radius: 50%; background: #d9a400; }
+#light[data-light="red"] { background: #d23a2e; }
+#light[data-light="green"] { background: #2e9e4f; }
+#power svg { width: 18px; height: 18px; }
+#menu { position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 40px); right: max(8px, env(safe-area-inset-right)); z-index: 2; min-width: 12em; max-width: min(22em, calc(100vw - 16px)); background: var(--bg); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 8px; box-shadow: 0 4px 16px color-mix(in srgb, #000 25%, transparent); overflow: hidden; }
+#menu[hidden] { display: none; }
+#status { padding: 8px 12px; color: var(--dim); border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#menu button { display: block; width: 100%; text-align: left; font: inherit; color: var(--fg); background: none; border: 0; padding: 10px 12px; }
+#menu button:disabled { color: var(--dim); opacity: 0.6; }
+#menu button + button { border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
+/* The disk's load, while it runs (the user, 2026-12-18: "a little loading circle around the power button apple style blue from 0 to 100"): a thin ring around the power button, filling clockwise from the top in Apple's system blue; in the menu, above its items, a bar with the size, the rate and the time left.  Neither once the disk is whole: the UI as it was. */
+:root { --load: #007aff; --kload: #5ac8fa; }
+@media (prefers-color-scheme: dark) { :root { --load: #0a84ff; --kload: #64d2ff; } }
+#power #ring { position: absolute; left: -4px; top: -4px; width: calc(100% + 8px); height: calc(100% + 8px); overflow: visible; pointer-events: none; }
+#ring path { fill: none; stroke: var(--load); stroke-width: 2.5px; }
+#ring .track { opacity: 0.2; }
+#ring .kfill { stroke: var(--kload); }
+#ring .fill, #ring .kfill { transition: stroke-dasharray 0.6s linear; }
+#ring[hidden], #load[hidden] { display: none; }
+/* At 100%, the ring fades out (the user, 2026-12-20: "When it reaches 100%, just have it fade out instead of just disappearing"): the fill's last step drawn first (its 0.6 s), then 0.8 s to nothing. */
+#ring.done { opacity: 0; transition: opacity 0.8s ease 0.6s; }
+#load { padding: 8px 12px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#load-head { display: flex; justify-content: space-between; gap: 8px; }
+#load-bar { position: relative; height: 4px; margin: 6px 0; border-radius: 2px; background: color-mix(in srgb, var(--load) 20%, transparent); overflow: hidden; }
+#load-bar div { position: absolute; top: 0; left: 0; width: 0; height: 100%; background: var(--load); transition: width 0.6s linear; }
+#load-bar .k { background: var(--kload); }
+#load-detail { color: var(--dim); }
+@media (prefers-reduced-motion: reduce) { #ring .fill, #ring .kfill, #ring.done, #load-bar div { transition: none; } }
+#term { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+/* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.
+   scrollbar-gutter: the console as wide with its scroll bar as without, so that its columns don't change when it starts to scroll.
+   touch-action: a finger scrolls it up and down, two pinch its font (below), not the page.) */
+#out { position: absolute; inset: 0; margin: 0; padding: 8px 16px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; white-space: pre; touch-action: pan-y; }
+#hist[hidden] { display: none; }
+/* A row: one line tall, empty or not.  A style run's classes: bold, italic, faint, underlines, strikethrough, overline, hidden; a wide character two cells wide; the cursor's cell. */
+.r { height: 1.35em; }
+.B { font-weight: bold; } .I { font-style: italic; } .F { opacity: 0.6; }
+.U { text-decoration: underline; } .U2 { text-decoration: underline double; } .U3 { text-decoration: underline wavy; } .U4 { text-decoration: underline dotted; } .U5 { text-decoration: underline dashed; }
+.S { text-decoration: line-through; } .O { text-decoration: overline; } .H { color: transparent; }
+.w { display: inline-block; width: 2ch; }
+.c { background: var(--fg); color: var(--bg); }
+#out, #cell { font-size: var(--font, 14px); }
+#kbd { position: absolute; left: 0; bottom: 0; width: 100%; height: 1.35em; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
+#cell { position: absolute; visibility: hidden; white-space: pre; }
+/* The key row above a phone's keyboard: one line, scrolled sideways when it is wider than the screen. */
+#keys { display: flex; overflow-x: auto; scrollbar-width: none; border-top: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); touch-action: pan-x; }
+#keys[hidden] { display: none; }
+#keys button { flex: 1 0 auto; min-width: 2.6em; min-height: 40px; font: inherit; color: var(--fg); background: none; border: 0; padding: 0 6px; }
+#keys button[aria-pressed="true"] { background: color-mix(in srgb, var(--fg) 18%, transparent); }

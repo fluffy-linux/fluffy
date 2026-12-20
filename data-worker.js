@@ -6,11 +6,12 @@
 // afterwards, a transaction per batch, off the page's thread.  One job
 // per worker, {op, name, version}: it posts its progress and log lines,
 // then "done" (with the job's result) or "error", and the page ends it.
-// The SDK is the pinned one, the site's sdk/ (sw.js).  (Upstream's web
+// The SDK is the pinned one, the sdk/ beside the worker's own URL (sw.js;
+// light/data-worker.js's, light/sdk/, which imports this file).  (Upstream's web
 // demo, web/src/data-worker.ts, MIT, Pooya Parsa.)
 addEventListener("message", async ({ data: job }) => {
 	try {
-		const { clearMovedDataDisk, migrateDataDisk } = await import("./sdk/js/web.js");
+		const { clearMovedDataDisk, migrateDataDisk } = await import(new URL("sdk/js/web.js", self.location.href).href);
 		const log = (msg) => postMessage({ t: "log", msg });
 		const disk = { name: job.name, version: job.version, log };
 		if (job.op !== "migrate" && job.op !== "clear-moved") throw new Error(`no job ${job.op}`);
