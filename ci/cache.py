@@ -108,7 +108,9 @@ The compile cache (see NOTES, "A compile cache beside each package's
 image"): a build step builds with FLUFFY_CCACHE set, its package's cache,
 swbuild's work/ccache/PKG, taken first from its previous image: PKG's
 row in the branch's last world of the build's mode (natively native-1;
-cross, the branch's cross world, <branch>.<platform>.cross), whose
+cross, the branch's cross world, <branch>.<platform>.cross; a light
+build, FLUFFY_CI_LIGHT, the branch's light world of its platform alone,
+<branch>.<platform>.light), whose
 vetted manifest carries it as a second layer
 (application/vnd.fluffy.ccache.v1.tar+zstd) beside the image; none
 there, an empty cache.  The cache this build leaves is pushed as the
@@ -126,7 +128,8 @@ REPRODUCED.  Another: the step fails, the image built kept as its artifact
 compared with the vetted image's.
 
 Environment: FLUFFY, CROSS, FLUFFY_VERIFY, FLUFFY_CI_ROUND (converge,
-converged); BUILDKITE_BRANCH (a cross build's compile cache);
+converged), FLUFFY_CI_LIGHT; BUILDKITE_BRANCH (the compile cache's
+branch worlds);
 FLUFFY_CACHE_REGISTRY and a
 readable FLUFFY_CACHE_TOKEN_FILE.  Run as root; unsettled and converged
 as anyone, with no token.
@@ -155,6 +158,8 @@ FSTAB = os.path.join(STORE, "fstab")
 SEEN = os.path.join(STORE, "cache-seen")
 LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")
 VERIFY = os.environ.get("FLUFFY_VERIFY") == "1"
+# A light build's (the light lane's: ci/pipeline.py, FLUFFY_CI_LIGHT).
+LIGHT = os.environ.get("FLUFFY_CI_LIGHT") == "1"
 # The converge build's round: 2, or 3, the last (ci/step).
 ROUND = 3 if os.environ.get("FLUFFY_CI_ROUND") == "3" else 2
 POOL = 8  # registry requests at once, for a recipe's images (lang's 210 packs)
@@ -296,28 +301,42 @@ def found(cache, l, tag):
 
 
 def previous(cache, worlds, name):
-    """name's row in the branch's last world of the build's mode (its
-    previous image), or None: natively native-1 (or converge's round
-    before), pinned; cross, the branch's cross world, fetched and
-    verified (none yet: None)."""
+    """name's row in the world its previous image is in, or None: in a
+    light build (FLUFFY_CI_LIGHT), the branch's light world of its
+    platform alone (the light lane is a line of its own: light is a strict
+    subset of the full world, which never builds what light built, so
+    nothing of the full worlds is light's previous image); otherwise
+    natively native-1 (or converge's round before), pinned, and cross, the
+    branch's cross world."""
+    branch = os.environ.get("BUILDKITE_BRANCH", "")
+    mode = "cross" if "CROSS" in os.environ else "native"
+    if LIGHT:
+        recipe = next(r for r, m in world.LIGHT.values() if m == mode)
+        return branch_row(cache, world.branch_tag(branch, "light", world.platform(recipe)), name)
+    if mode == "cross":
+        return branch_row(cache, world.branch_tag(branch, "cross", world.platform("machine-world")), name)
     files = dict(zip(worlds[::2], worlds[1::2]))
     path = files.get("--round-1") or files.get("--native-1")
-    if "CROSS" in os.environ:
-        tag = world.branch_tag(os.environ.get("BUILDKITE_BRANCH", ""), "cross", world.platform("machine-world"))
-        status, _, _ = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
-        if status == 404:
-            return None
-        if status != 200:
-            raise RuntimeError(f"GET manifest {tag}: HTTP {status}")
-        path = os.path.join(CCACHE, "cross.fstab")
-        # (A world of another format, an older one's: as none, as
-        # ci/worlds.py's pin takes it.)
-        if not world.get(cache, tag, path):
-            if os.path.exists(path) and world.format_of(path) not in (None, world.FORMAT_N):
-                log(f"compile cache: {tag} is a world of format {world.format_of(path)}, not {world.FORMAT_N}: as none")
-                return None
-            raise RuntimeError(f"{tag} is not a world manifest signed by a trusted key")
     return fstab.by_package(path).get(name) if path else None
+
+
+def branch_row(cache, tag, name):
+    """name's row in the world the branch tag tag names, fetched and
+    verified; None when there is no such world yet, or it is of another
+    format (an older one's: as none, as ci/worlds.py's pin takes it).
+    Raises on anything else."""
+    status, _, _ = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+    if status == 404:
+        return None
+    if status != 200:
+        raise RuntimeError(f"GET manifest {tag}: HTTP {status}")
+    path = os.path.join(CCACHE, tag + ".fstab")
+    if not world.get(cache, tag, path):
+        if os.path.exists(path) and world.format_of(path) not in (None, world.FORMAT_N):
+            log(f"compile cache: {tag} is a world of format {world.format_of(path)}, not {world.FORMAT_N}: as none")
+            return None
+        raise RuntimeError(f"{tag} is not a world manifest signed by a trusted key")
+    return fstab.by_package(path).get(name)
 
 
 def ccache_take(cache, worlds, name):
