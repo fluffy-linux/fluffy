@@ -119,30 +119,15 @@ steps:
         depends_on: ["light-cross-x86_64", "light-cross-aarch64", "light-native-aarch64"]
         command: "ci/step join --light"
 
-  # The light lane failing stops the build (the user, 2026-12-20: "stop
-  # the build if light fails"): whatever the full build has under way
-  # then (its cross builds) is cancelled, and its native builds, which
-  # wait for the light join, never start.
-  - label: "light lane"
-    key: "light-gate"
-    depends_on: "light-join"
-    allow_dependency_failure: true
-    command: |
-      if test "$$(buildkite-agent step get outcome --step light-join)" != passed
-      then
-        echo "the light lane failed: the build is cancelled"
-        buildkite-agent build cancel
-        exit 1
-      fi
-
   # The light seed published (unkernel-light/: light.libfluffy.so),
   # as the images step below publishes main's, once the light join has
-  # moved the light tags; main's alone, not a verify build's.
+  # moved the light tags; main's alone, not a verify build's.  Waited
+  # for (not async): light is done when light.libfluffy.so has it.
   - label: ":hugging_face: light images"
+    key: "light-images"
     depends_on: "light-join"
     if: build.branch == "main" && build.env("FLUFFY_VERIFY") != "1"
     trigger: "images"
-    async: true
     build:
       commit: "${BUILDKITE_COMMIT}"
       branch: "${BUILDKITE_BRANCH}"
@@ -150,19 +135,48 @@ steps:
       env:
         FLUFFY_IMAGES_LIGHT: "1"
 
+  # The light lane done, or the build stopped (the user, 2026-12-20:
+  # "stop the build if light fails"; 2026-12-21: "The whole point is that
+  # we have light.tryfluffy.so fully working before we even think of
+  # touching full builds"): the light join passed and, on main, the light
+  # seed is published; otherwise the build is cancelled, and the full
+  # lane, which waits for this gate, never starts.  (On another branch,
+  # or a verify build, the light images step is skipped by its if, which
+  # Buildkite takes as passed for depends_on.)
+  - label: "light lane"
+    key: "light-gate"
+    depends_on: ["light-join", "light-images"]
+    allow_dependency_failure: true
+    command: |
+      steps=light-join
+      if test "$$BUILDKITE_BRANCH" == main && test "$${FLUFFY_VERIFY:-}" != 1
+      then
+        steps+=" light-images"
+      fi
+      for step in $$steps
+      do
+        if test "$$(buildkite-agent step get outcome --step "$$step")" != passed
+        then
+          echo "the light lane failed ($$step): the build is cancelled"
+          buildkite-agent build cancel
+          exit 1
+        fi
+      done
+
   # The architectures, a group each, built alike, the way a multi-
   # architecture container image is: the list of what a commit builds.
   # A group's steps wait for its own alone: the two never wait for each
-  # other.  Each cross build starts once its light cross build is done
-  # (the light builds are its own, cache hits by then: it adds the rest,
-  # and every check), beside the light lane's tests and its native round;
-  # each native build waits for the light join too.
+  # other.  Each cross build starts once the light lane has passed (the
+  # light gate), never beside it: light is there to be quick, and the
+  # full lane on the same runners would slow it (the user, 2026-12-21:
+  # "Why do we do light?").  Its light builds are cache hits by then: it
+  # adds the rest, and every check.
   - group: "x86_64"
     depends_on: "lock"
     steps:
       - label: "cross"
         key: "cross-x86_64"
-        depends_on: "light-cross-x86_64"
+        depends_on: "light-gate"
         trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
@@ -178,7 +192,7 @@ steps:
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
       - label: "native"
         key: "native-x86_64"
-        depends_on: ["cross-x86_64", "light-join"]
+        depends_on: "cross-x86_64"
         trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
@@ -197,7 +211,7 @@ steps:
     steps:
       - label: "cross"
         key: "cross-aarch64"
-        depends_on: "light-cross-aarch64"
+        depends_on: "light-gate"
         trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
@@ -213,7 +227,7 @@ steps:
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
       - label: "native"
         key: "native-aarch64"
-        depends_on: ["cross-aarch64", "light-join"]
+        depends_on: "cross-aarch64"
         trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
