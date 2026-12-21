@@ -2262,7 +2262,7 @@ format_recipe_mime() {
 # cross ancestor (mount_src).  The order skips cycles: no build waits on
 # what it mounts but by the cross order, rule 2 and the build tool's
 # special case.
-plan_native="" native_1="" cross_world="" round_2=""
+plan_native="" native_1="" cross_world="" round_2="" plan_world=""
 declare -a targets=() order=()
 declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=() pkg_checks=()
 declare -A pkg_recipe=() pkg_parts=()
@@ -2484,6 +2484,29 @@ plan_load() {
         targets+=("$recipe_name")
         root_nodes+=("build:$recipe_name")
     done
+
+    # A cross world seeds the native builds after it (NOTES, "Native
+    # builds and dependency cycles": what native-1 can't give comes from
+    # the cross world), and every native recipe builds with fluffy-build's
+    # build tool (SWBUILD, swbuild), so a cross plan of a world (plan_world:
+    # swbuild plan and resolve, not a build's own plan, which CI gives rows
+    # for its mounts alone: build 321) runs it too, cross-built, with all
+    # it NEEDS: the tool natively built from it, as any seeded package.
+    # Not a NEED of the targets: no recipe builds with swbuild by naming
+    # it (world NEEDS it to offer it).  Build 368: the light cross world
+    # had none, light-world naming none, and its native round's plan
+    # stopped (native-1's swbuild NEEDS no ccache).
+    if test -v CROSS && test -n "$plan_world"
+    then
+        local tool
+        if ! tool="$(unset SWBUILD; source "$recipe_dir/fluffy-build" && printf '%s' "${SWBUILD:-}")" || test -z "$tool"
+        then
+            fatal "$recipe_dir/fluffy-build names no build tool (SWBUILD)"
+        fi
+        require_plain_name "$tool" "invalid package name: $tool (fluffy-build's SWBUILD)"
+        in_dir "$tool" "$recipe_dir"
+        root_nodes+=("run:$tool")
+    fi
 
     # One walk, from the targets.  A recipe's parts are packages of the
     # plan whenever it is built (with_parts, below: its build makes them),
@@ -3797,6 +3820,7 @@ cmd_plan() {
     then
         fatal "Usage: $0 plan [--native-1 FSTAB] --cross FSTAB <recipe...> (CROSS: $0 plan <recipe...>)"
     fi
+    plan_world=1
     plan_pkgs "$@"
 
     local mode=native pkg m a f c x from t="${targets[*]}"
@@ -3924,6 +3948,7 @@ cmd_resolve() {
         fatal "resolve looks every package up in the cache: FLUFFY_CACHE_REGISTRY is not set"
     fi
     ci_mode=resolve cache_unvetted=1
+    plan_world=1
     plan_pkgs "$@"
     if test -n "$plan_native"
     then
