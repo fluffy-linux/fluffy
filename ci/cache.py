@@ -301,23 +301,32 @@ def found(cache, l, tag):
 
 
 def previous(cache, worlds, name):
-    """name's row in the world its previous image is in, or None: in a
-    light build (FLUFFY_CI_LIGHT), the branch's light world of its
-    platform alone (the light lane is a line of its own: light is a strict
-    subset of the full world, which never builds what light built, so
-    nothing of the full worlds is light's previous image); otherwise
-    natively native-1 (or converge's round before), pinned, and cross, the
-    branch's cross world."""
+    """name's previous images, the closest first, each as (whose, its row
+    or None), fetched only when asked for: in a light build
+    (FLUFFY_CI_LIGHT), the branch's light world of its platform alone (the
+    light lane is a line of its own: light is a strict subset of the full
+    world, which never builds what light built, so nothing of the full
+    worlds is light's previous image); cross, the branch's cross world;
+    natively the world before this one (converge's round before, or
+    native-1: a seeded build's is its seed's, built with this build's
+    toolchain), then the branch's native world, the last build's (what the
+    seed didn't build: unkernel-world's own; or the round before's, built
+    without a cache layer)."""
     branch = os.environ.get("BUILDKITE_BRANCH", "")
     mode = "cross" if "CROSS" in os.environ else "native"
     if LIGHT:
         recipe = next(r for r, m in world.LIGHT.values() if m == mode)
-        return branch_row(cache, world.branch_tag(branch, "light", world.platform(recipe)), name)
+        yield "the branch's light world's", branch_row(cache, world.branch_tag(branch, "light", world.platform(recipe)), name)
+        return
     if mode == "cross":
-        return branch_row(cache, world.branch_tag(branch, "cross", world.platform("machine-world")), name)
+        yield "the branch's cross world's", branch_row(cache, world.branch_tag(branch, "cross", world.platform("machine-world")), name)
+        return
     files = dict(zip(worlds[::2], worlds[1::2]))
-    path = files.get("--round-1") or files.get("--native-1")
-    return fstab.by_package(path).get(name) if path else None
+    for w in ("--round-1", "--native-1"):
+        if w in files:
+            yield w[2:] + "'s", fstab.by_package(files[w]).get(name)
+            break
+    yield "the branch's native world's", branch_row(cache, world.branch_tag(branch, "native", world.arch()), name)
 
 
 def branch_row(cache, tag, name):
@@ -360,38 +369,47 @@ def ccache_take(cache, worlds, name):
         os.makedirs(d)
         said = f"none ({e if isinstance(e, Exception) else 'above'}): built without it"
     subprocess.run(["chown", "-R", f"{os.environ['SUDO_UID']}:{os.environ['SUDO_GID']}", d], check=True)
-    log(f"compile cache: {name}'s previous image's: {said}, {time.monotonic() - t:.1f} s")
+    log(f"compile cache: {name}: {said}, {time.monotonic() - t:.1f} s")
 
 
 def ccache_fetch(cache, worlds, name, d):
-    """Into d, name's previous image's cache layer; what was taken, in
-    words.  Raises on anything that goes wrong."""
-    l = previous(cache, worlds, name)
-    if not l:
-        return "none (no previous image): empty"
-    # Its .built tag first: every image a build step pushes is pushed so,
-    # the cache layer with it, and is tagged .checked and vetted only
-    # later, in the build's checks and at its end; so the images of the
-    # build itself (a seed's, converge's round before) have it alone.
-    # Vetted, too, for an image older than that.
-    for tag in (registry.recipe_tag(l["recipe"], "built"), registry.recipe_tag(l["recipe"])):
-        status, _, body = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
-        if status != 404:
+    """Into d, the cache layer of name's closest previous image that has
+    one; what was taken, in words.  Raises on anything that goes wrong."""
+    missed, seen = [], set()
+    for whose, l in previous(cache, worlds, name):
+        if not l:
+            missed.append(f"{whose}: none")
+            continue
+        if l["image"] in seen:
+            continue
+        seen.add(l["image"])
+        # Its .built tag first: every image a build step pushes is pushed
+        # so, the cache layer with it, and is tagged .checked and vetted
+        # only later, in the build's checks and at its end; so the images
+        # of the build itself (a seed's, converge's round before) have it
+        # alone.  Vetted, too, for an image older than that.
+        for tag in (registry.recipe_tag(l["recipe"], "built"), registry.recipe_tag(l["recipe"])):
+            status, _, body = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+            if status != 404:
+                break
+        if status == 404:
+            missed.append(f"{whose}: {l['image']}, no longer in the cache")
+            continue
+        if status != 200:
+            raise RuntimeError(f"GET manifest {tag}: HTTP {status}")
+        layer = next((x for x in json.loads(body).get("layers") or [] if x.get("mediaType") == CCACHE_TYPE), None)
+        if layer:
             break
-    if status == 404:
-        return f"none ({l['image']} is no longer in the cache): empty"
-    if status != 200:
-        raise RuntimeError(f"GET manifest {tag}: HTTP {status}")
-    layer = next((x for x in json.loads(body).get("layers") or [] if x.get("mediaType") == CCACHE_TYPE), None)
-    if not layer:
-        return f"none ({l['image']} has none): empty"
+        missed.append(f"{whose}: {l['image']}, without one")
+    else:
+        return f"none ({'; '.join(missed)}): empty"
     tz = d + ".tar.zst"
     cache.blob(layer["digest"], tz)
     r = subprocess.run(["tar", "--zstd", "--no-same-owner", "-C", d, "-xf", tz])
     os.remove(tz)
     if r.returncode:
         raise RuntimeError(f"its layer {layer['digest']} doesn't unpack")
-    return mib(layer["size"])
+    return f"{whose}, {mib(layer['size'])}" + (f" (before it: {'; '.join(missed)})" if missed else "")
 
 
 def ccache_pack(name):
