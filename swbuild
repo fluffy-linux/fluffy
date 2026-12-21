@@ -195,6 +195,37 @@ recipe_eval() {
         then
             fatal "$2's build environment names no build tool (SWBUILD) and defines no SWBUILD_ENV"
         fi
+        # The host's tools build it, under this swbuild, its build tool as
+        # much as a build tool package is another's (the user, 2026-12-21:
+        # "a swbuild change should necessarily invalidate those.  It's a
+        # mistake if they don't ... Otherwise we have no idea if our changes
+        # to swbuild broke gcc host pass"): its files, swbuild and
+        # common.sh, the two swbuild-pass1 packages, go into the recipe
+        # checksum with what the recipe sources (format_recipe_mime).  The
+        # host's own tools stay outside it ("We don't have any really great
+        # way to say 'the host made breaking changes on, say, gcc' other
+        # than to rely on its good graces for now").
+        host_tool_sums
+        recipe_sourced+=("${host_tool_sum[@]}")
+    fi
+}
+
+# host_tool_sums: host_tool_sum, the sha256s of this swbuild and the
+# common.sh beside it ($here), once a process.
+declare -a host_tool_sum=()
+host_tool_sums() {
+    local sum
+    if (( ${#host_tool_sum[@]} > 0 ))
+    then
+        return 0
+    fi
+    while read -r sum _
+    do
+        host_tool_sum+=("$sum")
+    done < <(sha256sum "$here/swbuild" "$here/common.sh")
+    if (( ${#host_tool_sum[@]} != 2 ))
+    then
+        fatal "swbuild's own files can't be hashed: $here/swbuild, $here/common.sh"
     fi
 }
 
@@ -1310,17 +1341,19 @@ tool_env() {
 }
 
 # The compile cache (see NOTES, "A compile cache beside each package's
-# image"): with FLUFFY_CCACHE set, the phases of a build with a build
-# tool compile through ccache, the tool's (swbuild-pass1 NEEDS
+# image"): with FLUFFY_CCACHE set, the phases of a build compile through
+# ccache: with a build tool, the tool's (swbuild-pass1 NEEDS
 # ccache-pass1, swbuild ccache: so it is a mount of every such build, in
-# its recipe checksum), with the package's cache in
+# its recipe checksum); with the host's tools, the host's, as every tool
+# such a build runs (the user, 2026-12-21: "asking for their version by
+# tool (--version) and use that for host builds"); with the package's cache in
 # $checkout/work/ccache/PKG, which outlives the build: CI's step fills it
 # from the cache layer of the package's previous image and pushes it
 # beside the new one.  Never part of the image: a build without it (CI's
-# verify) must give the same bytes.  The host's tools (no SWBUILD) have
-# none.  The tool's ccache and ccache-name (its prefix command) are
-# copied into the work area at the build's start (work/ccache.bin,
-# work/ccache-name), since a phase's /sw holds its BUILD_NEEDS alone.
+# verify) must give the same bytes.  ccache (and with a build tool,
+# ccache-name, its prefix command) is copied into the work area at the
+# build's start (work/ccache.bin, work/ccache-name), since a phase's /sw
+# holds its BUILD_NEEDS alone.
 # MAKE and INSTALL compile through it; CHECK runs as without it, as a
 # deferred check does (a test suite may test the compiler, or ccache).
 ccache_dir="" ccache_t0="" ccache_bin=/sw/.build/ccache/ccache
@@ -1328,6 +1361,21 @@ ccache_dir="" ccache_t0="" ccache_bin=/sw/.build/ccache/ccache
 ccache_compilers=(cc c++ gcc g++ "$HOSTTYPE"-fluffy-linux-gnu-{cc,c++,gcc,g++})
 ccache_on() {
     test -n "$ccache_dir"
+}
+
+# ccache_setup: the package's cache directory, and ccache (and with a
+# build tool, ccache-name) copied into the work area; status 1 if any
+# can't be (the host has no ccache, say).
+ccache_setup() {
+    local host_ccache
+    mkdir -p "$work_dir/ccache/$pkg" || return 1
+    if test -n "$SWBUILD"
+    then
+        cp /sw/ccache/bin/ccache "$work_dir/ccache.bin" &&
+            cp /sw/ccache/libexec/ccache-name "$work_dir/ccache-name"
+    else
+        host_ccache="$(command -v ccache)" && cp "$host_ccache" "$work_dir/ccache.bin"
+    fi
 }
 
 # ccache_links: with the compile cache, a phase's compilers made ccache
@@ -1339,16 +1387,37 @@ ccache_on() {
 # compiler's path (Python's sysconfig) records the same one, and /sw
 # holds no package more (Python's configure looks through /sw/*; meson
 # uses a ccache it finds on PATH).
+#
+# With the host's tools, whose phases' PATH is a list of directories
+# (SWBUILD_ENV's), ccache stands in front of them instead: a link to it
+# by each compiler's name found on that PATH, in /sw/.build/ccache/bin,
+# put first on the phase's PATH (ccache_env), and ccache runs the compiler
+# it stands for by its own path, found on the PATH as it was
+# (CCACHE_PATH), as a phase without the cache would: no ccache-name.
 ccache_links() {
-    local name d pkg
+    local name d pkg f
     if ! ccache_on
     then
         return 0
     fi
     make_dirs /sw/.build/ccache
     : > /sw/.build/ccache/ccache
-    : > /sw/.build/ccache/ccache-name
     call mount "string:$work_dir/ccache.bin" string:/sw/.build/ccache/ccache "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+    if test -z "$SWBUILD"
+    then
+        make_dirs /sw/.build/ccache/bin
+        local PATH
+        PATH="$(SWBUILD_ENV; printf '%s' "$PATH")"
+        for name in "${ccache_compilers[@]}"
+        do
+            if ccache_which "$name" f
+            then
+                call symlink string:../ccache "string:/sw/.build/ccache/bin/$name"
+            fi
+        done
+        return 0
+    fi
+    : > /sw/.build/ccache/ccache-name
     call mount "string:$work_dir/ccache-name" string:/sw/.build/ccache/ccache-name "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     for d in /sw/*/bin
     do
@@ -1422,19 +1491,27 @@ ccache_said() {
 # with no compiler has an empty CCACHE_PATH and never runs ccache.  Best
 # effort: a key that can't be worked out turns the cache off for the
 # phase (this is its subshell, lockdown_exec), said once.
+#
+# With the host's tools: ccache's links (ccache_links) first on PATH,
+# CCACHE_PATH the PATH as it was (SWBUILD_ENV's), and no prefix.
 ccache_env() {
     local d path="" key
     if ! ccache_on
     then
         return 0
     fi
-    for d in /sw/.build/ccache/*/
-    do
-        if test -d "$d"
-        then
-            path+="${path:+:}${d%/}"
-        fi
-    done
+    if test -z "$SWBUILD"
+    then
+        path="$PATH"
+    else
+        for d in /sw/.build/ccache/*/
+        do
+            if test -d "$d"
+            then
+                path+="${path:+:}${d%/}"
+            fi
+        done
+    fi
     if ! ccache_key key
     then
         ccache_dir=""
@@ -1446,15 +1523,22 @@ ccache_env() {
         log "swbuild: make: the compile cache keyed on: ${key:-no compiler}"
     fi
     export CCACHE_PATH="$path" CCACHE_DIR="$ccache_dir" CCACHE_COMPILERCHECK="string:$key" \
-        CCACHE_PREFIX=/sw/.build/ccache/ccache-name CCACHE_PREFIX_CPP=/sw/.build/ccache/ccache-name \
         CCACHE_COMPILERTYPE=other CCACHE_MAXSIZE=0
+    if test -n "$SWBUILD"
+    then
+        export CCACHE_PREFIX=/sw/.build/ccache/ccache-name CCACHE_PREFIX_CPP=/sw/.build/ccache/ccache-name
+    else
+        export PATH="/sw/.build/ccache/bin:$PATH"
+    fi
 }
 
 # ccache_key VAR: into VAR, the compilers' identity: the images of what
 # they run, each compiler ccache stands for (ccache_links) asked, by its
-# path in /sw (ccache-name), for its programs (gcc -print-prog-name: cc1,
-# cc1plus, as), and each of those, and the compiler itself, taken to the
-# image it lives on (ccache_image); sorted, space-separated, each once.
+# path in /sw (ccache-name; with the host's tools, the compiler a link
+# stands for, by its own path), for its programs (gcc -print-prog-name:
+# cc1, cc1plus, as), and each of those, and the compiler itself, taken to
+# the image it lives on, or, on none (the host's), to its version
+# (ccache_ident); sorted, space-separated, each once.
 # By what runs, not by which package holds what: however packages are
 # split, a change to anything a compiler runs changes the key, and an
 # image rebuilt byte for byte the same keeps it (its name is its sha256).
@@ -1463,32 +1547,32 @@ ccache_env() {
 # 1) on anything it can't place.
 ccache_key() {
     local -n out="$1"
-    local d c name prog f image x i j
+    local d c name x i j
     local -a found=()
     local LC_ALL=C
-    for d in /sw/.build/ccache/*/
-    do
-        for name in "${ccache_compilers[@]}"
+    if test -z "$SWBUILD"
+    then
+        for c in /sw/.build/ccache/bin/*
         do
-            c="$d$name"
-            if ! test -x "$c"
+            if test -L "$c"
             then
-                continue
+                ccache_which "${c##*/}" c || return 1
+                ccache_compiler found "$c" "$c" || return 1
             fi
-            ccache_image "$c" image || return 1
-            found+=("$image")
-            for prog in cc1 cc1plus as
+        done
+    else
+        for d in /sw/.build/ccache/*/
+        do
+            for name in "${ccache_compilers[@]}"
             do
-                f=$(/sw/.build/ccache/ccache-name "$c" -print-prog-name="$prog") || return 1
-                if [[ "$f" != /* ]]
+                c="$d$name"
+                if test -x "$c"
                 then
-                    ccache_which "$f" f || continue
+                    ccache_compiler found "$c" /sw/.build/ccache/ccache-name "$c" || return 1
                 fi
-                ccache_image "$f" image || return 1
-                found+=("$image")
             done
         done
-    done
+    fi
     # Sorted in bash, byte order, each once (an insertion sort of a few).
     for (( i = 1; i < ${#found[@]}; i++ ))
     do
@@ -1511,6 +1595,56 @@ ccache_key() {
             out+="${out:+ }$x"
         fi
     done
+}
+
+# ccache_compiler VAR FILE RUN...: onto VAR, the identity of the compiler
+# FILE (ccache_ident) and of each program it runs (cc1, cc1plus, as), as
+# RUN says (RUN -print-prog-name=PROG); a program it doesn't have
+# (cc1plus, for a C compiler) left out.
+ccache_compiler() {
+    local -n onto="$1"
+    local prog f who
+    ccache_ident "$2" who || return 1
+    onto+=("$who")
+    for prog in cc1 cc1plus as
+    do
+        f=$("${@:3}" -print-prog-name="$prog") || return 1
+        if [[ "$f" != /* ]]
+        then
+            ccache_which "$f" f || continue
+        fi
+        ccache_ident "$f" who || return 1
+        onto+=("$who")
+    done
+}
+
+# (who, not id: a name VAR refers to must be none of ccache_image's
+# locals, id among them, or the image's name goes into its local, and
+# the next line of mountinfo over it.)
+#
+# ccache_ident FILE VAR: into VAR, FILE's identity: the image it lives on
+# (ccache_image), else, outside every image (the host's), its version,
+# the first line it gives asked (--version; gcc's own programs, cc1 and
+# cc1plus, answer -version, on standard error, compiling nothing),
+# blanks as _: a word.  Status 1 if neither.
+ccache_ident() {
+    local -n ident="$2"
+    local line=""
+    if ccache_image "$1" ident
+    then
+        return 0
+    fi
+    read -r line < <("$1" --version < /dev/null 2> /dev/null) || true
+    if test -z "$line"
+    then
+        read -r line < <("$1" -version -o /dev/null < /dev/null 2>&1) || true
+    fi
+    if test -z "$line"
+    then
+        return 1
+    fi
+    line="${line//[[:space:]]/_}"
+    ident="host:$line"
 }
 
 # ccache_which NAME VAR: into VAR, the first executable NAME on PATH,
@@ -2130,15 +2264,14 @@ build_single_pkg() {
             check_tree
             exit 0
         fi
-        # The compile cache: a build tool's builds, but a deferred
-        # check's (ccache_on).
+        # The compile cache: every build's, but a deferred check's
+        # (ccache_on): with a build tool, the tool's ccache and ccache-name;
+        # with the host's tools, the host's ccache (ccache_links).
         # Best effort, as everything about it: a cache that can't be set
         # up is none, said once, and the build goes on without it.
-        if test -n "${FLUFFY_CCACHE:-}" && test -n "$SWBUILD"
+        if test -n "${FLUFFY_CCACHE:-}"
         then
-            if mkdir -p "$work_dir/ccache/$pkg" &&
-                cp /sw/ccache/bin/ccache "$work_dir/ccache.bin" &&
-                cp /sw/ccache/libexec/ccache-name "$work_dir/ccache-name"
+            if ccache_setup
             then
                 ccache_dir="$work_dir/ccache/$pkg" ccache_t0="$EPOCHSECONDS"
             else
