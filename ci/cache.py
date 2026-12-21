@@ -369,8 +369,15 @@ def ccache_fetch(cache, worlds, name, d):
     l = previous(cache, worlds, name)
     if not l:
         return "none (no previous image): empty"
-    tag = registry.recipe_tag(l["recipe"])
-    status, _, body = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+    # Its .built tag first: every image a build step pushes is pushed so,
+    # the cache layer with it, and is tagged .checked and vetted only
+    # later, in the build's checks and at its end; so the images of the
+    # build itself (a seed's, converge's round before) have it alone.
+    # Vetted, too, for an image older than that.
+    for tag in (registry.recipe_tag(l["recipe"], "built"), registry.recipe_tag(l["recipe"])):
+        status, _, body = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+        if status != 404:
+            break
     if status == 404:
         return f"none ({l['image']} is no longer in the cache): empty"
     if status != 200:
