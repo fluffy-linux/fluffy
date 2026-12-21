@@ -13,10 +13,11 @@
  *                        newest: the last change undone)
  *   swctl apply          the running system's tree made the selection's,
  *                        after a change that didn't go live
- *   swctl list installed the installed packages, their versions, and the
- *                        group members that keep each
- *   swctl list available the installed world's packages, their versions,
- *                        the installed ones marked
+ *   swctl list           every package, installed or available: its
+ *                        version, and for an installed one the group
+ *                        members that keep it
+ *   swctl list installed the installed packages alone
+ *   swctl list available the installed world's packages not installed
  *   swctl why PKG        the chains of NEEDS from each such member to PKG
  *
  * The system's state (FLUFFY=ROOT: a root's, not the running system's):
@@ -1590,7 +1591,7 @@ static void cmd_apply(int argc, char **argv)
 
 /* ---- the listings ---------------------------------------------------------------------------- */
 
-/* swctl list installed|available and swctl why read the root's state and
+/* swctl list [installed|available] and swctl why read the root's state and
  * change nothing: no lock (a change commits by one rename, so a reader
  * sees the selection before it or after it, whole), no snapshot.  They
  * print to stdout, one line a package, apart from the change messages
@@ -1688,79 +1689,92 @@ static void columns(const struct fl_strv *a, const struct fl_strv *b, const stru
             printf("%s\n", a->v[i]);
 }
 
-/* swctl list installed: each installed package, its version, and why it
- * stays: (via REASONS), each a member of a group whose closure has it,
- * the package itself when it was added directly; the default group's
- * first and unnamed, every other group's after a ";" as "GROUP: member,
- * member".  swctl list available: each package of the installed world,
- * its version, and "installed" for one installed (with the installed
- * version where it differs). */
-static void list_installed(void)
+/* via_of: why the installed package NAME stays (by REASONS): "(via
+ * REASONS)", each a member of a group whose closure has it, the package
+ * itself when it was added directly; the default group's first and
+ * unnamed, every other group's after a ";" as "GROUP: member, member".
+ * "" for none. */
+static char *via_of(const char *name)
+{
+    char *via = xstrdup("");
+    for (size_t r = 0; r < reasons_n;) {
+        const char *group = reasons[r].group;
+        char *part = xstrdup("");
+        for (; r < reasons_n && reasons[r].group == group; r++)
+            if (fl_map_get(&reasons[r].closure, name)) {
+                char *p = xasprintf("%s%s%s", part, *part ? ", " : "", reasons[r].member);
+                free(part);
+                part = p;
+            }
+        if (*part) {
+            char *v = xasprintf("%s%s%s%s%s", via, *via ? "; " : "", strcmp(group, "default") ? group : "",
+                                strcmp(group, "default") ? ": " : "", part);
+            free(via);
+            via = v;
+        }
+        free(part);
+    }
+    char *out = *via ? xasprintf("(via %s)", via) : xstrdup("");
+    free(via);
+    return out;
+}
+
+/* list: one format for every listing (the user, 2026-12-21: "Make
+ * everything the same format as swctl list installed with group info and
+ * all"): each package by name, its version, and for an installed one why
+ * it stays (via_of).  INSTALLED: the selection's packages, their versions
+ * the installed images' (swctl list installed; a root with none is
+ * refused).  AVAILABLE: the installed world's packages that aren't
+ * installed, their versions the world's (swctl list available; a root
+ * with no world is refused).  Both (swctl list): every package there is,
+ * installed or not. */
+static void list(int with_installed, int with_available)
 {
     struct fl_strv names = { 0 }, vers = { 0 }, why = { 0 };
-    selection_read();
-    reasons_read();
-    fl_map_keys(&installed, &names);
-    for (size_t i = 0; i < names.n; i++) {
-        fl_strv_add(&vers, version_of(fl_map_get(&installed, names.v[i])));
-        char *via = xstrdup("");
-        for (size_t r = 0; r < reasons_n;) {
-            const char *group = reasons[r].group;
-            char *part = xstrdup("");
-            for (; r < reasons_n && reasons[r].group == group; r++)
-                if (fl_map_get(&reasons[r].closure, names.v[i])) {
-                    char *p = xasprintf("%s%s%s", part, *part ? ", " : "", reasons[r].member);
-                    free(part);
-                    part = p;
-                }
-            if (*part) {
-                char *v = xasprintf("%s%s%s%s%s", via, *via ? "; " : "", strcmp(group, "default") ? group : "",
-                                    strcmp(group, "default") ? ": " : "", part);
-                free(via);
-                via = v;
-            }
-            free(part);
+    struct fl_map all = { 0 };
+    if (with_available) {
+        char *f = xasprintf("%s/var/sw/fstab", root);
+        if (!is_file(f))
+            fatal("swctl: no world installed (%s): swctl upgrade first", f);
+        world_load(f);
+    }
+    if (with_installed) {
+        selection_read();
+        reasons_read();
+        fl_map_keys(&installed, &names);
+        for (size_t i = 0; i < names.n; i++)
+            fl_map_put(&all, names.v[i], (void *)1);
+        fl_strv_free(&names);
+    } else
+        installed_read();
+    if (with_available) {
+        struct libmnt_iter *it = mnt_new_iter(MNT_ITER_FORWARD);
+        struct libmnt_fs *fs;
+        while (mnt_table_next_fs(world_table, it, &fs) == 0) {
+            const char *name = fl_base_name(fl_str(mnt_fs_get_target(fs)));
+            if (fl_plain_name(name) && world_line(name) && !fl_map_get(&installed, name))
+                fl_map_put(&all, name, (void *)1);
         }
-        fl_strv_add(&why, *via ? xasprintf("(via %s)", via) : "");
-        free(via);
+        mnt_free_iter(it);
+    }
+    fl_map_keys(&all, &names);
+    for (size_t i = 0; i < names.n; i++) {
+        struct libmnt_fs *had = fl_map_get(&installed, names.v[i]);
+        fl_strv_add(&vers, version_of(had ? had : world_line(names.v[i])));
+        fl_strv_add(&why, had ? via_of(names.v[i]) : xstrdup(""));
     }
     columns(&names, &vers, &why);
 }
-static void list_available(void)
-{
-    struct fl_strv names = { 0 }, vers = { 0 }, mark = { 0 };
-    struct fl_map seen = { 0 };
-    char *f = xasprintf("%s/var/sw/fstab", root);
-    if (!is_file(f))
-        fatal("swctl: no world installed (%s): swctl upgrade first", f);
-    world_load(f);
-    installed_read();
-    struct libmnt_iter *it = mnt_new_iter(MNT_ITER_FORWARD);
-    struct libmnt_fs *fs;
-    while (mnt_table_next_fs(world_table, it, &fs) == 0) {
-        const char *name = fl_base_name(fl_str(mnt_fs_get_target(fs)));
-        if (fl_plain_name(name) && world_line(name))
-            fl_map_put(&seen, name, (void *)1);
-    }
-    mnt_free_iter(it);
-    fl_map_keys(&seen, &names);
-    for (size_t i = 0; i < names.n; i++) {
-        char *ver = version_of(world_line(names.v[i]));
-        struct libmnt_fs *had = fl_map_get(&installed, names.v[i]);
-        char *was = had ? version_of(had) : NULL;
-        fl_strv_add(&vers, ver);
-        fl_strv_add(&mark, !had ? "" : strcmp(was, ver) ? xasprintf("installed %s", was) : "installed");
-    }
-    columns(&names, &vers, &mark);
-}
 static void cmd_list(int argc, char **argv)
 {
-    if (argc == 1 && !strcmp(argv[0], "installed"))
-        list_installed();
+    if (argc == 0)
+        list(1, 1);
+    else if (argc == 1 && !strcmp(argv[0], "installed"))
+        list(1, 0);
     else if (argc == 1 && !strcmp(argv[0], "available"))
-        list_available();
+        list(0, 1);
     else
-        fatal("Usage: %s list installed|available", self);
+        fatal("Usage: %s list [installed|available]", self);
 }
 
 /* swctl why PKG: the installed package PKG, its version, then one chain

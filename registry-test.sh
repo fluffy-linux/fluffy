@@ -142,6 +142,7 @@ fresh
 expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" add foo
 expect 1 "swctl: nothing installed ($r/etc/sw/fstab): swctl upgrade first" list installed
 expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" list available
+expect 1 "swctl: no world installed ($r/var/sw/fstab): swctl upgrade first" list
 # A change says what it did, one line a kind (the images here are a
 # line of text each: 0 KiB used or freed).
 said 0 upgrade <<< $'bar, foo, system added\n0 KiB used'
@@ -181,29 +182,42 @@ listed 0 why baz << 'LISTED'
 baz 0.9
   mine: baz
 LISTED
-listed 0 list available << 'LISTED'
-bar     3.0  installed
-baz     0.9  installed
-foo     2.1  installed
-system  1.0  installed
+# Every package of the world installed: none available, and swctl list
+# is swctl list installed.
+listed 0 list available < /dev/null
+listed 0 list << 'LISTED'
+bar     3.0  (via foo; system: system)
+baz     0.9  (via mine: baz)
+foo     2.1  (via foo; system: system)
+system  1.0  (via system: system)
 LISTED
 # (An installed version other than the world's: the selection's line of
-# foo naming foo 2.0's image, by hand; the listings only read it.)
+# foo naming foo 2.0's image, by hand; the listings only read it.  An
+# installed package's version is the installed image's.)
 cp "$r/etc/sw/fstab" "$OUT/selection.list"
 sed -i 's|/var/sw/foo-2\.1\.|/var/sw/foo-2.0.|' "$r/etc/sw/fstab"
-listed 0 list available << 'LISTED'
-bar     3.0  installed
-baz     0.9  installed
-foo     2.1  installed 2.0
-system  1.0  installed
+listed 0 list << 'LISTED'
+bar     3.0  (via foo; system: system)
+baz     0.9  (via mine: baz)
+foo     2.0  (via foo; system: system)
+system  1.0  (via system: system)
 LISTED
 cp "$OUT/selection.list" "$r/etc/sw/fstab"
 expect 1 "swctl: nosuch is not installed" why nosuch
 expect 1 "Usage: $OUT/swctl why <package>" why
-expect 1 "Usage: $OUT/swctl list installed|available" list
-expect 1 "Usage: $OUT/swctl list installed|available" list everything
+expect 1 "Usage: $OUT/swctl list [installed|available]" list everything
+expect 1 "Usage: $OUT/swctl list [installed|available]" list installed available
 said 0 remove foo <<< "foo stays: another group, or what one needs, needs it"
 said 0 remove --group mine baz <<< $'baz removed\n0 KiB freed'
+# baz no longer installed: available, and listed with no reason; foo
+# out of the default group, kept by system alone.
+listed 0 list available <<< "baz  0.9"
+listed 0 list << 'LISTED'
+bar     3.0  (via system: system)
+baz     0.9
+foo     2.1  (via system: system)
+system  1.0  (via system: system)
+LISTED
 expect 1 "swctl: foo is in no group; it is needed by system " remove foo
 expect 1 "swctl: the installed world has no package nosuch" add nosuch
 point w-index
