@@ -233,7 +233,13 @@ class Cache(registry.Registry):
             files.append(f"{os.path.relpath(ccache, d)}:{CCACHE_TYPE}")
         t = time.monotonic()
         if not self.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}", *files], cwd=d):
-            fatal(f"cache: could not publish {tag}")
+            if not ccache:
+                fatal(f"cache: could not publish {tag}")
+            # Best effort: the image without its compile cache.
+            log(f"cache: {tag} with its compile cache could not be published: tried without it")
+            ccache, files = None, files[:1]
+            if not self.oras(["push", "--no-tty", "--artifact-type", artifact_type, f"{self.name}:{tag}", *files], cwd=d):
+                fatal(f"cache: could not publish {tag}")
         size = sum(os.path.getsize(x) for x in [path] + ([ccache] if ccache else []))
         log(f"published {tag}: {mib(size)}{' with its compile cache' if ccache else ''}, {time.monotonic() - t:.1f} s")
 
@@ -302,7 +308,7 @@ def previous(cache, worlds, name):
         if status == 404:
             return None
         if status != 200:
-            fatal(f"cache: GET manifest {tag}: HTTP {status}")
+            raise RuntimeError(f"GET manifest {tag}: HTTP {status}")
         path = os.path.join(CCACHE, "cross.fstab")
         # (A world of another format, an older one's: as none, as
         # ci/worlds.py's pin takes it.)
@@ -310,7 +316,7 @@ def previous(cache, worlds, name):
             if os.path.exists(path) and world.format_of(path) not in (None, world.FORMAT_N):
                 log(f"compile cache: {tag} is a world of format {world.format_of(path)}, not {world.FORMAT_N}: as none")
                 return None
-            fatal(f"cache: {tag} is not a world manifest signed by a trusted key")
+            raise RuntimeError(f"{tag} is not a world manifest signed by a trusted key")
     return fstab.by_package(path).get(name) if path else None
 
 
@@ -318,31 +324,48 @@ def ccache_take(cache, worlds, name):
     """name's compile cache, swbuild's CCACHE/name, as its previous
     image's manifest carries it (previous: vetted, the tag a world's
     row names), the build user's; empty when there is none.  Whatever
-    an earlier step on the agent left there goes first.  Said in one
-    line."""
+    an earlier step on the agent left there goes first.  Best effort, as
+    everything about the cache: a cache that can't be taken (the registry,
+    a layer that doesn't unpack) is none, and the build goes on.  Said in
+    one line."""
     d = os.path.join(CCACHE, name)
     shutil.rmtree(CCACHE, ignore_errors=True)
     os.makedirs(d)
     t = time.monotonic()
-    l, layer = previous(cache, worlds, name), None
-    if l:
-        tag = registry.recipe_tag(l["recipe"])
-        status, _, body = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
-        if status not in (200, 404):
-            fatal(f"cache: GET manifest {tag}: HTTP {status}")
-        if status == 200:
-            layer = next((x for x in json.loads(body).get("layers") or [] if x.get("mediaType") == CCACHE_TYPE), None)
-    if layer:
-        tz = d + ".tar.zst"
-        cache.blob(layer["digest"], tz)
-        if subprocess.run(["tar", "--zstd", "--no-same-owner", "-C", d, "-xf", tz]).returncode:
-            fatal(f"cache: {name}'s compile cache, {layer['digest']}, doesn't unpack")
-        os.remove(tz)
+    try:
+        said = ccache_fetch(cache, worlds, name, d)
+    except (Exception, SystemExit) as e:
+        # (SystemExit: the registry's helpers end in fatal(), which has
+        # said why just above.)
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+        said = f"none ({e if isinstance(e, Exception) else 'above'}): built without it"
     subprocess.run(["chown", "-R", f"{os.environ['SUDO_UID']}:{os.environ['SUDO_GID']}", d], check=True)
-    if layer:
-        log(f"compile cache: {name}'s previous image's, {mib(layer['size'])}, {time.monotonic() - t:.1f} s")
-    else:
-        log(f"compile cache: {name}'s previous image has none ({l['image'] if l else 'no previous image'}): empty")
+    log(f"compile cache: {name}'s previous image's: {said}, {time.monotonic() - t:.1f} s")
+
+
+def ccache_fetch(cache, worlds, name, d):
+    """Into d, name's previous image's cache layer; what was taken, in
+    words.  Raises on anything that goes wrong."""
+    l = previous(cache, worlds, name)
+    if not l:
+        return "none (no previous image): empty"
+    tag = registry.recipe_tag(l["recipe"])
+    status, _, body = cache.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
+    if status == 404:
+        return f"none ({l['image']} is no longer in the cache): empty"
+    if status != 200:
+        raise RuntimeError(f"GET manifest {tag}: HTTP {status}")
+    layer = next((x for x in json.loads(body).get("layers") or [] if x.get("mediaType") == CCACHE_TYPE), None)
+    if not layer:
+        return f"none ({l['image']} has none): empty"
+    tz = d + ".tar.zst"
+    cache.blob(layer["digest"], tz)
+    r = subprocess.run(["tar", "--zstd", "--no-same-owner", "-C", d, "-xf", tz])
+    os.remove(tz)
+    if r.returncode:
+        raise RuntimeError(f"its layer {layer['digest']} doesn't unpack")
+    return mib(layer["size"])
 
 
 def ccache_pack(name):
@@ -354,7 +377,8 @@ def ccache_pack(name):
     r = subprocess.run(f"tar --sort=name --numeric-owner --owner=0 --group=0 -C '{d}' -cf - . | zstd -q -3 -T0 -o '{tz}'",
                        shell=True)
     if r.returncode:
-        fatal(f"cache: {name}'s compile cache doesn't pack")
+        log(f"compile cache: {name}'s doesn't pack: its image published without it")
+        return None
     return tz
 
 

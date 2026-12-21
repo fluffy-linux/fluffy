@@ -1324,6 +1324,8 @@ tool_env() {
 # MAKE and INSTALL compile through it; CHECK runs as without it, as a
 # deferred check does (a test suite may test the compiler, or ccache).
 ccache_dir="" ccache_t0="" ccache_bin=/sw/.build/ccache/ccache
+# The compilers ccache stands for, by the names a build runs them by.
+ccache_compilers=(cc c++ gcc g++ "$HOSTTYPE"-fluffy-linux-gnu-{cc,c++,gcc,g++})
 ccache_on() {
     test -n "$ccache_dir"
 }
@@ -1350,7 +1352,7 @@ ccache_links() {
     call mount "string:$work_dir/ccache-name" string:/sw/.build/ccache/ccache-name "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     for d in /sw/*/bin
     do
-        for name in cc c++ gcc g++ "$HOSTTYPE"-fluffy-linux-gnu-{cc,c++,gcc,g++}
+        for name in "${ccache_compilers[@]}"
         do
             if ! test -x "$d/$name"
             then
@@ -1370,9 +1372,9 @@ ccache_links() {
 # ccache_zero: with the compile cache, its counters zeroed for a phase
 # (ccache_said).
 ccache_zero() {
-    if ccache_on
+    if ccache_on && ! "$ccache_bin" --zero-stats > /dev/null
     then
-        "$ccache_bin" --zero-stats > /dev/null
+        log "swbuild: the compile cache's counters can't be zeroed: its counts below are off"
     fi
 }
 
@@ -1388,9 +1390,9 @@ ccache_said() {
     then
         return 0
     fi
-    if test "$1" == INSTALL
+    if test "$1" == INSTALL && ! "$ccache_bin" --evict-older-than "$(( EPOCHSECONDS - ccache_t0 + 1 ))s" > /dev/null
     then
-        "$ccache_bin" --evict-older-than "$(( EPOCHSECONDS - ccache_t0 + 1 ))s" > /dev/null
+        log "swbuild: install: the compile cache's older entries can't be evicted: kept"
     fi
     while IFS=$'\t' read -r k v
     do
@@ -1412,75 +1414,82 @@ ccache_said() {
 # (CCACHE_PREFIX) by its path in /sw, as without the cache (gcc finds
 # its programs and headers relative to the path it is run by, and records
 # them: the headers in debug information; GCC_EXEC_PREFIX would reorder
-# its search: perl's Config.pm differed); the compiler known by the
-# images it is made of (compiler_check=string:, ccache_toolchain): every
-# package mounted in /sw with a compiler or an assembler, gcc's (driver,
-# cc1, specs) and binutils' (as), by its image's name, which is its
-# sha256: content would hash the driver alone, and a gcc that changed
-# only cc1 would reuse objects cc1 never made; an image that is byte for
-# byte the same keeps every entry; its type other than gcc (as gcc, ccache
-# adds -fdiagnostics-urls=always, which gcc records in DW_AT_producer:
-# another image); no size limit (the cache holds one package's
-# compiles, and the step keeps only this build's).
+# its search: perl's Config.pm differed); the compilers known by what
+# they run (compiler_check=string:, ccache_key); their type other than
+# gcc (as gcc, ccache adds -fdiagnostics-urls=always, which gcc records
+# in DW_AT_producer: another image); no size limit (the cache holds one
+# package's compiles, and the step keeps only this build's).  A phase
+# with no compiler has an empty CCACHE_PATH and never runs ccache.  Best
+# effort: a key that can't be worked out turns the cache off for the
+# phase (this is its subshell, lockdown_exec), said once.
 ccache_env() {
-    local d path="" toolchain
+    local d path="" key
     if ! ccache_on
     then
         return 0
     fi
     for d in /sw/.build/ccache/*/
     do
-        path+="${path:+:}${d%/}"
+        if test -d "$d"
+        then
+            path+="${path:+:}${d%/}"
+        fi
     done
-    ccache_toolchain toolchain
+    if ! ccache_key key
+    then
+        ccache_dir=""
+        log "swbuild: ${phase_now,,}: the compile cache's key can't be worked out: built without it"
+        return 0
+    fi
     if test "$phase_now" == MAKE
     then
-        log "swbuild: make: the compile cache keyed on: $toolchain"
+        log "swbuild: make: the compile cache keyed on: ${key:-no compiler}"
     fi
-    export CCACHE_PATH="$path" CCACHE_DIR="$ccache_dir" CCACHE_COMPILERCHECK="string:$toolchain" \
+    export CCACHE_PATH="$path" CCACHE_DIR="$ccache_dir" CCACHE_COMPILERCHECK="string:$key" \
         CCACHE_PREFIX=/sw/.build/ccache/ccache-name CCACHE_PREFIX_CPP=/sw/.build/ccache/ccache-name \
         CCACHE_COMPILERTYPE=other CCACHE_MAXSIZE=0
 }
 
-# ccache_toolchain VAR: into VAR, the images of the packages mounted in
-# /sw that hold a compiler or an assembler (bin/gcc, cc, as, or the
-# triplet's gcc, cc, as), each "MOUNT=IMAGE", sorted, space-separated:
-# read from /proc/self/mountinfo, the image file each /sw mount is made
-# from (its name carries its sha256).  Fatal with none: the cache then
-# keys on nothing that changes with the compiler.
-ccache_toolchain() {
+# ccache_key VAR: into VAR, the compilers' identity: the images of what
+# they run, each compiler ccache stands for (ccache_links) asked, by its
+# path in /sw (ccache-name), for its programs (gcc -print-prog-name: cc1,
+# cc1plus, as), and each of those, and the compiler itself, taken to the
+# image it lives on (ccache_image); sorted, space-separated, each once.
+# By what runs, not by which package holds what: however packages are
+# split, a change to anything a compiler runs changes the key, and an
+# image rebuilt byte for byte the same keeps it (its name is its sha256).
+# A program a compiler doesn't have (cc1plus, for a C compiler) is left
+# out.  Bash alone: a phase's /sw may hold no coreutils.  Fails (status
+# 1) on anything it can't place.
+ccache_key() {
     local -n out="$1"
-    local id parent dev root mnt rest fs src name
+    local d c name prog f image x i j
     local -a found=()
     local LC_ALL=C
-    while read -r id parent dev root mnt rest
+    for d in /sw/.build/ccache/*/
     do
-        if [[ "$mnt" != /sw/* || "$mnt" == /sw/.build* ]]
-        then
-            continue
-        fi
-        rest="${rest#* - }"
-        read -r fs src _ <<< "$rest"
-        if test "$fs" != erofs
-        then
-            continue
-        fi
-        for name in gcc cc as "$HOSTTYPE"-fluffy-linux-gnu-{gcc,cc,as}
+        for name in "${ccache_compilers[@]}"
         do
-            if test -x "$mnt/bin/$name"
+            c="$d$name"
+            if ! test -x "$c"
             then
-                found+=("$mnt=${src##*/}")
-                break
+                continue
             fi
+            ccache_image "$c" image || return 1
+            found+=("$image")
+            for prog in cc1 cc1plus as
+            do
+                f=$(/sw/.build/ccache/ccache-name "$c" -print-prog-name="$prog") || return 1
+                if [[ "$f" != /* ]]
+                then
+                    ccache_which "$f" f || continue
+                fi
+                ccache_image "$f" image || return 1
+                found+=("$image")
+            done
         done
-    done < /proc/self/mountinfo
-    if (( ${#found[@]} == 0 ))
-    then
-        fatal "the compile cache: no compiler or assembler among /sw's mounts"
-    fi
-    # (Sorted in bash, byte order, an insertion sort of a few: a phase's
-    # /sw may hold no sort.)
-    local i j x
+    done
+    # Sorted in bash, byte order, each once (an insertion sort of a few).
     for (( i = 1; i < ${#found[@]}; i++ ))
     do
         x="${found[i]}"
@@ -1494,7 +1503,63 @@ ccache_toolchain() {
         done
         found[j + 1]="$x"
     done
-    out="${found[*]}"
+    out=""
+    for x in "${found[@]}"
+    do
+        if [[ " $out " != *" $x "* ]]
+        then
+            out+="${out:+ }$x"
+        fi
+    done
+}
+
+# ccache_which NAME VAR: into VAR, the first executable NAME on PATH,
+# whose entries may be globs (tool_env's /sw/*/bin); status 1 if none.
+ccache_which() {
+    local -n where="$2"
+    local entry e
+    local IFS=:
+    for entry in $PATH
+    do
+        IFS=' '
+        for e in $entry
+        do
+            if test -x "$e/$1" && ! test -d "$e/$1"
+            then
+                where="$e/$1"
+                return 0
+            fi
+        done
+        IFS=:
+    done
+    return 1
+}
+
+# ccache_image FILE VAR: into VAR, the image FILE lives on: the erofs
+# mount (/proc/self/mountinfo) whose mount point is FILE's longest
+# leading directory, by its image file's name (its sha256 in it).  FILE's
+# directory is resolved first (gcc's paths hold ..).  Status 1 if FILE is
+# on no image.
+ccache_image() {
+    local -n img="$2"
+    local dir file id parent dev root mnt rest fs src best=""
+    dir=$(cd "${1%/*}" && pwd -P) || return 1
+    file="$dir/${1##*/}"
+    img=""
+    while read -r id parent dev root mnt rest
+    do
+        rest="${rest#* - }"
+        read -r fs src _ <<< "$rest"
+        if test "$fs" != erofs || (( ${#mnt} <= ${#best} ))
+        then
+            continue
+        fi
+        if [[ "$file" == "$mnt"/* ]]
+        then
+            best="$mnt" img="${src##*/}"
+        fi
+    done < /proc/self/mountinfo
+    test -n "$img"
 }
 
 # phase_mounts PHASE DIR SUB: what a phase sees: /sw read-only, its
@@ -2067,12 +2132,18 @@ build_single_pkg() {
         fi
         # The compile cache: a build tool's builds, but a deferred
         # check's (ccache_on).
+        # Best effort, as everything about it: a cache that can't be set
+        # up is none, said once, and the build goes on without it.
         if test -n "${FLUFFY_CCACHE:-}" && test -n "$SWBUILD"
         then
-            ccache_dir="$work_dir/ccache/$pkg" ccache_t0="$EPOCHSECONDS"
-            mkdir -p "$ccache_dir"
-            cp /sw/ccache/bin/ccache "$work_dir/ccache.bin"
-            cp /sw/ccache/libexec/ccache-name "$work_dir/ccache-name"
+            if mkdir -p "$work_dir/ccache/$pkg" &&
+                cp /sw/ccache/bin/ccache "$work_dir/ccache.bin" &&
+                cp /sw/ccache/libexec/ccache-name "$work_dir/ccache-name"
+            then
+                ccache_dir="$work_dir/ccache/$pkg" ccache_t0="$EPOCHSECONDS"
+            else
+                log "swbuild: the compile cache can't be set up: built without it"
+            fi
         fi
         run_phase PREPARE fetch_sources
         cd "$src_dir"
