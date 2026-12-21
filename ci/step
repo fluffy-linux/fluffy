@@ -138,11 +138,10 @@
 # step but join carries, and which must be this machine's: bash's
 # HOSTTYPE, as swbuild's recipe checksums take it), its cross build, then
 # its native build, then its converge build, each a Buildkite build of its
-# own (ci/pipeline.py, Phases); then the join.  So a phase's meta-data keys
-# are its build's own; a native build's seed's alone have seed: before
-# them (seed:fstab:PKG), seed- before the agent's copies, and the
-# converge build's rounds', round-2: and round-3: (round-2:fstab:PKG;
-# round-2- and round-3- before the agent's copies).
+# own (ci/pipeline.py, Phases), and a seeded native build's seed too;
+# then the join.  So a phase's meta-data keys are its build's own; the
+# converge build's rounds' have round-2: and round-3: before them
+# (round-2:fstab:PKG; round-2- and round-3- before the agent's copies).
 #
 # A step's rows are assembled from the packages' own lines (rows): the
 # keys it needs and its agent hasn't read yet, 8 at a time, each kept in
@@ -175,11 +174,12 @@
 # record as the meta-data worlds; every later step fetches and verifies the
 # same two (ci/worlds.py fetch) and passes them on (--native-1, --cross).
 # With no native-1 (the branch's first native world), the native build is
-# seeded: its plan uploads its builds once as the seed (seed-build-PKG,
-# their keys seed:, FLUFFY_CI_SEED), then seeded-plan plans it again
-# with the seed's world as native-1 (the meta-data seed:world,
-# FLUFFY_CI_SEEDED, which every step of that build and its converge build
-# takes as its native-1): what it promotes
+# seeded: its plan triggers the seed, a fluffy-phase build of its own
+# (FLUFFY_CI_SEED: the plan's builds once, no check, no gate), and waits
+# for it; then seeded-plan finds the seed's world in the cache (seed_world)
+# and plans the build again with it as native-1 (the meta-data
+# seed:world, FLUFFY_CI_SEEDED, which every step of that build and its
+# converge build takes as its native-1): what it promotes
 # is built by a native toolchain, and converge checks its fixed point.
 #
 # Round 3 (the user, 2026-12-14: "Round 3 iff round 2 didn't converge",
@@ -263,15 +263,9 @@ then
 fi
 state="${XDG_CACHE_HOME:-$HOME/.cache}/fluffy-ci"
 here="$state/$build"
-# A native build's seed has its own keys and files within the build (ns,
-# the meta-data's prefix; the files', with - for :): FLUFFY_CI_SEED,
-# ci/pipeline.py.  The seeded plan, and every other phase's build, have
-# the build's own.
+# The meta-data's prefix (the files', with - for :): none but the
+# converge build's rounds' (round_2, this_round).
 ns=""
-if test "${FLUFFY_CI_SEED:-}" == "1"
-then
-    ns="seed:"
-fi
 # The converge build reads its native build's meta-data, which it is the
 # round 2 of: the rows, the worlds, the targets and the seed's world, by
 # that build's id (FLUFFY_CI_NATIVE_BUILD, from its trigger: ci/pipeline.py);
@@ -584,19 +578,34 @@ worlds() {
     world_args
 }
 
-# seed_world: the seeded-plan step's: the seed's world, every seed
-# package's row (as world_rows takes a native world's), stored as the
+# seed_world: the seeded-plan step's: the seed's world, stored as the
 # meta-data seed:world, and as this plan's native-1 (in place of the
 # one pinned, if any: world_args passes it on), headed by the world
 # format's line (rows.py --world), else swbuild takes it for an older
-# world's and not at all.
+# world's and not at all.  The seed, a build of its own, kept its rows in
+# its own meta-data; its world is found as every plan finds its cached
+# packages: its targets (the meta-data seed:targets) resolved from
+# nothing with the same pinned worlds, every package of it in the cache
+# by now, each one's row its image's.  One that isn't (a seed that didn't
+# finish) fails the step.
 seed_world() {
-    local ns_was="$ns"
-    ns="seed:"
-    world_rows
-    ns="$ns_was"
-    python3 -I ci/rows.py --world "$tmp/worlds/native-1.fstab" "$tmp/in"
+    local pkg state
+    local -a seed_targets
+    agent /dev/null "$tmp/seed-targets" meta-data get "seed:targets"
+    mapfile -t seed_targets < "$tmp/seed-targets"
+    : > "$tmp/seed.fstab"
+    bash ./swbuild resolve --fstab "$tmp/seed.fstab" "${wargs[@]}" "${seed_targets[@]}" > "$tmp/seed.states"
+    while read -r pkg state _
+    do
+        if test "$state" != vetted && test "$state" != built
+        then
+            echo "ci/step: the seed's $pkg is $state, not in the cache: the seed didn't finish" >&2
+            exit 1
+        fi
+    done < "$tmp/seed.states"
+    python3 -I ci/rows.py --world "$tmp/worlds/native-1.fstab" "$tmp/seed.fstab"
     agent "$tmp/worlds/native-1.fstab" /dev/null meta-data set "seed:world"
+    echo "ci/step: the seed's world: $(wc -l < "$tmp/seed.states") packages, from the cache"
 }
 
 # world_rows: the world's rows, its every line, as promote takes them:
@@ -710,8 +719,8 @@ upload() {
 }
 
 # held KEY: into held, the jobs this build holds already: those its
-# earlier uploads reserved (a seeded build's seed's, the meta-data
-# seed:jobs; the converge build's converge and converged steps', jobs,
+# earlier uploads reserved (a seeded build's seed trigger and seeded
+# plan, the meta-data seed:jobs; the converge build's converge and converged steps', jobs,
 # converged:jobs and round-3-converged:jobs: ci/pipeline.py's count), but
 # KEY's, this upload's own, for this upload's to be counted against
 # Buildkite's 4,000 a build.
@@ -800,8 +809,10 @@ plan)
     # light world alone as its target, whose pieces are native only too:
     # its seed, when it seeds, is the machine's light world, light-world
     # (the light lane's cross build's target), beside it.
+    # A seed build (FLUFFY_CI_SEED) plans the targets it was given, the
+    # ones its native build chose so.
     planned=("$@") world_only=() plan_made=""
-    if test -z "$verify" && ! test -v CROSS && test -z "$seeded"
+    if test -z "$verify" && ! test -v CROSS && test -z "$seeded" && test "${FLUFFY_CI_SEED:-}" != 1
     then
         if test "${FLUFFY_CI_LIGHT:-}" == 1
         then
@@ -850,10 +861,10 @@ plan)
             echo "ci/step: the seeded plan still takes ${from_cross}from the cross world" >&2
             exit 1
         fi
-        if test -z "$seeded" && test -n "$from_cross"
+        if test "${FLUFFY_CI_SEED:-}" == 1 && test -z "$from_cross"
         then
-            ns="seed:"
-            export FLUFFY_CI_SEED=1
+            echo "ci/step: the seed's plan takes nothing from the cross world: nothing to seed" >&2
+            exit 1
         fi
     fi
     kept plan_file plan
@@ -862,6 +873,25 @@ plan)
     if test -e "$tmp/worlds/pinned"
     then
         agent "$tmp/worlds/pinned" /dev/null meta-data set "${ns}worlds"
+    fi
+    # Seeded: the seed triggered and waited for, then seeded-plan
+    # (ci/pipeline.py --seed), the seed's targets stored for seed_world;
+    # nothing of the plan built here.
+    if test -z "$verify" && ! test -v CROSS && test -z "$seeded" && test "${FLUFFY_CI_SEED:-}" != 1 && test -n "$from_cross"
+    then
+        printf '%s\n' "${planned[@]}" > "$tmp/seed-targets"
+        agent "$tmp/seed-targets" /dev/null meta-data set "seed:targets"
+        held seed:jobs
+        mkdir "$tmp/up"
+        python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --seed "$tmp/up" "$@" > "$tmp/count"
+        read -r jobs uploads reserved < "$tmp/count"
+        printf '%s\n' "$reserved" > "$tmp/reserved"
+        agent "$tmp/reserved" /dev/null meta-data set "seed:jobs"
+        upload "$tmp/up"
+        summary="$arch native: seeded, it takes ${from_cross}from the cross world: the seed of ${planned[*]##*/} triggered, then seeded-plan"
+        echo "ci/step: $summary"
+        printf '%s\n' "$summary" | buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-plan}" --style info || true
+        exit 0
     fi
     if test -n "$verify"
     then
@@ -913,7 +943,7 @@ plan)
         took "checks looked up"
     fi
     # The jobs: refused before any upload if the build could pass 4,000
-    # (ci/pipeline.py), and reserved, for an upload of the same build after this (a seed's seeded plan).
+    # (ci/pipeline.py), and reserved, for an upload of the same build after this (round 3's).
     held "${ns}jobs"
     mkdir "$tmp/up"
     python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --gates "${cone[@]}" "${checks[@]}" "$tmp/up" "$@" > "$tmp/count"
@@ -931,7 +961,7 @@ plan)
     then
         phase="light $phase"
     fi
-    if test -n "$ns"
+    if test "${FLUFFY_CI_SEED:-}" == 1
     then
         phase+=" seed"
     fi

@@ -21,7 +21,7 @@ jobs reserved: the jobs, each with every retry it can have (retry's
 limit), so that no retry can take the build past Buildkite's QUOTA jobs,
 which it counts retries in and refuses past mid-build.  With the jobs the
 build holds already (--held N: those its earlier uploads reserved, the
-seed's before its seeded plan's), a reserve past QUOTA is fatal, nothing
+seed trigger's before its seeded plan's), a reserve past QUOTA is fatal, nothing
 written: a phase that outgrows its build fails loudly before it starts.
   build-<pkg>   --build: its image to build, after the build steps of the
                 packages it waits for (the plan's after=, those no other
@@ -102,8 +102,8 @@ step's, or a converged step's), after its steps:
   advance       each end state's, once every end state's promote and the
                 install test have passed: promote again, without --hold:
                 the plan vetted, the branch's tag moved
-A seed's gate is its seeded-plan, after the wait (see Steps).  No
-pipeline is written when there is no step.
+A seed build has no gate (see Steps).  No pipeline is written when there
+is no step.
 
 The light lane's builds (FLUFFY_CI_LIGHT=1; NOTES, "Light: a small
 browser world first, the full world behind it"): its build steps alone,
@@ -198,14 +198,18 @@ class Steps:
     """The steps of a phase's build, PLAN's, each a dict as Buildkite
     takes it, whose command is ci/step's with the build's environment.
 
-    A native build with no native-1 (the branch's first native world) is
-    seeded (ci/step plan sets FLUFFY_CI_SEED): its builds once, as the
-    seed, then its plan again with the seed as native-1 (seeded-plan:
+    A native build whose plan takes anything from the cross world (the
+    branch's first native world, with no native-1) is seeded (ci/step
+    plan; --seed): it triggers the seed, a build of its own
+    (FLUFFY_CI_SEED: the plan's builds once, each step in it, no gate),
+    waits for it, then plans again with the seed as native-1 (seeded-plan:
     FLUFFY_CI_SEEDED, which every step of that build carries), so that what
     it promotes is built by a native toolchain and converge checks its
     fixed point (the user, 2026-12-06: "add another build if no native to
     converge in that case").  The seed is built, not tested: what it
-    builds is."""
+    builds is.  A build of its own, as converge is, for Buildkite's
+    4,000 jobs a build (the user, 2026-12-21: "Same steps just organized
+    to give us breathing room for future packages")."""
 
     def __init__(self, plan, recipes):
         if not recipes or len({os.path.dirname(r) for r in recipes}) != 1:
@@ -236,9 +240,11 @@ class Steps:
         if "CROSS" in os.environ:
             env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
         self.seed = os.environ.get("FLUFFY_CI_SEED") == "1"
+        if self.seed and self.seeded:
+            fatal(f"{sys.argv[0]}: a build is the seed (FLUFFY_CI_SEED) or seeded (FLUFFY_CI_SEEDED), not both")
         if self.seed:
             env += "FLUFFY_CI_SEED=1 "
-        elif os.environ.get("FLUFFY_CI_SEEDED") == "1":
+        elif self.seeded:
             env += "FLUFFY_CI_SEEDED=1 "
         # The converge build's round 3 (see the module's doc), its steps' own.
         self.round = os.environ.get("FLUFFY_CI_ROUND", "")
@@ -248,17 +254,16 @@ class Steps:
         if self.round:
             env += "FLUFFY_CI_ROUND=3 "
         self.cmd = env + "ci/step"
-        # The seed's keys are its own (seed-): the seeded plan runs in the
-        # same build after them, under the plain keys; so are round 3's
-        # (round-3-), after round 2's in the converge build.
-        self.prefix = "seed-" if self.seed else "round-3-" if self.round else ""
+        # Round 3's keys are its own (round-3-), after round 2's in the
+        # converge build.
+        self.prefix = "round-3-" if self.round else ""
 
     def recipe(self, pkg):
         """pkg's recipe, in the targets' directory, quoted."""
         return shlex.quote(os.path.join(os.path.dirname(self.recipes[0]), pkg))
 
     def key(self, name):
-        """The key of the step NAME (the seed's with seed- before it)."""
+        """The key of the step NAME."""
         return step_key(name)
 
     def queued(self, s, queue):
@@ -392,11 +397,35 @@ class Steps:
                           "message": f"{self.arch} converge (fluffy-phase #{need['BUILDKITE_BUILD_NUMBER']})",
                           "env": {k: literal(v) for k, v in env.items()}}}
 
+    def seeding(self):
+        """A seeded native build's (see the class's doc): its seed, the
+        plan's targets (the machine's world's alone: ci/step plan),
+        triggered and waited for, its environment this build's; then, after
+        the wait, seeded-plan, the build's targets planned again with the
+        seed's world as native-1."""
+        need = {k: os.environ.get(k) for k in ("BUILDKITE_COMMIT", "BUILDKITE_BRANCH", "BUILDKITE_BUILD_NUMBER")}
+        missing = [k for k, v in need.items() if not v] + ([] if self.queue else ["FLUFFY_CI_QUEUE"])
+        if missing:
+            fatal(f"ci/pipeline.py: the seed build's trigger takes {' '.join(missing)}")
+        if self.seed or self.seeded or self.converging or "CROSS" in os.environ:
+            fatal("ci/pipeline.py: only a native build's plan seeds")
+        env = {"FLUFFY_CI_STEP": "plan", "FLUFFY_CI_ARCH": self.arch, "FLUFFY_CI_SEED": "1",
+               "FLUFFY_CI_TARGET": " ".join(self.recipe(t) for t in self.plan["targets"]),
+               "FLUFFY_CI_QUEUE": self.queue}
+        if self.light:
+            env["FLUFFY_CI_LIGHT"] = "1"
+        seed = {"label": "seed", "key": self.key("seed"), "trigger": "fluffy-phase",
+                "build": {"commit": need["BUILDKITE_COMMIT"], "branch": literal(need["BUILDKITE_BRANCH"]),
+                          "message": f"{self.arch} seed (fluffy-phase #{need['BUILDKITE_BUILD_NUMBER']})",
+                          "env": {k: literal(v) for k, v in env.items()}}}
+        return [seed, {"wait": None}, self.plan_step("seeded-plan", "FLUFFY_CI_SEEDED=1 ", [])]
+
     def gates(self):
         """The wait and CI's gates after it, the end states' alone (see
-        above)."""
+        above); none in a seed build, which the build that triggered it
+        waits for."""
         if self.seed:
-            return [{"wait": None}, self.plan_step("seeded-plan", "FLUFFY_CI_SEEDED=1 ", [])]
+            return []
         ends = self.ends()
         if not ends:
             return []
@@ -526,7 +555,7 @@ def write(steps, args):
             units.append(steps.converge(p, deps))
     if args.boot_tests:
         units.append(steps.boot_tests())
-    gates = steps.gates() if args.gates else steps.converged() if args.converged else []
+    gates = steps.gates() if args.gates else steps.converged() if args.converged else steps.seeding() if args.seed else []
     jobs = sum(1 for u in units + [gates] for s in u if "key" in s)
     reserved = jobs * (1 + RETRY["automatic"][0]["limit"])
     if args.held + reserved > QUOTA:
@@ -549,7 +578,7 @@ def write(steps, args):
 
 
 def main(args):
-    usage = (f"Usage: {sys.argv[0]} steps PLAN [--held N] [--gates|--converged] [--build PKG]... [--check PKG]... "
+    usage = (f"Usage: {sys.argv[0]} steps PLAN [--held N] [--gates|--converged|--seed] [--build PKG]... [--check PKG]... "
              "[--check-builds] [--converge PKG]... [--boot-tests] "
              "DIR <recipe...> | verify PLAN <recipe...>")
     if len(args) < 2 or args[0] not in ("steps", "verify"):
@@ -564,6 +593,7 @@ def main(args):
         g = p.add_mutually_exclusive_group()
         g.add_argument("--gates", action="store_true")
         g.add_argument("--converged", action="store_true")
+        g.add_argument("--seed", action="store_true")
         p.add_argument("--check-builds", action="store_true")
         p.add_argument("--boot-tests", action="store_true")
         for kind in ("build", "check", "converge"):
