@@ -37,15 +37,20 @@ NEEDS=(
     bash
     # the least Fluffy on which swctl works.
     base
+    # the page's download: realpath, its paths, and cat, a file (below).
+    coreutils
     # its kwnet service's ip: the address and the route.
     iproute2
+    # tar: the page's download and upload, of a folder (below).
+    tar
     # the SDK's way in: the console, vm.exec, mounts and host commands
-    # (kwtty serve, a nitro service).
+    # (kwtty serve, a nitro service); kwbox, which download and upload
+    # are links to.
     unkernel-tools
 )
 
-# coreutils: INSTALL's install.
-BUILD_NEEDS=("${NEEDS[@]}" coreutils)
+# (INSTALL's install: coreutils, a NEED.)
+BUILD_NEEDS=("${NEEDS[@]}")
 
 # The page's console, hvc0, logged in as root with no password (the user,
 # 2026-12-15: "Auto root login, yes"): the seed's root is locked, as
@@ -73,6 +78,14 @@ BUILD_NEEDS=("${NEEDS[@]}" coreutils)
 # and its DNS server, 10.0.2.3 (NetStack's dns), in the resolv.conf glibc
 # reads when /etc has none (the first /sw/*/etc/resolv.conf), so that
 # /etc is left alone and an administrator's own wins.
+#
+# The page's two host commands, download and upload (the user,
+# 2026-12-22: "Why not allow people to load/save files/directories from
+# the VM?"): links to kwbox, which runs a host command by the name it is
+# called by (kwcmd), on PATH as every package's bin is.  The SDK's own
+# links in /run/kw/bin, made at boot, aren't on Fluffy's PATH, which the
+# profile sets.  What each does is the page's (its "Files in and out"):
+# a folder as a tar, the guest's.
 INSTALL() {
     local d=$DESTDIR/sw/unkernel-system/etc
     install -vdm0755 $d/getty
@@ -81,4 +94,7 @@ INSTALL() {
     echo 'export LANG=C.UTF-8' > $d/profile
     install -vDm0755 unkernel-system.nitro-kwnet $d/nitro/kwnet/setup
     echo 'nameserver 10.0.2.3' > $d/resolv.conf
+    install -vdm0755 $DESTDIR/sw/unkernel-system/bin
+    ln -sv /sw/unkernel-tools/bin/kwbox $DESTDIR/sw/unkernel-system/bin/download
+    ln -sv /sw/unkernel-tools/bin/kwbox $DESTDIR/sw/unkernel-system/bin/upload
 }
