@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -219,15 +220,24 @@ class Registry:
     def unpack(self, line, dest):
         """The package of the fstab line line (fluffyci.fstab's): its
         image fetched by the sha256 the line names (blob), unpacked into
-        dest, which must not be there (fsck.erofs, which checks every
-        file as it extracts it: the files as /sw/<package> holds them,
-        without extended attributes), and not kept.  The kernel and SDK a
-        browser pins beside Unkernel's seed (fluffyci.pinned) are
-        packages' files, read so."""
+        dest, which must not be there, and not kept: mounted read-only by
+        the kernel, whose erofs reads every image (the host's fsck.erofs,
+        the Ubuntu LTS's, has no zstd), its files copied as /sw/<package>
+        holds them, then unmounted.  As root (ci/unkernel-seed's).  The
+        kernel and SDK a browser pins beside Unkernel's seed
+        (fluffyci.pinned) are packages' files, read so."""
         img = dest + ".erofs"
+        mnt = dest + ".mnt"
         self.blob("sha256:" + line["image"], img)
-        if subprocess.run(["fsck.erofs", "-d0", f"--extract={dest}", img]).returncode != 0:
-            fatal(f"{self.what}: fsck.erofs --extract of {line['package']}'s image failed")
+        os.mkdir(mnt)
+        if subprocess.run(["mount", "-o", "ro,loop", "-t", "erofs", img, mnt]).returncode != 0:
+            fatal(f"{self.what}: {line['package']}'s image did not mount")
+        try:
+            shutil.copytree(mnt, dest, symlinks=True)
+        finally:
+            if subprocess.run(["umount", mnt]).returncode != 0:
+                fatal(f"{self.what}: {mnt} did not unmount")
+        os.rmdir(mnt)
         os.remove(img)
 
     def digest(self, tag):

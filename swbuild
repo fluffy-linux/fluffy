@@ -1747,6 +1747,15 @@ clear_work() (
 # common supported version"; NOTES, "Packages are erofs images").
 erofs_block=(-b4096)
 erofs_zip=(-zzstd,level=15 -C131072)
+# A host build's image (no build tool, SWBUILD) is made by the host's
+# mkfs.erofs, the Ubuntu LTS's (1.7.1, which has no zstd): lz4hc at its
+# highest level instead, as the host bootstraps every other tool (the
+# user, 2026-12-22: "We use the hosts version to make our intermediate
+# version to make the final version"; a new LTS's erofs-utils, other
+# bytes: "If the LTS bumps we just dump our cache").  Only the runners'
+# kernels mount these images (cross builds), and every kernel's erofs
+# reads lz4.
+erofs_host_zip=(-zlz4hc,12 -C131072)
 
 # link_duplicates DIR: the files of DIR of the same bytes and mode made
 # one file, by hard links: stored once in the image (make_images), as
@@ -1808,10 +1817,11 @@ link_duplicates() {
 # SOURCE_DATE_EPOCH is too), the file system's UUID zero, under
 # sandbox_env's umask 022 (Fluffy's erofs-utils gives the special
 # inodes a fixed mode anyway), whatever the order of the tree's files or
-# the number of mkfs.erofs's threads.  One special case, the linux
-# package: its image is not compressed, since grub boots the kernel
+# the number of mkfs.erofs's threads.  Two special cases: the linux
+# package's image is not compressed, since grub boots the kernel
 # straight from it (write_grub) and grub's erofs reads only uncompressed
-# images.
+# images; a host build's is lz4hc, the host's mkfs.erofs having no zstd
+# (erofs_host_zip).
 make_images() {
     local -a zip
     while (( $# > 0 ))
@@ -1820,6 +1830,9 @@ make_images() {
         if test "$3" == linux
         then
             zip=()
+        elif test -z "$SWBUILD"
+        then
+            zip=("${erofs_host_zip[@]}")
         fi
         rm -f "$2"
         mkfs.erofs --quiet "${erofs_block[@]}" -T1 -U 00000000-0000-0000-0000-000000000000 --all-root "${zip[@]}" "$2" "$1"
