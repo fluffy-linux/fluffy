@@ -589,10 +589,19 @@ worlds() {
 # by now, each one's row its image's.  One that isn't (a seed that didn't
 # finish) fails the step.
 seed_world() {
-    local pkg state
-    local -a seed_targets
+    local pkg state t
+    local -a seed_targets=()
     agent /dev/null "$tmp/seed-targets" meta-data get "seed:targets"
-    mapfile -t seed_targets < "$tmp/seed-targets"
+    # (One a line; an empty line is none, as plan_kept's: meta-data get
+    # adds a newline of its own, and as a target it was swbuild's "not a
+    # recipe's path", build 375.)
+    while IFS= read -r t
+    do
+        if test -n "$t"
+        then
+            seed_targets+=("$t")
+        fi
+    done < "$tmp/seed-targets"
     : > "$tmp/seed.fstab"
     bash ./swbuild resolve --fstab "$tmp/seed.fstab" "${wargs[@]}" "${seed_targets[@]}" > "$tmp/seed.states"
     while read -r pkg state _
