@@ -3,13 +3,13 @@ source host-build
 VERSION=1.14
 
 # Built straight from Fluffy's branch (our commits on upstream's v1.14
-# tag): swbuild fetches the pinned commit, and the gnulib commit it pins,
-# with git.  The tag has no configure, Makefile.in or gnulib files, so
-# MAKE bootstraps it.
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in and gnulib's files, made by bootstrap with the
+# autotools gzip's release tarball was made with, development snapshots
+# of autoconf and automake): swbuild fetches GitHub's tarball of the
+# pinned commit.
 ARCHIVES=(
-    926553f63bcbfd6138002aafdb62dc3f65d1ddf8 https://github.com/fluffy-linux/gzip.git#refs/heads/fluffy/v$VERSION
-    05f5f0c947f5d2594b54973ec71d63d24a076591 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72.76-2f64
-    f0451b78e5f4de185b2b0a14865ab88fe9b73571 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17.0.91
+    eef6c2ca301c2fe84d1e1b245853625e949dc47e https://github.com/fluffy-linux/gzip.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -22,18 +22,11 @@ BUILD_NEEDS=(
     linux-headers
 )
 
-# Bootstrapped with the autotools gzip's release tarball was made with:
-# development snapshots of autoconf and automake.
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/gzip \
         --host=$FLUFFY_TGT

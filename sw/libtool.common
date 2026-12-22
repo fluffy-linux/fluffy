@@ -1,16 +1,15 @@
 # Libtool at the version a package's release tarball was generated with,
-# built from git inside the package's own build for libtoolize.  The
-# recipe lists that version's Fluffy branch in its own ARCHIVES, so it is
-# placed as ../libtool.tar with its gnulib and gl-mod/bootstrap
-# submodules:
+# built inside the package's own build for libtoolize (the special cases
+# autoconf.common names).  The recipe lists that version's Fluffy branch,
+# whose last commit is the generated files its release tarball has, in
+# its own ARCHIVES, so it is placed as ../libtool.tar:
 #
 #     <commit> https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v<version>
 #
 # and sources this file; MAKE calls libtool_build after autoconf_build and
-# automake_build (its bootstrap runs them) and before autoreconf.  It
-# installs beside them, so their aclocal finds libtool's macros.  The man
-# pages, the manual and doc/notes.txt (all made with makeinfo) are not
-# built.
+# automake_build and before autoreconf.  It installs beside them, so
+# their aclocal finds libtool's macros.  The man pages, the manual and
+# doc/notes.txt (all made with makeinfo) are not built.
 # It installs into the build's own prefix, never into a package's DESTDIR.
 
 # What it builds with besides: nothing more on the host's tools (no
@@ -22,20 +21,13 @@ if test -n "$SWBUILD"
 then
     if test -v CROSS
     then
-        # The helper unpacks its sources with tar, and libtool's bootstrap
-        # applies its gnulib diffs with patch and checks that xz is there
-        # (its buildreq): the pass1 tools here, so that packages patch,
-        # tar and xz depend on can regenerate too.
+        # The helper unpacks its sources with tar.
         BUILD_NEEDS+=(
-            patch-pass1
             tar-pass1
-            xz-pass1
         )
     else
         BUILD_NEEDS+=(
-            patch
             tar
-            xz
         )
     fi
 fi
@@ -54,7 +46,6 @@ libtool_build() {
     fi
     (
         cd "$dir"
-        ${CONFIG_SHELL:-/bin/sh} ./bootstrap --skip-git --skip-po --gnulib-srcdir=gnulib
         ${CONFIG_SHELL:-/bin/sh} ./configure --prefix="$prefix"
         make -j$(nproc) man1_MANS= dist_man1_MANS= INFO_DEPS= notes_txt=
         make man1_MANS= dist_man1_MANS= INFO_DEPS= notes_txt= DESTDIR= install

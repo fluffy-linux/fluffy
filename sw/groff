@@ -8,15 +8,14 @@ fi
 VERSION=1.24.1
 
 # Built straight from Fluffy's branch (our commits on upstream's 1.24.1
-# tag): swbuild fetches the pinned commit, and the gnulib commit it pins,
-# with git.  The tag has no configure, Makefile.in or gnulib files, so
-# MAKE bootstraps it with the autoconf and automake the release tarball
-# was made with (2.69, 1.16.3); pkgconf gives that bootstrap pkg.m4, and
-# bison and makeinfo write the parsers and the manual the tarball ships.
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in and gnulib's files, made by bootstrap with the
+# autoconf and automake the release tarball was made with (2.69, 1.16.3)
+# and pkgconf's pkg.m4): swbuild fetches GitHub's tarball of the pinned
+# commit.  bison and makeinfo write the parsers and the manual the
+# tarball ships.
 ARCHIVES=(
-    024ee18345e46df354c71d3c92be67190faf8e9f https://github.com/fluffy-linux/groff.git#refs/heads/fluffy/$VERSION
-    690d1f1ba675f38b41a441400cd8ff1a399739dc https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.69
-    9d51507517740d339c0e269dc5f7b0e8366d9bba https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.16.3
+    bf488ea7cc1ff2acaafcd59b69e618f1a14018cb https://github.com/fluffy-linux/groff.git#refs/heads/fluffy/$VERSION
 )
 
 NEEDS=(
@@ -80,16 +79,11 @@ else
     )
 fi
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site PAGE=letter $CONFIG_SHELL ./configure \
         --prefix=/sw/groff
     make -j$(nproc)

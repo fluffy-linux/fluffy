@@ -3,19 +3,17 @@ source cross-build
 VERSION=7.3
 
 # Built straight from Fluffy's branch (our commits on upstream's
-# texinfo-7.3 tag): swbuild fetches the pinned commit with git.  The tag
-# has no configure or Makefile.in files, so MAKE runs autogen.sh with
-# the autoconf, automake and libtool the release tarball was made with
-# (2.72, 1.18.1, 2.5.4); make writes what else the tarball ships made:
-# texindex.awk (gawk), the stamped tta/C sources (perl and gawk) and the
-# message catalogs, but this pass leaves the catalogs out (see
-# texinfo_make).  The two gperf tables tta's gnulib
-# needs are committed on the branch (they would need a cycle).
+# texinfo-7.3 tag, the last of them the generated files a release
+# tarball has: configure and Makefile.in, made by autogen.sh with the
+# autoconf, automake and libtool the release tarball was made with
+# (2.72, 1.18.1, 2.5.4)): swbuild fetches GitHub's tarball of the pinned
+# commit.  make writes what else the tarball ships made: texindex.awk
+# (gawk), the stamped tta/C sources (perl and gawk) and the message
+# catalogs, but this pass leaves the catalogs out (see texinfo_make).
+# The two gperf tables tta's gnulib needs are committed on the branch
+# (they would need a cycle).
 ARCHIVES=(
-    0530744fcb04fe73c6b6c0d7f568c3a0765f4f54 https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
-    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
-    90e74a073f4fef41d75cecbb11c5086c54ac68f6 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4
+    6ace5e96ab6d81aee8c9ba74bb1d912b04bdacad https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION
 )
 
 NEEDS=(
@@ -44,11 +42,8 @@ BUILD_NEEDS=(
     xz-pass1
 )
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
 # The message catalogs the release tarball ships made are left out of
 # this pass, since what makes them is built with its makeinfo
@@ -62,10 +57,6 @@ texinfo_make() {
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    libtool_build
-    $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/texinfo \
         --disable-nls

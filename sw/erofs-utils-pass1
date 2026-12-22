@@ -9,10 +9,7 @@ VERSION=1.9.4
 # pkg-config finds zstd-pass1's libzstd.pc, and its pkg.m4 is aclocal's.
 # No CHECK, as the other pass1 builds, and erofs-utils has none either.
 ARCHIVES=(
-    a777f0f7e6b22c70328dafe055c6242b948676d2 https://github.com/fluffy-linux/erofs-utils.git#refs/heads/fluffy/v$VERSION
-    d956a6c0eee45c59523a7404e5ebc83705f4065c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.73
-    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
-    1284143bd700e2f33f8a9434821e61b102cc3861 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.6.0
+    3bf1030b7e6d01d97e06f3190a34839ec49fb465 https://github.com/fluffy-linux/erofs-utils.git#refs/heads/fluffy/v$VERSION
 )
 
 # As erofs-utils's: libgcc_s for pthread_exit, zstd.
@@ -31,24 +28,23 @@ BUILD_NEEDS=(
     zstd-pass1
 )
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
+# --enable-multithreading: mkfs.erofs compresses with a worker per CPU
+# (--workers, every CPU by default), and the image is the same bytes as
+# one worker's (2026-12-22, m4's source tree at zstd level 15 with
+# swbuild's fixed UUID: byte-identical, 11.9 s against 3.5 s on 8 CPUs).
+# The user, 2026-12-22: "tar.zst for TREE and multithreaded erofs".
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    libtool_build
-    $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/erofs-utils \
         --sbindir=/sw/erofs-utils/bin \
         --host=$FLUFFY_TGT \
         --build=$($CONFIG_SHELL ./config.guess) \
         --with-libzstd \
+        --enable-multithreading \
         --disable-lz4 \
         --disable-lzma \
         --without-zlib \

@@ -8,16 +8,14 @@ fi
 VERSION=4.11.0
 
 # Built straight from Fluffy's branch (our commits on upstream's v4.11.0
-# tag): swbuild fetches the pinned commit, and the gnulib and
-# translationproject commits it pins, with git.  The tag has no
-# configure, Makefile.in or gnulib files, so MAKE bootstraps it with the
-# autotools findutils' release tarball was made with, and its
-# translations come from the Translation Project's files, merged as the
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in, gnulib's files and the translations, made by
+# bootstrap with the autotools findutils' release tarball was made with):
+# swbuild fetches GitHub's tarball of the pinned commit.  The
+# translations are the Translation Project's files, merged as the
 # release's make dist did.
 ARCHIVES=(
-    fe797f0d15536e2a337612e42d361c5485164324 https://github.com/fluffy-linux/findutils.git#refs/heads/fluffy/v$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
-    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17
+    62e3e475f4291b9b7adb5f96199409086ea376a3 https://github.com/fluffy-linux/findutils.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -91,22 +89,16 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-# Bootstrapped with the autotools findutils' release tarball was made
-# with.  bootstrap runs autopoint, bison and gzip, the build gperf
-# (gnulib's lookup tables), xgettext, msgmerge and msgfmt (the
-# translations) and makeinfo (the manual), which the release tarball
-# ships made.  texinfo comes after findutils
-# and needs it, so in cross-build texinfo-pass1 stands in.
-source autoconf.common
-source automake.common
+# The build runs gperf (gnulib's lookup tables), xgettext, msgmerge and
+# msgfmt (the translations) and makeinfo (the manual), which the release
+# tarball ships made.  bootstrap, which made the branch's generated
+# files, ran bison and gzip.  texinfo comes after findutils and needs it,
+# so in cross-build texinfo-pass1 stands in.
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     ac_cv_path_SORT=sort CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/findutils \
         --localstatedir=/var/locate

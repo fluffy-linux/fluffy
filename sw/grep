@@ -8,15 +8,15 @@ fi
 VERSION=3.12
 
 # Built straight from Fluffy's branch (our commits on upstream's v3.12
-# tag): swbuild fetches the pinned commit, and the gnulib and
-# translationproject commits it pins, with git.  The tag has no
-# configure, Makefile.in or gnulib files, so MAKE bootstraps it, and its
-# translations come from the Translation Project's files, merged as the
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in, gnulib's files and the translations, made by
+# bootstrap with the autotools grep's release tarball was made with,
+# development snapshots of autoconf and automake, and gettext's
+# autopoint): swbuild fetches GitHub's tarball of the pinned commit.  The
+# translations are the Translation Project's files, merged as the
 # release's make dist did.
 ARCHIVES=(
-    51ebd0a4e570acf36a045f65cedae05c8bf43c0c https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION
-    05f5f0c947f5d2594b54973ec71d63d24a076591 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72.76-2f64
-    f0451b78e5f4de185b2b0a14865ab88fe9b73571 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17.0.91
+    139334eb3a7f13835a2b7c7b5bb67b42eafdc3fd https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -83,19 +83,12 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-# Bootstrapped with the autotools grep's release tarball was made with:
-# development snapshots of autoconf and automake.  gettext gives
-# bootstrap autopoint, and the build xgettext, msgmerge and msgfmt.
-source autoconf.common
-source automake.common
+# gettext gives the build xgettext, msgmerge and msgfmt.
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/grep
     # The translations as make dist merges them with grep.pot.

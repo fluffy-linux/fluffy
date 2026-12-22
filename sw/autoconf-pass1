@@ -2,20 +2,16 @@ source host-build
 
 VERSION=2.73
 
-# Not in LFS, whose packages all ship a generated configure.  Fluffy builds
-# packages straight from their git tags, which have none, so a package
-# regenerates it with the autoconf its release tarball was made with
-# (sw/autoconf.common), built from git in its own build.  Building that
-# autoconf, and the final autoconf from git, takes an autoconf already:
-# this one, built from Fluffy's branch with the host's autotools, as the
-# seed every cross-build regeneration starts from.  It is the version the
-# final autoconf is.  It runs inside the Fluffy root: its scripts name
-# /sw/bash/bin/bash, /sw/perl/bin/perl and /sw/m4/bin/m4 (m4-pass1's and
-# perl-pass1's here, which configure finds first on PATH), never the
-# host's.  The man pages need help2man and the manual makeinfo; neither is
-# built.
+# Not in LFS.  The cross-built autoconf, automake and libtool need one
+# another: automake's configure checks for autoconf, and the testsuites
+# of each run the others.  This one, from the same branch as the final
+# autoconf, breaks that cycle in cross-build.  It
+# runs inside the Fluffy root: its scripts name /sw/bash/bin/bash,
+# /sw/perl/bin/perl and /sw/m4/bin/m4 (m4-pass1's and perl-pass1's here,
+# which configure finds first on PATH), never the host's.  The man pages
+# need help2man and the manual makeinfo; neither is built.
 ARCHIVES=(
-    d956a6c0eee45c59523a7404e5ebc83705f4065c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v$VERSION
+    9fa93187ad7f61fbb5c55f4396b31780901e6b2c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -38,9 +34,6 @@ source drop.common
 
 MAKE() {
     config_shell
-    # Without -f, so the config.guess, config.sub and install-sh it
-    # installs are its own, the release's, not automake's older copies.
-    autoreconf -i
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure --prefix=/sw/autoconf
     make -j$(nproc) dist_man_MANS= INFO_DEPS=
 }

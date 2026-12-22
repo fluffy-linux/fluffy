@@ -8,12 +8,14 @@ fi
 VERSION=2.73
 
 # Built straight from Fluffy's branch (our commits on upstream's v2.73
-# tag): swbuild fetches the pinned commit with git.  The tag has no
-# configure or Makefile.in, so MAKE regenerates them with autoconf-pass1
-# and automake-pass1 in cross-build, the previous autoconf and automake in
-# fluffy-build.
+# tag, the last of them the generated files a release tarball has:
+# configure and Makefile.in, made by autoreconf -i with the previous
+# autoconf and automake in Fluffy's native build; without -f, so the
+# config.guess, config.sub and install-sh it installs are its own, the
+# release's, not automake's older copies): swbuild fetches GitHub's
+# tarball of the pinned commit.
 ARCHIVES=(
-    d956a6c0eee45c59523a7404e5ebc83705f4065c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v$VERSION
+    9fa93187ad7f61fbb5c55f4396b31780901e6b2c https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v$VERSION
 )
 
 if test -v CROSS
@@ -98,9 +100,6 @@ source drop.common
 
 MAKE() {
     config_shell
-    # Without -f, so the config.guess, config.sub and install-sh it
-    # installs are its own, the release's, not automake's older copies.
-    autoreconf -i
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/autoconf
     make -j$(nproc) $NO_DOCS

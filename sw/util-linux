@@ -8,19 +8,17 @@ fi
 VERSION=2.42.2
 
 # Built straight from Fluffy's branch (our commits on upstream's v2.42.2
-# tag): swbuild fetches the pinned commit with git.  The tag has no
-# configure, Makefile.in, gettext files, parsers or man pages, so MAKE
-# runs autogen.sh, as upstream makes its release tarball, with the
-# autoconf, automake and libtool the release was made with (2.72,
-# 1.18.1, 2.5.4), from their Fluffy branches, and gettext's autopoint;
-# make writes libsmartcols' filter parser and scanner and hwclock's date
-# parser with bison and flex.  No documentation: the man pages
-# (asciidoctor) and their translations (po4a) are not built.
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in and gettext's files, made by autogen.sh, as
+# upstream makes its release tarball, with the autoconf, automake and
+# libtool the release was made with (2.72, 1.18.1, 2.5.4), from their
+# Fluffy branches, copied rather than linked, and gettext's autopoint):
+# swbuild fetches GitHub's tarball of the pinned commit.  make writes
+# libsmartcols' filter parser and scanner and hwclock's date parser with
+# bison and flex.  No documentation: the man pages (asciidoctor) and
+# their translations (po4a) are not built.
 ARCHIVES=(
-    abb8b04533ed8c475481f94c287bc4d0201e8a1f https://github.com/fluffy-linux/util-linux.git#refs/heads/fluffy/v$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72 autoconf
-    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1 automake
-    90e74a073f4fef41d75cecbb11c5086c54ac68f6 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4 libtool
+    92134fb0fa2b751420b5a23a089d777cc6404842 https://github.com/fluffy-linux/util-linux.git#refs/heads/fluffy/v$VERSION
     90d7fa2696fdd062ac66280049dabb8b64a8e08985c35356b74b089a73fd88e2 file://util-linux.passwd
     45385873a244b0a6e8ba7c068ef4707bd4d71c42b313de486020f744375364b4 file://util-linux.group
 )
@@ -101,16 +99,9 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
-# The autotools are built beside the source, not in it as usual: autogen.sh
-# lists every C file in the tree for xgettext (po/update-potfiles), the
-# autotools' own included.
-#
 # Without systemd, as LFS's sysvinit edition builds it: libsystemd gave
 # uuidd socket activation, logger and lslogins the journal, agetty's
 # issue file, wall and write logind's sessions, and mount and findmnt
@@ -121,12 +112,6 @@ source libtool.common
 # for lsblk's and findmnt's device properties.
 MAKE() {
     config_shell
-    local tools="$PWD/../autotools"
-    autoconf_build ../autoconf "$tools"
-    automake_build ../automake "$tools"
-    libtool_build ../libtool "$tools"
-    # Copies, as in the release tarball, not links into the autotools.
-    LT_OPTS=--copy AM_OPTS=--copy $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site \
     $CONFIG_SHELL ./configure \
         --prefix=/sw/util-linux \

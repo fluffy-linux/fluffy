@@ -8,16 +8,13 @@ fi
 VERSION=1.5.8
 
 # Built straight from Fluffy's branch (our commits on upstream's 1.5.8
-# tag): swbuild fetches the pinned commit, and the gnulib commit it pins,
-# with git.  The tag has no configure, Makefile.in or gnulib files, so
-# MAKE bootstraps it with the autoconf, automake and libtool the release
-# tarball was made with (2.72, 1.16.5, 2.4.7), from their Fluffy
-# branches.
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in and gnulib's files, made by bootstrap with the
+# autoconf, automake and libtool the release tarball was made with (2.72,
+# 1.16.5, 2.4.7), from their Fluffy branches): swbuild fetches GitHub's
+# tarball of the pinned commit.
 ARCHIVES=(
-    6ec8b888b7b402bb719b065d0a4fd22b086d77f2 https://github.com/fluffy-linux/libpipeline.git#refs/heads/fluffy/$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
-    b45fb58505e7b8dad5e15ddddf1cdc105b1dd0f8 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.16.5
-    3962a0e82f54664767f993f376b2a75fbcaa4504 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.4.7-debian
+    440000517be8e8dbe841af30ee65ed962023a506 https://github.com/fluffy-linux/libpipeline.git#refs/heads/fluffy/$VERSION
 )
 
 NEEDS=(
@@ -69,20 +66,11 @@ else
     )
 fi
 
-# Bootstrapped with the autotools libpipeline's release tarball was made
-# with.
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    libtool_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/libpipeline
     make -j$(nproc)

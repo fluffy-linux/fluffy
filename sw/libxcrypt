@@ -8,16 +8,14 @@ fi
 VERSION=4.5.2
 
 # Built straight from Fluffy's branch (our commits on upstream's v4.5.2
-# tag, LFS's glibc 2.43 fix among them): swbuild fetches the pinned commit
-# with git.  The tag has no configure or Makefile.in, so MAKE runs
-# autogen.sh, as upstream makes its release tarball: with the autoconf,
+# tag, LFS's glibc 2.43 fix among them, the last of them the generated
+# files a release tarball has: configure and Makefile.in, made by
+# autogen.sh, as upstream makes its release tarball, with the autoconf,
 # automake and libtool the release was made with (2.72, 1.18.1, 2.5.4),
-# from their Fluffy branches.
+# from their Fluffy branches): swbuild fetches GitHub's tarball of the
+# pinned commit.
 ARCHIVES=(
-    20728f49e732d9d032d600424d369df7c50b9e71 https://github.com/fluffy-linux/libxcrypt.git#refs/heads/fluffy/v$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
-    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
-    90e74a073f4fef41d75cecbb11c5086c54ac68f6 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4
+    0269e979a6ec0ff482f415a84d0bd6f3cd8c8fea https://github.com/fluffy-linux/libxcrypt.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -63,18 +61,11 @@ else
     )
 fi
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    libtool_build
-    $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/libxcrypt \
         --enable-hashes=strong,glibc \

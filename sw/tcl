@@ -8,10 +8,20 @@ fi
 VERSION=8.6.18
 
 # Built straight from Fluffy's branch (our commits on upstream's
-# core-8-6-18 tag, with the packages the release bundles as submodules
-# under pkgs/): swbuild fetches the pinned commit with git.
+# core-8-6-18 tag, the last of them dropping the submodules): swbuild
+# fetches GitHub's tarball of the pinned commit, and of each package the
+# release bundles under pkgs/, an ARCHIVES entry of its own.
 ARCHIVES=(
-    f8294582a9df1bb0f293cc89acc09e0ac67bc6b4 https://github.com/fluffy-linux/tcl.git#refs/heads/fluffy/core-${VERSION//./-}
+    00baa00405906288ccbc152cbbb95d445e1835f7 https://github.com/fluffy-linux/tcl.git#refs/heads/fluffy/core-${VERSION//./-}
+    a1d0f7a657be0a2e79557dce864ad4376e8dfc3f https://github.com/fluffy-linux/itcl.git itcl4.3.7
+    69a101926abe2e38ee9fc5f47d6eea5a80487d89 https://github.com/fluffy-linux/tclsqlite.git sqlite3.53.0
+    7d7ad95eddf15a2f4235fc34284624093a8b526f https://github.com/fluffy-linux/tclconfig.git tclconfig
+    2613e475c1d3540f2de898bb6cbc7db1b5707d0e https://github.com/fluffy-linux/tdbc.git tdbc1.1.13
+    ee6292a68b60e0f7ac9c2ac0b6a551939a8cf721 https://github.com/fluffy-linux/tdbcmysql.git tdbcmysql1.1.13
+    803a3632b9c9d2365dd9122f8580c207e52e2cd0 https://github.com/fluffy-linux/tdbcodbc.git tdbcodbc1.1.13
+    4806abb81b5ae67eb49293bcf56d6e7b2481ad14 https://github.com/fluffy-linux/tdbcpostgres.git tdbcpostgres1.1.13
+    1369e97a2e99a3d029a37418f17b8dc2aec28c94 https://github.com/fluffy-linux/tdbcsqlite3.git tdbcsqlite3-1.1.13
+    fc08b35fae353816eec2350d7592396cfcba5fab https://github.com/fluffy-linux/thread.git thread2.8.13
 )
 
 if test -v CROSS
@@ -78,6 +88,17 @@ source drop.common
 # configure scripts with it, and Fluffy has no /bin/sh: every make names
 # bash.
 MAKE() {
+    # The packages under pkgs/, upstream's submodules, each from its
+    # ARCHIVES entry.
+    mv ../itcl4.3.7 pkgs/itcl4.3.7
+    mv ../sqlite3.53.0 pkgs/sqlite3.53.0
+    mv ../tclconfig pkgs/tclconfig
+    mv ../tdbc1.1.13 pkgs/tdbc1.1.13
+    mv ../tdbcmysql1.1.13 pkgs/tdbcmysql1.1.13
+    mv ../tdbcodbc1.1.13 pkgs/tdbcodbc1.1.13
+    mv ../tdbcpostgres1.1.13 pkgs/tdbcpostgres1.1.13
+    mv ../tdbcsqlite3-1.1.13 pkgs/tdbcsqlite3-1.1.13
+    mv ../thread2.8.13 pkgs/thread2.8.13
     # The release's packages each carry a copy of TEA's tclconfig (their
     # "make dist" adds it); from git they share pkgs/tclconfig.
     for pkg in pkgs/*/

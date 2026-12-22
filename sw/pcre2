@@ -8,11 +8,12 @@ fi
 VERSION=10.47
 
 # Built straight from Fluffy's branch (our commits on upstream's
-# pcre2-10.47 tag, which carries configure and the other generated
-# files): swbuild fetches the pinned commit, and the sljit commit it pins,
-# with git.
+# pcre2-10.47 tag, which carries configure and the other generated files;
+# the last of them dropping the submodules): swbuild fetches GitHub's
+# tarball of the pinned commit, and of sljit's, its ARCHIVES entry.
 ARCHIVES=(
-    66dc03370ad3868b801629ee80a7c44bb34e7ff4 https://github.com/fluffy-linux/pcre2.git#refs/heads/fluffy/pcre2-$VERSION
+    acba75c99ac9a7bbc80aafb20a97f7031aa7d998 https://github.com/fluffy-linux/pcre2.git#refs/heads/fluffy/pcre2-$VERSION
+    45f910b78c6605ebf5b53d3ec7cb00f2312fe417 https://github.com/fluffy-linux/sljit.git sljit
 )
 
 NEEDS=(
@@ -68,6 +69,10 @@ source config_shell.common
 source drop.common
 
 MAKE() {
+    # deps/sljit, upstream's submodule (the JIT, --enable-jit), from its
+    # ARCHIVES entry.
+    mkdir deps
+    mv ../sljit deps/sljit
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/pcre2 \

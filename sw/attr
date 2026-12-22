@@ -8,16 +8,14 @@ fi
 VERSION=2.6.0
 
 # Built straight from Fluffy's branch (our commits on upstream's v2.6.0
-# tag): swbuild fetches the pinned commit with git.  The tag has no
-# configure, Makefile.in or gettext files, so MAKE runs autogen.sh, as
-# upstream makes its release tarball: with the autoconf, automake and
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in and gettext's files, made by autogen.sh, as
+# upstream makes its release tarball, with the autoconf, automake and
 # libtool the release was made with (2.72, 1.18.1, 2.5.4), from their
-# Fluffy branches, and gettext's autopoint.
+# Fluffy branches, and gettext's autopoint): swbuild fetches GitHub's
+# tarball of the pinned commit.
 ARCHIVES=(
-    5493a858671f9092bbac5041f92e82ba3a841f2a https://github.com/fluffy-linux/attr.git#refs/heads/fluffy/v$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
-    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
-    90e74a073f4fef41d75cecbb11c5086c54ac68f6 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.5.4
+    a2cafeb22abbcfa3f045dd2a137d92f4e73830d6 https://github.com/fluffy-linux/attr.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -72,18 +70,11 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    libtool_build
-    $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/attr \
         --disable-static \

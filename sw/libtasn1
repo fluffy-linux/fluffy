@@ -8,18 +8,16 @@ fi
 VERSION=4.21.0
 
 # Built straight from Fluffy's branch (our commits on upstream's v4.21.0
-# tag): swbuild fetches the pinned commit, and the gnulib commit it pins,
-# with git.  The tag has no configure, Makefile.in, gnulib files, ASN.1
-# parser or manuals, so MAKE runs gnulib's bootstrap with the autoconf,
-# automake and libtool the release tarball was made with (2.72, 1.17,
-# 2.4.7), and make writes the parser with bison.  No documentation:
-# --disable-doc leaves out doc/ (the man pages help2man and gdoc would
-# write, the manual makeinfo would) and the uninstalled examples.
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in and gnulib's files, made by gnulib's bootstrap
+# with the autoconf, automake and libtool the release tarball was made
+# with (2.72, 1.17, 2.4.7)): swbuild fetches GitHub's tarball of the
+# pinned commit.  make writes the ASN.1 parser with bison.  No
+# documentation: --disable-doc leaves out doc/ (the man pages help2man
+# and gdoc would write, the manual makeinfo would) and the uninstalled
+# examples.
 ARCHIVES=(
-    548033ea48b20cb489f60ebb068a34dfe23cfbaf https://github.com/fluffy-linux/libtasn1.git#refs/heads/fluffy/v$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
-    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17
-    a0a05aeb25ab46792282fe7a363a7ec86173fa8d https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.4.7
+    21daca7dd7dc38fe8902a4bfbf259f3dc5f9b2c3 https://github.com/fluffy-linux/libtasn1.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -71,18 +69,11 @@ else
     )
 fi
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    libtool_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/libtasn1 \
         --disable-static \

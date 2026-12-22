@@ -434,7 +434,7 @@ setup() {
 # (build --defer-check), for check.
 store="$checkout/work/sw"
 FSTAB=/var/sw/fstab
-tree_file=/var/sw/tree.erofs
+tree_file=/var/sw/tree.tar.zst
 # ARCHIVES: entries of CHECKSUM URL [DIRECTORY]; a checksum (40 or 64 hex
 # digits) starts each, so an entry ends at the next one.  The first entry
 # is the source itself and takes no DIRECTORY.
@@ -517,289 +517,151 @@ arc_has_dirs() {
     return 1
 }
 
-# A git ARCHIVES URL, https://<host>/<path>.git#refs/{heads,tags}/<name>,
-# is fetched at depth 1 into work/git, swbuild's bare store, under
-# refs/fluffy/<host>/<path>.git/<ref>; its checksum is the object the ref
-# must point at (an annotated tag's own, pinning its message and
-# signature).  A tag ref is fetched once and must never move (git's own
-# guard covers only refs/tags/*); a stale branch ref is fetched again, and
-# a branch past its pin fails the build on purpose (see NOTES, "work/git
-# is the store").
+# A git ARCHIVES URL names a GitHub repository, https://github.com/<owner>/
+# <repo>.git, and may name a ref of it after a #, refs/heads/<name> or
+# refs/tags/<name>; its checksum is the commit (or, for a tag, the tag
+# object) the ref must point at.  With no ref, the checksum is a commit
+# pinned by itself, as a submodule's was (a bundled library or test
+# suite: see NOTES, "Sources are GitHub's tarballs").
 #
-# git_repo_re: a repository's URL, as fetch_git and git_submodules take it.
-git_repo_re='https://[a-zA-Z0-9.-]+/[^#:]+\.git'
+# It is fetched as GitHub's tarball of the commit (codeload), the files
+# git archive writes of it, into $work_dir/archives/github.com/<owner>/
+# <repo>/<checksum>.tar.gz, once: a later build of any recipe pinning the
+# same commit takes that file.  Its bytes may change (GitHub's gzip);
+# what it holds may not: GitHub writes the commit's id into the tarball's
+# header, and a tarball of any other commit fails the build.  Before the
+# download, a ref is looked up (git ls-remote): a branch past its pin, or a
+# tag that moved, fails the build on purpose (see NOTES, "work/git is
+# the store", which this replaced).  A source with submodules fails too:
+# each is its own ARCHIVES entry, placed by the recipe.
+#
+# git_repo_re: a repository's URL, as fetch_git takes it.
+git_repo_re='https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git'
 is_git_url() {
     [[ "${1%%#*}" == *.git ]]
 }
 
-# No git command starts background work: an automatic gc after a fetch
-# rewrites the shallow file while the next fetch reads it.  Nor does git
-# read any user configuration (system, global or $XDG_CONFIG_HOME), whose
-# attributes could change what git archive writes.
+# No git command reads any user configuration (system, global or
+# $XDG_CONFIG_HOME).
 iso_git() {
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null \
-        git -c gc.auto=0 -c maintenance.auto=false "$@"
-}
-store_git() {
-    iso_git -C "$work_dir/git" "$@"
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null git "$@"
 }
 
-# store_ref VAR URL REF: the store's ref for URL's REF, into VAR.
-store_ref() {
-    local -n __sr="$1"
-    __sr="refs/fluffy/${2#https://}/$3"
-    if ! iso_git check-ref-format "$__sr"
-    then
-        fatal "invalid ref name: $__sr"
-    fi
+# git_tarball URL SUM: the file a git entry's tarball is kept in.
+git_tarball() {
+    local repo="${1%%#*}"
+    repo="${repo#https://github.com/}"
+    echo "$work_dir/archives/github.com/${repo%.git}/$2.tar.gz"
 }
 
-# store_fetch URL REF LOCAL_REF: URL's REF into the store as LOCAL_REF,
-# shallow, tried up to four times, 15, 30 and 60 s apart: GitHub drops
-# connections now and then (a night of builds 350-352, 2026-12-18: a
-# dozen fetches refused, timed out or cut mid-transfer; the user: "Maybe
-# we should put some retries in for network operations").  Each failed
-# try is said, after git's own words; the fourth fails the build, as an
-# outage should.  A transfer stalled below 1 KB/s for a minute is given
-# up (git's low-speed limit), so that a try doesn't hang; a connection
-# that never opens takes curl's own five minutes.
-store_fetch() {
+# ls_ref VAR REPO REF: into VAR, what git ls-remote says of REPO's REF
+# (and, for a tag, of its commit, REF^{}), one "<object> <ref>" a line;
+# tried up to four times, 15, 30 and 60 s apart: GitHub drops connections
+# now and then (a night of builds 350-352, 2026-12-18: a dozen fetches
+# refused, timed out or cut mid-transfer; the user: "Maybe we should put
+# some retries in for network operations").  Each failed try is said,
+# after git's own words; the fourth fails the build, as an outage should.
+ls_ref() {
+    local -n __lr="$1"
     local try wait
     for try in 1 2 3 4
     do
-        if store_git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
-            fetch --quiet --no-tags --depth=1 -- "$1" "+$2:$3"
+        if __lr="$(iso_git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 \
+            ls-remote -- "$2" "$3" "$3^{}")"
         then
             return 0
         fi
         if test "$try" = 4
         then
-            fatal "$1: $2 not fetched in 4 tries"
+            fatal "$2: $3 not looked up in 4 tries"
         fi
         wait=$(( 15 << (try - 1) ))
-        log "swbuild: $1: $2 not fetched (try $try of 4); again in $wait s"
+        log "swbuild: $2: $3 not looked up (try $try of 4); again in $wait s"
         sleep "$wait"
     done
 }
 
+# fetch_git SUM URL: the git entry's tarball fetched (git_tarball), unless
+# there.
 fetch_git() {
-    local want="$1" url="$2" repo ref local_ref got
-    if [[ ! "$url" =~ ^$git_repo_re#refs/(heads|tags)/[^#]+$ ]]
+    local want="$1" url="$2" repo ref="" file commit lines obj name got path
+    if [[ ! "$url" =~ ^$git_repo_re(#refs/(heads|tags)/[^#]+)?$ ]]
     then
-        fatal "invalid git URL (want https://<host>/<path>.git#refs/{heads,tags}/<name>): $url"
+        fatal "invalid git URL (want https://github.com/<owner>/<repo>.git, with #refs/{heads,tags}/<name> or alone): $url"
+    fi
+    if [[ ! "$want" =~ ^[0-9a-f]{40}$ ]]
+    then
+        fatal "$url: the checksum of a git entry is a commit or tag object, 40 hex digits: $want"
     fi
     repo="${url%%#*}"
-    ref="${url#*#}"
-    store_ref local_ref "$repo" "$ref"
-    if ! test -d "$work_dir/git"
+    if [[ "$url" == *#* ]]
     then
-        iso_git init --quiet --bare "$work_dir/git"
+        ref="${url#*#}"
     fi
-
-    got="$(store_git rev-parse --quiet --verify "$local_ref" || true)"
-    if test "$got" != "$want"
+    file="$(git_tarball "$url" "$want")"
+    if test -f "$file"
     then
-        if [[ "$ref" == refs/tags/* && -n "$got" ]]
+        return 0
+    fi
+    commit="$want"
+    if test -n "$ref"
+    then
+        ls_ref lines "$repo" "$ref"
+        got=""
+        while read -r obj name
+        do
+            if test "$name" == "$ref"
+            then
+                got="$obj"
+            elif test "$name" == "$ref^{}"
+            then
+                commit="$obj"
+            fi
+        done <<< "$lines"
+        if test -z "$got"
         then
-            fatal "$url was fetched as $got, but the recipe pins $want: tags never move"
+            fatal "$url: no such ref"
         fi
-        store_fetch "$repo" "$ref" "$local_ref"
-        got="$(store_git rev-parse --quiet --verify "$local_ref" || true)"
         if test "$got" != "$want"
         then
-            store_git update-ref -d "$local_ref"
             fatal "$url is at $got, but the recipe pins $want"
         fi
     fi
-    if ! store_git rev-parse --quiet --verify "$want^{commit}" > /dev/null
+    mkdir -p "${file%/*}"
+    rm -f "$file.part.$$"
+    # (By the registry's HTTP policy, common.sh's http_get: tried again,
+    # timed out, stalls given up.)
+    # codeload names the repository without .git.
+    path="${repo#https://github.com/}"
+    if ! http_get "https://codeload.github.com/${path%.git}/tar.gz/$commit" "$file.part.$$" '=https'
     then
-        fatal "$url: $want is not a commit or a tag of one"
+        fatal "$url: $commit's tarball not fetched"
     fi
-    fetch_git_submodules "$repo" "$want"
+    # The commit GitHub wrote into the tarball (git get-tar-commit-id reads
+    # its header alone, so gzip may be cut off: not a failure here), and
+    # the whole of it read once, so that a tarball cut short fails now.
+    got="$(set +o pipefail; gzip -dc -- "$file.part.$$" 2> /dev/null | iso_git get-tar-commit-id || true)"
+    if test "$got" != "$commit"
+    then
+        fatal "$url: the tarball fetched is of ${got:-no commit}, not $commit"
+    fi
+    if ! gzip -t -- "$file.part.$$"
+    then
+        fatal "$url: $commit's tarball is broken"
+    fi
+    mv -f -- "$file.part.$$" "$file"
 }
 
-# git_submodules REPO COMMIT: "<commit> <url> <path> <name>" per submodule
-# of REPO's COMMIT, its own only.  Each URL must be relative (../<name>.git),
-# resolved against REPO's as git does, so a package's sources stay with its
-# fork.  A submodule's fluffy-sparse values in .gitmodules are non-cone
-# sparse-checkout patterns: only the paths they keep are extracted
-# (sparse_paths); a package needs its own few of a 1 GB repository:
-#     [submodule "translationproject"]
-#         path = translationproject
-#         url = ../translationproject.git
-#         fluffy-sparse = /PO-files/*/grep-*.po
-git_submodules() {
-    local repo="$1" commit="$2" key name path mode type sub rel base url
-    if ! store_git cat-file -e "$commit:.gitmodules" 2> /dev/null
-    then
-        return 0
-    fi
-    while read -r key path
-    do
-        name="${key#submodule.}"
-        name="${name%.path}"
-        # A path naming no gitlink is skipped, as git skips it.  (read, not
-        # awk: PREPARE has only the build tool's.)
-        type="" sub=""
-        read -r mode type sub _ < <(store_git ls-tree "$commit" -- "$path") || true
-        if test "$type" != "commit"
-        then
-            continue
-        fi
-        if ! rel="$(store_git config --blob "$commit:.gitmodules" --get "submodule.$name.url")"
-        then
-            fatal "$repo: submodule $path has no URL"
-        fi
-        if ! [[ "$rel" == ../* || "$rel" == ./* ]]
-        then
-            fatal "$repo: submodule $path has URL $rel; it must be relative, such as ../<name>.git"
-        fi
-        base="$repo"
-        while true
-        do
-            case "$rel" in
-                ../*) base="${base%/*}"; rel="${rel#../}" ;;
-                ./*) rel="${rel#./}" ;;
-                *) break ;;
-            esac
-        done
-        url="$base/$rel"
-        if ! [[ "$url" =~ ^$git_repo_re$ ]]
-        then
-            fatal "$repo: submodule $path resolves to $url, not https://<host>/<path>.git"
-        fi
-        echo "$sub $url $path $name"
-    done < <(store_git config --blob "$commit:.gitmodules" --get-regexp '^submodule\..*\.path$' || true)
-}
-
-# sparse_paths COMMIT PATTERN...: the paths a sparse checkout of COMMIT with
-# PATTERNs keeps, one per line, as git decides in a scratch checkout; fatal
-# if it keeps none, or if git fails (checked here: a command substitution,
-# its caller's, doesn't inherit errexit; its scratch directory goes when it
-# exits).
-sparse_paths() {
-    local commit="$1" tmp tag path n=0
-    shift
-    tmp="$(mktemp -d)"
-    trap "rm -rf -- '$tmp'" EXIT
-    iso_git init --quiet --bare "$tmp/git"
-    printf '%s\n' "$work_dir/git/objects" > "$tmp/git/objects/info/alternates"
-    mkdir -p "$tmp/git/info" "$tmp/wt"
-    printf '%s\n' "$@" > "$tmp/git/info/sparse-checkout"
-    sparse_git() {
-        GIT_INDEX_FILE="$tmp/index" iso_git -c core.sparseCheckout=true -c core.sparseCheckoutCone=false \
-            --git-dir="$tmp/git" --work-tree="$tmp/wt" "$@"
-    }
-    if ! sparse_git read-tree -m -u "$commit" > /dev/null
-    then
-        fatal "sparse checkout of $commit: git read-tree failed"
-    fi
-    if ! sparse_git ls-files -t -z > "$tmp/ls"
-    then
-        fatal "sparse checkout of $commit: git ls-files failed"
-    fi
-    while IFS= read -r -d '' tag
-    do
-        path="${tag#? }"
-        if [[ "$tag" == "H "* ]]
-        then
-            printf '%s\n' "$path"
-            n=$(( n + 1 ))
-        fi
-    done < "$tmp/ls"
-    if ! (( n > 0 ))
-    then
-        fatal "sparse checkout of $commit keeps nothing (patterns: $*)"
-    fi
-}
-
-fetch_git_submodules() {
-    local list sub url path local_ref
-    list="$(git_submodules "$1" "$2")"
-    while read -r sub url path _
-    do
-        if test -z "$sub"
-        then
-            continue
-        fi
-        store_ref local_ref "$url" "commits/$sub"
-        if ! store_git rev-parse --quiet --verify "$local_ref" > /dev/null
-        then
-            store_fetch "$url" "$sub" "$local_ref"
-        fi
-        if test "$(store_git rev-parse --quiet --verify "$local_ref^{commit}")" != "$sub"
-        then
-            fatal "$url: could not fetch $sub for $1's $path"
-        fi
-    done <<< "$list"
-}
-
-# submodule_paths COMMIT NAME SUB VAR: into VAR, the paths of submodule NAME
-# (at SUB) to extract: none, meaning all, without fluffy-sparse patterns.
-submodule_paths() {
-    local -n __sp_out="$4"
-    local __sp_patterns
-    __sp_out=()
-    __sp_patterns="$(store_git config --blob "$1:.gitmodules" --get-all "submodule.$2.fluffy-sparse" || true)"
-    if test -z "$__sp_patterns"
-    then
-        return 0
-    fi
-    local -a __sp_pat=()
-    local __sp_list
-    mapfile -t __sp_pat <<< "$__sp_patterns"
-    # (sparse_paths has said why.  Not a bare exit, which takes the if's
-    # status, 0: the failure would pass.)
-    if ! __sp_list="$(sparse_paths "$3" "${__sp_pat[@]}")"
-    then
-        exit 1
-    fi
-    mapfile -t __sp_out <<< "$__sp_list"
-}
-
-# git_parts REPO COMMIT STEP: STEP COMMIT PATH [PATHSPEC...] for REPO's COMMIT
-# (PATH empty), then for each submodule at its PATH.
-git_parts() {
-    local repo="$1" commit="$2" step="$3" list sub url path name
-    local -a paths=()
-    "$step" "$commit" ""
-    list="$(git_submodules "$repo" "$commit")"
-    while read -r sub url path name
-    do
-        if test -z "$sub"
-        then
-            continue
-        fi
-        submodule_paths "$commit" "$name" "$sub" paths
-        "$step" "$sub" "$path" "${paths[@]}"
-    done <<< "$list"
-}
-
-# extract_git REPO COMMIT DIR: REPO's COMMIT, with its submodules, into DIR.
+# extract_git URL SUM DIR: the git entry's tarball unpacked into DIR, its
+# top-level directory (<repo>-<commit>) stripped, every file at the
+# commit's time (as git archive wrote it), so make sees no generated file
+# as stale; fatal if the source has submodules (.gitmodules).
 extract_git() {
-    local dir="$3"
-    extract_part() {
-        mkdir -p "$dir/$2"
-        store_git --literal-pathspecs archive --format=tar "$1" -- "${@:3}" |
-            tar --no-same-owner --no-same-permissions -C "$dir/$2" -xf -
-    }
-    git_parts "$1" "$2" extract_part
-}
-
-# tar_git REPO COMMIT TAR PREFIX: the same, as the tar file TAR of PREFIX/.
-tar_git() {
-    local tar="$3" prefix="$4"
-    tar_part() {
-        if test -z "$2"
-        then
-            store_git archive --format=tar --prefix="$prefix/" "$1" > "$tar"
-            return 0
-        fi
-        store_git --literal-pathspecs archive --format=tar --prefix="$prefix/$2/" "$1" -- "${@:3}" > "$tar.sub"
-        tar --concatenate --file="$tar" "$tar.sub"
-        rm -f "$tar.sub"
-    }
-    git_parts "$1" "$2" tar_part
+    tar --no-same-owner --no-same-permissions --strip-components=1 -C "$3" -xzf "$(git_tarball "$1" "$2")"
+    if test -e "$3/.gitmodules"
+    then
+        fatal "${1%%#*} at $2 has submodules (.gitmodules): Fluffy's fork drops them; each is an ARCHIVES entry of the recipe's own"
+    fi
 }
 
 bring_up_lo() {
@@ -1742,15 +1604,7 @@ phase_mounts() {
     fi
     if test "$phase" == "CHECK"
     then
-        # A deferred check's lower layer, the tree's image, is another
-        # file system than the upper one: only xino makes readdir's d_ino
-        # and stat's st_ino agree (glibc's posix/tst-dir compares them).
-        local xino=""
-        if test "${ci_mode:-}" == "check"
-        then
-            xino=",xino=on"
-        fi
-        call mount string:overlay "string:$dir" string:overlay ulong:0 "string:lowerdir=$wd,upperdir=$work_dir/test-results,workdir=$work_dir/test-work$xino"
+        call mount string:overlay "string:$dir" string:overlay ulong:0 "string:lowerdir=$wd,upperdir=$work_dir/test-results,workdir=$work_dir/test-work"
     else
         call mount "string:$wd" "string:$dir" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     fi
@@ -2011,8 +1865,8 @@ build_in_root() (
 )
 
 # check_tree (swbuild check): CHECK on the tree a deferred build left,
-# mounted where PREPARE would have unpacked the sources, as the overlay's
-# read-only lower layer.
+# unpacked where PREPARE unpacked the sources, with owners and times as
+# MAKE left them: the overlay's lower layer, as an undeferred check's.
 check_tree() {
     mount_tree() {
         local t
@@ -2022,24 +1876,22 @@ check_tree() {
         took_step "$t" "the last build's work cleared"
         clock t
         mkdir -p "$work_dir/src"
-        mount_image "$tree_file" "$work_dir/src"
-        took_step "$t" "the tree mounted"
+        zstd -q -dc -- "$tree_file" | tar --numeric-owner --same-owner --preserve-permissions -C "$work_dir/src" -xf -
+        took_step "$t" "the tree unpacked"
     }
     run_phase TREE mount_tree
     cd "$src_dir"
     run_checks
-    # Out of the tree, which is unmounted next.
     cd "$work_dir"
     (
         as_root
-        call umount2 "string:$work_dir/src" "int:$MNT_DETACH"
         clear_work
     )
     rm -f "$phase_log"
     log ""
 }
 
-# fetch_archive I: ARCHIVES' entry I fetched into work/git or
+# fetch_archive I: ARCHIVES' entry I fetched into
 # $work_dir/archives unless there; fatal on a checksum mismatch.
 fetch_archive() {
     local sum="${arc_sum[$1]}" url="${arc_url[$1]}" file="$work_dir/archives/${arc_name[$1]}" got
@@ -2071,9 +1923,9 @@ fetch_archive() {
 
 # place_archive I: ARCHIVES' entry I placed (parse_archives) in the
 # current directory, $work_dir/src.  A tarball's one top-level directory
-# is stripped whatever its name; a git repository comes with its
-# submodules, every file at the commit's time, so make sees no generated
-# file as stale.
+# is stripped whatever its name; a git entry is extract_git's, beside
+# the source with no DIRECTORY as the tar file <repo>.tar of <repo>/, as
+# git archive --prefix wrote it.
 place_archive() {
     local name="${arc_name[$1]}" dest="${arc_into[$1]}" url="${arc_url[$1]}"
     if test -n "$dest"
@@ -2081,7 +1933,7 @@ place_archive() {
         mkdir "$dest"
         if is_git_url "$url"
         then
-            extract_git "${url%%#*}" "${arc_sum[$1]}" "$dest"
+            extract_git "$url" "${arc_sum[$1]}" "$dest"
         elif is_tarball "$name"
         then
             tar --no-same-owner --no-same-permissions --strip-components=1 -C "$dest" -xf "$work_dir/archives/$name"
@@ -2090,7 +1942,10 @@ place_archive() {
         fi
     elif is_git_url "$url"
     then
-        tar_git "${url%%#*}" "${arc_sum[$1]}" "$name" "${name%.tar}"
+        mkdir "${name%.tar}"
+        extract_git "$url" "${arc_sum[$1]}" "${name%.tar}"
+        tar -cf "$name" "${name%.tar}"
+        rm -rf -- "${name%.tar}"
     else
         cp -- "$work_dir/archives/$name" .
     fi
@@ -2126,15 +1981,18 @@ fetch_sources() {
     )
 }
 
-# make_tree (TREE): $work_dir/src as MAKE left it, as tree_file: its
-# files' owners and times kept (no -T, no --all-root, no
-# SOURCE_DATE_EPOCH, to which mkfs.erofs would clamp every time).
+# make_tree (TREE): $work_dir/src as MAKE left it, as tree_file, a tar
+# archive (POSIX's, which keeps times to the nanosecond) compressed by
+# zstd at level 3 on every CPU: its files' owners (by number) and times
+# kept.  Only the deferred check reads it, so its bytes don't matter:
+# the fastest and smallest way found (2026-12-22, m4's 139 MB tree: 0.2 s
+# and 15 MB, against 11.9 s and 34 MB for the erofs image it was, and
+# 0.6 s to unpack; the user: "tar.zst for TREE").
 make_tree() {
     local t size
     clock t
-    unset SOURCE_DATE_EPOCH
     rm -f "$tree_file"
-    mkfs.erofs --quiet "${erofs_block[@]}" "${erofs_zip[@]}" "$tree_file" "$work_dir/src"
+    tar --format=posix --numeric-owner -C "$work_dir/src" -cf - . | zstd -q -3 -T0 -o "$tree_file"
     mib size "$(stat -c %s -- "$tree_file")"
     took_step "$t" "the tree made" "$size"
 }

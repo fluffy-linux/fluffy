@@ -2,16 +2,9 @@ source host-build
 
 VERSION=1.4.21
 
-# Built straight from Fluffy's branch (our commits on upstream's v1.4.21
-# tag): swbuild fetches the pinned commit, and the gnulib, bootstrap and
-# translationproject commits it pins, with git.  The tag has no
-# configure, Makefile.in or gnulib files, so MAKE bootstraps it with the
-# autotools m4's release tarball was made with (an autoconf
-# pre-release), built with the host's, and the host's autopoint.
+# Built straight from Fluffy's branch, as m4 is.
 ARCHIVES=(
-    aee1517397ffa8753d0de5ff638de101cc26b861 https://github.com/fluffy-linux/m4.git#refs/heads/fluffy/v$VERSION
-    9b9d2e729af1743459c612858be41ac099ac334a https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72.90
-    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
+    6919f79a5ad68368dbcf5fc37b24cdaad5ae5746 https://github.com/fluffy-linux/m4.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -24,14 +17,9 @@ BUILD_NEEDS=(
     linux-headers
 )
 
-source autoconf.common
-source automake.common
 source drop.common
 
 MAKE() {
-    autoconf_build
-    automake_build
-    ./bootstrap --skip-git --skip-po --gnulib-srcdir=gnulib
     # syscmd and esyscmd run the shell configure finds, the host's /bin/sh
     # here, but this m4 runs inside the root, which has none: autoconf's
     # m4_esyscmd (help2man's version in AC_INIT) failed.  Name the shell

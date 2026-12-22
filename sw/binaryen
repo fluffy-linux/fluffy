@@ -12,13 +12,14 @@ source fluffy-build
 VERSION=133
 
 # Built straight from Fluffy's branch (our commits on upstream's
-# version_133 tag: .gitmodules pointing at our forks): swbuild fetches the
-# pinned commit and its submodules with git (googletest, the unit tests'
-# framework; WebAssembly's spec testsuite, fuzztest and mimalloc, which
-# this build doesn't use).  Unkernel's pin (kernel/build.sh:
-# BINARYEN_VERSION).
+# version_133 tag, the last of them dropping the submodules): swbuild
+# fetches GitHub's tarball of the pinned commit, and of googletest's (the
+# unit tests' framework), its ARCHIVES entry; WebAssembly's spec
+# testsuite, fuzztest and mimalloc, the other submodules, this build
+# doesn't use.  Unkernel's pin (kernel/build.sh: BINARYEN_VERSION).
 ARCHIVES=(
-    2ea8f9c691d211d794cff24ca8ea41a56245a2ac https://github.com/fluffy-linux/binaryen.git#refs/heads/fluffy/version_$VERSION
+    b55ca68bb39f14f2b477593370d0dc7ff74c4af5 https://github.com/fluffy-linux/binaryen.git#refs/heads/fluffy/version_$VERSION
+    e2239ee6043f73722e7aa812a459f54a28552929 https://github.com/fluffy-linux/googletest.git googletest
 )
 
 NEEDS=(
@@ -48,6 +49,9 @@ source drop.common
 # and installed alike), less -Werror (ENABLE_WERROR: a newer gcc's new
 # warning would fail a release build).
 MAKE() {
+    # third_party/googletest, upstream's submodule, from its ARCHIVES
+    # entry.
+    mv ../googletest third_party/googletest
     cmake -S . -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/sw/binaryen \

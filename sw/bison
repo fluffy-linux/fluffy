@@ -8,18 +8,15 @@ fi
 VERSION=3.8.2
 
 # Built straight from Fluffy's branch (our commits on upstream's v3.8.2
-# tag): swbuild fetches the pinned commit, and the gnulib, autoconf and
-# translationproject commits it pins, with git.  The tag has no
-# configure, Makefile.in, gnulib files, translations or built manuals,
-# so MAKE runs bootstrap with the autoconf and automake the release
-# tarball was made with (2.71, 1.16.4), and gettext's autopoint; make
-# writes the manual with makeinfo, the scanners with flex and gnulib's
-# iconv_open tables with gperf, and the translations are merged as the
-# release's make dist did.
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in, gnulib's files and the translations, made by
+# bootstrap with the autoconf and automake the release tarball was made
+# with (2.71, 1.16.4), and gettext's autopoint): swbuild fetches
+# GitHub's tarball of the pinned commit.  make writes the manual with
+# makeinfo, the scanners with flex and gnulib's iconv_open tables with
+# gperf, and the translations are merged as the release's make dist did.
 ARCHIVES=(
-    7e74d4f28c2d9198c51d3f5ef89b966026eb77b9 https://github.com/fluffy-linux/bison.git#refs/heads/fluffy/v$VERSION
-    f34e77a91cea33634e90ced37d73f02f9b05d6b1 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.71
-    ee6b7d7525bc71fcd2730619d3f5ec79212176bb https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.16.4
+    976403b810b29a1f7202f0c0ba844af6c2047d40 https://github.com/fluffy-linux/bison.git#refs/heads/fluffy/v$VERSION
 )
 
 # gettext: bison links its libtextstyle, as LFS's (built after gettext)
@@ -91,16 +88,11 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/bison \
         --docdir=/sw/bison/share/doc/bison-$VERSION \

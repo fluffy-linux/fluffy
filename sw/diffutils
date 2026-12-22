@@ -8,16 +8,14 @@ fi
 VERSION=3.12
 
 # Built straight from Fluffy's branch (our commits on upstream's v3.12
-# tag): swbuild fetches the pinned commit, and the gnulib and
-# translationproject commits it pins, with git.  The tag has no
-# configure, Makefile.in or gnulib files, so MAKE bootstraps it with the
-# autotools diffutils' release tarball was made with (development
-# snapshots), and its translations come from the Translation Project's
-# files, merged as the release's make dist did.
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in, gnulib's files and the translations, made by
+# bootstrap with the autotools diffutils' release tarball was made with,
+# development snapshots): swbuild fetches GitHub's tarball of the pinned
+# commit.  The translations are the Translation Project's files, merged
+# as the release's make dist did.
 ARCHIVES=(
-    dfe65e12f9636174bfa2ff331b087d5c9080d3fa https://github.com/fluffy-linux/diffutils.git#refs/heads/fluffy/v$VERSION
-    05f5f0c947f5d2594b54973ec71d63d24a076591 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72.76-2f64
-    f0451b78e5f4de185b2b0a14865ab88fe9b73571 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17.0.91
+    fec5b2961103dca25d1463bd360b603aaf937222 https://github.com/fluffy-linux/diffutils.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -82,15 +80,12 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-# Bootstrapped with the autotools diffutils' release tarball was made
-# with.  bootstrap runs autopoint and gzip, the build gperf (gnulib's
-# lookup tables), xgettext, msgmerge and msgfmt (the translations),
-# makeinfo (the manual) and perl (man/help2man, for the man pages), which
-# the release tarball ships made; bootstrap also copies pkgconf's pkg.m4.
-# texinfo comes after diffutils and needs it, so in cross-build
-# texinfo-pass1 stands in.
-source autoconf.common
-source automake.common
+# The build runs gperf (gnulib's lookup tables), xgettext, msgmerge and
+# msgfmt (the translations), makeinfo (the manual) and perl
+# (man/help2man, for the man pages), which the release tarball ships
+# made.  bootstrap, which made the branch's generated files, ran gzip
+# and copied pkgconf's pkg.m4.  texinfo comes after diffutils and needs
+# it, so in cross-build texinfo-pass1 stands in.
 source config_shell.common
 source drop.common
 
@@ -98,9 +93,6 @@ source drop.common
 # $(SHELL), and Fluffy has no /bin/sh: every make names bash.
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     ac_cv_path_PR_PROGRAM=pr CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/diffutils
     # The translations as make dist merges them with diffutils.pot.

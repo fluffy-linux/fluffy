@@ -1,14 +1,16 @@
 # Automake at the version a package's release tarball was generated with,
-# built from git inside the package's own build to regenerate its
-# Makefile.in files.  The recipe lists that version's Fluffy branch in its
-# own ARCHIVES, so it is placed as ../automake.tar:
+# built inside the package's own build to regenerate its Makefile.in
+# files (the special cases autoconf.common names).  The recipe lists that
+# version's Fluffy branch, whose last commit is the generated files its
+# release tarball has, in its own ARCHIVES, so it is placed as
+# ../automake.tar:
 #
 #     <commit> https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v<version>
 #
 # and sources this file; MAKE calls automake_build after autoconf_build
-# (its bootstrap runs that autoconf) and before autoreconf.
+# (its configure looks for that autoconf) and before autoreconf.
 #
-# Building automake from git takes only that autoconf and perl: the
+# Building it takes only that autoconf and perl: the
 # host's perl in host-build, perl-pass1 in cross-build, the final perl in
 # fluffy-build.  Its aclocal searches its own macros, then, through a
 # dirlist, every package's /sw/*/share/aclocal.  The man pages, the
@@ -51,13 +53,6 @@ automake_build() {
     fi
     (
         cd "$dir"
-        # automake 1.15 and older call it bootstrap.sh.
-        if test -e bootstrap
-        then
-            ${CONFIG_SHELL:-/bin/sh} ./bootstrap
-        else
-            ${CONFIG_SHELL:-/bin/sh} ./bootstrap.sh
-        fi
         ${CONFIG_SHELL:-/bin/sh} ./configure --prefix="$prefix"
         make -j$(nproc) man1_MANS= INFO_DEPS= dist_doc_DATA=
         make man1_MANS= INFO_DEPS= dist_doc_DATA= DESTDIR= install

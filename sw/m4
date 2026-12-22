@@ -8,16 +8,14 @@ fi
 VERSION=1.4.21
 
 # Built straight from Fluffy's branch (our commits on upstream's v1.4.21
-# tag): swbuild fetches the pinned commit, and the gnulib, bootstrap and
-# translationproject commits it pins, with git.  The tag has no
-# configure, Makefile.in or gnulib files, so MAKE bootstraps it with the
-# autotools m4's release tarball was made with (an autoconf
-# pre-release), and its translations come from the Translation
-# Project's files, merged as the release's make dist did.
+# tag, the last of them the generated files a release tarball has:
+# configure, Makefile.in, gnulib's files and the translations, made by
+# bootstrap with the autotools m4's release tarball was made with (an
+# autoconf pre-release)): swbuild fetches GitHub's tarball of the pinned
+# commit.  The translations are the Translation Project's files, merged
+# as the release's make dist did.
 ARCHIVES=(
-    aee1517397ffa8753d0de5ff638de101cc26b861 https://github.com/fluffy-linux/m4.git#refs/heads/fluffy/v$VERSION
-    9b9d2e729af1743459c612858be41ac099ac334a https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72.90
-    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
+    6919f79a5ad68368dbcf5fc37b24cdaad5ae5746 https://github.com/fluffy-linux/m4.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -80,21 +78,16 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-# Bootstrapped with the autotools m4's release tarball was made with.
-# bootstrap runs autopoint and gzip, the build gperf (gnulib's lookup
-# tables), xgettext, msgmerge and msgfmt (the translations) and makeinfo
-# (the manual), which the release tarball ships made.  m4 comes before all of them (gcc needs gmp, which
-# needs m4), so in cross-build their pass1 builds stand in.
-source autoconf.common
-source automake.common
+# The build runs gperf (gnulib's lookup tables), xgettext, msgmerge and
+# msgfmt (the translations) and makeinfo (the manual), which the release
+# tarball ships made.  bootstrap, which made the branch's generated
+# files, ran autopoint and gzip.  m4 comes before all of them (gcc needs
+# gmp, which needs m4), so in cross-build their pass1 builds stand in.
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-git --skip-po --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/m4
     # The translations as make dist merges them with m4.pot.

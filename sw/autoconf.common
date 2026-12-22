@@ -1,17 +1,18 @@
 # Autoconf at the version a package's release tarball was generated with,
-# built from git inside the package's own build to regenerate its
-# configure.  The recipe lists that version's Fluffy branch in its own
-# ARCHIVES, so it is placed as ../autoconf.tar:
+# built inside the package's own build to regenerate its configure: the
+# special cases of their stages, gcc-pass1's and gcc-pass2's in-tree gmp,
+# mpfr and mpc, and util-linux-pass1's stock tag.  The recipe lists that
+# version's Fluffy branch, whose last commit is the generated files its
+# release tarball has, in its own ARCHIVES, so it is placed as
+# ../autoconf.tar:
 #
 #     <commit> https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v<version>
 #
 # and sources this file; MAKE calls autoconf_build before autoreconf.
 #
-# Building autoconf from git takes an existing autoconf and automake (its
-# own configure is generated), and m4 and perl: the host's in host-build,
-# autoconf-pass1, automake-pass1, m4-pass1 and perl-pass1 in cross-build,
-# the final packages in fluffy-build.  The man pages need help2man and
-# the manual makeinfo; neither is built.
+# Building it takes m4 and perl: the host's in host-build, m4-pass1 and
+# perl-pass1 in cross-build, the final packages in fluffy-build.  The man
+# pages need help2man and the manual makeinfo; neither is built.
 # It installs into the build's own prefix, never into a package's DESTDIR.
 
 # What it builds with besides: nothing more on the host's tools (no
@@ -24,8 +25,6 @@ then
     if test -v CROSS
     then
         BUILD_NEEDS+=(
-            autoconf-pass1
-            automake-pass1
             m4-pass1
             perl-pass1
             # The helper unpacks its sources with tar.
@@ -33,8 +32,6 @@ then
         )
     else
         BUILD_NEEDS+=(
-            autoconf
-            automake
             m4
             perl
             tar
@@ -56,9 +53,6 @@ autoconf_build() {
     fi
     (
         cd "$dir"
-        # Without -f, so the config.guess, config.sub and install-sh it
-        # installs are its own, the release's, as sw/autoconf's are.
-        autoreconf -i
         ${CONFIG_SHELL:-/bin/sh} ./configure --prefix="$prefix"
         make -j$(nproc) dist_man_MANS= INFO_DEPS=
         make dist_man_MANS= INFO_DEPS= DESTDIR= install

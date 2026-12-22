@@ -8,19 +8,16 @@ fi
 VERSION=2.14
 
 # Built straight from Fluffy's branch (our commits on upstream's grub-2.14
-# tag, LFS's --image-base edit among them): swbuild fetches the pinned
-# commit, and the gnulib and translationproject commits it pins, with git.
-# The tag has no configure, Makefile.in, gnulib files, libgcrypt and
-# libtasn1 imports or translations, so MAKE bootstraps it as the release
-# was made: with the autoconf and automake the release names (2.71,
-# 1.16.5), from their Fluffy branches, autoconf-archive's macros
-# (configure.ac needs its AX_CHECK_LINK_FLAG), gettext's autopoint, and
-# python for autogen.sh's imports.
+# tag, LFS's --image-base edit among them, the last of them the generated
+# files a release tarball has: configure, Makefile.in, gnulib's files,
+# the libgcrypt and libtasn1 imports and the translations, made by
+# bootstrap as the release was made: with the autoconf and automake the
+# release names (2.71, 1.16.5), from their Fluffy branches,
+# autoconf-archive's macros (configure.ac needs its AX_CHECK_LINK_FLAG),
+# gettext's autopoint, and python for autogen.sh's imports): swbuild
+# fetches GitHub's tarball of the pinned commit.
 ARCHIVES=(
-    ce248333f08986d04ee8d0d5804a2024afbf9d9f https://github.com/fluffy-linux/grub.git#refs/heads/fluffy/grub-$VERSION
-    f34e77a91cea33634e90ced37d73f02f9b05d6b1 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.71
-    b45fb58505e7b8dad5e15ddddf1cdc105b1dd0f8 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.16.5
-    6e1487568900ecd430fdaa7f7b03a24987b50088 https://github.com/fluffy-linux/autoconf-archive.git#refs/heads/fluffy/v2022.09.03 autoconf-archive
+    593bb25df846ddb7c3047a8b0f572fc06f110f71 https://github.com/fluffy-linux/grub.git#refs/heads/fluffy/grub-$VERSION
 )
 
 NEEDS=(
@@ -91,19 +88,11 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    # autoconf-archive's macros, for aclocal.
-    mv ../autoconf-archive .
-    export ACLOCAL_PATH="$PWD/autoconf-archive/m4"
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
 
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/grub \

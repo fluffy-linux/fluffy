@@ -2,14 +2,11 @@ source host-build
 
 VERSION=4.4.1
 
-# Built straight from Fluffy's branch, as make is: the host's autotools
-# build the ones make's release tarball was made with, and bootstrap
-# runs the host's autopoint.  configure.ac checks for guile with
-# pkg-config's macros: aclocal takes pkg.m4 from pkgconf-pass1.
+# Built straight from Fluffy's branch, as make is.  configure.ac checks
+# for guile with pkg-config's macros: aclocal takes pkg.m4 from
+# pkgconf-pass1.
 ARCHIVES=(
-    6334178d6ed0134220ca28df2348d9807249c29a https://github.com/fluffy-linux/make.git#refs/heads/fluffy/$VERSION
-    f34e77a91cea33634e90ced37d73f02f9b05d6b1 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.71
-    b45fb58505e7b8dad5e15ddddf1cdc105b1dd0f8 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.16.5
+    ca8639f9c327210be6cf343dc0c2e1c5137dc6a8 https://github.com/fluffy-linux/make.git#refs/heads/fluffy/$VERSION
 )
 
 NEEDS=(
@@ -27,17 +24,9 @@ BUILD_NEEDS=(
 # Fluffy's PATH is a glob(GLOB_PATHS) list (/sw/*/bin): without the
 # branch's gnulib findprog-in fix such a command (automake's bootstrap
 # runs "echo") is never found.
-source autoconf.common
-source automake.common
 source drop.common
 
 MAKE() {
-    autoconf_build
-    automake_build
-    ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
-    # maintMakefile, which git has and the release tarball does not, is
-    # the maintainer's: configure would add its -Werror and checks.
-    rm maintMakefile
     CONFIG_SITE=/sw/glibc/share/config.site ./configure \
         --prefix=/sw/make \
         --host=$FLUFFY_TGT \

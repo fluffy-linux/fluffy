@@ -8,16 +8,14 @@ fi
 VERSION=3.3
 
 # Built straight from Fluffy's branch (our commits on upstream's v3.3
-# tag): swbuild fetches the pinned commit, and the gnulib commit it pins,
-# with git.  The tag has no configure, gnulib files or built manuals, so
-# MAKE runs autogen.sh with the autoconf and automake the release
-# tarball was made with (2.72, 1.17), and make builds the man page, the
-# info and the HTML manual with the help2man and texi2html gperf carries
-# and Fluffy's makeinfo.
+# tag, the last of them the generated files a release tarball has:
+# configure and gnulib's files, made by autogen.sh with the autoconf and
+# automake the release tarball was made with (2.72, 1.17)): swbuild
+# fetches GitHub's tarball of the pinned commit.  make builds the man
+# page, the info and the HTML manual with the help2man and texi2html
+# gperf carries and Fluffy's makeinfo.
 ARCHIVES=(
-    595afc7d30efed3a5e2bfefc18864061602c0456 https://github.com/fluffy-linux/gperf.git#refs/heads/fluffy/v$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
-    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17
+    e42516ae1e6d68d22768b47049873bcce27b0f18 https://github.com/fluffy-linux/gperf.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -74,16 +72,11 @@ else
     )
 fi
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./autogen.sh
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/gperf \
         --docdir=/sw/gperf/share/doc/gperf-$VERSION

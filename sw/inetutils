@@ -8,16 +8,15 @@ fi
 VERSION=2.8
 
 # Built straight from Fluffy's branch (our commits on upstream's v2.8
-# tag, LFS's telnet edit among them): swbuild fetches the pinned commit,
-# and the gnulib commit it pins, with git.  The tag has no configure,
-# Makefile.in or gnulib files, so MAKE bootstraps it with the autoconf
-# and automake the release was made with (2.72, 1.17), from their Fluffy
-# branches.  No documentation: make builds and installs neither the man
-# pages (help2man) nor the manual (makeinfo).
+# tag, LFS's telnet edit among them, the last of them the generated
+# files a release tarball has: configure, Makefile.in and gnulib's files,
+# made by bootstrap with the autoconf and automake the release was made
+# with (2.72, 1.17), from their Fluffy branches): swbuild fetches
+# GitHub's tarball of the pinned commit.  No documentation: make builds
+# and installs neither the man pages (help2man) nor the manual
+# (makeinfo).
 ARCHIVES=(
-    657f2ce59d2cd5d73b8752a64eb22c9cac291fde https://github.com/fluffy-linux/inetutils.git#refs/heads/fluffy/v$VERSION
-    2f5c6048333b369bd94316ad9b57ff173181027f https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.72
-    9a0aa41ab159057d1477308870f191d5a0a3217b https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.17
+    38e52d2da95aef797250e97c1e8a6e7a5f3c9d4a https://github.com/fluffy-linux/inetutils.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -78,18 +77,13 @@ else
     )
 fi
 
-# Bootstrapped with the autotools inetutils' release tarball was made
-# with.  bootstrap also checks for bison, m4 and gzip.
-source autoconf.common
-source automake.common
+# bootstrap, which made the branch's generated files, also checks for
+# bison, m4 and gzip.
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/inetutils \
         --localstatedir=/sw/inetutils/var \

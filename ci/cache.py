@@ -153,7 +153,7 @@ from fluffyci import REPO, fstab, plan, registry, world  # noqa: E402
 # say the images are): the images, by name, the build's lines, the
 # deferred build's tree and the memo of tags found.
 STORE = os.path.join(REPO, "work", "sw")
-TREE = os.path.join(STORE, "tree.erofs")
+TREE = os.path.join(STORE, "tree.tar.zst")
 FSTAB = os.path.join(STORE, "fstab")
 SEEN = os.path.join(STORE, "cache-seen")
 LINE = re.compile(r"([A-Za-z0-9._-]+) ([0-9a-f]{64})")

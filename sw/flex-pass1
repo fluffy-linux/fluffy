@@ -4,16 +4,13 @@ VERSION=2.6.4
 
 # Beyond LFS, which builds flex from its release tarball: flex's
 # scanner, src/scan.l, is compiled by a flex, and the release tarball
-# ships it compiled (scan.c); built from git, the final flex needs a
-# flex to build with.  This one is built in host-build with the host's
-# flex, bison, autopoint, perl, help2man and makeinfo, from the same
-# branch as sw/flex, and cross-built for Fluffy, as the other host-build
-# pass1s are; sw/flex builds with it.
+# ships it compiled (scan.c); built from Fluffy's branch, the final flex
+# needs a flex to build with.  This one is built in host-build with the
+# host's flex, bison, perl, help2man and makeinfo, from the same branch
+# as sw/flex, and cross-built for Fluffy, as the other host-build pass1s
+# are; sw/flex builds with it.
 ARCHIVES=(
-    ab49343b08c933e32de8de78132649f9560a3727 https://github.com/fluffy-linux/flex.git#refs/heads/fluffy/v$VERSION
-    690d1f1ba675f38b41a441400cd8ff1a399739dc https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.69
-    1e30f06a4c306459dedfb0a13c2ff34e71807f67 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.15
-    0387da66b2d4cccf578ef75336fb5974819bfc51 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.4.6-debian
+    e2e1b30d532e944364789dc2a86fdc04e7b8bdde https://github.com/fluffy-linux/flex.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -27,20 +24,11 @@ BUILD_NEEDS=(
     linux-headers
 )
 
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
 MAKE() {
-    # libtool 2.4.6's bootstrap needs bash (the host's /bin/sh may be
-    # dash).
     config_shell
-    autoconf_build
-    automake_build
-    libtool_build
-    ./autogen.sh
     # Configured as a native build: the flex it builds runs here (the
     # root's glibc-pass1 is mounted), and make runs it for its own
     # scanner and the man page.  The m4 that flex runs is the root's:

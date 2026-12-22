@@ -8,16 +8,14 @@ fi
 VERSION=1.1.45
 
 # Built straight from Fluffy's branch (our commits on upstream's v1.1.45
-# tag): swbuild fetches the pinned commit with git.  The tag has no
-# configure or Makefile.in, so MAKE regenerates them with the autoconf,
-# automake and libtool the release tarball was made with (2.71, 1.16.5,
-# 2.4.7), from their Fluffy branches; otherwise it matches the release
-# tarball, docs included.  As BLFS 13.1-systemd builds it.
+# tag, the last of them the generated files a release tarball has:
+# configure and Makefile.in, made with the autoconf, automake and libtool
+# the release tarball was made with (2.71, 1.16.5, 2.4.7), from their
+# Fluffy branches): swbuild fetches GitHub's tarball of the pinned
+# commit.  It matches the release tarball, docs included.  As BLFS
+# 13.1-systemd builds it.
 ARCHIVES=(
-    246ffdc76fc4118c3eb97b1dc768dffbf1045ee5 https://github.com/fluffy-linux/libxslt.git#refs/heads/fluffy/v$VERSION
-    f34e77a91cea33634e90ced37d73f02f9b05d6b1 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.71
-    b45fb58505e7b8dad5e15ddddf1cdc105b1dd0f8 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.16.5
-    a0a05aeb25ab46792282fe7a363a7ec86173fa8d https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v2.4.7
+    269999d8d7422eb65c2476d0b1ce9e52027731c4 https://github.com/fluffy-linux/libxslt.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -65,19 +63,11 @@ else
     )
 fi
 
-# Regenerated with the autotools libxslt's release tarball was made with.
-source autoconf.common
-source automake.common
 source config_shell.common
 source drop.common
-source libtool.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    libtool_build
-    autoreconf -fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/libxslt \
         --disable-static \

@@ -8,13 +8,15 @@ fi
 VERSION=0.26.5
 
 # Built straight from Fluffy's branch (our commits on upstream's 0.26.5
-# tag, BLFS's anchor hook among them): swbuild fetches the pinned commit,
-# and the pkcs11-json commit it pins, with git.  Built with meson, as
-# BLFS 13.1-systemd builds it, without the man pages (meson's man option,
-# off by default: BLFS turns it on to make them with xsltproc) or the
-# gtk-doc HTML manual.
+# tag, BLFS's anchor hook among them, the last of them dropping the
+# submodules): swbuild fetches GitHub's tarball of the pinned commit, and
+# of pkcs11-json's, its ARCHIVES entry.  Built with meson, as BLFS
+# 13.1-systemd builds it, without the man pages (meson's man option, off
+# by default: BLFS turns it on to make them with xsltproc) or the gtk-doc
+# HTML manual.
 ARCHIVES=(
-    fb57445f605d3c03a2282c0d30db780a1845eb97 https://github.com/fluffy-linux/p11-kit.git#refs/heads/fluffy/$VERSION
+    4cbd68ff2bf3c74d11bea4443c8edbaf392c7638 https://github.com/fluffy-linux/p11-kit.git#refs/heads/fluffy/$VERSION
+    6d56219d6cd640f3629fb621b01068d7e768efc6 https://github.com/fluffy-linux/pkcs11-json.git pkcs11-json
 )
 
 NEEDS=(
@@ -88,6 +90,10 @@ source config_shell.common
 source drop.common
 
 MAKE() {
+    # subprojects/pkcs11-json, upstream's submodule (a meson subproject),
+    # from its ARCHIVES entry.
+    mkdir subprojects
+    mv ../pkcs11-json subprojects/pkcs11-json
     config_shell
     mkdir -p build
     cd build

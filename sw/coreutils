@@ -8,16 +8,16 @@ fi
 VERSION=9.11
 
 # Built straight from Fluffy's branch (our commits on upstream's v9.11
-# tag, LFS's i18n patch among them): swbuild fetches the pinned commit, and
-# the gnulib and translationproject commits it pins, with git.  The tag
-# has no configure, Makefile.in or gnulib files, so MAKE bootstraps it,
-# and its translations come from the Translation Project's files (or the
-# release's own, where TP's no longer give them), merged as the
-# release's make dist did.
+# tag, LFS's i18n patch among them, the last of them the generated files
+# a release tarball has: configure, Makefile.in, gnulib's files and the
+# translations, made by bootstrap with the autotools the release tarball
+# was made with, an autoconf development snapshot and automake 1.18.1):
+# swbuild fetches GitHub's tarball of the pinned commit.  The
+# translations are the Translation Project's files (or the release's
+# own, where TP's no longer give them), merged as the release's make
+# dist did.
 ARCHIVES=(
-    c44c730f6dad0caeaa6e93aa6382130088d2d80c https://github.com/fluffy-linux/coreutils.git#refs/heads/fluffy/v$VERSION
-    83cc3550a557129d086d9e60d865bcc8b51363c6 https://github.com/fluffy-linux/autoconf.git#refs/heads/fluffy/v2.73.1-b400b
-    dbb3277519cdb86ceca76957bbe33f136f1d3583 https://github.com/fluffy-linux/automake.git#refs/heads/fluffy/v1.18.1
+    37530e5dda1c9077e8fb9e7e4ce002d3d2f5063d https://github.com/fluffy-linux/coreutils.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -107,20 +107,13 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
-# Bootstrapped with the autotools coreutils' release tarball was made
-# with: an autoconf development snapshot and automake 1.18.1.  bootstrap
-# also requires bison and gperf, and the build makes with them what the
-# release tarball ships made (gnulib's parse-datetime, lookup tables).
-source autoconf.common
-source automake.common
+# The build makes with bison and gperf what the release tarball ships
+# made (gnulib's parse-datetime, lookup tables).
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    autoconf_build
-    automake_build
-    $CONFIG_SHELL ./bootstrap --skip-po --no-git --gnulib-srcdir=gnulib
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/coreutils
     # The translations as make dist merges them with coreutils.pot.
