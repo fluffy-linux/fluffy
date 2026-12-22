@@ -1304,7 +1304,34 @@ then
 fi
 echo "swctl remove which: a session started before it keeps which"
 kill "$early"
+wait "$early"
+# Both generations end before the count: a restart returns before the old
+# udevd exits (build 371: the loop below saw the counts agree, 2 and 2,
+# with udevd's old generation still up, then the check counted again as
+# it ended, its which's superblock unmounted but not yet freed: 2 and 1).
+udevd_ns="$(ns "$(nitroctl pidof udevd)")"
 nitroctl restart udevd
+for _ in $(seq 100)
+do
+    left=""
+    for p in /proc/[0-9]*
+    do
+        if test "$(readlink "$p/ns/mnt" 2> /dev/null)" == "$udevd_ns"
+        then
+            left="${p#/proc/}"
+            break
+        fi
+    done
+    if test -z "$left"
+    then
+        break
+    fi
+    sleep 0.1
+done
+if test -n "$left"
+then
+    fail "udevd restarted, but its old generation still has a process after 10 s: $left $(< "/proc/$left/comm")"
+fi
 # which_held: how many superblocks the processes' trees have on /sw/which
 # (the boot's generation has world's which, the same image).
 which_held() {
@@ -1319,15 +1346,19 @@ which_held() {
     done 2> /dev/null
     echo "${#devs[@]}"
 }
+# Counted once a round, and checked as counted: the freeing of the ended
+# generations' superblocks is the kernel's, and lags.
 for _ in $(seq 50)
 do
-    if test "$(sbs_of "${which_img##*/}")" == "$(which_held)"
+    which_sbs="$(sbs_of "${which_img##*/}")"
+    held="$(which_held)"
+    if test "$which_sbs" == "$held"
     then
         break
     fi
     sleep 0.1
 done
-if test -e "$sw/which" || test "$(sbs_of "${which_img##*/}")" != "$(which_held)"
+if test -e "$sw/which" || test "$which_sbs" != "$held"
 then
     for p in /proc/[0-9]*
     do
@@ -1337,9 +1368,9 @@ then
         fi
     done
     unnamed_holders
-    fail "swctl remove which: $(sbs_of "${which_img##*/}") erofs superblocks of which's image, $(which_held) held by a generation"
+    fail "swctl remove which: $which_sbs erofs superblocks of which's image, $held held by a generation"
 fi
-echo "erofs superblocks: $sbs_before, $(( sbs_before + 1 )) with which (one for every generation), then which's only those a generation has: $(which_held)"
+echo "erofs superblocks: $sbs_before, $(( sbs_before + 1 )) with which (one for every generation), then which's only those a generation has: $held"
 # Five snapshots kept, the oldest deleted: remove world's is gone.
 kept=(/.snapshots/*.swctl-*)
 if test "${#kept[@]}" != 5 || test -e "${snaps[0]}"
