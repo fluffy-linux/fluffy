@@ -932,6 +932,247 @@ function diskLoad(pin) {
 	return load;
 }
 
+// --- Files in and out -----------------------------------------------------
+// download and upload (the user, 2026-12-22: "Why not allow people to
+// load/save files/directories from the VM? ... One lets you download a
+// file or directory. One lets you upload a file or directory."): host
+// commands (createKernel's commands, in the boot), which the guest runs
+// as programs, sw/unkernel-system's links download and upload to kwbox,
+// whose kwcmd brings the run here on vsock.  Not through the terminal (an
+// escape code each way, the user: "the speed hit plus the need to
+// implement codes on the fork"), and not the network: a file comes out
+// as a download of the browser's, and goes in from its file picker.
+//
+// Each reads or writes the guest's files by a program it runs in the
+// guest as the user who ran the command, in that user's directory, so a
+// file they can't read they can't download, and they upload only where
+// they could write.  Folders go as tar, the guest's (sw/unkernel-system
+// NEEDS tar); a download's is gzipped here (the browser's
+// CompressionStream, native, rather than gzip on the guest's emulated
+// CPU): "tar.gz is the lingua franca of Linux archives".
+
+// bash -c SCRIPT, $0 the command's name and $1... ARGS, run as the
+// command's user in its directory: exec()'d (its output, once it ends) or
+// spawn()ed (its pipes, as it runs).
+const bash = (c, script, args) => ["/sw/bash/bin/bash", ["-c", script, c.name, ...args], { user: c.uid, cwd: c.cwd }];
+const guestExec = (vm, c, script, args) => { const [f, a, o] = bash(c, script, args); return vm.exec(f, a, o); };
+const guestSpawn = (vm, c, script, args) => { const [f, a, o] = bash(c, script, args); return vm.spawn(f, a, { ...o, pty: false }); };
+// A spawned program's stderr onto the command's as it comes (left open:
+// the command's own message may follow), the program killed if the
+// command is (Ctrl-C); then how it ended, as an exit status (a signal 128
+// and its number, as a shell says).
+const ran = (c, p) => {
+	const kill = () => p.kill("SIGKILL");
+	c.signal.addEventListener("abort", kill, { once: true });
+	const err = p.stderr.pipeTo(c.stderr, { preventClose: true }).catch(() => {});
+	return async () => {
+		const end = await p.ended;
+		await err;
+		c.signal.removeEventListener("abort", kill);
+		return end.type === "exit" ? end.code : end.type === "signal" ? 128 + end.signal : 1;
+	};
+};
+const size = (n) => n < 1e3 ? `${n} bytes` : n < 1e6 ? `${(n / 1e3).toFixed(1)} kB` : n < 1e9 ? `${(n / 1e6).toFixed(1)} MB` : `${(n / 1e9).toFixed(1)} GB`;
+const written = async (stream, text) => { const w = stream.getWriter(); try { await w.write(text); } finally { w.releaseLock(); } };
+
+const DOWNLOAD_HELP = `usage: download PATH...
+Save files and folders from this machine to this browser's downloads: one
+file as itself, anything else as one .tar.gz (NAME.tar.gz for one folder,
+files.tar.gz for more than one PATH).
+`;
+// The paths checked and made absolute (realpath -s: as named, a link
+// kept), NUL after each, after a first word: "file" for one path that
+// is a file (a link to one too: its content), else "tar".
+const DOWNLOAD_PATHS = `for p
+do
+    if ! test -e "$p" && ! test -L "$p"
+    then
+        echo "$0: $p: no such file or directory" >&2
+        exit 1
+    fi
+done
+if test $# = 1 && test -f "$1"
+then
+    printf 'file\\0'
+else
+    printf 'tar\\0'
+fi
+for p
+do
+    printf '%s\\0' "$(realpath -s -- "$p")"
+done
+`;
+// Each path from its directory, by its own name (--add-file: one that
+// starts with a dash isn't an option), so that the archive holds the
+// folders as named, not the paths to them.
+const DOWNLOAD_TAR = `a=()
+for p
+do
+    d=\${p%/*}
+    b=\${p##*/}
+    a+=(-C "\${d:-/}" --add-file="\${b:-.}")
+done
+exec tar -c -f - "\${a[@]}"
+`;
+
+async function download(vm, c) {
+	if (c.args.length === 1 && c.args[0] === "--help") return DOWNLOAD_HELP;
+	if (!c.args.length) {
+		await written(c.stderr, DOWNLOAD_HELP);
+		return 2;
+	}
+	const r = await guestExec(vm, c, DOWNLOAD_PATHS, c.args);
+	if (r.exitCode !== 0) {
+		await written(c.stderr, r.stderr);
+		return r.exitCode ?? 1;
+	}
+	const [kind, ...paths] = r.stdout.split("\0").slice(0, -1);
+	const base = paths[0].replace(/.*\//, "") || "root";
+	const name = kind === "file" ? base : paths.length === 1 ? `${base}.tar.gz` : "files.tar.gz";
+	const p = kind === "file" ? await guestSpawn(vm, c, 'exec cat -- "$1"', paths)
+		: await guestSpawn(vm, c, DOWNLOAD_TAR, paths);
+	const status = ran(c, p);
+	const out = kind === "file" ? p.stdout : p.stdout.pipeThrough(new CompressionStream("gzip"));
+	const blob = await new Response(out).blob();
+	const code = await status();
+	if (code !== 0) return code;
+	// The download: a link to the blob, clicked (no key press needed).
+	const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: name });
+	a.click();
+	setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+	return `${c.name}: saved ${name} (${size(blob.size)}) to this browser's downloads\n`;
+}
+
+const UPLOAD_HELP = `usage: upload [--folder] [DIR]
+Copy files from your device into DIR (default the current directory),
+picked in the browser's file picker; with --folder, one folder and all in
+it (not every browser can).  A name already in DIR is refused, and then
+nothing is copied.
+`;
+// DIR a directory, and none of the names in it yet.
+const UPLOAD_CHECK = `d=$1
+shift
+if ! test -d "$d"
+then
+    echo "$0: $d: not a directory" >&2
+    exit 1
+fi
+there=()
+for n
+do
+    if test -e "$d/$n" || test -L "$d/$n"
+    then
+        there+=("$n")
+    fi
+done
+if test \${#there[@]} -gt 0
+then
+    echo "$0: already in $d, so nothing copied: \${there[*]}" >&2
+    exit 1
+fi
+`;
+
+// A tar of the picked files, as tar -x reads it: ustar headers, a pax
+// header first for a name of more than 100 bytes or a file of 8 GiB or
+// more, which ustar's fields can't hold.  Files 0644 (a browser gives no
+// mode), owned by whoever extracts them (tar --no-same-owner).
+const utf8 = new TextEncoder();
+function tarHeader(name, size, mtime, type) {
+	const h = new Uint8Array(512);
+	const put = (s, at, len) => h.set(utf8.encode(s).subarray(0, len), at);
+	const oct = (n, at, len) => put(n.toString(8).padStart(len - 1, "0"), at, len - 1);
+	put(name, 0, 100);
+	oct(0o644, 100, 8);
+	oct(0, 108, 8);
+	oct(0, 116, 8);
+	oct(size < 8 ** 11 ? size : 0, 124, 12);
+	oct(mtime, 136, 12);
+	put(type, 156, 1);
+	put("ustar\0" + "00", 257, 8);
+	// The checksum: the header's bytes, its own field as spaces.
+	h.fill(0x20, 148, 156);
+	oct(h.reduce((s, b) => s + b, 0), 148, 7);
+	h[154] = 0;
+	return h;
+}
+// A pax record: its length (itself counted), the key, the value.
+function paxRecord(key, value) {
+	const body = ` ${key}=${value}\n`;
+	const n = utf8.encode(body).length;
+	let d = String(n).length;
+	while (String(n + d).length !== d) d++;
+	return `${n + d}${body}`;
+}
+const padding = (n) => new Uint8Array((512 - n % 512) % 512);
+async function tarTo(w, files) {
+	for (const { path, file } of files) {
+		const mtime = Math.floor(file.lastModified / 1000);
+		const pax = (utf8.encode(path).length > 100 ? paxRecord("path", path) : "")
+			+ (file.size >= 8 ** 11 ? paxRecord("size", String(file.size)) : "");
+		if (pax) {
+			const body = utf8.encode(pax);
+			await w.write(tarHeader("PaxHeader", body.length, mtime, "x"));
+			await w.write(body);
+			await w.write(padding(body.length));
+		}
+		await w.write(tarHeader(path, file.size, mtime, "0"));
+		const r = file.stream().getReader();
+		for (let x; !(x = await r.read()).done;) await w.write(x.value);
+		await w.write(padding(file.size));
+	}
+	await w.write(new Uint8Array(1024));
+}
+
+async function upload(vm, c) {
+	const folder = c.args[0] === "--folder";
+	const args = folder ? c.args.slice(1) : c.args;
+	if (args.length === 1 && args[0] === "--help") return UPLOAD_HELP;
+	if (args.length > 1) {
+		await written(c.stderr, UPLOAD_HELP);
+		return 2;
+	}
+	const dir = args[0] ?? ".";
+	// The picker opens only in the moment after the user's key press (the
+	// browser's transient activation): Enter at the prompt, which the
+	// command follows at once (the user: "The activation can't lapse in
+	// practice. Enter is the key press immediately before. No fallback
+	// just an error.").
+	if (!navigator.userActivation?.isActive)
+		throw new Error(`the browser opens its picker only right after a key press: run ${c.name} at the prompt`);
+	const input = Object.assign(document.createElement("input"), { type: "file", multiple: !folder, webkitdirectory: folder });
+	const picked = await new Promise((done) => {
+		input.addEventListener("change", () => done([...input.files]), { once: true });
+		input.addEventListener("cancel", () => done([]), { once: true });
+		c.signal.addEventListener("abort", () => done([]), { once: true });
+		input.click();
+	});
+	if (!picked.length) {
+		await written(c.stderr, `${c.name}: cancelled\n`);
+		return 1;
+	}
+	// Each file by its name, or by its path in the folder picked.
+	const files = picked.map((file) => ({ path: folder ? file.webkitRelativePath : file.name, file }));
+	const names = [...new Set(files.map(({ path }) => path.split("/")[0]))];
+	const r = await guestExec(vm, c, UPLOAD_CHECK, [dir, ...names]);
+	if (r.exitCode !== 0) {
+		await written(c.stderr, r.stderr);
+		return r.exitCode ?? 1;
+	}
+	const p = await guestSpawn(vm, c, 'exec tar -x -f - --keep-old-files --no-same-owner -C "$1"', [dir]);
+	const status = ran(c, p);
+	const out = p.stdout.pipeTo(c.stdout, { preventClose: true }).catch(() => {});
+	const w = p.stdin.getWriter();
+	// A tar that stopped reading (an error, which its stderr says) ends
+	// the writing; its exit status says how it went.
+	await tarTo(w, files).then(() => w.close(), () => {});
+	await out;
+	const code = await status();
+	if (code !== 0) return code;
+	const total = files.reduce((n, { file }) => n + file.size, 0);
+	const what = folder ? names[0] : files.length === 1 ? files[0].path : `${files.length} files`;
+	return `${c.name}: copied ${what} (${size(total)}) into ${dir}\n`;
+}
+
 // --- The boot -------------------------------------------------------------
 async function boot() {
 	const [pin] = await Promise.all([pinned(), controlled(), vtLoaded]);
@@ -982,6 +1223,9 @@ async function boot() {
 		restore,
 		transferRestore: true,
 		log: (m) => console.log(m),
+		// Files in and out (above); vm, once there is one: a guest runs
+		// neither before.
+		commands: { download: (c) => download(vm, c), upload: (c) => upload(vm, c) },
 	});
 	// A session saved here resumes, with its screen, if it ran on this
 	// pin; the SDK refuses it if the data disk was written after it (a tab
