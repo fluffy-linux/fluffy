@@ -2,6 +2,21 @@
 
 it's not ready yet
 
+Fluffy is a [Linux From Scratch](https://www.linuxfromscratch.org/) distro
+with (heavy) Fluffy customizations.  The books (LFS and BLFS 13.1-systemd) say
+what is built: the packages, their versions, options and patches.  Fluffy
+changes how it is laid out and installed: each package is a read-only image of
+its own under `/sw`, and programs find each other through wildcards
+(`/sw/*/bin`).
+
+It also takes liberties of its own:
+
+- nitro starts the system and its services, not systemd.
+- It runs in a browser tab too, on Unkernel: [try.libfluffy.so](https://try.libfluffy.so).
+- There is no documentation, only `--help`.
+
+LFS is done; BLFS is under way, a desktop first.
+
 | Pipeline | Status |
 |---|---|
 | Packages | [![Build status](https://badge.buildkite.com/ecf03d84bc955375d96d639148f973c571271791dbafb4d90c.svg)](https://buildkite.com/fluffy-linux/fluffy) |
@@ -12,8 +27,8 @@ it's not ready yet
 
 TODO: write up how each compares with Fluffy. Known so far:
 
-- **Linux From Scratch**: Fluffy's baseline (LFS 13.1-systemd) for versions,
-  build steps and patches.
+- **Linux From Scratch** and **Beyond Linux From Scratch**: Fluffy's baseline
+  (13.1-systemd) for versions, build steps and patches.
 - **distri** (Michael Stapelberg): one read-only SquashFS image per package
   (Fluffy's are erofs), mounted at run time, the closest to Fluffy's
   package model.  It finds
