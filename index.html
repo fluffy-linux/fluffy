@@ -78,11 +78,12 @@
      (windows.js), on a compositor of the page's, wland: wland/, the
      fluffy repo's package wland (sw/wland) byte for byte, loaded when
      the first app connects.  A window floats at its app's size, in a
-     frame like any desktop's unless the app draws one (frames.js); on a
-     touch screen three fingers move and resize it and a tap of four
-     closes it (gestures.js), and a phone's frame is only a border.  With a mouse the console stays in view
-     behind the windows; the power button's menu switches between the
-     windows and the console, and brings a minimized one back.
+     frame like any desktop's unless the app draws one (frames.js), the
+     console in view behind it; on a phone the frame has a handle, dragged
+     to move the window and tapped for its buttons (handle.js).  A
+     minimized one is an icon, tapped to bring it back; and so is the
+     console, while an app, a whole desktop perhaps, fills the screen
+     (bubbles.js).
 
      The console's terminal is libghostty-vt (Ghostty's terminal core,
      MIT): ghostty-vt.wasm, beside this page, the fluffy repo's package
@@ -193,38 +194,45 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #out, #cell { font-size: var(--font, 14px); }
 #kbd { position: absolute; left: 0; bottom: 0; width: 100%; height: 1.35em; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
 #cell { position: absolute; visibility: hidden; white-space: pre; }
-/* The guest's Wayland apps (windows.js), over the console and under the power button; and in its menu, the console and each window, the one in front marked. */
-#apps { --title: 0px; --strip: 44px; position: fixed; inset: 0; z-index: 1; overflow: hidden; background: var(--bg); }
-/* A window's frame (frames.js), around and behind what its app draws: 5px outside to resize by, then the border and the title bar.  A maximized window's title is the strip at the top, which has the power button too. */
-.frame { position: absolute; z-index: -1; inset: calc(-6px - var(--title)) -6px -6px; pointer-events: auto; cursor: default; touch-action: none; }
+/* The guest's Wayland apps (windows.js), over the console, which is the desktop behind the windows, and under the power button. */
+#apps { --title: 16px; --rim: 16px; --strip: 44px; position: fixed; inset: 0; z-index: 1; overflow: hidden; pointer-events: none; }
+#apps[hidden] { display: none; }
+/* A window's frame (frames.js), around and behind what its app draws: --rim outside to resize by, then the border and the title bar.  A maximized window's title is the strip at the top, which has the power button too. */
+.frame { position: absolute; z-index: -1; inset: calc(-1px - var(--rim) - var(--title)) calc(-1px - var(--rim)) calc(-1px - var(--rim)); pointer-events: auto; cursor: default; touch-action: none; }
 .frame[hidden], [data-wland-fullscreen] > .frame { display: none; }
-.frame .box { container-type: inline-size; position: absolute; inset: 5px; cursor: default; background: var(--bg); border: 1px solid color-mix(in srgb, var(--fg) 25%, var(--bg)); border-radius: 8px 8px 0 0; box-shadow: 0 2px 8px color-mix(in srgb, #000 20%, transparent); }
-.frame .title { display: none; align-items: center; height: var(--title); padding-left: 12px; color: var(--dim); border-radius: 7px 7px 0 0; overflow: hidden; }
-.frame span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.frame button { display: grid; place-items: center; width: 44px; height: 100%; padding: 0; color: inherit; background: none; border: 0; }
-.frame button:hover { background: color-mix(in srgb, var(--fg) 15%, transparent); }
-.frame svg { width: 16px; height: 16px; }
+.frame .box { container-type: inline-size; position: absolute; inset: var(--rim); cursor: default; background: var(--bg); border: 1px solid color-mix(in srgb, var(--fg) 25%, var(--bg)); border-radius: 8px 8px 0 0; box-shadow: 0 2px 8px color-mix(in srgb, #000 20%, transparent); }
+.frame .title { position: relative; display: flex; align-items: center; height: var(--title); color: var(--dim); border-radius: 7px 7px 0 0; }
+.frame button, .tools button { display: grid; place-items: center; width: 44px; height: 100%; padding: 0; color: inherit; background: none; border: 0; }
+.frame button:hover, .tools button:hover { background: color-mix(in srgb, var(--fg) 15%, transparent); }
+.frame svg, .tools svg { width: 16px; height: 16px; }
 .front > .frame .box { border-color: color-mix(in srgb, var(--fg) 45%, var(--bg)); box-shadow: 0 6px 24px color-mix(in srgb, #000 40%, transparent); }
 .front > .frame .title { color: var(--fg); background: color-mix(in srgb, var(--fg) 10%, transparent); }
 .frame.fixed { pointer-events: none; }
 .frame.fixed .title { pointer-events: auto; }
-.frame .min, .frame .max, .frame.fixed .max { display: none; }
 .wland-window.maximized { --title: var(--strip); margin-top: var(--strip); }
-.wland-window.maximized .title { display: flex; padding-right: 84px; }
 .wland-window.maximized :is(.box, .title) { border-radius: 0; }
-/* With a mouse, the console is the desktop behind the windows. */
+/* A phone's title: the handle, and above it more to hit. */
+.frame .title > * { display: none; }
+.frame .title::before { content: ""; width: 48px; height: 4px; margin: auto; border-radius: 2px; background: currentColor; }
+.frame .title::after { content: ""; position: absolute; inset: calc(0px - var(--rim)) 25% 0; }
+/* Its buttons (handle.js), and the icons (bubbles.js). */
+.tools { position: fixed; inset: auto; margin: 0; padding: 0; height: 44px; overflow: hidden; color: var(--fg); background: var(--bg); border: 1px solid color-mix(in srgb, var(--fg) 25%, var(--bg)); border-radius: 22px; box-shadow: 0 6px 24px color-mix(in srgb, #000 40%, transparent); pointer-events: auto; }
+.tools:popover-open { display: flex; }
+.tools button[hidden] { display: none; }
+.tools svg, .bubble svg { width: 20px; height: 20px; }
+.bubble { display: grid; place-items: center; position: absolute; z-index: 1000000; width: 48px; height: 48px; padding: 0; font: bold 20px system-ui, sans-serif; color: var(--fg); background: color-mix(in srgb, var(--fg) 12%, var(--bg)); border: 1px solid color-mix(in srgb, var(--fg) 45%, var(--bg)); border-radius: 50%; box-shadow: 0 2px 8px color-mix(in srgb, #000 30%, transparent); pointer-events: auto; touch-action: none; }
+/* With a mouse, a title bar with the name and the buttons. */
 @media (hover: hover) and (pointer: fine) {
-	#apps { --title: 30px; background: none; pointer-events: none; }
-	.frame .title { display: flex; }
-	.frame button { width: 36px; }
-	.frame .min, .frame:not(.fixed) .max { display: grid; }
+	#apps { --title: 30px; --rim: 5px; }
+	.frame .title { padding-left: 12px; overflow: hidden; }
+	.frame .title::before, .frame .title::after { display: none; }
+	.frame .title span { display: block; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.frame .title button { display: grid; width: 36px; }
+	.frame.fixed .max { display: none; }
+	.wland-window.maximized .title { padding-right: 84px; }
+	/* (A small window: room for its name before its maximize button.) */
+	@container (max-width: 200px) { .frame .title .max { display: none; } .frame .title button { width: 28px; } }
 }
-/* A small window: room for its name before its maximize button. */
-@container (max-width: 200px) { .frame:not(.fixed) .max { display: none; } .frame button { width: 28px; } }
-#apps[hidden], #windows[hidden] { display: none; }
-#windows { border-top: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
-#windows button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#windows button[aria-checked="true"] { font-weight: bold; }
 /* The key row above a phone's keyboard: one line, scrolled sideways when it is wider than the screen. */
 #keys { display: flex; overflow-x: auto; scrollbar-width: none; border-top: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); touch-action: pan-x; }
 #keys[hidden] { display: none; }
@@ -234,7 +242,7 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 </head>
 <body>
 <button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><svg id="ring" aria-hidden="true" hidden><path class="track"/><path class="kfill" pathLength="100" stroke-dasharray="0 100"/><path class="fill" pathLength="100" stroke-dasharray="0 100"/></svg></button>
-<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span id="load-what">Loading the kernel</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button><div id="windows" role="group" aria-label="Windows" hidden></div></div>
+<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span id="load-what">Loading the kernel</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button></div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><div id="out"><div id="hist"></div><div id="screen"></div></div><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <div id="keys" hidden></div>
@@ -1342,7 +1350,7 @@ async function boot() {
 	const show = () => say(`${state}: ${was}${disk}.`, state === "Running" ? "green" : "yellow");
 	show();
 	let running = true;
-	const unwindow = windows(vm, { layer: item("apps"), list: item("windows"), power, console: () => kbd.focus() });
+	const unwindow = windows(vm, { layer: item("apps"), console: () => kbd.focus() });
 
 	// Suspending: the machine saved (vm.snapshot's commit, while the
 	// kernel waits at its snapshot point, its disks flushed), then held

@@ -6,37 +6,41 @@
 // A frame is a border and a title bar: the app's title, dragged to move
 // the window, double-clicked to maximize it, and its buttons, minimize,
 // maximize and close.  The border's outside resizes, by its edges and
-// corners.  With a finger for a pointer (index.html's CSS decides, by
-// `pointer` and `hover`, as they are at the moment) the frame is the border
-// alone, and three or four fingers do the rest (gestures.js); only a
-// maximized window has a title there, in the power button's strip.
+// corners.  With a finger for a pointer the title is only a handle, thin
+// and without a name: dragged the same, and tapped for the buttons
+// (handle.js); and the outside is wider.
 //
-// Only a window whose app draws no frame gets one: an app that lets the
-// compositor draw it says so (xdg-decoration: Qt, foot, SDL, Chromium), and
-// one that says nothing is taken by what it shows.  An app that draws its
-// own (GTK) tells its window's box from the shadow or the title bar around
-// it, so the box isn't its surface's; one whose box is just its surface
-// (hello-wayland) draws none.
+// Every window has a frame on a phone, but for one that fills the screen.  With a mouse only one whose
+// app draws none: an app that lets the compositor draw it says so
+// (xdg-decoration: Qt, foot, SDL, Chromium), and one that says nothing is
+// taken by what it shows.  An app that draws its own (GTK) tells its
+// window's box from the shadow or the title bar around it, so the box isn't
+// its surface's; one whose box is just its surface (hello-wayland) draws
+// none.
 
-const SVG = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="${d}"/></svg>`;
+import { handle, ICONS } from "./handle.js";
+
 // What stays in the layer of a window moved out of it, to take it back by.
 const REACH = 48;
 // A press on a maximized window's title that goes this far takes it along.
 const PULL = 8;
-// How far along an edge its corners reach.
-const CORNER = 16;
 // The edges, as xdg_toplevel numbers them, and each one's or two's cursor.
 const TOP = 1, BOTTOM = 2, LEFT = 4, RIGHT = 8;
 const CURSOR = { 1: "ns", 2: "ns", 4: "ew", 8: "ew", 5: "nwse", 10: "nwse", 9: "nesw", 6: "nesw" };
 
 const clamp = (x, lo, hi) => Math.round(Math.min(Math.max(x, lo), hi));
 
+// A mouse, or a finger: the primary pointer, as it is at the moment (a
+// tablet gets a mouse, and loses it).  index.html's CSS asks the same.
+export const desktop = () => matchMedia("(hover: hover) and (pointer: fine)").matches;
+
 // (An app that sets no title has its key for one, wland's.)
 export const nameOf = (w) => (w.title === w.key ? w.appId : w.title) || "Untitled window";
 
-// frames(wl, layer, power): the frames of wl()'s windows in layer, a
-// minimized one going to the element power, whose menu brings it back.
-export function frames(wl, layer, power) {
+// frames(wl, layer, icons, type): the frames of wl()'s windows in layer, a
+// minimized one going to its icon (bubbles.js).  type() opens the phone's
+// keyboard, or closes it.
+export function frames(wl, layer, icons, type) {
 	// Window elements whose apps seem to draw no frame, and those that do.
 	const plain = new WeakSet(), own = new WeakSet();
 	// The drag that moves its window: the latest.  (A second finger's takes
@@ -131,26 +135,33 @@ export function frames(wl, layer, power) {
 		const r = f.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, rim = f.firstChild.offsetLeft + 1;
 		const at = (near) => (y < near ? TOP : y > r.height - near ? BOTTOM : 0) | (x < near ? LEFT : x > r.width - near ? RIGHT : 0);
 		// (On an edge; and near its end, on the corner.)
-		return at(rim) && at(CORNER);
+		return at(rim) && at(2 * rim + 4);
 	};
 
 	const minimize = async (w) => {
-		const r = w.element.getBoundingClientRect(), p = power.getBoundingClientRect();
+		const r = w.element.getBoundingClientRect(), p = icons.at(w.key);
 		const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 		await w.element.animate({ transformOrigin: ["0 0", "0 0"], transform: ["none", `translate(${p.left - r.left}px, ${p.top - r.top}px) scale(${p.width / r.width}, ${p.height / r.height})`], opacity: [1, 0.2] }, { duration: still ? 0 : 200, easing: "ease-in" }).finished;
 		wl()?.wm.minimize(w.conn, w.surface);
 	};
 
+	const maximize = (w) => { front(w); wl().engine.setMaximized(w.conn, w.surface, !w.maximized); };
+	const close = (w) => wl().engine.close(w.conn, w.surface);
+	const buttons = handle(layer, { min: (w) => void minimize(w), max: maximize, close, type: (w) => { front(w); type(); } });
+
 	const make = (key) => {
 		const f = document.createElement("div");
 		f.className = "frame";
-		f.innerHTML = `<div class="box"><div class="title"><span></span><button type="button" tabindex="-1" class="min" title="Minimize">${SVG("M6 18h12")}</button><button type="button" tabindex="-1" class="max" title="Maximize">${SVG("M6 6h12v12h-12z")}</button><button type="button" tabindex="-1" class="close" title="Close">${SVG("M6 6l12 12M18 6l-12 12")}</button></div></div>`;
+		f.innerHTML = `<div class="box"><div class="title"><span></span><button type="button" tabindex="-1" class="min" title="Minimize">${ICONS.min}</button><button type="button" tabindex="-1" class="max" title="Maximize">${ICONS.max}</button><button type="button" tabindex="-1" class="close" title="Close">${ICONS.close}</button></div></div>`;
 		const win = () => wl()?.view.windows().find((w) => w.key === key);
-		const maximize = () => { const w = win(); front(w); wl().engine.setMaximized(w.conn, w.surface, !w.maximized); };
+		// The last press: where, and whether the buttons were there already
+		// (it puts them away).
+		let press = null;
 		// (The keyboard stays where wland put it.)
 		f.addEventListener("mousedown", (e) => e.preventDefault());
 		f.addEventListener("pointerdown", (e) => {
 			if (e.button || e.target.closest("button")) return;
+			press = { x: e.clientX, y: e.clientY, open: buttons.open() };
 			const edges = e.target.closest(".title") ? 0 : edgesAt(f, e);
 			// (An edge's cursor lasts as long as its drag; and a title's clicks
 			// are the title's.)
@@ -160,10 +171,15 @@ export function frames(wl, layer, power) {
 		f.addEventListener("pointermove", (e) => {
 			if (!e.buttons) f.style.cursor = e.target.closest(".title") ? "" : `${CURSOR[edgesAt(f, e)]}-resize`;
 		});
-		f.querySelector(".title").addEventListener("dblclick", (e) => { if (!e.target.closest("button")) maximize(); });
+		const title = f.querySelector(".title");
+		title.addEventListener("dblclick", (e) => { if (desktop() && !e.target.closest("button")) maximize(win()); });
+		title.addEventListener("click", (e) => {
+			if (desktop() || press.open || Math.hypot(e.clientX - press.x, e.clientY - press.y) > PULL) return;
+			buttons.show(win(), title, f.classList.contains("fixed"));
+		});
 		f.querySelector(".min").addEventListener("click", () => void minimize(win()));
-		f.querySelector(".max").addEventListener("click", maximize);
-		f.querySelector(".close").addEventListener("click", () => { const w = win(); wl().engine.close(w.conn, w.surface); });
+		f.querySelector(".max").addEventListener("click", () => maximize(win()));
+		f.querySelector(".close").addEventListener("click", () => close(win()));
 		return f;
 	};
 
@@ -187,7 +203,7 @@ export function frames(wl, layer, power) {
 			const e = w.element;
 			let f = e.querySelector(":scope > .frame");
 			if (!f) e.prepend(f = make(w.key));
-			f.hidden = !w.decorated && (!plain.has(e) || own.has(e));
+			f.hidden = desktop() && !w.decorated && (!plain.has(e) || own.has(e));
 			f.querySelector("span").textContent = nameOf(w);
 			f.classList.toggle("fixed", !!w.maxW && w.minW === w.maxW && w.minH === w.maxH);
 			e.classList.toggle("maximized", w.maximized);
