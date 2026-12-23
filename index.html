@@ -1409,7 +1409,12 @@ async function boot() {
 				if (tries < 3) suspend(tries + 1);
 				else vm.sync().catch(() => {});
 			}, 1000);
-		}).finally(() => { suspending = null; });
+		}).finally(() => {
+			suspending = null;
+			// Shown and hidden again meanwhile: the session just deleted
+			// was this machine's only one.
+			if (went && document.visibilityState === "hidden") hide();
+		});
 	};
 	// A phone hides a tab and may close it at any time: suspended at once
 	// (while running, not already, and worth keeping: typed into, or
@@ -1419,13 +1424,17 @@ async function boot() {
 	// writes are asked to reach the data disk (the guest's sync).  Shown
 	// again: a held machine goes on; a stopped one resumes, by a reload.
 	const mobile = isMobile();
+	const hide = () => {
+		if (mobile && kept && running && touched && !suspending) suspend();
+		else if (running && !suspending) vm.sync().catch(() => {});
+	};
 	addEventListener("visibilitychange", () => {
-		if (document.visibilityState === "hidden") {
-			if (mobile && kept && running && touched && !suspending) suspend();
-			else if (running && !suspending) vm.sync().catch(() => {});
-		} else if (held) held();
+		if (document.visibilityState === "hidden") hide();
+		else if (held) held();
 		else if (!running && state === "Suspended") location.reload();
 	});
+	// (Hidden while it booted or resumed.)
+	if (document.visibilityState === "hidden") hide();
 	// Leaving a desktop's machine the user typed into, while it runs and
 	// isn't saved: the browser asks first (its own words; phones mostly
 	// don't ask).
