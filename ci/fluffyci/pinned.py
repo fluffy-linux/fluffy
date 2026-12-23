@@ -9,11 +9,12 @@ seed (stage) and names them in seed.json; ci/unkernel-boot.mjs boots
 them; ci/unkernel-publish checks each against seed.json and uploads them
 in the seed's directory, where the page reads them for good.
 
-And the console's terminal, which isn't pinned: the page's own
-(libghostty-vt's wasm, ghostty-vt's), a file of the page's source on the
+And what the page carries itself, which isn't pinned: the console's
+terminal (libghostty-vt's wasm, ghostty-vt's) and the Wayland apps'
+compositor (wland's modules and wasm), files of the page's source on the
 fluffy repository's branch pages, which must be the world's byte for byte
 (the user, 2026-12-18: "The page's copy must equal CI's output byte for
-byte"): console checks it."""
+byte"): page checks them."""
 import hashlib
 import os
 import shutil
@@ -24,11 +25,12 @@ from . import fatal, fstab, registry
 # Each: its package, and its path in the package (/sw/<package>/<path>).
 KERNEL = ("unkernel", "share/unkernel/vmlinux32.wasm")
 SDK = ("unkernel-sdk", "share/unkernel-sdk")
-CONSOLE = ("ghostty-vt", "share/ghostty-vt/ghostty-vt.wasm")
-# Where the page's copy is: the branch pages (the page's source, which
-# Pages deploys: read from git, not the site, whose caches lag a push),
-# its file ghostty-vt.wasm.
-PAGES = ("https://github.com/fluffy-linux/fluffy.git", "refs/heads/pages", "ghostty-vt.wasm")
+# What the page carries, each with its path in the page's source too: a
+# file or a directory; and where that source is, the branch pages (which
+# Pages deploys: read from git, not the site, whose caches lag a push).
+CONSOLE = ("ghostty-vt", "share/ghostty-vt/ghostty-vt.wasm", "ghostty-vt.wasm")
+WINDOWS = ("wland", "share/wland", "wland")
+PAGES = ("https://github.com/fluffy-linux/fluffy.git", "refs/heads/pages")
 
 
 def sha256(path):
@@ -92,29 +94,31 @@ def stage(lines_path, name, out, tmp):
     }
 
 
-def console(lines_path, name, tmp):
-    """Fatal unless the page's copy of the console's wasm (PAGES: the
-    branch's newest commit, fetched by git into a repository of tmp's own,
-    so that nothing of the checkout's is touched, as root too) is that of
-    the packages the fstab lines_path names: ghostty-vt's, its image
-    fetched by its sha256 from the registry name and unpacked in tmp.
-    Its sha256."""
+def page(lines_path, name, tmp):
+    """Fatal unless the page's copies (PAGES: the branch's newest commit,
+    fetched by git into a repository of tmp's own, so that nothing of the
+    checkout's is touched, as root too) are those of the packages the
+    fstab lines_path names, their images fetched by their sha256 from the
+    registry name and unpacked in tmp: ghostty-vt's, and in Unkernel's
+    whole world wland's (the light world has no Wayland; its page is the
+    same source)."""
     lines = fstab.by_package(lines_path)
-    pkg, path = CONSOLE
-    if pkg not in lines:
-        fatal(f"console: {lines_path} has no {pkg}")
-    root = os.path.join(tmp, pkg)
-    registry.Registry(name, None, what="console").unpack(lines[pkg], root)
-    built = sha256(os.path.join(root, path))
-    url, ref, file = PAGES
-    git = os.path.join(tmp, "pages.git")
-    for cmd in (["init", "--quiet", "--bare", git], ["-C", git, "fetch", "--quiet", "--depth=1", url, ref]):
+    parts = [CONSOLE] + ([WINDOWS] if "unkernel-world" in lines else [])
+    url, ref = PAGES
+    git, copy = os.path.join(tmp, "pages.git"), os.path.join(tmp, "pages")
+    os.mkdir(copy)
+    for cmd in (["init", "--quiet", "--bare", git],
+                ["-C", git, "fetch", "--quiet", "--depth=1", url, ref],
+                ["-C", git, f"--work-tree={copy}", "checkout", "FETCH_HEAD", "--", *(own for _, _, own in parts)]):
         if subprocess.run(["git", *cmd]).returncode != 0:
-            fatal(f"console: git {' '.join(cmd)} failed")
-    r = subprocess.run(["git", "-C", git, "show", f"FETCH_HEAD:{file}"], capture_output=True)
-    if r.returncode != 0:
-        fatal(f"console: {url} {ref} has no {file}")
-    page = hashlib.sha256(r.stdout).hexdigest()
-    if page != built:
-        fatal(f"console: {url} {ref}'s {file} is sha256 {page}, {pkg}'s {path} {built}: the page's copy is to be the world's")
-    return built
+            fatal(f"page: git {' '.join(cmd)} failed")
+    reg = registry.Registry(name, None, what="page")
+    digest = lambda p: tree(p)[0] if os.path.isdir(p) else sha256(p)
+    for pkg, path, own in parts:
+        if pkg not in lines:
+            fatal(f"page: {lines_path} has no {pkg}")
+        root = os.path.join(tmp, pkg)
+        reg.unpack(lines[pkg], root)
+        built, had = digest(os.path.join(root, path)), digest(os.path.join(copy, own))
+        if had != built:
+            fatal(f"page: {url} {ref}'s {own} is sha256 {had}, {pkg}'s {path} {built}: the page's copy is to be the world's")

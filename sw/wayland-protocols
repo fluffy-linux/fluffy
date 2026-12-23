@@ -1,0 +1,83 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.49
+
+# Wayland's extension protocols (xdg-shell and the rest), XML files that
+# programs turn into code with wayland-scanner when they build, as BLFS
+# 13.1-systemd builds them.  Built straight from Fluffy's branch,
+# upstream's tag.  Nothing runs from it: it is a BUILD_NEED.
+ARCHIVES=(
+    ee78491a237eaff9389a0ccf8680521d074407d3 https://github.com/fluffy-linux/wayland-protocols.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=()
+
+# wayland: the scanner, which the build and CHECK's tests run on every
+# protocol, and the libraries the tests compile against.
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils-pass1
+        diffutils-pass1
+        gcc
+        glibc
+        grep
+        libgcc
+        linux-headers
+        meson
+        ninja
+        pkgconf
+        python
+        sed
+        wayland
+    )
+else
+    BUILD_NEEDS=(
+        bash
+        binutils
+        coreutils
+        diffutils
+        gcc
+        glibc
+        grep
+        libgcc
+        linux-headers
+        meson
+        ninja
+        pkgconf
+        python
+        sed
+        wayland
+    )
+fi
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    mkdir -p build
+    cd build
+    meson setup .. \
+        --prefix=/sw/wayland-protocols \
+        --buildtype=release
+    ninja
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/wayland-protocols
+}

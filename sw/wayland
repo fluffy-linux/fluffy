@@ -1,0 +1,97 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.26.0
+
+# Wayland's protocol libraries (libwayland-client, -server, -cursor,
+# -egl) and wayland-scanner, as BLFS 13.1-systemd builds them, with meson
+# and no documentation.  Built straight from Fluffy's branch, upstream's
+# tag: swbuild fetches the pinned commit.  For Wayland apps on Unkernel's
+# page (sw/wland; the user, 2026-12-22: "Wayland compositor for try
+# fluffy"), and anything else that speaks Wayland.
+ARCHIVES=(
+    87cc8a8728a923fc57938faa81ba0e74f34ecdc7 https://github.com/fluffy-linux/wayland.git#refs/heads/fluffy/$VERSION
+)
+
+# Each NEED says why.
+NEEDS=(
+    # wayland-scanner's XML parser.
+    expat
+    glibc
+    # the libraries' marshalling of requests and events.
+    libffi
+    # wayland-scanner's check of a protocol against its DTD (BLFS:
+    # required).
+    libxml2
+)
+
+# gawk: a test's reading of nm's output.
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        "${NEEDS[@]}"
+        bash
+        binutils
+        coreutils-pass1
+        diffutils-pass1
+        gawk-pass1
+        gcc
+        grep
+        libgcc
+        linux-headers
+        meson
+        ninja
+        pkgconf
+        python
+        sed
+    )
+else
+    BUILD_NEEDS=(
+        "${NEEDS[@]}"
+        bash
+        binutils
+        coreutils
+        diffutils
+        gawk
+        gcc
+        grep
+        libgcc
+        linux-headers
+        meson
+        ninja
+        pkgconf
+        python
+        sed
+    )
+fi
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    mkdir -p build
+    cd build
+    meson setup .. \
+        --prefix=/sw/wayland \
+        --buildtype=release \
+        -D documentation=false
+    ninja
+}
+
+# BLFS: without XDG_RUNTIME_DIR, so that the tests make their own.
+CHECK() {
+    config_shell
+    env -u XDG_RUNTIME_DIR meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/wayland
+    drop_debug $DESTDIR/sw/wayland
+}

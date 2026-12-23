@@ -1,0 +1,100 @@
+# wland (github.com/pithings/wland, MPL-2.0 and MIT), a Wayland compositor
+# that runs in a web page: the windows of Unkernel's page (the user,
+# 2026-12-22: "Wayland compositor for try fluffy").  Two packages:
+#
+#   wland         the page's side, plain JavaScript modules and the
+#                 compositor's core as WebAssembly.  The page is the fluffy
+#                 repository's branch pages, its own source: wland/ there,
+#                 this package's files byte for byte (ci/unkernel-seed
+#                 checks the branch's copy against its world's:
+#                 ci/fluffyci/pinned.py's page).
+#   wland-relay   the guest's side, wlandr: the socket apps connect to, and
+#                 its link to the page, on vsock.  swctl add wland-relay on
+#                 Unkernel, and a Wayland app started from the next login
+#                 on opens a window in the page.
+#
+# In Unkernel's world, unkernel-world, which NEEDS both.  Native only: Zig
+# builds it, sw/zig, native only.
+if test -v CROSS
+then
+    echo "sw/wland: native only (Zig, sw/zig)" >&2
+    exit 1
+fi
+source fluffy-build
+
+# Upstream's newest tag, v0.1.0-261208-e72f4c9: a snapshot each, named by
+# its date and commit.
+VERSION=0.1.0
+
+ARCHIVES=(
+    e72f4c9c7577b7549a80096d028f5d255aa86df0 https://github.com/fluffy-linux/wland.git#refs/heads/fluffy/v$VERSION-261208-e72f4c9
+    a4354c3dd88d00d152a057dc2207baf092aa2655bf9fa20e139319b8739ea1a7 file://wland.strip.mjs
+    7db9f396ab38488ec3647c83d836ddcf24ef20fc6aa4f69b3286b120a99e401b file://wland-relay.nitro-wlandr
+)
+
+# Data for a browser: it NEEDS nothing.
+NEEDS=()
+
+PARTS=(relay)
+# wlandr itself is static, with no C library: its service's shell and
+# mkdir.
+RELAY_NEEDS=(
+    bash
+    coreutils
+)
+
+# node: the TypeScript stripped, and CHECK's tests of the page's side.
+BUILD_NEEDS=(
+    bash
+    coreutils
+    node
+    zig
+)
+
+# Zig's caches in the tree: CHECK runs on the published tree, whose
+# parent is read-only there.
+zig_build() {
+    export ZIG_GLOBAL_CACHE_DIR="$PWD/zig-cache" ZIG_LOCAL_CACHE_DIR="$PWD/zig-cache"
+    /sw/zig/bin/zig build "$@" -Dtarget="$HOSTTYPE"-linux -Doptimize=ReleaseSmall
+}
+
+# The relay alone, as the guest uses it: without the web server upstream's
+# has (-Dhttp: the page is reached on vsock) and without the compositor
+# hosted in the relay (-Dsession: ours is the page's).  The same build
+# writes lib/wland.wasm.  The target named: with none, Zig makes a binary
+# for the CPU it runs on.
+MAKE() {
+    zig_build -Dhttp=false -Dsession=false
+    node ../wland.strip.mjs lib page
+    cp lib/wland.wasm LICENSE page
+}
+
+# Upstream's unit tests (the core's and the relay's), and its tests of the
+# page's side that need no npm package, on the wasm built here, in node's
+# own process (--test-isolation=none: its test runner starts a file's
+# process by process.execPath, which is Fluffy's loader, not node:
+# sw/node).
+CHECK() {
+    local t tests=()
+    zig_build test
+    for t in client engine stream-link keymap clipboard dnd core-abi handles
+    do
+        tests+=(test/$t.test.ts)
+    done
+    node --test --test-isolation=none "${tests[@]}"
+}
+
+INSTALL() {
+    local d=$RELAY_DESTDIR/sw/wland-relay
+    mkdir -p $DESTDIR/sw/wland/share
+    cp -r page $DESTDIR/sw/wland/share/wland
+    install -vDm0755 zig-out/bin/wlandr $d/bin/wlandr
+    install -vDm0755 ../wland-relay.nitro-wlandr $d/etc/nitro/wlandr/run
+    # Where apps find the relay, for root's logins.
+    cat > $d/etc/profile << "PROFILE"
+if test "$UID" = 0
+then
+    export XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-0
+fi
+PROFILE
+}

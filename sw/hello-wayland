@@ -1,0 +1,69 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+# Upstream has no releases: master as it was on that day, our fork's tag
+# 0-20260414.
+VERSION=20260414
+
+# Wayland's "hello world" (emersion's): one window with a picture of a
+# cat in it, drawn into shared memory, on xdg-shell.  The smallest
+# program that shows a Wayland compositor works, as on Unkernel's page
+# (sw/wland; the user, 2026-12-22: "maybe someone wrote like a tiny
+# Wayland 'it's working' program").  Built straight from Fluffy's branch:
+# the tag and a commit of generated files (cat.h, which the Makefile makes
+# from cat.png with ImageMagick, which Fluffy hasn't).
+ARCHIVES=(
+    ca915279044c4c520b02b9002e71cd3399892719 https://github.com/fluffy-linux/hello-wayland.git#refs/heads/fluffy/0-$VERSION
+)
+
+NEEDS=(
+    glibc
+    # libwayland-client.
+    wayland
+)
+
+# wayland-protocols: xdg-shell.xml, which wayland's scanner turns into C.
+if test -v CROSS
+then
+    BUILD_NEEDS=(
+        "${NEEDS[@]}"
+        bash
+        binutils
+        coreutils-pass1
+        gcc
+        libgcc
+        linux-headers
+        make-pass1
+        pkgconf
+        wayland-protocols
+    )
+else
+    BUILD_NEEDS=(
+        "${NEEDS[@]}"
+        bash
+        binutils
+        coreutils
+        gcc
+        libgcc
+        linux-headers
+        make
+        pkgconf
+        wayland-protocols
+    )
+fi
+
+source drop.common
+
+MAKE() {
+    make CC=gcc
+}
+
+# No install target: the program (swbuild adds its LICENSE).
+INSTALL() {
+    install -vDm0755 hello-wayland $DESTDIR/sw/hello-wayland/bin/hello-wayland
+    drop_debug $DESTDIR/sw/hello-wayland
+}
