@@ -74,6 +74,12 @@
      with the disk.  Upstream's web demo's way (web/src/data.ts,
      data-worker.ts and boot.ts, MIT, Pooya Parsa).
 
+     A Wayland app the guest starts opens its window over the console
+     (windows.js), on a compositor of the page's, wland: wland/, the
+     fluffy repo's package wland (sw/wland) byte for byte, loaded when
+     the first app connects.  The power button's menu switches between
+     the windows and the console.
+
      The console's terminal is libghostty-vt (Ghostty's terminal core,
      MIT): ghostty-vt.wasm, beside this page, the fluffy repo's package
      ghostty-vt (sw/ghostty-vt) byte for byte, and vt.js, which reads its
@@ -183,6 +189,12 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #out, #cell { font-size: var(--font, 14px); }
 #kbd { position: absolute; left: 0; bottom: 0; width: 100%; height: 1.35em; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
 #cell { position: absolute; visibility: hidden; white-space: pre; }
+/* The guest's Wayland apps (windows.js), over the console and under the power button; and in its menu, the console and each window, the one in front marked. */
+#apps { position: fixed; inset: 0; z-index: 1; overflow: hidden; background: var(--bg); }
+#apps[hidden], #windows[hidden] { display: none; }
+#windows { border-top: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#windows button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#windows button[aria-checked="true"] { font-weight: bold; }
 /* The key row above a phone's keyboard: one line, scrolled sideways when it is wider than the screen. */
 #keys { display: flex; overflow-x: auto; scrollbar-width: none; border-top: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); touch-action: pan-x; }
 #keys[hidden] { display: none; }
@@ -192,12 +204,14 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 </head>
 <body>
 <button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><svg id="ring" aria-hidden="true" hidden><path class="track"/><path class="kfill" pathLength="100" stroke-dasharray="0 100"/><path class="fill" pathLength="100" stroke-dasharray="0 100"/></svg></button>
-<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span id="load-what">Loading the kernel</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button></div>
+<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span id="load-what">Loading the kernel</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button><div id="windows" role="group" aria-label="Windows" hidden></div></div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><div id="out"><div id="hist"></div><div id="screen"></div></div><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <div id="keys" hidden></div>
+<div id="apps" hidden></div>
 <script type="module">
 import { load } from "./vt.js";
+import { windows } from "./windows.js";
 // The seed's site, where seed.json is: Hugging Face's dataset at main, as
 // published at the end of every green build of main
 // (.buildkite/images.yml; the light lane's, unkernel-light/, as soon as a
@@ -764,8 +778,9 @@ async function session(mode, fn) {
 }
 const forget = () => session("readwrite", (s) => { s.clear(); });
 // What a session must have run on to resume here: this pin's seed, data
-// disk template, kernel and SDK.
-const ranOn = (pin) => JSON.stringify(["seed", "template", "kernel", "sdk"].map((k) => pin.manifest[k].sha256));
+// disk template, kernel and SDK; and the devices createKernel asks for
+// beyond those every session had (shm, since 2026-12-22).
+const ranOn = (pin) => JSON.stringify([...["seed", "template", "kernel", "sdk"].map((k) => pin.manifest[k].sha256), "shm"]);
 
 // The files sw.js kept (its cache CACHE, by content: pinned/<sha256>,
 // pinned/sdk-<tree>/...) that this pin doesn't name, deleted: a pin made
@@ -1226,6 +1241,8 @@ async function boot() {
 		// Files in and out (above); vm, once there is one: a guest runs
 		// neither before.
 		commands: { download: (c) => download(vm, c), upload: (c) => upload(vm, c) },
+		// The Wayland apps' buffers, read where they are (windows.js).
+		shm: true,
 	});
 	// A session saved here resumes, with its screen, if it ran on this
 	// pin; the SDK refuses it if the data disk was written after it (a tab
@@ -1295,6 +1312,7 @@ async function boot() {
 	const show = () => say(`${state}: ${was}${disk}.`, state === "Running" ? "green" : "yellow");
 	show();
 	let running = true;
+	const unwindow = windows(vm, { layer: item("apps"), list: item("windows"), phone, console: () => kbd.focus() });
 
 	// Suspending: the machine saved (vm.snapshot's commit, while the
 	// kernel waits at its snapshot point, its disks flushed), then held
@@ -1399,6 +1417,7 @@ async function boot() {
 	item("restart").addEventListener("click", () => ask("reboot"));
 	vm.exited.then((x) => {
 		running = false;
+		unwindow();
 		powered(false);
 		if (state === "Suspended") say("Suspended: saved in this browser; it resumes when the tab is shown.", "yellow");
 		else if (x.code === 2) {
