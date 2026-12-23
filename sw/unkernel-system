@@ -86,12 +86,31 @@ BUILD_NEEDS=("${NEEDS[@]}")
 # links in /run/kw/bin, made at boot, aren't on Fluffy's PATH, which the
 # profile sets.  What each does is the page's (its "Files in and out"):
 # a folder as a tar, the guest's.
+#
+# A cheat sheet at every login on the console (the user, 2026-12-23: "Can
+# we add a cheat sheet motd to fluffy unkernel"), for whoever opens the
+# page knowing nothing of Fluffy.  Printed by the profile, not login's
+# own message of the day: that is /etc/motd, the user's file, and login
+# reads no package's.  The words are the user's; no line is wider than a
+# phone held upright shows (45 columns).
 INSTALL() {
     local d=$DESTDIR/sw/unkernel-system/etc
     install -vdm0755 $d/getty
     echo root > $d/getty/hvc0.autologin
     echo xterm-256color > $d/getty/hvc0.term
-    echo 'export LANG=C.UTF-8' > $d/profile
+    cat > $d/profile << "EOF"
+export LANG=C.UTF-8
+if [[ $- == *i* ]]; then
+    printf '\n%s\n\n' "$(< /sw/unkernel-system/etc/motd)"
+fi
+EOF
+    cat > $d/motd << "EOF"
+Things to know:
+* Package management: `swctl`
+* Service management: `nitroctl`
+* Transfer files: `upload`, `download`
+* In-browser networking only supports `swctl`
+EOF
     install -vDm0755 unkernel-system.nitro-kwnet $d/nitro/kwnet/setup
     echo 'nameserver 10.0.2.3' > $d/resolv.conf
     install -vdm0755 $DESTDIR/sw/unkernel-system/bin
