@@ -79,8 +79,8 @@
      fluffy repo's package wland (sw/wland) byte for byte, loaded when
      the first app connects.  A window floats at its app's size, in a
      frame like any desktop's unless the app draws one (frames.js); on a
-     touch screen two fingers move and resize it and a tap of three
-     closes it too (gestures.js).  With a mouse the console stays in view
+     touch screen three fingers move and resize it and a tap of four
+     closes it (gestures.js), and a phone's frame is only a border.  With a mouse the console stays in view
      behind the windows; the power button's menu switches between the
      windows and the console, and brings a minimized one back.
 
@@ -194,12 +194,12 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #kbd { position: absolute; left: 0; bottom: 0; width: 100%; height: 1.35em; opacity: 0; pointer-events: none; resize: none; border: 0; padding: 0; caret-color: transparent; font-size: 16px; }
 #cell { position: absolute; visibility: hidden; white-space: pre; }
 /* The guest's Wayland apps (windows.js), over the console and under the power button; and in its menu, the console and each window, the one in front marked. */
-#apps { --title: 36px; --strip: 44px; position: fixed; inset: 0; z-index: 1; overflow: hidden; background: var(--bg); }
+#apps { --title: 0px; --strip: 44px; position: fixed; inset: 0; z-index: 1; overflow: hidden; background: var(--bg); }
 /* A window's frame (frames.js), around and behind what its app draws: 5px outside to resize by, then the border and the title bar.  A maximized window's title is the strip at the top, which has the power button too. */
 .frame { position: absolute; z-index: -1; inset: calc(-6px - var(--title)) -6px -6px; pointer-events: auto; cursor: default; touch-action: none; }
 .frame[hidden], [data-wland-fullscreen] > .frame { display: none; }
 .frame .box { container-type: inline-size; position: absolute; inset: 5px; cursor: default; background: var(--bg); border: 1px solid color-mix(in srgb, var(--fg) 25%, var(--bg)); border-radius: 8px 8px 0 0; box-shadow: 0 2px 8px color-mix(in srgb, #000 20%, transparent); }
-.frame .title { display: flex; align-items: center; height: var(--title); padding-left: 12px; color: var(--dim); border-radius: 7px 7px 0 0; overflow: hidden; }
+.frame .title { display: none; align-items: center; height: var(--title); padding-left: 12px; color: var(--dim); border-radius: 7px 7px 0 0; overflow: hidden; }
 .frame span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frame button { display: grid; place-items: center; width: 44px; height: 100%; padding: 0; color: inherit; background: none; border: 0; }
 .frame button:hover { background: color-mix(in srgb, var(--fg) 15%, transparent); }
@@ -210,11 +210,12 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 .frame.fixed .title { pointer-events: auto; }
 .frame .min, .frame .max, .frame.fixed .max { display: none; }
 .wland-window.maximized { --title: var(--strip); margin-top: var(--strip); }
-.wland-window.maximized .title { padding-right: 84px; }
+.wland-window.maximized .title { display: flex; padding-right: 84px; }
 .wland-window.maximized :is(.box, .title) { border-radius: 0; }
 /* With a mouse, the console is the desktop behind the windows. */
 @media (hover: hover) and (pointer: fine) {
 	#apps { --title: 30px; background: none; pointer-events: none; }
+	.frame .title { display: flex; }
 	.frame button { width: 36px; }
 	.frame .min, .frame:not(.fixed) .max { display: grid; }
 }

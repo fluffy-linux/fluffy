@@ -1,11 +1,10 @@
-// The windows' touch gestures (windows.js; the user, 2026-12-23: "It could
-// be very simple to start.  Like three finger tap closes, two fingers
-// resize/move").  One finger is the app's, or its title bar's:
+// The windows' touch gestures (windows.js; the user, 2026-12-23: "3 fingers
+// window move 4 finger tap closes").  One finger and two are the app's:
 //
-//   two fingers        move the window they are on, and resize it: the
-//                      left edge goes with the left finger, the right with
-//                      the right, top and bottom alike
-//   three, a tap       ask it to close
+//   three fingers      move the window they are on, and resize it: the
+//                      left edge goes with the leftmost finger, the right
+//                      with the rightmost, top and bottom alike
+//   four, a tap        ask it to close
 //
 // Fingers on none, on the window in front.  Apps decide their own sizes:
 // one of a single size only moves, about the fingers' middle.
@@ -15,10 +14,10 @@
 
 // Fingers this little further apart than they started (CSS pixels, each
 // way) only move the window: a move is never a slight resize.
-const SLOP = 16;
+const SPREAD = 32;
 // A tap: every finger down and up again within TAP_MS, none having gone
 // further than SLOP.
-const TAP_MS = 500;
+const TAP_MS = 500, SLOP = 16;
 
 // gestures(wl, layer, frames, front): layer's gestures, on wl()'s windows,
 // which frames moves; front() gives the window in front.  The answer stops
@@ -26,7 +25,7 @@ const TAP_MS = 500;
 export function gestures(wl, layer, frames, front) {
 	// The fingers down: pointer id -> where it is and where it started.
 	const fingers = new Map();
-	// What two fingers do to a window: which two, and its drag.
+	// What three fingers do to a window: which three, and its drag.
 	let g = null;
 	// Since the first finger: when it came, the most there were, whether
 	// this can still be a tap, and the window it is on.
@@ -48,7 +47,7 @@ export function gestures(wl, layer, frames, front) {
 	};
 	const follow = () => {
 		const { ids, from, drag } = g, now = where(ids);
-		const past = (d) => Math.sign(d) * Math.max(0, Math.abs(d) - SLOP);
+		const past = (d) => Math.sign(d) * Math.max(0, Math.abs(d) - SPREAD);
 		drag.to(now.x - from.x, now.y - from.y, past(now.w - from.w), past(now.h - from.h));
 	};
 	const release = () => { g?.drag.end(); g = null; };
@@ -67,8 +66,8 @@ export function gestures(wl, layer, frames, front) {
 		most = Math.max(most, fingers.size);
 		on ??= under(e.target) ?? null;
 		const ids = [...fingers.keys()];
-		if (ids.length === 2) hold(on ?? front(), ids);
-		else if (ids.length > 2) {
+		if (ids.length === 3) hold(on ?? front(), ids);
+		else if (ids.length > 3) {
 			wl().input.grab(e.pointerId);
 			release();
 		}
@@ -86,7 +85,7 @@ export function gestures(wl, layer, frames, front) {
 		if (e.type === "pointercancel") tap = false;
 		if (g?.ids.includes(e.pointerId)) release();
 		if (fingers.size || !wl()) return;
-		if (tap && most === 3 && e.timeStamp - since < TAP_MS) {
+		if (tap && most === 4 && e.timeStamp - since < TAP_MS) {
 			const w = on ?? front();
 			if (w) wl().engine.close(w.conn, w.surface);
 		}

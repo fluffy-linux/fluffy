@@ -7,8 +7,9 @@
 // the window, double-clicked to maximize it, and its buttons, minimize,
 // maximize and close.  The border's outside resizes, by its edges and
 // corners.  With a finger for a pointer (index.html's CSS decides, by
-// `pointer` and `hover`, as they are at the moment) the title bar is
-// taller and has only close; two fingers resize (gestures.js).
+// `pointer` and `hover`, as they are at the moment) the frame is the border
+// alone, and three or four fingers do the rest (gestures.js); only a
+// maximized window has a title there, in the power button's strip.
 //
 // Only a window whose app draws no frame gets one: an app that lets the
 // compositor draw it says so (xdg-decoration: Qt, foot, SDL, Chromium), and
