@@ -1075,7 +1075,12 @@ static int same_text(const char *a, const char *b)
  * restart), one line counting them and naming the fix (the user,
  * 2026-12-18):
  *     3 services pending restart: 'nitroctl list' to list, 'nitroctl restart-pending' to restart
- * and the outcome of a change committed but not live, as before.  Errors
+ * Before it, when an added package has an etc/profile, which only a login
+ * shell reads, as it starts, one line naming the package and what to do
+ * (the user, 2026-12-23: "Better to tell users there's an environment
+ * variable change after software installation and what to do"):
+ *     foo sets environment variables: 'logout' to apply
+ * Last, the outcome of a change committed but not live, as before.  Errors
  * and refusals are as they were.
  *
  * The packages before and after a change: each one's image (its line's
@@ -1138,9 +1143,10 @@ static long long pkg_size(const struct pkgs *p, const char *name)
 /* said_changes: the lines of what the change did, before to after; 0
  * when it changed no package (the command says its no-op). */
 static int change_removed;
+static struct fl_strv added;
 static int said_changes(void)
 {
-    struct fl_strv bn = { 0 }, an = { 0 }, added = { 0 }, removed = { 0 }, upgraded = { 0 };
+    struct fl_strv bn = { 0 }, an = { 0 }, removed = { 0 }, upgraded = { 0 };
     long long net = 0;
     char h[32];
     fl_map_keys(&before.src, &bn);
@@ -1174,12 +1180,23 @@ static int said_changes(void)
     return 1;
 }
 
-/* said_after: the services still on the tree before, after a change that
- * removed or upgraded went live: those nitroctl list marks "(pending
- * restart)", whose process's /sw is not nitro's (nitro tells, as only
- * root may look); then the outcome a change's go_live left (not live). */
+/* said_after: after a change that went live, the added packages whose
+ * environment variables an open shell lacks (an etc/profile, in PID 1's
+ * tree); after one that removed or upgraded, the services still on the
+ * tree before: those nitroctl list marks "(pending restart)", whose
+ * process's /sw is not nitro's (nitro tells, as only root may look); then
+ * the outcome a change's go_live left (not live). */
 static void said_after(void)
 {
+    struct fl_strv sets = { 0 };
+    for (size_t i = 0; change_live && i < added.n; i++) {
+        char *profile = xasprintf("/proc/1/root/sw/%s/etc/profile", added.v[i]);
+        if (is_file(profile))
+            fl_strv_add(&sets, added.v[i]);
+        free(profile);
+    }
+    if (sets.n)
+        say("%s %s environment variables: 'logout' to apply", fl_strv_join(&sets, ", "), sets.n == 1 ? "sets" : "set");
     if (change_live && change_removed) {
         static const char mark[] = " (pending restart)";
         char *out = NULL, *argvl[] = { "nitroctl", "list", NULL };
