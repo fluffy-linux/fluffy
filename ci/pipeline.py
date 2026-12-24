@@ -175,11 +175,14 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fluffyci.plan  # noqa: E402
 from fluffyci import fatal, world  # noqa: E402
 
-# A step builds or checks one package: the slowest, check-gcc, takes about
-# an hour on gha's runners, so a step at twice that is wedged.  A job that
-# times out ends with exit status -1, as one whose agent was lost does, and
-# both are retried.
+# A job that times out ends with exit status -1, as one whose agent was
+# lost does: both are retried.
 RETRY = {"automatic": [{"exit_status": -1, "limit": 2}]}
+# A step builds or checks one package.  The slowest is llvm's build with an
+# empty compile cache, about 140 minutes on an x86_64 runner (worked out: a
+# kernel takes 2.3 times as long there as on the PC where llvm's took 56),
+# so a step past this is wedged.
+STEP_MINUTES = 240
 UPLOAD = 500  # steps an upload at most: Buildkite's 500 jobs an upload
 SIGNING_KEY_NAME = "toushun.fstab"  # the world's key, etc/sw/toushun.fstab.pub
 QUOTA = 4000  # jobs a build at most, retries included: Buildkite's
@@ -274,7 +277,7 @@ class Steps:
 
     def step(self, key, command, deps=(), **more):
         s = {"label": self.prefix + key, "key": self.key(self.prefix + key), "command": literal(command),
-             "timeout_in_minutes": 120, **more, "retry": RETRY}
+             "timeout_in_minutes": STEP_MINUTES, **more, "retry": RETRY}
         if deps:
             s["depends_on"] = [self.key(self.prefix + d) for d in deps]
         return self.queued(s, self.queue)
@@ -461,7 +464,7 @@ class Steps:
             # machine-world's publish) and every other end state's publish.
             after = [self.end_key(end, "publish") for end in ends if end != "machine-world"]
             if "machine-world" in ends:
-                out.append(self.step("install-test", self.cmd + " install-test", ["publish"], timeout_in_minutes=45,
+                out.append(self.step("install-test", self.cmd + " install-test", ["publish"], timeout_in_minutes=90,
                                      artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world",
                                                      "install-test/*.sh", "install-test/*/*.log",
                                                      "install-test/*/grub.cfg"]))

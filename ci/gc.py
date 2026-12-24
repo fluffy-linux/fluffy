@@ -28,7 +28,7 @@ The binary cache's garbage collector.  It keeps:
   - anything created or tagged in the last D (3) days: a running or recent
     build's .built, .checked and .tree images, and worlds of other branches
     while they are new.  Three days is far longer than a build (a step's
-    limit is 2 hours, ci/pipeline.py's) and leaves a failed build's images
+    limit is 4 hours, ci/pipeline.py's) and leaves a failed build's images
     for the fix that follows it, over a weekend.
 and deletes every other version of the package (an OCI manifest and its
 tags; GitHub then drops the blobs no version uses).  GHCR can't delete a

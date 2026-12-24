@@ -207,11 +207,14 @@ sudo chmod 600 /run/fluffy-ci/ghcr-token
 # waits 15 idle minutes for the next build: its root and its images
 # (/mnt/ci) serve that build too, which a fresh runner would provision,
 # bootstrap and fetch again (the memo of tags found serves one build: see
-# ci/step).  The run ends then, or at the latest at the job's 350-minute
-# limit.  A job cancelled, or past its step's limit, has five minutes
-# between SIGTERM and SIGKILL (the agent's own: 10 s): a build step keeps
-# its compile cache in them (ci/step's cache_build).
-agent_env=() agent_flags=(--disconnect-after-idle-timeout 900 --cancel-signal-timeout 300s)
+# ci/step).  The run ends then, or after the job it has at 195 minutes: at
+# 350 (.github/workflows/buildkite-agent.yml) GitHub ends it under
+# whatever step it runs, and llvm's build can take 140.  The scaler starts
+# another within 10 minutes.  A job cancelled, or past its step's limit,
+# has five minutes between SIGTERM and SIGKILL (the agent's own: 10 s): a
+# build step keeps its compile cache in them (ci/step's cache_build).
+agent_env=()
+agent_flags=(--disconnect-after-idle-timeout 900 --disconnect-after-uptime 11700 --cancel-signal-timeout 300s)
 # A checkout the agent's user can clean: steps run swbuild and the cache
 # as root, which write the store (work/sw) in the checkout, and the agent
 # (not root) cleans the checkout before each job; a job that left root's
