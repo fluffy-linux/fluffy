@@ -286,15 +286,17 @@ def publish(reg, packages, the_plan, native, hold, out):
 
 def world_rows(packages, targets):
     """A native world's rows: packages (plan_rows), in order, but a part
-    outside the NEEDS closure of targets (the rows' X-fluffy.needs), a
-    build-only part, which nothing a system installs NEEDS.  Every other
-    package stays, a part NEEDed or not: so the manifest is closed under
-    NEEDS, as a system installs it.  A mirror of common.sh's needs_closure
-    (NOTES, "One closure, in common.sh") for a native plan alone, which
-    has no -passN build: a -passN NEED (a cross plan's, which needs_closure
-    -f reads as its final) is refused, not read some other way."""
+    that neither targets nor any package kept NEEDS (the rows'
+    X-fluffy.needs), a build-only part.  Every recipe's own package stays,
+    NEEDed or not, and with it what it NEEDS: so the manifest is closed
+    under NEEDS, as a system installs it (llvm, in Unkernel's light world
+    only to build the kernel, brings its part llvm-lib).  A mirror of
+    common.sh's needs_closure (NOTES, "One closure, in common.sh") for a
+    native plan alone, which has no -passN build: a -passN NEED (a cross
+    plan's, which needs_closure -f reads as its final) is refused, not
+    read some other way."""
     by = {p["name"]: p for p in packages}
-    closure, todo = set(), list(targets)
+    closure, todo = set(), [*targets, *(p["name"] for p in packages if p["part"] is None)]
     while todo:
         n = todo.pop()
         if n in closure:

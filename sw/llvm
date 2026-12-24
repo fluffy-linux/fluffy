@@ -1,12 +1,11 @@
-# Native only: LLVM's clang is one of Unkernel's build tools (it
-# compiles Unkernel's kernel to wasm64), built by aarch64's native build
-# for unkernel-world (CI, .buildkite/pipeline.yml); no cross build makes it.
+# LLVM: Mesa's and Rust's code generator (its shared library), and
+# Unkernel's clang (it compiles Unkernel's kernel to wasm64).
 if test -v CROSS
 then
-    echo "sw/llvm: native only (Unkernel's build tools)" >&2
-    exit 1
+    source cross-build
+else
+    source fluffy-build
 fi
-source fluffy-build
 
 VERSION=22.1.8
 
@@ -22,7 +21,11 @@ ARCHIVES=(
     77395326a494a1a835a6fde68ae55b83fa14a1a0 https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-$VERSION
 )
 
-NEEDS=(
+# llvm-lib: libLLVM.so, all that Mesa and rustc load, a sixth of the whole
+# (the rest is clang, the tools, and the static libraries).
+PARTS=(lib)
+
+LIB_NEEDS=(
     glibc
     libffi
     libgcc
@@ -30,6 +33,17 @@ NEEDS=(
     zlib
 )
 
+NEEDS=(
+    glibc
+    libffi
+    libgcc
+    libstdcpp
+    llvm-lib
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
 BUILD_NEEDS=(
     bash
     binutils
@@ -56,8 +70,8 @@ source drop.common
 
 # BLFS's build, with four differences:
 # - the prefix, /sw/llvm;
-# - WebAssembly, not AMDGPU, beside the host's target: Unkernel's kernel
-#   is wasm64, and AMDGPU's user is Mesa, which Fluffy doesn't have;
+# - WebAssembly beside BLFS's targets (the host's, and AMDGPU for Mesa's
+#   radeonsi): Unkernel's kernel is wasm64;
 # - no compiler-rt (LLVM_ENABLE_RUNTIMES), and no /etc/clang/clang.cfg
 #   making -fstack-protector-strong clang's default: compiler-rt is built
 #   by the clang just built, for this machine, and clang's driver doesn't
@@ -76,7 +90,7 @@ MAKE() {
         -D LLVM_BUILD_LLVM_DYLIB=ON \
         -D LLVM_LINK_LLVM_DYLIB=ON \
         -D LLVM_ENABLE_RTTI=ON \
-        -D LLVM_TARGETS_TO_BUILD="host;WebAssembly" \
+        -D LLVM_TARGETS_TO_BUILD="host;AMDGPU;WebAssembly" \
         -D LLVM_ENABLE_PROJECTS=clang \
         -D LLVM_BINUTILS_INCDIR=/sw/binutils/include \
         -D LLVM_INCLUDE_BENCHMARKS=OFF \
@@ -102,6 +116,13 @@ CHECK() {
 INSTALL() {
     DESTDIR=$DESTDIR ninja -C llvm/build install
     test -x $DESTDIR/sw/llvm/bin/FileCheck
+    # libLLVM.so.22.1 is the part's.  LLVM's CMake files and llvm-config
+    # name it in LLVM's own lib: a link there.
+    install -d $LIB_DESTDIR/sw/llvm-lib/lib
+    mv $DESTDIR/sw/llvm/lib/libLLVM.so.*.* $LIB_DESTDIR/sw/llvm-lib/lib
+    local lib=$(cd $LIB_DESTDIR/sw/llvm-lib/lib && echo libLLVM.so.*)
+    ln -s ../../llvm-lib/lib/$lib $DESTDIR/sw/llvm/lib/$lib
     drop_docs $DESTDIR/sw/llvm
     drop_debug $DESTDIR/sw/llvm
+    drop_debug $LIB_DESTDIR/sw/llvm-lib
 }
