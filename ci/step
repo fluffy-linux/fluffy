@@ -249,7 +249,7 @@ if test -v CROSS
 then
     env+=("CROSS=$CROSS")
 fi
-cache=BUILDKITE,BUILDKITE_BRANCH,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY,FLUFFY_CI_ROUND,FLUFFY_CI_LIGHT
+cache=BUILDKITE,BUILDKITE_BRANCH,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,FLUFFY_VERIFY,FLUFFY_CI_ROUND
 verify=""
 if test "${FLUFFY_VERIFY:-}" == "1"
 then
@@ -303,6 +303,28 @@ cleanup() {
     rm -rf "$tmp" "$worlds_kept.$$" "${plan_file:+$plan_file.$$}" "${targets_file:+$targets_file.$$}" "${round_plan_file:+$round_plan_file.$$}"
 }
 trap cleanup EXIT
+
+# cache_build ARGS: ci/cache.py ARGS, as root, a build with its compile
+# cache.  A cancelled build, or a step past its limit, sends this shell
+# SIGTERM, which it may not send root's process itself: passed on to it,
+# and its end waited for, so that it can keep what has compiled
+# (swbuild_kept) before the agent's SIGKILL.  bash runs a trap only when it
+# isn't waiting for a command of its own, so cache.py runs beside it; its
+# process id is the shell's that becomes it.
+cache_build() {
+    local pid status=0 stopped=""
+    sudo --preserve-env="$cache" "${env[@]}" bash -c 'echo "$$" > "$0"; exec "$@"' "$tmp/cache.pid" python3 -I ci/cache.py "$@" &
+    pid=$!
+    trap 'stopped=1; sudo kill -TERM "$(< "$tmp/cache.pid")"' TERM
+    wait "$pid" || status=$?
+    if test -n "$stopped"
+    then
+        status=0
+        wait "$pid" || status=$?
+    fi
+    trap - TERM
+    return "$status"
+}
 
 # took PART: how long PART took since the last part (or the start), a
 # line said as each part ends, "ci/step: PART: T s": where a step's time
@@ -1002,7 +1024,7 @@ build)
     took bootstrap
     as_fstab
     took fstab
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py build "${wargs[@]}" "$recipe"
+    cache_build build "${wargs[@]}" "$recipe"
     took cache.py
     if test -n "$verify"
     then
@@ -1221,7 +1243,7 @@ converge-build)
     took bootstrap
     as_fstab
     took fstab
-    sudo --preserve-env="$cache" "${env[@]}" python3 -I ci/cache.py converge "${wargs[@]}" "$recipe"
+    cache_build converge "${wargs[@]}" "$recipe"
     took cache.py
     # Its rows of this round, its own and its parts', for the steps of
     # the round that mount them.

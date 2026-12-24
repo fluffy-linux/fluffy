@@ -1,4 +1,4 @@
-# The binary cache's weekly garbage collection (ci/gc.py; the schedule is
+# The binary cache's daily garbage collection (ci/gc.py; the schedule is
 # the infra repository's terraform/buildkite.tf, pipeline gc).  On
 # the gha queue: its agents' FLUFFY_CACHE_TOKEN_FILE is the job's
 # GITHUB_TOKEN, which may delete the package's versions (the fluffy
@@ -6,10 +6,10 @@
 # builds' lock (the fluffy pipeline's concurrency group fluffy/ci, as its
 # lock and unlock steps: a group runs its jobs in the order they were
 # made), so it starts once the build running is done, and a build pushed
-# meanwhile waits for it: no build ever runs beside it.  A weekly run
-# took 17 minutes (982 deletes, 2026-12-06; the first, a backlog of
-# 4681, 82); 60 at most, so a run that goes wrong can't hold the builds
-# for long, and what one leaves the next finishes.  It checks each
+# meanwhile waits for it: no build ever runs beside it.  It lists every
+# version (some minutes), then deletes one a second for 60 minutes at
+# most, so a run that goes wrong can't hold the builds for long, and what
+# one leaves the next finishes.  It checks each
 # world manifest's signature with signify, which provisioning installs on
 # every agent (the infra repository's provision/provision.sh).
 agents:
@@ -20,6 +20,6 @@ steps:
     command: |
       set -euo pipefail
       sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE python3 -I ci/gc.py --apply --max-minutes 60
-    timeout_in_minutes: 75
+    timeout_in_minutes: 90
     concurrency: 1
     concurrency_group: "fluffy/ci"

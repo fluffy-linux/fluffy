@@ -44,6 +44,13 @@ def recipe_tag(recipe, kind=None, part=None):
     return name if kind is None else f"{name}.{kind}"
 
 
+def cache_tag(branch, arch, mode, name):
+    """The moving tag of the compile cache of name's builds on branch, of
+    arch and mode (cross, native): ci/cache.py moves it at the end of each,
+    ci/gc.py keeps it while a kept world has name."""
+    return f"cache.{branch}.{arch}.{mode}.{name}"
+
+
 def epoch(s):
     if not s:
         return None

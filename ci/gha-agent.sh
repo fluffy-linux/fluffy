@@ -208,8 +208,10 @@ sudo chmod 600 /run/fluffy-ci/ghcr-token
 # (/mnt/ci) serve that build too, which a fresh runner would provision,
 # bootstrap and fetch again (the memo of tags found serves one build: see
 # ci/step).  The run ends then, or at the latest at the job's 350-minute
-# limit.
-agent_env=() agent_flags=(--disconnect-after-idle-timeout 900)
+# limit.  A job cancelled, or past its step's limit, has five minutes
+# between SIGTERM and SIGKILL (the agent's own: 10 s): a build step keeps
+# its compile cache in them (ci/step's cache_build).
+agent_env=() agent_flags=(--disconnect-after-idle-timeout 900 --cancel-signal-timeout 300s)
 # A checkout the agent's user can clean: steps run swbuild and the cache
 # as root, which write the store (work/sw) in the checkout, and the agent
 # (not root) cleans the checkout before each job; a job that left root's

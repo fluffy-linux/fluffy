@@ -21,6 +21,10 @@ The binary cache's garbage collector.  It keeps:
     world's place among the N;
   - the indexes joining a commit's worlds (commit-<commit>, and the
     branch's, <branch>: ci/promote.py --join) that name a root;
+  - the compile cache of each package of a root (registry.cache_tag: the
+    branch's, of the root's architecture and mode), however old: its one
+    tag moves at every build of the package, passed or not.  A package no
+    root has any more, its cache goes with its images;
   - anything created or tagged in the last D (3) days: a running or recent
     build's .built, .checked and .tree images, and worlds of other branches
     while they are new.  Three days is far longer than a build (a step's
@@ -213,7 +217,7 @@ def options():
 
 
 def roots_of(reg, vers, manifests, tmp, branch, keep):
-    """The roots, {digest: (mode, commit, fstab file)}: per mode and
+    """The roots, {digest: (mode, architecture, commit, fstab file)}: per mode and
     platform, the branch's keep newest vetted worlds (every row's
     recipe vetted) and the one its moving tag names.  A world is a
     platform's by its commit's tag (its header doesn't say)."""
@@ -236,13 +240,13 @@ def roots_of(reg, vers, manifests, tmp, branch, keep):
         if not k:
             continue
         if moving.get(k) == digest:
-            roots[digest] = (mode, rev, f)
+            roots[digest] = (mode, world.PLATFORMS[k[1]][1], rev, f)
         if wbranch != branch or kind_n.get(k, 0) >= keep:
             continue
         if not all(row["recipe"] in vetted for row in fstab.lines(f)):
             unvetted[k] = unvetted.get(k, 0) + 1
             continue
-        roots[digest] = (mode, rev, f)
+        roots[digest] = (mode, world.PLATFORMS[k[1]][1], rev, f)
         kind_n[k] = kind_n.get(k, 0) + 1
     for k in kinds:
         t = ", and the one its tag names" if moving.get(k) else ""
@@ -266,10 +270,11 @@ def joined(reg, vers, manifests, roots, branch):
     return out
 
 
-def recipes_of(roots):
-    """The recipe checksums the roots' rows name (fluffyci.fstab)."""
-    keep_chk, keep_img = set(), set()
-    for digest, (mode, rev, f) in roots.items():
+def named_by(roots, branch):
+    """What the roots' rows name (fluffyci.fstab): the recipe checksums,
+    and the tags of their packages' compile caches."""
+    keep_chk, keep_img, keep_cache = set(), set(), set()
+    for mode, arch, rev, f in roots.values():
         what, rows = f"world.{rev} ({mode})", fstab.lines(f)
         for row in rows:
             if not row["recipe"]:
@@ -278,16 +283,17 @@ def recipes_of(roots):
                 fatal(f"gc: {what} has a row without an image checksum: {row['source']}")
             keep_chk.add(row["recipe"])
             keep_img.add(row["image"])
+            keep_cache.add(registry.cache_tag(branch, arch, mode, row["package"]))
         if not rows:
             fatal(f"gc: {what} has no rows")
     log(f"gc: the kept worlds name {len(keep_chk)} recipes, {len(keep_img)} images")
-    return keep_chk
+    return keep_chk, keep_cache
 
 
-def doomed(vers, roots, keep_chk, grace_days, apply, branch):
+def doomed(vers, roots, keep_chk, keep_cache, grace_days, apply, branch):
     """The ids of the versions to delete: neither a root (or an index of
-    one), nor tagged for a recipe the roots name, nor of the last
-    grace_days days; each printed, and counted by its tags' kinds."""
+    one), nor tagged for a recipe the roots name or as the compile cache
+    of a package of theirs, nor of the last grace_days days; each printed, and counted by its tags' kinds."""
     cutoff = int(time.time()) - grace_days * 86400
     n_tags = n_root = n_recent = n_del = n_del_untagged = n_del_tags = 0
     del_kind, vetted_chk, todo = {}, set(), []
@@ -295,6 +301,8 @@ def doomed(vers, roots, keep_chk, grace_days, apply, branch):
         kept = "root" if digest in roots else ""
         for tag in ts:
             n_tags += 1
+            if tag in keep_cache:
+                kept = "root"
             m = RECIPE_TAG.fullmatch(tag)
             if m and m.group(1) in keep_chk:
                 kept = "root"
@@ -317,6 +325,8 @@ def doomed(vers, roots, keep_chk, grace_days, apply, branch):
                 kind = "world"
             elif m := RECIPE_TAG.fullmatch(tag):
                 kind = m.group(3) or "vetted"
+            elif tag.startswith("cache."):
+                kind = "cache"
             else:
                 kind = "other"
             del_kind[kind] = del_kind.get(kind, 0) + 1
@@ -326,7 +336,7 @@ def doomed(vers, roots, keep_chk, grace_days, apply, branch):
     if missing > 0:
         log(f"gc: {missing} of the kept recipes have no vetted image in the cache")
     kinds = "".join(f", {k} {del_kind[k]}" for k in
-                    ("vetted", "built", "checked", "tree", "world", "other") if k in del_kind)
+                    ("vetted", "built", "checked", "tree", "world", "cache", "other") if k in del_kind)
     log(f"gc: {len(vers)} versions, {n_tags} tags: kept {n_root + n_recent} "
         f"({n_root} by the worlds kept, {n_recent} of the last {grace_days} days)")
     log(f"gc: {'deleting' if apply else 'would delete'} {n_del} versions ({n_del_untagged} untagged), {n_del_tags} tags{kinds}")
@@ -355,10 +365,10 @@ def main():
                 fatal(f"gc: no world manifest of {a.branch} in the cache: nothing deleted "
                       f"(it would keep only the last {a.grace_days} days)")
             log(f"gc: no world manifest of {a.branch} in the cache: --apply would refuse")
-        keep_chk = recipes_of(roots)
+        keep_chk, keep_cache = named_by(roots, a.branch)
         indexes = joined(reg, vers, manifests, roots, a.branch)
 
-    todo = doomed(vers, {**roots, **dict.fromkeys(indexes)}, keep_chk, a.grace_days, a.apply, a.branch)
+    todo = doomed(vers, {**roots, **dict.fromkeys(indexes)}, keep_chk, keep_cache, a.grace_days, a.apply, a.branch)
     if not a.apply or not todo:
         return
     section("DELETE")
