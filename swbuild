@@ -698,10 +698,11 @@ has_id() {
 # what a build needs that the root lacks: its users and groups, and hosts,
 # protocols and services, which glibc reads at those paths (libstdc++'s
 # resolver tests look up localhost/http).  A system's own come from
-# /sw/*/etc; a build's /sw holds only its BUILD_NEEDS.  And the host's
-# resolv.conf, a copy, whatever the root's is: PREPARE fetches the
-# sources in the root (build_in_root), on the host's network (a phase
-# after it has none: sandbox_ns).
+# /sw/*/etc; a build's /sw holds only its BUILD_NEEDS.  A machine-id, which
+# a system makes at its first boot and GLib's D-Bus tests read: the same in
+# every build.  And the host's resolv.conf, a copy, whatever the root's is:
+# PREPARE fetches the sources in the root (build_in_root), on the host's
+# network (a phase after it has none: sandbox_ns).
 mount_chroot_etc() {
     local chroot_etc="$FLUFFY/run/.chroot-etc"
     mkdir "$chroot_etc"
@@ -789,6 +790,11 @@ snmp            161/udp
 https           443/tcp
 https           443/udp
 EOF
+    fi
+
+    if ! has_file machine-id
+    then
+        printf '%s\n' 0123456789abcdef0123456789abcdef > "$chroot_etc/machine-id"
     fi
 
     if test -f /etc/resolv.conf
