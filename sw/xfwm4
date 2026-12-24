@@ -1,0 +1,94 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.0
+
+# Xfce's window manager, as BLFS 13.1-systemd builds it.  Built straight from
+# Fluffy's branch (upstream's tag and the generated files a release tarball
+# has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    3b30f0dbb1db886cab04fb9354d57743d617edb2 https://github.com/fluffy-linux/xfwm4.git#refs/heads/fluffy/xfwm4-$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    harfbuzz
+    libice
+    libsm
+    pango
+    libepoxy
+    libwnck
+    libx11
+    libxcomposite
+    libxdamage
+    libxext
+    libxfce4ui
+    libxfce4util
+    libxfixes
+    libxi
+    libxinerama
+    libxpresent
+    libxrandr
+    libxrender
+    libxres
+    startup-notification
+    xfconf
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    wayland
+    xorgproto
+)
+
+# Its translations but English, in the build-only part xfwm4-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfwm4 \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/xfwm4/share/locale $LANG_DESTDIR/sw/xfwm4-lang/share/locale
+    drop_docs $DESTDIR/sw/xfwm4
+    drop_debug $DESTDIR/sw/xfwm4
+    drop_la $DESTDIR/sw/xfwm4
+}

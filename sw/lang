@@ -25,9 +25,15 @@ source languages.common
 # The packages with translations, each with its part <pkg>-lang: a
 # recipe that gains translations is added here.
 TRANSLATED=(
-    acl attr bash binutils bison coreutils diffutils e2fsprogs findutils
-    flex gawk gcc gdbm gettext git grep grub kbd libstdcpp m4 make p11-kit
-    procps-ng psmisc sed shadow tar texinfo util-linux vim xz
+    acl at-spi2-core attr bash binutils bison coreutils diffutils
+    e2fsprogs exo findutils flex fontconfig garcon gawk gcc gdbm
+    gdk-pixbuf gettext git glib gnutls grep grub
+    gsettings-desktop-schemas gstreamer gtk3 iso-codes kbd libstdcpp
+    libwnck libxfce4ui libxfce4util libxfce4windowing m4 make
+    p11-kit procps-ng psmisc sed shadow shared-mime-info tar texinfo
+    thunar thunar-volman tumbler util-linux vim vte xfce4-appfinder
+    xfce4-notifyd xfce4-panel xfce4-session xfce4-settings
+    xfce4-terminal xfconf xfdesktop xfwm4 xkeyboard-config xz
 )
 PARTS=()
 NEEDS=()
@@ -90,8 +96,8 @@ lang_sort() {
 }
 
 # Each pack: its language's locales, as glibc-locales has them, and its
-# catalogs, glibc's and every package's; a language of the list with no
-# locale fails the build (glibc and the list have drifted).  Then the
+# catalogs, glibc's and every package's; a language of the list with
+# neither fails the build (the packages and the list have drifted).  Then the
 # licence notices of every package that gave a pack files (glibc's
 # included), each at licenses/<pkg>/ in the pack: the files at the root
 # of that package's part, where swbuild puts a package's notices.
@@ -99,19 +105,18 @@ INSTALL() {
     local -A gave=()
     local p part language destdir notice
     lang_sort glibc glibc-locales lib/locale
-    for language in "${LANGUAGES[@]}"
-    do
-        destdir=${language^^}_DESTDIR
-        if ! test -d ${!destdir}/sw/lang-$language/lib/locale
-        then
-            echo "lang: sw/languages.common has $language, which no locale of glibc-locales is in" >&2
-            return 1
-        fi
-    done
     lang_sort glibc glibc-locales share/locale
     for p in "${TRANSLATED[@]}"
     do
         lang_sort $p $p-lang share/locale
+    done
+    for language in "${LANGUAGES[@]}"
+    do
+        if ! test -v "gave[$language]"
+        then
+            echo "lang: sw/languages.common has $language, which no locale or catalog is in" >&2
+            return 1
+        fi
     done
     for language in "${!gave[@]}"
     do

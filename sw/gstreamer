@@ -1,0 +1,81 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.28.6
+
+# Plays, records and converts sound and video, through plugins: here its core
+# alone, which libcanberra plays sounds with, as BLFS 13.1-systemd builds it.
+# From Fluffy's branch: upstream's tag, without its submodule.  The repository
+# holds every plugin package too, each under subprojects.
+ARCHIVES=(
+    a432af3c7eaf6cd3c0c8deccb8da91ec4996d4ba https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    bison
+    coreutils
+    diffutils
+    flex
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+# Its translations but English, in the build-only part gstreamer-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    cd subprojects/gstreamer
+    # ptp-helper, the clock shared over a network, is Rust; BLFS leaves it
+    # optional.
+    meson setup build \
+        --prefix=/sw/gstreamer \
+        --buildtype=release \
+        -D gst_debug=false \
+        -D ptp-helper=disabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C subprojects/gstreamer/build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C subprojects/gstreamer/build install
+    # These two read plugins to write their documentation.
+    rm $DESTDIR/sw/gstreamer/libexec/gstreamer-1.0/gst-{hotdoc-plugins-scanner,plugins-doc-cache-generator}
+    split_lang $DESTDIR/sw/gstreamer/share/locale $LANG_DESTDIR/sw/gstreamer-lang/share/locale
+    drop_docs $DESTDIR/sw/gstreamer
+    drop_debug $DESTDIR/sw/gstreamer
+}

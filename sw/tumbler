@@ -1,0 +1,71 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.2
+
+# Makes the pictures of files Thunar shows, a D-Bus service, as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's tag
+# and the generated files a release tarball has): swbuild fetches the pinned
+# commit.
+ARCHIVES=(
+    436c78f385767a90c2c0f2e02f9f906e1a5e3d0a https://github.com/fluffy-linux/tumbler.git#refs/heads/fluffy/tumbler-$VERSION
+)
+
+NEEDS=(
+    freetype
+    gdk-pixbuf
+    glib
+    glibc
+    libpng
+    libxfce4util
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+# Its translations but English, in the build-only part tumbler-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/tumbler \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/tumbler/share/locale $LANG_DESTDIR/sw/tumbler-lang/share/locale
+    drop_docs $DESTDIR/sw/tumbler
+    drop_debug $DESTDIR/sw/tumbler
+    drop_la $DESTDIR/sw/tumbler
+}

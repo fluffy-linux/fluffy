@@ -1,0 +1,62 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.8.8
+
+# Sends notifications, with notify-send, as BLFS 13.1-systemd builds it.  From
+# Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    8b35b6b74e4af71a20b024330b71ce0daf6c022f https://github.com/fluffy-linux/libnotify.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    gdk-pixbuf
+    glib
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # Its tests want GTK 4.
+    meson setup build \
+        --prefix=/sw/libnotify \
+        --buildtype=release \
+        -D gtk_doc=false \
+        -D man=false \
+        -D tests=false
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libnotify
+    drop_debug $DESTDIR/sw/libnotify
+}

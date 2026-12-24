@@ -1,0 +1,71 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.18.4
+
+# The 2D drawing library, as BLFS 13.1-systemd builds it.  From Fluffy's
+# branch: upstream's tag, and cairo-trace's shell and its library's name.
+ARCHIVES=(
+    6505d8460b7f2a24bd2ea09b9feb405b9d914159 https://github.com/fluffy-linux/cairo.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    # cairo-trace
+    bash
+    coreutils
+    fontconfig
+    freetype
+    glib
+    glibc
+    libpng
+    libx11
+    libxcb
+    libxext
+    libxrender
+    pixman
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/cairo \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D spectre=disabled \
+        -D symbol-lookup=disabled \
+        -D tests=disabled
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/cairo
+    drop_debug $DESTDIR/sw/cairo
+}

@@ -1,0 +1,52 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=46.2
+
+# The full-colour icons that Adwaita had until version 41, as a theme of
+# their own, AdwaitaLegacy.  Adwaita looks in it for a name that it no longer
+# has itself, and Xfce's menu uses such names.  BLFS hasn't got it: it is
+# GNOME's only release, built as adwaita-icon-theme is.  From Fluffy's
+# branch: upstream's tag.
+ARCHIVES=(
+    7642b102c4a7c4088f170f548ae37960f2443522 https://github.com/fluffy-linux/adwaita-icon-theme-legacy.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    hicolor-icon-theme
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    gtk3-update-icon-cache
+    meson
+    ninja
+    python
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/adwaita-icon-theme-legacy \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    # Its own install leaves this out when there is a DESTDIR.
+    gtk-update-icon-cache -qtf $DESTDIR/sw/adwaita-icon-theme-legacy/share/icons/AdwaitaLegacy
+    drop_docs $DESTDIR/sw/adwaita-icon-theme-legacy
+}

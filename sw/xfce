@@ -1,0 +1,86 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20
+
+# The Xfce desktop: swctl add xfce brings all of it.  A meta package but
+# for its one command, xfce, which runs the desktop full screen in a
+# Wayland compositor (the browser's page: sw/wland): Xfce 4.20's own
+# window manager is an X program, so its screen is an X server that is
+# itself one Wayland window (Xwayland).
+#
+# What BLFS 13.1 lists for Xfce, required and recommended.  Left out: polkit
+# and its agent, the screen saver and LightDM, each of which needs PAM or a
+# login manager, and xfce4-power-manager, which needs UPower.  Fluffy has
+# none of these yet.  And xfce4-dev-tools, which only building Xfce from its
+# repositories takes.
+NEEDS=(
+    adwaita-icon-theme
+    bash
+    coreutils
+    dbus
+    desktop-file-utils
+    exo
+    hicolor-icon-theme
+    shared-mime-info
+    thunar
+    thunar-volman
+    tumbler
+    xfce4-appfinder
+    xfce4-notifyd
+    xfce4-panel
+    xfce4-session
+    xfce4-settings
+    xfce4-terminal
+    xfdesktop
+    xfwm4
+    xwayland
+)
+BUILD_NEEDS=(
+    coreutils
+)
+
+INSTALL() {
+    mkdir -p $DESTDIR/sw/xfce/bin
+    cat > $DESTDIR/sw/xfce/bin/xfce << "END"
+#!/sw/bash/bin/bash
+# xfce: the Xfce desktop, full screen in the Wayland compositor this
+# session has; ends when its user logs out.
+set -euo pipefail
+
+if test -z "${WAYLAND_DISPLAY:-}"
+then
+    echo "xfce: no Wayland compositor here (WAYLAND_DISPLAY is not set)" >&2
+    exit 1
+fi
+
+# The X server's sockets, which only root can make for everyone.
+mkdir -p -m 1777 /tmp/.X11-unix /tmp/.ICE-unix
+
+# The X server, which writes its display's number once it takes clients.
+# -noreset: a server starts over when its last client leaves, and the
+# session's first, xrdb, leaves before the next one comes.
+exec {number}< <(exec Xwayland -fullscreen -noreset -displayfd 3 3>&1 >&2)
+server=$!
+trap 'kill "$server" 2> /dev/null || true' EXIT
+if ! read -r -u "$number" display
+then
+    echo "xfce: the X server did not start" >&2
+    exit 1
+fi
+
+# GTK takes a Wayland compositor before an X server, and finds one without
+# WAYLAND_DISPLAY too, by the usual name; the desktop's programs belong in
+# the server just started.  startxfce4 starts no message bus for an X
+# session, and every program of the desktop needs one: its own, that ends
+# with it.
+unset WAYLAND_DISPLAY
+export DISPLAY=":$display" GDK_BACKEND=x11
+dbus-run-session -- startxfce4
+END
+    chmod 755 $DESTDIR/sw/xfce/bin/xfce
+}

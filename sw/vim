@@ -134,6 +134,15 @@ EOF
     mv $DESTDIR/sw/vim/share/vim/vim92/lang/*/ $DESTDIR/sw/vim/share/locale
     split_lang $DESTDIR/sw/vim/share/locale $LANG_DESTDIR/sw/vim-lang/share/locale
 
+    # The types of file vim opens, in the list of them that GIO reads of
+    # each package.  Other recipes run update-desktop-database for it, which
+    # needs GLib; the smallest world has vim, and not GLib.
+    {
+        echo "[MIME Cache]"
+        sed -n 's/^MimeType=//p' $DESTDIR/sw/vim/share/applications/vim.desktop |
+            tr ';' '\n' | sed '/^$/d' | LC_ALL=C sort | sed 's/$/=vim.desktop;/'
+    } > $DESTDIR/sw/vim/share/applications/mimeinfo.cache
+
     drop_docs $DESTDIR/sw/vim
     drop_debug $DESTDIR/sw/vim
 }

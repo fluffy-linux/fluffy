@@ -1,0 +1,56 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.4.2
+
+# Where fonts go, for the X font packages' configure, and bdftruncate and
+# ucs2any, as BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's
+# tag and the generated files a release tarball has.
+ARCHIVES=(
+    4c994781298a04dfbfc7ff0f0b2e2ba8dc4222e7 https://github.com/fluffy-linux/font-util.git#refs/heads/fluffy/font-util-$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/font-util \
+        --with-fontrootdir=/sw/font-util/share/fonts/X11
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/font-util
+    drop_debug $DESTDIR/sw/font-util
+}

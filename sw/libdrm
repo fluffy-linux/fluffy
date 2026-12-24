@@ -1,0 +1,67 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.4.134
+
+# The kernel's graphics interface (DRM) from programs, Mesa's way to it, as
+# BLFS 13.1-systemd builds it.  From Fluffy's branch, upstream's tag.
+ARCHIVES=(
+    e984d448b8b17aab853369e6c203e53719f46de1 https://github.com/fluffy-linux/libdrm.git#refs/heads/fluffy/libdrm-$VERSION
+)
+
+NEEDS=(
+    glibc
+    # libdrm_intel, of an x86_64 machine
+    libpciaccess
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    # the tests' scripts
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+# udev makes the device files, not libdrm.
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libdrm \
+        --buildtype=release \
+        -D udev=true \
+        -D valgrind=disabled \
+        -D man-pages=disabled \
+        -D cairo-tests=disabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libdrm
+    drop_debug $DESTDIR/sw/libdrm
+}

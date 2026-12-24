@@ -1,0 +1,71 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.56.19
+
+# Compiler of Vala, which librsvg's and other bindings are for, as BLFS 13.1-systemd
+# builds it.  From Fluffy's branch: upstream's tag and its generated files,
+# valac's own C among them.
+ARCHIVES=(
+    74f3f295315891404c0aa47ae5eb9d4e67788ca9 https://github.com/fluffy-linux/vala.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    bison
+    coreutils
+    dbus
+    diffutils
+    findutils
+    flex
+    gawk
+    gcc
+    gobject-introspection
+    grep
+    libffi
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xz
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # No valadoc, which makes documentation (and needs Graphviz).
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/vala \
+        --disable-static \
+        --disable-valadoc
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/vala
+    drop_debug $DESTDIR/sw/vala
+    drop_la $DESTDIR/sw/vala
+}

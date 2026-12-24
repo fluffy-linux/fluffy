@@ -1,0 +1,73 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.5.1
+
+# The database of file types, and update-mime-database, which compiles it, as
+# BLFS 13.1-systemd builds them.  From Fluffy's branch: upstream's tag without
+# its submodule, the tests' library.
+ARCHIVES=(
+    9e316ccdfb52cc0deb20b144b3c48b6dedae4992 https://github.com/fluffy-linux/shared-mime-info.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+    libgcc
+    libstdcpp
+    libxml2
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    grep
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+# Its translations but English, in the build-only part shared-mime-info-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/shared-mime-info \
+        --buildtype=release \
+        -D build-spec=false \
+        -D build-tests=false \
+        -D update-mimedb=false
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    # A package's file types are compiled in its own share/mime: GLib reads
+    # every package's.
+    build/src/update-mime-database $DESTDIR/sw/shared-mime-info/share/mime
+    split_lang $DESTDIR/sw/shared-mime-info/share/locale $LANG_DESTDIR/sw/shared-mime-info-lang/share/locale
+    drop_docs $DESTDIR/sw/shared-mime-info
+    drop_debug $DESTDIR/sw/shared-mime-info
+}

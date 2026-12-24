@@ -1,0 +1,55 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.1.3
+
+# The timings of a video mode, by VESA's CVT formula, the X server's, with
+# the cvt program, as BLFS 13.1-systemd builds it.  Built straight from
+# Fluffy's branch, upstream's tag: swbuild fetches the pinned commit.
+ARCHIVES=(
+    dd8631c61465cc0de5e476c7a98e56528d62b163 https://github.com/fluffy-linux/libxcvt.git#refs/heads/fluffy/libxcvt-$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libxcvt \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libxcvt
+    drop_debug $DESTDIR/sw/libxcvt
+}

@@ -1,0 +1,44 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.18
+
+# The fallback icon theme: the directories every program's icons go in, as
+# BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    a6dd02575b9e3d9e3e476b135ba92738563fe763 https://github.com/fluffy-linux/hicolor-icon-theme.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=()
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    bash
+    coreutils
+    diffutils
+    meson
+    ninja
+    python
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/hicolor-icon-theme \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/hicolor-icon-theme
+}

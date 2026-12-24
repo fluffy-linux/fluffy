@@ -1,0 +1,61 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.5.0
+
+# Compiles a keyboard description, for the X server too, as BLFS
+# 13.1-systemd builds it.  From Fluffy's branch: upstream's tag and the
+# generated files a release tarball has.
+ARCHIVES=(
+    a1b36351b6a591c0929d1e583718ed9681fb2294 https://github.com/fluffy-linux/xkbcomp.git#refs/heads/fluffy/xkbcomp-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+    libxkbfile
+    xkeyboard-config
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    bison
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xkbcomp \
+        --with-xkb-config-root=/sw/xkeyboard-config/share/X11/xkb
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/xkbcomp
+    drop_debug $DESTDIR/sw/xkbcomp
+}

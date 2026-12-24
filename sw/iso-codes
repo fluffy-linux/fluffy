@@ -1,0 +1,52 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.1
+
+# The names of countries, languages and currencies, translated, as BLFS
+# 13.1-systemd builds it.  From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    74623235ae99f6e835e1e465017ce4c544ae6b53 https://github.com/fluffy-linux/iso-codes.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=()
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    bash
+    coreutils
+    diffutils
+    gettext
+    meson
+    ninja
+    python
+)
+
+# Its translations but English, in the build-only part iso-codes-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/iso-codes \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/iso-codes/share/locale $LANG_DESTDIR/sw/iso-codes-lang/share/locale
+    drop_docs $DESTDIR/sw/iso-codes
+}

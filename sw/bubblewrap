@@ -1,0 +1,63 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.11.2
+
+# Runs a program in a sandbox of namespaces, as BLFS 13.1-systemd builds
+# it.  From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    1b80120ef26a28e065e67f89bfef873f13bdd317 https://github.com/fluffy-linux/bubblewrap.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libcap
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/bubblewrap \
+        --buildtype=release
+    ninja -C build
+}
+
+# All but test-utils skip themselves where a user namespace can't be made: in
+# CI, Ubuntu's AppArmor doesn't let bubblewrap have one.
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/bubblewrap
+    drop_debug $DESTDIR/sw/bubblewrap
+}

@@ -1,0 +1,60 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.4.357.0
+
+# SPIR-V's assembler, validator and optimizer, as BLFS 13.1-systemd builds
+# it.  From Fluffy's branch: upstream's tag, and Fluffy's shell in
+# spirv-lesspipe.sh.
+ARCHIVES=(
+    a4102ee4c21e892e83e9c1a87f656fc5b6dd0bb3 https://github.com/fluffy-linux/spirv-tools.git#refs/heads/fluffy/vulkan-sdk-$VERSION
+)
+
+NEEDS=(
+    # spirv-lesspipe.sh
+    bash
+    glibc
+    libgcc
+    libstdcpp
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    cmake
+    coreutils
+    gcc
+    linux-headers
+    ninja
+    python
+    spirv-headers
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -B build -G Ninja \
+        -D CMAKE_INSTALL_PREFIX=/sw/spirv-tools \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_SKIP_INSTALL_RPATH=ON \
+        -D SPIRV_WERROR=OFF \
+        -D BUILD_SHARED_LIBS=ON \
+        -D SPIRV_TOOLS_BUILD_STATIC=OFF \
+        -D SPIRV-Headers_SOURCE_DIR=/sw/spirv-headers
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/spirv-tools
+    drop_debug $DESTDIR/sw/spirv-tools
+}

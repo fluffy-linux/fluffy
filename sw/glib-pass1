@@ -1,0 +1,82 @@
+source cross-build
+
+VERSION=2.88.3
+
+# GLib and GIO, the base of GTK and most of the desktop, as BLFS 13.1-systemd
+# builds it without its introspection data.  From Fluffy's branch: upstream's
+# tag and Fluffy's changes, so that programs, data, settings and typelibs are
+# found in every package under /sw.
+#
+# Only the cross build has it, to break a cycle: GLib's introspection data is
+# made by gobject-introspection, which is built with GLib.
+ARCHIVES=(
+    ed4413562c4e6d9f484123ffda3c95794cd58c7f https://github.com/fluffy-linux/glib.git#refs/heads/fluffy/$VERSION
+    2b42fc75f09dbe1cd1057580b5782b08f2dcb400 https://github.com/fluffy-linux/gvdb.git gvdb
+)
+
+NEEDS=(
+    glibc
+    libffi
+    # glib-mkenums, gdbus-codegen and the others are Python scripts;
+    # gdbus-codegen imports packaging.
+    packaging
+    pcre2
+    python
+    # libmount
+    util-linux
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # subprojects/gvdb, upstream's submodule, from its ARCHIVES entry.
+    mv ../gvdb subprojects/gvdb
+    # Where GLib looks when no variable says: every package's data, settings,
+    # modules and typelibs, and glibc's time zones.
+    CPPFLAGS='-DDEFAULT_XDG_DATA_DIRS="\"/sw/*/share\""
+              -DDEFAULT_XDG_CONFIG_DIRS="\"/etc/xdg:/sw/*/etc/xdg\""
+              -DGIO_MODULE_DIRS="\"/sw/*/lib/gio/modules\""
+              -DGI_TYPELIB_DIRS="\"/sw/*/lib/girepository-1.0\""
+              -DZONEINFO_DIR="\"/sw/glibc/share/zoneinfo\""' \
+    meson setup build \
+        --prefix=/sw/glib \
+        --sysconfdir=/etc \
+        --localstatedir=/var \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D glib_debug=disabled \
+        -D introspection=disabled \
+        -D man-pages=disabled \
+        -D selinux=disabled \
+        -D sysprof=disabled \
+        -D tests=false
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/glib
+    drop_debug $DESTDIR/sw/glib
+}

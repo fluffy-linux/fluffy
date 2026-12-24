@@ -1,0 +1,94 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.2
+
+# Xfce's widgets, its keyboard shortcuts and About window, as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's tag
+# and the generated files a release tarball has): swbuild fetches the pinned
+# commit.
+ARCHIVES=(
+    52e0da2818de5401d992bc3c2d4fa5f1baf6f61f https://github.com/fluffy-linux/libxfce4ui.git#refs/heads/fluffy/libxfce4ui-$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    harfbuzz
+    pango
+    libepoxy
+    libgudev
+    libice
+    libsm
+    libx11
+    libxfce4util
+    startup-notification
+    xfconf
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    python
+    sed
+    wayland
+    xorgproto
+)
+
+# Its translations but English, in the build-only part libxfce4ui-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxfce4ui \
+        --disable-static \
+        --disable-vala \
+        --enable-introspection \
+        --with-vendor-info=Fluffy
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/libxfce4ui/share/locale $LANG_DESTDIR/sw/libxfce4ui-lang/share/locale
+    drop_docs $DESTDIR/sw/libxfce4ui
+    drop_debug $DESTDIR/sw/libxfce4ui
+    drop_la $DESTDIR/sw/libxfce4ui
+}

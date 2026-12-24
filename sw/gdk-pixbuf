@@ -1,0 +1,85 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.44.7
+
+# Loads and scales pictures, GTK 3's, as BLFS 13.1-systemd builds it.  From
+# Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    3377ae234c5e2baebfaa08bca0a71541d7e9fa79 https://github.com/fluffy-linux/gdk-pixbuf.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+    glycin
+    shared-mime-info
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+# Its translations but English, in the build-only part gdk-pixbuf-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # glycin reads every format, BLFS's choice, in place of gdk-pixbuf's own
+    # PNG, GIF, JPEG and TIFF code.
+    meson setup build \
+        --prefix=/sw/gdk-pixbuf \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D builtin_loaders=all \
+        -D gif=disabled \
+        -D glycin=enabled \
+        -D installed_tests=false \
+        -D introspection=enabled \
+        -D jpeg=disabled \
+        -D man=false \
+        -D png=disabled \
+        -D thumbnailer=disabled \
+        -D tiff=disabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/gdk-pixbuf/share/locale $LANG_DESTDIR/sw/gdk-pixbuf-lang/share/locale
+    drop_docs $DESTDIR/sw/gdk-pixbuf
+    drop_debug $DESTDIR/sw/gdk-pixbuf
+}

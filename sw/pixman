@@ -1,0 +1,60 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.46.4
+
+# Pixel compositing and trapezoid rasterizing, Cairo's and the X server's,
+# as BLFS 13.1-systemd builds it.  Built straight from Fluffy's branch,
+# upstream's tag: swbuild fetches the pinned commit.
+ARCHIVES=(
+    9cc163c9da0fb4da430641715313d95a6ec466d9 https://github.com/fluffy-linux/pixman.git#refs/heads/fluffy/pixman-$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/pixman \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_debug $DESTDIR/sw/pixman
+}

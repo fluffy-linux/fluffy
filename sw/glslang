@@ -1,0 +1,63 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=16.5.0
+
+# The GLSL to SPIR-V compiler, Mesa's Vulkan drivers' at build
+# time, as BLFS 13.1-systemd builds it.  From Fluffy's branch, upstream's tag.
+ARCHIVES=(
+    a8d28bd082bff18ffbe80996e922b012f915cf07 https://github.com/fluffy-linux/glslang.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    spirv-tools
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    linux-headers
+    ninja
+    python
+    diffutils
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -B build -G Ninja \
+        -D CMAKE_INSTALL_PREFIX=/sw/glslang \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_SKIP_INSTALL_RPATH=ON \
+        -D ALLOW_EXTERNAL_SPIRV_TOOLS=ON \
+        -D BUILD_SHARED_LIBS=ON \
+        -D GLSLANG_TESTS=ON
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/glslang
+    drop_debug $DESTDIR/sw/glslang
+}

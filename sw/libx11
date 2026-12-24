@@ -1,0 +1,68 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.8.13
+
+# Xlib, the X client library, with its locale and keysym data, as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's
+# tag and the generated files a release tarball has): swbuild fetches the
+# pinned commit.
+ARCHIVES=(
+    fbf476cd7e722ed3547b0ff0027c2d875e4d628f https://github.com/fluffy-linux/libx11.git#refs/heads/fluffy/libX11-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libxcb
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    # perl: the test of the Compose files.
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    perl
+    pkgconf
+    sed
+    xorgproto
+    xtrans
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libx11 \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libx11
+    drop_debug $DESTDIR/sw/libx11
+    drop_la $DESTDIR/sw/libx11
+}

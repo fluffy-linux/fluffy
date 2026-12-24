@@ -1,0 +1,74 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.13.2
+
+# What a key press means under a keyboard layout: GTK's, Wayland's and the
+# terminals' library, as BLFS 13.1-systemd builds it.  From Fluffy's branch:
+# upstream's tag and the upstream fix BLFS has as a patch.
+ARCHIVES=(
+    b3758e8e336ed08f4b9d4fe4b06d50226f039a7a https://github.com/fluffy-linux/libxkbcommon.git#refs/heads/fluffy/xkbcommon-$VERSION
+)
+
+NEEDS=(
+    glibc
+    # the Compose tables, share/X11/locale
+    libx11
+    libxcb
+    # libxkbregistry
+    libxml2
+    # xkbcli's Wayland window
+    wayland
+    xkeyboard-config
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    bison
+    coreutils
+    diffutils
+    gcc
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    wayland-protocols
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libxkbcommon \
+        --sysconfdir=/etc \
+        --buildtype=release \
+        -D x-locale-root=/sw/libx11/share/X11/locale \
+        -D enable-docs=false
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    # Not the x11 suite: its two tests need Xvfb, the X server's.
+    meson test -C build --print-errorlogs --no-suite x11
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libxkbcommon
+    drop_debug $DESTDIR/sw/libxkbcommon
+}

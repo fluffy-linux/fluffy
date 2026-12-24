@@ -1,0 +1,154 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=3.24.52
+
+# GTK 3, the toolkit Xfce's windows are made with, as BLFS 13.1-systemd builds
+# it.  From Fluffy's branch: upstream's tag and our changes, which find every
+# package's modules, and give /etc, the administrator's, the last word.
+ARCHIVES=(
+    eb1d97aa14ccb7c7f186972c3debbb330dde1fb8 https://github.com/fluffy-linux/gtk.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    adwaita-icon-theme
+    at-spi2-core
+    cairo
+    # its text: GTK draws none without a font.
+    dejavu-fonts
+    fontconfig
+    freetype
+    fribidi
+    gdk-pixbuf
+    glib
+    glibc
+    gsettings-desktop-schemas
+    gtk3-update-icon-cache
+    harfbuzz
+    hicolor-icon-theme
+    iso-codes
+    libepoxy
+    libx11
+    libxcomposite
+    libxcursor
+    libxdamage
+    libxext
+    libxfixes
+    libxi
+    libxinerama
+    libxkbcommon
+    libxrandr
+    pango
+    shared-mime-info
+    wayland
+    zlib
+)
+
+# Its translations but English, in the build-only part gtk3-lang, which
+# sw/lang sorts by language into its packs.
+#
+# gtk-update-icon-cache, in the part gtk3-update-icon-cache: the icon theme
+# that GTK NEEDS is built with it.
+PARTS=(lang update-icon-cache)
+LANG_NEEDS=(glibc)
+UPDATE_ICON_CACHE_NEEDS=(
+    gdk-pixbuf
+    glib
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+# All it NEEDS but the icon theme and the font.
+BUILD_NEEDS=(
+    at-spi2-core
+    bash
+    binutils
+    cairo
+    coreutils
+    diffutils
+    fontconfig
+    freetype
+    fribidi
+    gcc
+    gdk-pixbuf
+    gettext
+    glib
+    glibc
+    gobject-introspection
+    grep
+    gsettings-desktop-schemas
+    harfbuzz
+    hicolor-icon-theme
+    iso-codes
+    libepoxy
+    libgcc
+    libx11
+    libxcomposite
+    libxcursor
+    libxdamage
+    libxext
+    libxfixes
+    libxi
+    libxinerama
+    libxkbcommon
+    libxrandr
+    linux-headers
+    meson
+    ninja
+    pango
+    perl
+    pkgconf
+    python
+    sed
+    shared-mime-info
+    wayland
+    wayland-protocols
+    xorgproto
+    zlib
+)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # The input methods go inside the library: a list of modules in a
+    # directory of its own wants gtk-query-immodules-3.0 after each install.
+    # Without its demonstration programs (gtk3-demo and three more), which
+    # are for people who write programs with GTK.
+    # The settings: GTK's modules are every package's, and so are the tables
+    # of the input method for phone keypads, /etc's after them.
+    CPPFLAGS='-DGTK_MODULE_DIRS="\"/sw/*/lib/gtk-3.0\""
+              -DMULTIPRESS_CONF_FILES="\"/sw/*/etc/gtk-3.0/im-multipress.conf:/etc/gtk-3.0/im-multipress.conf\""' \
+    meson setup build \
+        --prefix=/sw/gtk3 \
+        --sysconfdir=/etc \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D broadway_backend=true \
+        -D builtin_immodules=all \
+        -D demos=false \
+        -D examples=false \
+        -D tests=false
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    # A package's settings are compiled in its own share: GLib reads every
+    # package's.
+    glib-compile-schemas $DESTDIR/sw/gtk3/share/glib-2.0/schemas
+    install -d $UPDATE_ICON_CACHE_DESTDIR/sw/gtk3-update-icon-cache/bin
+    mv $DESTDIR/sw/gtk3/bin/gtk-update-icon-cache $UPDATE_ICON_CACHE_DESTDIR/sw/gtk3-update-icon-cache/bin
+    split_lang $DESTDIR/sw/gtk3/share/locale $LANG_DESTDIR/sw/gtk3-lang/share/locale
+    drop_docs $DESTDIR/sw/gtk3
+    drop_debug $DESTDIR/sw/gtk3
+    drop_debug $UPDATE_ICON_CACHE_DESTDIR/sw/gtk3-update-icon-cache
+}

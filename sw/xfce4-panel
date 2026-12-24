@@ -1,0 +1,91 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.8
+
+# Xfce's panel, with its menu, window buttons and clock, as BLFS 13.1-systemd
+# builds it.  Built straight from Fluffy's branch (upstream's tag and the
+# generated files a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    59a8037d38d1cd67b5b2493655ab70adc2fd809c https://github.com/fluffy-linux/xfce4-panel.git#refs/heads/fluffy/xfce4-panel-$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    pango
+    bash
+    coreutils
+    exo
+    garcon
+    libwnck
+    libx11
+    libxext
+    libxfce4ui
+    libxfce4util
+    libxfce4windowing
+    wayland
+    xfconf
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    desktop-file-utils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part xfce4-panel-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # The time zones that the clock knows are glibc's.
+    CPPFLAGS='-DZONEINFO_DIR="\"/sw/glibc/share/zoneinfo/\""' \
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfce4-panel \
+        --disable-static \
+        --disable-vala \
+        --enable-introspection
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    # Which program opens a file of which type: GIO reads each package's list.
+    update-desktop-database $DESTDIR/sw/xfce4-panel/share/applications
+    split_lang $DESTDIR/sw/xfce4-panel/share/locale $LANG_DESTDIR/sw/xfce4-panel-lang/share/locale
+    drop_docs $DESTDIR/sw/xfce4-panel
+    drop_debug $DESTDIR/sw/xfce4-panel
+    drop_la $DESTDIR/sw/xfce4-panel
+}

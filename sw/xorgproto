@@ -1,0 +1,51 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2025.1
+
+# The X protocol's headers, as BLFS 13.1-systemd builds them.  Built
+# straight from Fluffy's branch, upstream's tag: swbuild fetches the
+# pinned commit.
+ARCHIVES=(
+    c18d2bc22813793bba7f0e4e603c0104d7724802 https://github.com/fluffy-linux/xorgproto.git#refs/heads/fluffy/xorgproto-$VERSION
+)
+
+NEEDS=(
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    # Nothing is compiled: meson checks that a C project's compiler works.
+    gcc
+    glibc
+    libgcc
+    linux-headers
+    meson
+    ninja
+    python
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/xorgproto \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/xorgproto
+}

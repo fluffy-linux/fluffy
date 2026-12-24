@@ -1,0 +1,61 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=238
+
+# udev's devices as GObjects, as BLFS 13.1-systemd builds it.  From Fluffy's
+# branch: upstream's tag.
+ARCHIVES=(
+    df7c9c9940160307aaeb31347f4776a46f8736a9 https://github.com/fluffy-linux/libgudev.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+    udev
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # Its tests want umockdev; its Vala bindings, Vala.
+    meson setup build \
+        --prefix=/sw/libgudev \
+        --buildtype=release \
+        -D tests=disabled \
+        -D vapi=disabled
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libgudev
+    drop_debug $DESTDIR/sw/libgudev
+}

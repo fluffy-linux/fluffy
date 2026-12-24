@@ -1,0 +1,38 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.37
+
+# The DejaVu fonts: sans, serif and mono, with Latin, Greek, Cyrillic and
+# many symbols.  BLFS 13.1-systemd's way (TTF and OTF fonts): the release's
+# TTF files, which Fluffy's branch adds to upstream's tag, installed as they
+# are, and their Fontconfig rules.
+ARCHIVES=(
+    f3e442bd21d6f27562a94b2d3c965409bf7d98b6 https://github.com/fluffy-linux/dejavu-fonts.git#refs/heads/fluffy/version_2_37
+)
+
+NEEDS=()
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    coreutils
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    true
+}
+
+INSTALL() {
+    install -d $DESTDIR/sw/dejavu-fonts/{share/fonts/dejavu,share/licenses/dejavu-fonts,etc/fonts/conf.d}
+    install -m644 ttf/*.ttf $DESTDIR/sw/dejavu-fonts/share/fonts/dejavu
+    install -m644 LICENSE $DESTDIR/sw/dejavu-fonts/share/licenses/dejavu-fonts
+    install -m644 fontconfig/{20-unhint-small,57}-dejavu-{sans,sans-mono,serif}.conf $DESTDIR/sw/dejavu-fonts/etc/fonts/conf.d
+}

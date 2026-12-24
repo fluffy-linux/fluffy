@@ -1,0 +1,120 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=26.1.7
+
+# OpenGL and Vulkan, as BLFS 13.1-systemd builds them.  From Fluffy's
+# branch: upstream's tag, BLFS's glxinfo and glxgears, the Rust crates of
+# NVK, which meson would download, and a later fix of upstream's (drawing in
+# software on an Arm processor whose kernel shows no SVE).
+ARCHIVES=(
+    834dc6a8ef50b5d256fedb2272a1affda93c12b4 https://github.com/fluffy-linux/mesa.git#refs/heads/fluffy/mesa-$VERSION
+)
+
+NEEDS=(
+    expat
+    glibc
+    libdrm
+    libelf
+    libgcc
+    libstdcpp
+    libx11
+    libxcb
+    libxext
+    libxfixes
+    libxrandr
+    libxshmfence
+    libxxf86vm
+    llvm-lib
+    spirv-tools
+    udev
+    # programs use the Vulkan drivers through it, and so does zink, which
+    # draws OpenGL with Vulkan.
+    vulkan-loader
+    wayland
+    zlib
+    zstd
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    bison
+    cbindgen
+    coreutils
+    diffutils
+    findutils
+    flex
+    gawk
+    gcc
+    glslang
+    grep
+    libva
+    linux-headers
+    llvm
+    m4
+    mako
+    meson
+    ninja
+    packaging
+    pkgconf
+    # etnaviv's build, a driver of arm64's.
+    pycparser
+    python
+    pyyaml
+    rust
+    rust-bindgen
+    sed
+    spirv-llvm-translator
+    vulkan-headers
+    wayland-protocols
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+# BLFS's build, but for its video-codecs=all: BLFS says to leave it out
+# when others get the compiled libraries, as Fluffy's users do (the codecs
+# under patents: H.264, H.265, VC-1).  Mesa's default is the free ones.
+#
+# bindgen reads C headers with clang, which knows nothing of Fluffy's
+# include path (sw/llvm): it is told.
+MAKE() {
+    config_shell
+    local IFS=:
+    local dirs=(/sw/*/include)
+    export C_INCLUDE_PATH="${dirs[*]}"
+    unset IFS
+    meson setup build \
+        --prefix=/sw/mesa \
+        --sysconfdir=/etc \
+        --buildtype=release \
+        --wrap-mode=nodownload \
+        -D platforms=x11,wayland \
+        -D gallium-drivers=auto \
+        -D vulkan-drivers=auto \
+        -D valgrind=disabled \
+        -D libunwind=disabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson configure build -D build-tests=true
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/mesa
+    drop_debug $DESTDIR/sw/mesa
+}

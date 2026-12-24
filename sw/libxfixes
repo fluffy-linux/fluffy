@@ -1,0 +1,60 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=6.0.2
+
+# The X fixes extension (regions, cursor names, selection events), as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's
+# tag and the generated files a release tarball has): swbuild fetches the
+# pinned commit.
+ARCHIVES=(
+    fa282aaeaa8a439f26fcdc13718d0a1a5aeb08f0 https://github.com/fluffy-linux/libxfixes.git#refs/heads/fluffy/libXfixes-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxfixes \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxfixes
+    drop_debug $DESTDIR/sw/libxfixes
+    drop_la $DESTDIR/sw/libxfixes
+}

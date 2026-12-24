@@ -1,0 +1,79 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.0
+
+# Xfce's settings: a D-Bus service, its library and xfconf-query, as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's tag
+# and the generated files a release tarball has): swbuild fetches the pinned
+# commit.
+ARCHIVES=(
+    aa0f0e4a0130f7d41c3143dff0da5b88005e5cb1 https://github.com/fluffy-linux/xfconf.git#refs/heads/fluffy/xfconf-$VERSION
+)
+
+NEEDS=(
+    dbus
+    glib
+    glibc
+    libxfce4util
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    make
+    perl
+    pkgconf
+    python
+    sed
+)
+
+# Its translations but English, in the build-only part xfconf-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfconf \
+        --disable-static \
+        --disable-vala \
+        --enable-introspection
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    dbus-run-session -- make check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/xfconf/share/locale $LANG_DESTDIR/sw/xfconf-lang/share/locale
+    drop_docs $DESTDIR/sw/xfconf
+    drop_debug $DESTDIR/sw/xfconf
+    drop_la $DESTDIR/sw/xfconf
+}

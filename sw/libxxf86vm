@@ -1,0 +1,60 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.1.7
+
+# X video modes and gamma, the older way, as BLFS 13.1-systemd builds it. 
+# Built straight from Fluffy's branch (upstream's tag and the generated
+# files a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    c783cac0128cb27e9bd83dbbbbf18a4b910db2d2 https://github.com/fluffy-linux/libxxf86vm.git#refs/heads/fluffy/libXxf86vm-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+    libxext
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxxf86vm \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxxf86vm
+    drop_debug $DESTDIR/sw/libxxf86vm
+    drop_la $DESTDIR/sw/libxxf86vm
+}

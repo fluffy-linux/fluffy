@@ -1,0 +1,50 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.17.0
+
+# The X protocol described in XML, and xcbgen, the Python module that reads
+# it: libxcb's code is made from them, as BLFS 13.1-systemd builds it. 
+# Built straight from Fluffy's branch (upstream's tag and the generated
+# files a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    06f48c32e044a9f2257afbe71fc6a7ebee426ada https://github.com/fluffy-linux/xcb-proto.git#refs/heads/fluffy/xcb-proto-$VERSION
+)
+
+NEEDS=(
+    python
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    diffutils
+    findutils
+    gawk
+    grep
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    PYTHON=python3 $CONFIG_SHELL ./configure \
+        --prefix=/sw/xcb-proto
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/xcb-proto
+}

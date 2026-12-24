@@ -1,0 +1,42 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=6.0.3
+
+# YAML in Python, for Mesa's build, as BLFS 13.1-systemd builds it, but
+# without the Cython and libyaml it recommends for speed: Mesa reads a few
+# small files.  From Fluffy's branch, upstream's tag.
+ARCHIVES=(
+    49790e73684bebad1df05ef8d828fa12f685bffb https://github.com/fluffy-linux/pyyaml.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    python
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    setuptools
+    wheel
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    export PYYAML_FORCE_LIBYAML=0
+    pip_wheel "$PWD"
+}
+
+INSTALL() {
+    pip_install /sw/pyyaml PyYAML
+    drop_docs $DESTDIR/sw/pyyaml
+}

@@ -1,0 +1,60 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.9.12
+
+# The X render extension: blending and antialiased shapes, as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's
+# tag and the generated files a release tarball has): swbuild fetches the
+# pinned commit.
+ARCHIVES=(
+    77240642af88df3e78ab708cc8e7b1047ff9ae7e https://github.com/fluffy-linux/libxrender.git#refs/heads/fluffy/libXrender-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxrender \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxrender
+    drop_debug $DESTDIR/sw/libxrender
+    drop_la $DESTDIR/sw/libxrender
+}

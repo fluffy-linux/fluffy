@@ -1,0 +1,70 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.14.3
+
+# The font rasterizer, as BLFS 13.1-systemd builds it: its table validation
+# modules and subpixel rendering on.  Built straight from Fluffy's branch
+# (upstream's tag and the generated files a release tarball has): swbuild
+# fetches the pinned commit.
+ARCHIVES=(
+    9b7ef65aa1c485692406ca823cdd4942d361c804 https://github.com/fluffy-linux/freetype.git#refs/heads/fluffy/VER-${VERSION//./-}
+)
+
+# Not harfbuzz, which NEEDS freetype: freetype's automatic hinting uses the
+# HarfBuzz a program has loaded, or else one that is installed (dlopen), and
+# does without where there is none.
+NEEDS=(
+    glibc
+    libpng
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    sed -r -i 's:.*(AUX_MODULES.*valid):\1:' modules.cfg
+    sed -r -i 's:.*(#.*SUBPIXEL_RENDERING) .*:\1:' include/freetype/config/ftoption.h
+    # Without freetype-config, which the book switches on for its man page:
+    # the script only asks pkg-config, as everything built with FreeType does.
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/freetype \
+        --disable-static \
+        --with-brotli=no \
+        --with-bzip2=no \
+        --with-harfbuzz=dynamic
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/freetype
+    drop_debug $DESTDIR/sw/freetype
+    drop_la $DESTDIR/sw/freetype
+}

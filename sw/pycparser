@@ -1,0 +1,49 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=3.12
+
+# A parser of C in Python.  Mesa's build reads the tables of etnaviv, a
+# driver of arm64's, with it.  BLFS, whose book is for x86, hasn't got it, so
+# it is upstream's newest stable release, built with pip as upstream says.
+# From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    3ec766b7cd94724cba714296509604597ea4ce4e https://github.com/fluffy-linux/pycparser.git#refs/heads/fluffy/release_v$VERSION
+)
+
+NEEDS=(
+    python
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+#
+# gcc: the C preprocessor (cpp), which CHECK's tests run.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    gcc
+    setuptools
+    wheel
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    pip_wheel "$PWD"
+}
+
+CHECK() {
+    python3 -m unittest discover
+}
+
+INSTALL() {
+    pip_install /sw/pycparser pycparser
+    drop_docs $DESTDIR/sw/pycparser
+}

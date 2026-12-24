@@ -1,0 +1,89 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=3.8.13
+
+# TLS for the desktop (the terminal encrypts its scrollback with it), as
+# BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's tag, its
+# generated files, and no submodules.
+ARCHIVES=(
+    82e7676a0534f6156ac60e17adaadca63d398afb https://github.com/fluffy-linux/gnutls.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    # the roots it trusts by default, through p11-kit.
+    ca-certificates
+    glibc
+    gmp
+    # libgnutlsxx, its C++ interface.
+    libgcc
+    libstdcpp
+    libtasn1
+    libunistring
+    nettle
+    p11-kit
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    linux-headers
+    make
+    pkgconf
+    procps-ng
+    python
+    sed
+)
+
+# Its translations but English, in the build-only part gnutls-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+# The certificates it trusts are p11-kit's (pkcs11:), as BLFS has it.
+# The full test suite is the git tree's alone (a release tarball lacks it,
+# and BLFS builds that): it needs libev and other TLS programs.
+# /etc/gnutls/config is where its manual has the administrator's settings.
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/gnutls \
+        --disable-static \
+        --disable-doc \
+        --disable-full-test-suite \
+        --with-default-trust-store-pkcs11="pkcs11:" \
+        --with-system-priority-file=/etc/gnutls/config
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/gnutls/share/locale $LANG_DESTDIR/sw/gnutls-lang/share/locale
+    drop_docs $DESTDIR/sw/gnutls
+    drop_debug $DESTDIR/sw/gnutls
+    drop_la $DESTDIR/sw/gnutls
+}

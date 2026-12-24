@@ -1,0 +1,60 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.3.7
+
+# Xlib's common extensions (shapes, shared memory, sync, double buffers), as
+# BLFS 13.1-systemd builds it.  Built straight from Fluffy's branch
+# (upstream's tag and the generated files a release tarball has): swbuild
+# fetches the pinned commit.
+ARCHIVES=(
+    572499812aac1b131727f3dbcde361b02c76fce6 https://github.com/fluffy-linux/libxext.git#refs/heads/fluffy/libXext-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxext \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxext
+    drop_debug $DESTDIR/sw/libxext
+    drop_la $DESTDIR/sw/libxext
+}

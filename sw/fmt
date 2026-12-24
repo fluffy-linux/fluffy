@@ -1,0 +1,64 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=12.2.0
+
+# Text formatting for C++, as BLFS 13.1-systemd builds it.  From Fluffy's
+# branch: upstream's tag.
+ARCHIVES=(
+    1be298e1bd68957e4cd352e1f676f00e07dcfb57 https://github.com/fluffy-linux/fmt.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    grep
+    linux-headers
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -S . -B build -G Ninja \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_INSTALL_PREFIX=/sw/fmt \
+        -D BUILD_SHARED_LIBS=ON \
+        -D FMT_TEST=OFF
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    cmake -S . -B build -D FMT_TEST=ON
+    ninja -C build
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/fmt
+    drop_debug $DESTDIR/sw/fmt
+}

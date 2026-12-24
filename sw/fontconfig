@@ -1,0 +1,84 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.18.3
+
+# What fonts there are, and which one a program gets for a name, as BLFS
+# 13.1-systemd builds it.  From Fluffy's branch: upstream's tag, the generated
+# files a release tarball has, and Fluffy's changes, so that every package's
+# fonts and font settings under /sw count.
+ARCHIVES=(
+    439a1d1ab642cc9569453dc3f7c3e3ea15831fe3 https://github.com/fluffy-linux/fontconfig.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    expat
+    freetype
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    gperf
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    python
+    sed
+)
+
+# Its translations but English, in the build-only part fontconfig-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/fontconfig \
+        --sysconfdir=/sw/fontconfig/etc \
+        --with-configdir='/sw/*/etc/fonts/conf.d:/etc/fonts/conf.d' \
+        --localstatedir=/var \
+        --disable-docs \
+        --disable-static \
+        --with-add-fonts=no \
+        --with-default-fonts='/sw/*/share/fonts'
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    # fc_cachedir is only what this makes: fc-cache makes /var/cache/fontconfig
+    # itself, so a directory installed anyway.  configdir is where this
+    # package's own part of the configuration goes.
+    make install fc_cachedir=/sw/fontconfig/etc/fonts configdir=/sw/fontconfig/etc/fonts/conf.d
+    split_lang $DESTDIR/sw/fontconfig/share/locale $LANG_DESTDIR/sw/fontconfig-lang/share/locale
+    drop_docs $DESTDIR/sw/fontconfig
+    drop_debug $DESTDIR/sw/fontconfig
+    drop_la $DESTDIR/sw/fontconfig
+}

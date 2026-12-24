@@ -1,0 +1,91 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.4
+
+# Starts an Xfce session and saves it: startxfce4, as BLFS 13.1-systemd builds
+# it.  Built straight from Fluffy's branch (upstream's tag and the generated
+# files a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    99b23ccf62d7a46e4e47c2b8048652c56b804d6c https://github.com/fluffy-linux/xfce4-session.git#refs/heads/fluffy/xfce4-session-$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    harfbuzz
+    pango
+    bash
+    coreutils
+    dbus
+    desktop-file-utils
+    iceauth
+    libice
+    libsm
+    libwnck
+    libx11
+    libxfce4ui
+    libxfce4util
+    libxfce4windowing
+    xfconf
+    xfdesktop
+    xrdb
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    wayland
+    xorgproto
+)
+
+# Its translations but English, in the build-only part xfce4-session-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfce4-session \
+        --disable-static \
+        --disable-legacy-sm \
+        --with-wayland-session-prefix=/sw/xfce4-session \
+        --with-xsession-prefix=/sw/xfce4-session
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/xfce4-session/share/locale $LANG_DESTDIR/sw/xfce4-session-lang/share/locale
+    drop_docs $DESTDIR/sw/xfce4-session
+    drop_debug $DESTDIR/sw/xfce4-session
+    drop_la $DESTDIR/sw/xfce4-session
+}

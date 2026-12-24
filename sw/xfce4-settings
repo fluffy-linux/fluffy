@@ -1,0 +1,104 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.5
+
+# Xfce's settings windows and the service that applies them, as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's tag
+# and the generated files a release tarball has): swbuild fetches the pinned
+# commit.
+ARCHIVES=(
+    09e421742452c94146b7e8845cc7f3e2e4494e1a https://github.com/fluffy-linux/xfce4-settings.git#refs/heads/fluffy/xfce4-settings-$VERSION
+    4264185db3b7e961e7f157e1cc4fd0ab75137568 https://github.com/fluffy-linux/wlr-protocols.git wlr-protocols
+)
+
+NEEDS=(
+    at-spi2-core
+    bash
+    # bzip2, findutils, gawk, grep, gzip, tar and xz: appearance-install-theme
+    # unpacks a theme and looks at what is in it.
+    bzip2
+    cairo
+    coreutils
+    exo
+    findutils
+    fontconfig
+    garcon
+    gawk
+    gdk-pixbuf
+    glib
+    glibc
+    grep
+    gtk3
+    gzip
+    # the screens' makers, by the codes a screen gives.
+    hwdata
+    libcanberra
+    libnotify
+    libx11
+    libxcursor
+    libxext
+    libxfce4ui
+    libxfce4util
+    libxi
+    libxklavier
+    libxrandr
+    lxde-icon-theme
+    pango
+    python
+    tar
+    wayland
+    xfconf
+    xz
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    diffutils
+    gcc
+    gettext
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    wayland-protocols
+    xorgproto
+)
+
+# Its translations but English, in the build-only part xfce4-settings-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # Upstream's submodule, from its ARCHIVES entry.
+    mv ../wlr-protocols protocols/
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfce4-settings \
+        --disable-static \
+        --enable-sound-settings \
+        --with-pnp-ids-path=/sw/hwdata/share/hwdata/pnp.ids
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/xfce4-settings/share/locale $LANG_DESTDIR/sw/xfce4-settings-lang/share/locale
+    drop_docs $DESTDIR/sw/xfce4-settings
+    drop_debug $DESTDIR/sw/xfce4-settings
+    drop_la $DESTDIR/sw/xfce4-settings
+}

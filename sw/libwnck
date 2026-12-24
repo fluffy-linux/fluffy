@@ -1,0 +1,75 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=43.3
+
+# The windows and workspaces of an X desktop, for panels, as BLFS 13.1-systemd
+# builds it.  From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    75e56cf1d7ef1edd61516bdf25bf7fdee8b935f3 https://github.com/fluffy-linux/libwnck.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    pango
+    libx11
+    libxrender
+    libxres
+    startup-notification
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part libwnck-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libwnck \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/libwnck/share/locale $LANG_DESTDIR/sw/libwnck-lang/share/locale
+    drop_docs $DESTDIR/sw/libwnck
+    drop_debug $DESTDIR/sw/libwnck
+}

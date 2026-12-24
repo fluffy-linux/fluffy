@@ -1,0 +1,64 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0.12
+
+# X authority files (~/.Xauthority), libxcb's and the X server's, as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's
+# tag and the generated files a release tarball has): swbuild fetches the
+# pinned commit.
+ARCHIVES=(
+    8de756240c50a680188916fc89b6702469825048 https://github.com/fluffy-linux/libxau.git#refs/heads/fluffy/libXau-$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxau \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxau
+    drop_debug $DESTDIR/sw/libxau
+    drop_la $DESTDIR/sw/libxau
+}

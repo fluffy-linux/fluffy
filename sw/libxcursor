@@ -1,0 +1,64 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.2.3
+
+# Cursor themes, as BLFS 13.1-systemd builds it.  Built straight from
+# Fluffy's branch (upstream's tag and the generated files a release tarball
+# has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    ed05c116e92fd08acd44b21e5fa6f6365da03018 https://github.com/fluffy-linux/libxcursor.git#refs/heads/fluffy/libXcursor-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+    libxfixes
+    libxrender
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+# A theme is a package of its own: its cursors are found under every /sw
+# package's share/icons (Fluffy's commit), as programs are under bin.
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxcursor \
+        --disable-static \
+        --with-cursorpath='~/.local/share/icons:~/.icons:/sw/*/share/icons'
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxcursor
+    drop_debug $DESTDIR/sw/libxcursor
+    drop_la $DESTDIR/sw/libxcursor
+}

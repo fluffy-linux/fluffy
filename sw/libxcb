@@ -1,0 +1,69 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.17.0
+
+# The X protocol in C, one library an extension: what libX11 and newer
+# programs talk to an X server with, as BLFS 13.1-systemd builds it.  Built
+# straight from Fluffy's branch (upstream's tag and the generated files a
+# release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    f7939c77fd1525a52757531e5bfa6514abd01327 https://github.com/fluffy-linux/libxcb.git#refs/heads/fluffy/libxcb-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libxau
+    libxdmcp
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    python
+    sed
+    xcb-proto
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxcb \
+        --disable-static \
+        --without-doxygen
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxcb
+    drop_debug $DESTDIR/sw/libxcb
+    drop_la $DESTDIR/sw/libxcb
+}

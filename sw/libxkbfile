@@ -1,0 +1,57 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.2.0
+
+# X keyboard maps' files (read and written), xkbcomp's and the X server's,
+# as BLFS 13.1-systemd builds it.  Built straight from Fluffy's branch,
+# upstream's tag: swbuild fetches the pinned commit.
+ARCHIVES=(
+    42e5dedd7fd3c7c73f3870a8751893c03c1afc69 https://github.com/fluffy-linux/libxkbfile.git#refs/heads/fluffy/libxkbfile-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libxkbfile \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libxkbfile
+    drop_debug $DESTDIR/sw/libxkbfile
+}

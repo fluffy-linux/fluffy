@@ -1,0 +1,57 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=22.1.5
+
+# SPIR-V to LLVM's intermediate code and back, for Mesa's iris, as BLFS
+# 13.1-systemd builds it.  From Fluffy's branch, upstream's tag.
+ARCHIVES=(
+    27afcfe385cf542197dfde8c658e1f5ff53fc2fc https://github.com/fluffy-linux/spirv-llvm-translator.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    llvm
+    spirv-tools
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    linux-headers
+    ninja
+    pkgconf
+    spirv-headers
+    zlib
+)
+
+source drop.common
+
+MAKE() {
+    cmake -B build -G Ninja \
+        -D CMAKE_INSTALL_PREFIX=/sw/spirv-llvm-translator \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D BUILD_SHARED_LIBS=ON \
+        -D CMAKE_SKIP_INSTALL_RPATH=ON \
+        -D LLVM_DIR=/sw/llvm/lib/cmake/llvm \
+        -D LLVM_EXTERNAL_SPIRV_HEADERS_SOURCE_DIR=/sw/spirv-headers
+    ninja -C build
+}
+
+INSTALL() {
+    ninja -C build install
+    drop_docs $DESTDIR/sw/spirv-llvm-translator
+    drop_debug $DESTDIR/sw/spirv-llvm-translator
+}

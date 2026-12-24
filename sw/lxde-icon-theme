@@ -1,0 +1,52 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.5.1
+
+# The nuoveXT2 icons, which xfce4-settings wants, as BLFS 13.1-systemd builds it.
+# From Fluffy's branch: upstream's tag and its generated files.
+ARCHIVES=(
+    94457df2962d00f27b81682883dd1c443447fb86 https://github.com/fluffy-linux/lxde-icon-theme.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    gtk3-update-icon-cache
+    libgcc
+    linux-headers
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure --prefix=/sw/lxde-icon-theme
+}
+
+INSTALL() {
+    config_shell
+    make install
+    gtk-update-icon-cache -qtf $DESTDIR/sw/lxde-icon-theme/share/icons/nuoveXT2
+    drop_docs $DESTDIR/sw/lxde-icon-theme
+}

@@ -1,0 +1,247 @@
+# Rust: rustc, rustdoc, cargo, clippy and rustfmt.  cbindgen,
+# rust-bindgen, Mesa's NVK and librsvg build with it.
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.97.1
+
+# Rust is written in Rust: each release is built by the one before.  The
+# first compiler is upstream's own binary of 1.96.0, a named exception to
+# building every source from git (as sw/zig): the four sha256s are those
+# of src/stage0, which x.py would download by.  Nothing of it is
+# installed: x.py builds the compiler with it, then the compiler again
+# with that one.
+stage0=1.96.0
+stage0_url=https://static.rust-lang.org/dist/2026-05-28
+case "$HOSTTYPE" in
+x86_64)
+    STAGE0=(
+        7d7fa1d0cfb0fab71a956bb78f41107202c17f30ab56c45288e869a37fd9633d $stage0_url/rustc-$stage0-x86_64-unknown-linux-gnu.tar.xz
+        c09c7c646248f14f473f5f7a029af15ee57c3a9f9bc93dfa72d9621938586b82 $stage0_url/rust-std-$stage0-x86_64-unknown-linux-gnu.tar.xz
+        dee75c3c8f9f600ad75bc0c93249e767d3047845a4dd668327ce43ab039ba266 $stage0_url/cargo-$stage0-x86_64-unknown-linux-gnu.tar.xz
+    )
+    loader=ld-linux-x86-64.so.2
+    ;;
+aarch64)
+    STAGE0=(
+        76b1a6e8dd1636e364d4bbba685485ff44eee5ff6434add089bab4c703c7e19d $stage0_url/rustc-$stage0-aarch64-unknown-linux-gnu.tar.xz
+        538e85452709687797d990579a491ff9b02f8bffba4a5d54cfa945e28868053e $stage0_url/rust-std-$stage0-aarch64-unknown-linux-gnu.tar.xz
+        09ea03e74aa94e07db7bc00bd2ec1ad86d90a7348c89fde3909a8922543b949f $stage0_url/cargo-$stage0-aarch64-unknown-linux-gnu.tar.xz
+    )
+    loader=ld-linux-aarch64.so.1
+    ;;
+esac
+
+# The source from Fluffy's branch (our commits on upstream's 1.97.1 tag:
+# the crates of its Cargo.locks, vendored, and no submodules, which its
+# install step doesn't ask for), and its
+# two submodules that a build uses: cargo, and the standard library's
+# backtrace.
+ARCHIVES=(
+    1a20dbd35e545ae908b848031410c40f5e8e384e https://github.com/fluffy-linux/rust.git#refs/heads/fluffy/$VERSION
+    f0a8602ed98e350039ecfa453970faa2af68771c https://github.com/fluffy-linux/cargo.git#refs/heads/fluffy/0.98.0 cargo
+    28ec93b503bf0410745bc3d571bf3dc1caac3019 https://github.com/fluffy-linux/backtrace-rs.git backtrace
+    "${STAGE0[@]}"
+)
+
+# gcc: rustc links with cc.
+NEEDS=(
+    curl
+    gcc
+    glibc
+    libgcc
+    libssh2
+    libstdcpp
+    llvm-lib
+    openssl
+    sqlite
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    curl
+    diffutils
+    findutils
+    gawk
+    gcc
+    glibc
+    grep
+    libgcc
+    libssh2
+    libstdcpp
+    linux-headers
+    llvm
+    make
+    openssl
+    pkgconf
+    procps-ng
+    python
+    sed
+    sqlite
+    tar
+    xz
+    zlib
+)
+
+source drop.common
+
+triple=$HOSTTYPE-unknown-linux-gnu
+
+# The libraries that cargo takes from Fluffy, not from copies in their
+# crates (which the fork's vendored crates don't have).  Cargo's own
+# files (its lock, its cache) in the build's tree, not $HOME.
+rust_env() {
+    export LIBSSH2_SYS_USE_PKG_CONFIG=1 LIBSQLITE3_SYS_USE_PKG_CONFIG=1
+    export CARGO_HOME="$PWD/cargo-home"
+    # x.py looks through PATH's directories itself, and knows no wildcard:
+    # each of them.
+    local IFS=:
+    local dirs=($PATH)
+    export PATH="${dirs[*]}"
+}
+
+# The first compiler, in stage0.  Its programs' interpreter is
+# /lib64/ld-linux-x86-64.so.2 (/lib/ld-linux-aarch64.so.1), which Fluffy
+# doesn't have, and the path of Fluffy's own is longer than the room there
+# is for it: they get a short one, ld.so beside the source, a link to it.
+# (Not started through the loader as sw/node: cargo asks for its own path.)
+unpack_stage0() {
+    local a ld="${PWD%/*}/ld.so"
+    mkdir stage0
+    for a in rustc rust-std cargo
+    do
+        tar -xf ../$a-$stage0-$triple.tar.xz -C stage0 --strip-components=2 --exclude=manifest.in
+    done
+    ln -s /sw/glibc/lib/$loader "$ld"
+    python3 - "$ld" stage0/bin/rustc stage0/bin/rustdoc stage0/bin/cargo <<'END'
+import re, sys
+for path in sys.argv[2:]:
+    with open(path, "r+b") as f:
+        program = f.read()
+        old, = set(re.findall(rb"/lib(?:64)?/ld-linux-[a-z0-9-]+\.so\.[0-9]\0", program))
+        f.seek(program.index(old))
+        f.write(sys.argv[1].encode().ljust(len(old), b"\0"))
+END
+    # Upstream's rustc links with its own lld on x86_64, which knows
+    # nothing of Fluffy's library path: with ld, as ours will.
+    if test $HOSTTYPE = x86_64
+    then
+        mv stage0/bin/rustc stage0/bin/rustc.bin
+        printf '%s\n' '#!/sw/bash/bin/bash' "exec $PWD/stage0/bin/rustc.bin -Clinker-features=-lld \"\$@\"" > stage0/bin/rustc
+        chmod 755 stage0/bin/rustc
+    fi
+}
+
+# BLFS's configuration, with these differences: the settings that a
+# release tarball's build has by default (profile dist, vendor), said here,
+# for a build from git; the first compiler; what x.py install packs
+# and unpacks again on its way, compressed once and fast; and Rust's own
+# versions of the few functions, such as 128-bit division, that a release
+# tarball takes from its copy of LLVM's compiler-rt.
+MAKE() {
+    rust_env
+    mv ../cargo src/tools/cargo
+    mv ../backtrace library/backtrace
+    # The submodules that aren't here (LLVM is Fluffy's own): bootstrap wants
+    # each path its steps name to exist, unless it is one of these. (swbuild
+    # takes no source that has this file.)
+    printf 'path = %s\n' src/{gcc,llvm-project} src/tools/{enzyme,rustc-perf} \
+        src/doc/{book,edition-guide,embedded-book,nomicon,reference,rust-by-example} \
+        > .gitmodules
+    unpack_stage0
+    cat > bootstrap.toml <<END
+change-id = "ignore"
+profile = "dist"
+
+[llvm]
+link-shared = true
+
+[build]
+build = "$triple"
+description = "Fluffy Linux"
+cargo = "$PWD/stage0/bin/cargo"
+rustc = "$PWD/stage0/bin/rustc"
+vendor = true
+docs = false
+tools = ["cargo", "clippy", "rustdoc", "rustfmt", "src"]
+optimized-compiler-builtins = false
+
+[install]
+prefix = "/sw/rust"
+sysconfdir = "/sw/rust/etc"
+
+[rust]
+channel = "stable"
+lto = "thin"
+codegen-units = 1
+llvm-bitcode-linker = false
+
+[dist]
+compression-formats = ["gz"]
+compression-profile = "fast"
+
+[target.$triple]
+llvm-config = "/sw/llvm/bin/llvm-config"
+END
+    python3 x.py build
+}
+
+# All of it but: the tests of rust-analyzer and of remote-test-client (which
+# runs tests on another machine), which we don't build; those of
+# rustdoc-json-types and test-float-parse, whose crates the fork doesn't
+# have (vendor/ is what Rust is built from); tidy, the style of
+# Rust's own sources; and documentation's: the error index, by both its
+# names, and lint-docs, which needs a book the fork doesn't have.
+# And the test that looks up localhost, which has no network here to ask;
+# and of tests/run-make: remap-path-prefix-std, which wants the standard
+# library built with debug information; short-ice, which counts frames
+# that link-time optimization folds (BLFS knows both to fail); and
+# static-pie, which links with clang, and Fluffy's clang doesn't know where
+# glibc's startup files are (see llvm).
+CHECK() {
+    rust_env
+    python3 x.py test --no-fail-fast \
+        --exclude src/tools/rust-analyzer \
+        --exclude src/rustdoc-json-types \
+        --exclude src/tools/tidy \
+        --exclude src/tools/error_index_generator \
+        --exclude error-index \
+        --exclude src/tools/remote-test-client \
+        --exclude src/tools/lint-docs \
+        --exclude src/tools/test-float-parse \
+        -- --skip no_lookup_host_duplicates \
+        --skip tests/run-make/remap-path-prefix-std \
+        --skip tests/run-make/short-ice \
+        --skip tests/run-make/static-pie
+}
+
+INSTALL() {
+    rust_env
+    # By way of a directory here: it wants DESTDIR itself writable, and only
+    # the package's own directory in it is.
+    DESTDIR="$PWD/dest" python3 x.py install
+    cp -a dest/sw/rust/. $DESTDIR/sw/rust/
+    # The licences of Rust and of every crate in it.
+    install -d $DESTDIR/sw/rust/share/licenses/rust
+    mv $DESTDIR/sw/rust/share/doc/rustc/{COPYRIGHT*.html,licenses} $DESTDIR/sw/rust/share/licenses/rust
+    # Where bash-completion looks, as BLFS has it.
+    install -d $DESTDIR/sw/rust/share/bash-completion/completions
+    mv $DESTDIR/sw/rust/etc/bash_completion.d/cargo $DESTDIR/sw/rust/share/bash-completion/completions
+    rmdir $DESTDIR/sw/rust/etc/bash_completion.d
+    # What else its installer leaves: what it would uninstall by, with this
+    # build's paths; and the wrappers of gdb and lldb, which Fluffy doesn't
+    # have.
+    rm -r $DESTDIR/sw/rust/bin/rust-{gdb,gdbgui,lldb} \
+        $DESTDIR/sw/rust/lib/rustlib/{components,install.log,manifest-*,rust-installer-version,uninstall.sh}
+    drop_docs $DESTDIR/sw/rust
+    drop_debug $DESTDIR/sw/rust
+}

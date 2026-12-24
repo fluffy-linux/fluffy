@@ -1,0 +1,92 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.7
+
+# Windows, workspaces and monitors for Xfce, on X and Wayland, as BLFS
+# 13.1-systemd builds it, but without the xfce4-dev-tools it requires: a
+# release tarball has their one script this build runs, xdt-gen-visibility.
+# Built straight from Fluffy's branch (upstream's tag and the generated files
+# a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    83c5eea5e00ead2a1532390f2144a9595c3a56a4 https://github.com/fluffy-linux/libxfce4windowing.git#refs/heads/fluffy/libxfce4windowing-$VERSION
+    4264185db3b7e961e7f157e1cc4fd0ab75137568 https://github.com/fluffy-linux/wlr-protocols.git wlr-protocols
+    55dbf3e3d2a91b525c528c0dd4c1a7805a99364b https://github.com/fluffy-linux/xfce-wayland-protocols.git xfce-wayland-protocols
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    harfbuzz
+    pango
+    libdisplay-info
+    libwnck
+    libx11
+    libxrandr
+    wayland
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    libxfce4util
+    linux-headers
+    make
+    pkgconf
+    python
+    sed
+    wayland-protocols
+    xorgproto
+)
+
+# Its translations but English, in the build-only part libxfce4windowing-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # Upstream's submodules, from their ARCHIVES entries.
+    mv ../wlr-protocols ../xfce-wayland-protocols protocols/
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxfce4windowing \
+        --disable-static \
+        --disable-debug \
+        --enable-introspection \
+        --enable-x11
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/libxfce4windowing/share/locale $LANG_DESTDIR/sw/libxfce4windowing-lang/share/locale
+    drop_docs $DESTDIR/sw/libxfce4windowing
+    drop_debug $DESTDIR/sw/libxfce4windowing
+    drop_la $DESTDIR/sw/libxfce4windowing
+}

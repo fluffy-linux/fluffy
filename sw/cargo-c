@@ -1,0 +1,71 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.10.24
+
+# Builds C libraries written in Rust, librsvg's, as BLFS 13.1-systemd
+# builds it.  From Fluffy's branch: upstream's tag, the Cargo.lock of its
+# release and those crates, vendored.
+ARCHIVES=(
+    9d13ddfb66f6d36185ed5a982120b97295173fd3 https://github.com/fluffy-linux/cargo-c.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    curl
+    glibc
+    libgcc
+    libssh2
+    openssl
+    sqlite
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    gcc
+    linux-headers
+    pkgconf
+    rust
+)
+
+source drop.common
+
+# Fluffy's libssh2 and SQLite, not the crates' own copies.
+cargo_env() {
+    export CARGO_HOME="$PWD/cargo-home"
+    export LIBSSH2_SYS_USE_PKG_CONFIG=1
+    export LIBSQLITE3_SYS_USE_PKG_CONFIG=1
+}
+
+MAKE() {
+    cargo_env
+    cargo build --frozen --release
+}
+
+CHECK() {
+    # test_lib_listing asks rustc about five targets of x86_64's, and rustc
+    # knows only those its LLVM was built for (sw/llvm: the machine's own).
+    local skip=()
+    if test "$HOSTTYPE" != "x86_64"
+    then
+        skip=(--skip test_lib_listing)
+    fi
+    cargo_env
+    cargo test --frozen --release -- "${skip[@]}"
+}
+
+INSTALL() {
+    install -Dm755 -t $DESTDIR/sw/cargo-c/bin \
+        target/release/cargo-{capi,cbuild,cinstall,ctest}
+    install -Dm644 LICENSE $DESTDIR/sw/cargo-c/share/licenses/cargo-c/LICENSE
+    drop_debug $DESTDIR/sw/cargo-c
+}

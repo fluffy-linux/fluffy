@@ -1,0 +1,83 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.62.3
+
+# Draws SVG pictures, the desktop's icons, as BLFS 13.1-systemd builds it.
+# From Fluffy's branch: upstream's tag and its crates, vendored.
+ARCHIVES=(
+    7c188ec3fe80087ef785456ec17115589e5287b0 https://github.com/fluffy-linux/librsvg.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    cairo
+    fontconfig
+    freetype
+    glib
+    glibc
+    harfbuzz
+    libgcc
+    libxml2
+    pango
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cargo-c
+    coreutils
+    diffutils
+    gcc
+    gobject-introspection
+    grep
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    rust
+    sed
+    vala
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    export CARGO_HOME="$PWD/cargo-home"
+    # BLFS has it with gdk-pixbuf, for a few deprecated functions:
+    # gdk-pixbuf needs glycin, and glycin this.
+    meson setup build \
+        --prefix=/sw/librsvg \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D avif=disabled \
+        -D docs=disabled \
+        -D introspection=enabled \
+        -D pixbuf=disabled \
+        -D vala=enabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    export CARGO_HOME="$PWD/cargo-home"
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    export CARGO_HOME="$PWD/cargo-home"
+    ninja -C build install
+    drop_docs $DESTDIR/sw/librsvg
+    drop_debug $DESTDIR/sw/librsvg
+}

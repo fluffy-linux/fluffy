@@ -1,0 +1,95 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.84.1
+
+# The terminal inside Xfce's terminal window, as BLFS 13.1-systemd builds
+# it.  From Fluffy's branch: upstream's tag and Fluffy's changes.
+ARCHIVES=(
+    f61d83655a675cd1f6468cb7159237dc24e676eb https://github.com/fluffy-linux/vte.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    fmt
+    fribidi
+    gdk-pixbuf
+    glib
+    glibc
+    gnutls
+    gtk3
+    icu
+    libgcc
+    libstdcpp
+    lz4
+    pango
+    pcre2
+    simdutf
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    fast_float
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libxml2
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part vte-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # Not GTK 4's terminal, nor bindings for Vala: nothing in Fluffy uses
+    # them.  Nor its demonstration, a program for the widget's own authors
+    # that every desktop's menu would show beside the user's terminal.
+    meson setup build \
+        --prefix=/sw/vte \
+        --buildtype=release \
+        -D _systemd=false \
+        -D app=false \
+        -D glade=false \
+        -D gtk4=false \
+        -D vapi=false
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    rm $DESTDIR/sw/vte/etc/profile.d/vte.*
+    split_lang $DESTDIR/sw/vte/share/locale $LANG_DESTDIR/sw/vte-lang/share/locale
+    drop_docs $DESTDIR/sw/vte
+    drop_debug $DESTDIR/sw/vte
+}

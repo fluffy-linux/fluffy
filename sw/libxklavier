@@ -1,0 +1,71 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=5.4
+
+# Keyboard layouts and their names, as BLFS 13.1-systemd builds it.  Built
+# straight from Fluffy's branch (upstream's tag and the generated files a
+# release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    64fd0f4b9a60abcaa1bad3c28a318207b5f18f6c https://github.com/fluffy-linux/libxklavier.git#refs/heads/fluffy/libxklavier-$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+    iso-codes
+    libx11
+    libxi
+    libxkbfile
+    libxml2
+    xkbcomp
+    xkeyboard-config
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxklavier \
+        --disable-static \
+        --enable-vala=no \
+        --with-xkb-base=/sw/xkeyboard-config/share/X11/xkb \
+        --with-xkb-bin-base=/sw/xkbcomp/bin
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxklavier
+    drop_debug $DESTDIR/sw/libxklavier
+    drop_la $DESTDIR/sw/libxklavier
+}

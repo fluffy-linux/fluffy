@@ -1,0 +1,62 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0.2
+
+# The X present extension: when a picture is shown, as BLFS 13.1-systemd
+# builds it.  Built straight from Fluffy's branch (upstream's tag and the
+# generated files a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    06ec3f9b34927d72d8321949373948524811f28f https://github.com/fluffy-linux/libxpresent.git#refs/heads/fluffy/libXpresent-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+    libxext
+    libxfixes
+    libxrandr
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxpresent \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxpresent
+    drop_debug $DESTDIR/sw/libxpresent
+    drop_la $DESTDIR/sw/libxpresent
+}

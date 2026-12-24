@@ -1,0 +1,76 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.0
+
+# Finds and runs programs, for Xfce, as BLFS 13.1-systemd builds it.  Built
+# straight from Fluffy's branch (upstream's tag and the generated files a
+# release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    77f3e8d8289ca1ea75b93f77d7f13ba7d560b233 https://github.com/fluffy-linux/xfce4-appfinder.git#refs/heads/fluffy/xfce4-appfinder-$VERSION
+)
+
+NEEDS=(
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    pango
+    garcon
+    libxfce4ui
+    libxfce4util
+    xfconf
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    wayland
+    xorgproto
+)
+
+# Its translations but English, in the build-only part xfce4-appfinder-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfce4-appfinder \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/xfce4-appfinder/share/locale $LANG_DESTDIR/sw/xfce4-appfinder-lang/share/locale
+    drop_docs $DESTDIR/sw/xfce4-appfinder
+    drop_debug $DESTDIR/sw/xfce4-appfinder
+    drop_la $DESTDIR/sw/xfce4-appfinder
+}

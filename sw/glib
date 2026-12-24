@@ -1,0 +1,102 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.88.3
+
+# GLib and GIO, the base of GTK and most of the desktop, as BLFS 13.1-systemd
+# builds it, with its introspection data.  From Fluffy's branch: upstream's
+# tag and Fluffy's changes, so that programs, data, settings and typelibs are
+# found in every package under /sw.
+ARCHIVES=(
+    ed4413562c4e6d9f484123ffda3c95794cd58c7f https://github.com/fluffy-linux/glib.git#refs/heads/fluffy/$VERSION
+    2b42fc75f09dbe1cd1057580b5782b08f2dcb400 https://github.com/fluffy-linux/gvdb.git gvdb
+)
+
+NEEDS=(
+    # bash, coreutils, grep, sed: glib-gettextize is a shell script.
+    bash
+    coreutils
+    glibc
+    grep
+    # gresource reads what is built into a program or a library.
+    libelf
+    libffi
+    # glib-mkenums, gdbus-codegen and the others are Python scripts;
+    # gdbus-codegen imports packaging.
+    packaging
+    pcre2
+    python
+    sed
+    # libmount
+    util-linux
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.  gobject-introspection, built with glib (glib-pass1 in the cross
+# build), makes the introspection data.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    dbus
+    diffutils
+    gcc
+    gettext
+    gobject-introspection
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+)
+
+# Its translations but English, in the build-only part glib-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # subprojects/gvdb, upstream's submodule, from its ARCHIVES entry.
+    mv ../gvdb subprojects/gvdb
+    # Where GLib looks when no variable says: every package's data, settings,
+    # modules and typelibs, and glibc's time zones.
+    CPPFLAGS='-DDEFAULT_XDG_DATA_DIRS="\"/sw/*/share\""
+              -DDEFAULT_XDG_CONFIG_DIRS="\"/etc/xdg:/sw/*/etc/xdg\""
+              -DGIO_MODULE_DIRS="\"/sw/*/lib/gio/modules\""
+              -DGI_TYPELIB_DIRS="\"/sw/*/lib/girepository-1.0\""
+              -DZONEINFO_DIR="\"/sw/glibc/share/zoneinfo\""' \
+    meson setup build \
+        --prefix=/sw/glib \
+        --sysconfdir=/etc \
+        --localstatedir=/var \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D glib_debug=disabled \
+        -D introspection=enabled \
+        -D man-pages=disabled \
+        -D selinux=disabled \
+        -D sysprof=disabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/glib/share/locale $LANG_DESTDIR/sw/glib-lang/share/locale
+    drop_docs $DESTDIR/sw/glib
+    drop_debug $DESTDIR/sw/glib
+}

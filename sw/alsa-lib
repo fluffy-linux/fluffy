@@ -1,0 +1,64 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.2.16.1
+
+# Sound cards' library, as BLFS 13.1-systemd builds it.
+# From Fluffy's branch: upstream's tag and its generated files.
+# alsa-ucm-conf: how each sound card's outputs and inputs are switched,
+# which BLFS puts in this package's own directory too.
+ARCHIVES=(
+    a3434bbc92b3924417a0b2c5523854ab357b0d76 https://github.com/fluffy-linux/alsa-lib.git#refs/heads/fluffy/v$VERSION
+    c68dcb174f432234dd224a3dc5270fa1f4856afd https://github.com/fluffy-linux/alsa-ucm-conf.git#refs/heads/fluffy/v$VERSION alsa-ucm-conf
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/alsa-lib \
+        --sysconfdir=/etc
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    cp -r ../alsa-ucm-conf/{ucm,ucm2} $DESTDIR/sw/alsa-lib/share/alsa
+    drop_docs $DESTDIR/sw/alsa-lib
+    drop_debug $DESTDIR/sw/alsa-lib
+    drop_la $DESTDIR/sw/alsa-lib
+}

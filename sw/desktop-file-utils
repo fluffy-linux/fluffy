@@ -1,0 +1,57 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.28
+
+# desktop-file-validate, desktop-file-install and update-desktop-database, as
+# BLFS 13.1-systemd builds them.  Built straight from Fluffy's branch,
+# upstream's tag: swbuild fetches the pinned commit.
+ARCHIVES=(
+    bc403b7e9ea4847b1590c41eb1581aa3f1d24b36 https://github.com/fluffy-linux/desktop-file-utils.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/desktop-file-utils \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/desktop-file-utils
+    drop_debug $DESTDIR/sw/desktop-file-utils
+}

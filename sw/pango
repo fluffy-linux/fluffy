@@ -1,0 +1,74 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.58.2
+
+# Text layout, as BLFS 13.1-systemd builds it.  Built straight from Fluffy's
+# branch, upstream's tag and one commit for its tests (the fonts they bring):
+# swbuild fetches the pinned commit.
+ARCHIVES=(
+    eb80be5826d4e221e380cc667c57c1f28441550d https://github.com/fluffy-linux/pango.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    cairo
+    fontconfig
+    freetype
+    fribidi
+    glib
+    glibc
+    harfbuzz
+    libx11
+    libxft
+    libxrender
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/pango \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D introspection=enabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/pango
+    drop_debug $DESTDIR/sw/pango
+}

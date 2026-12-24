@@ -1,0 +1,83 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.3.1
+
+# The X toolkit intrinsics, under the Athena widgets, as BLFS 13.1-systemd
+# builds it.  Built straight from Fluffy's branch (upstream's tag and the
+# generated files a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    45988ff10c43f2520f8683fe0d994d44f38135e1 https://github.com/fluffy-linux/libxt.git#refs/heads/fluffy/libXt-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libice
+    libsm
+    libx11
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    # the tests' framework
+    glib
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # An application's defaults: /etc's (BLFS's place for them all), then
+    # those of its own package.
+    local dir custom language path=
+    for dir in /etc '/sw/*/share'
+    do
+        for custom in %C%S %S
+        do
+            for language in %L/ %l/ ''
+            do
+                path+=":$dir/X11/$language%T/%N$custom"
+            done
+        done
+    done
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxt \
+        --disable-static \
+        --with-appdefaultdir=/etc/X11/app-defaults \
+        --with-xfile-search-path="${path#:}"
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxt
+    drop_debug $DESTDIR/sw/libxt
+    drop_la $DESTDIR/sw/libxt
+}

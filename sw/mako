@@ -1,0 +1,41 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.4.1
+
+# Templates in Python, which Mesa's code is generated with, as BLFS 13.1-systemd builds it.
+# From Fluffy's branch, upstream's tag.
+ARCHIVES=(
+    63c1d1fc25bbeb028e52f1ae4bec7e2f5717395e https://github.com/fluffy-linux/mako.git#refs/heads/fluffy/rel_1_4_1
+)
+
+NEEDS=(
+    markupsafe
+    python
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    setuptools
+    wheel
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    pip_wheel "$PWD"
+}
+
+INSTALL() {
+    pip_install /sw/mako Mako
+    drop_docs $DESTDIR/sw/mako
+}

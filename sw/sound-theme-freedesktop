@@ -1,0 +1,57 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.8
+
+# The desktop's sounds, as BLFS 13.1-systemd
+# builds it.  From Fluffy's branch: upstream's tag and its generated files.
+ARCHIVES=(
+    6b61f972d4ac18a440df969a97f7e33741b00437 https://github.com/fluffy-linux/xdg-sound-theme.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    intltool
+    libgcc
+    linux-headers
+    make
+    perl
+    pkgconf
+    sed
+    xml-parser
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/sound-theme-freedesktop
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/sound-theme-freedesktop
+}

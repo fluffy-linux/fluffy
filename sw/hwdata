@@ -1,0 +1,41 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.410
+
+# The names of PCI, USB and monitor makers' ids, as BLFS 13.1-systemd
+# installs them.  From Fluffy's branch, upstream's tag.
+ARCHIVES=(
+    8bb6c48dc2e683777e625d1c9ef02c1b25b741cd https://github.com/fluffy-linux/hwdata.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=()
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    bash
+    coreutils
+    gawk
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/hwdata \
+        --disable-blacklist
+}
+
+INSTALL() {
+    config_shell
+    make install
+}

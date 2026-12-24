@@ -1,0 +1,61 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.118
+
+# Perl module: finds the data files of a Perl package, for XML::Parser, as
+# BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's tag and the
+# files that its release tarball adds.
+ARCHIVES=(
+    0e81691bfa314f127a7e18776b2ed22b64f8755a https://github.com/fluffy-linux/File-ShareDir.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    class-inspector
+    perl
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    findutils
+    grep
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+# In a directory of its own, which Fluffy's perl looks in (sw/perl's
+# otherlibdirs), not in perl's.
+MAKE() {
+    config_shell
+    local lib=/sw/file-sharedir/lib/perl5/5.44/vendor_perl
+    perl Makefile.PL \
+        INSTALLDIRS=vendor \
+        INSTALLVENDORLIB=$lib \
+        INSTALLVENDORARCH=$lib \
+        INSTALLVENDORMAN3DIR=/sw/file-sharedir/share/man/man3
+    make
+}
+
+# xt is its author's own tests, of its style and documentation, and
+# 00_prereqs a list of the tools that they want.
+CHECK() {
+    config_shell
+    make test TEST_FILES='t/0[1-9]*.t'
+}
+
+INSTALL() {
+    config_shell
+    make DESTDIR=$DESTDIR install
+    drop_docs $DESTDIR/sw/file-sharedir
+}

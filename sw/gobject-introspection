@@ -1,0 +1,90 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.86.0
+
+# g-ir-scanner and g-ir-compiler, which describe a C library for other
+# languages, as BLFS 13.1-systemd builds them (on its GLib page).  From
+# Fluffy's branch: upstream's tag and Fluffy's changes, so that every
+# package's GIRs and typelibs under /sw are found.
+ARCHIVES=(
+    d6fb95a139a4c2ef04a50a785d12c1d0cc943409 https://github.com/fluffy-linux/gobject-introspection.git#refs/heads/fluffy/$VERSION
+    67a03e86da0636c02cac2390ee2f0d5d981875a8 https://github.com/fluffy-linux/gobject-introspection-tests.git gobject-introspection-tests
+)
+
+if test -v CROSS
+then
+    NEEDS=(
+        # glib's own build needs this package.
+        glib-pass1
+        glibc
+        libffi
+        python
+        # giscanner uses distutils, which setuptools has.
+        setuptools
+    )
+else
+    NEEDS=(
+        glib
+        glibc
+        libffi
+        python
+        # giscanner uses distutils, which setuptools has.
+        setuptools
+    )
+fi
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    bison
+    coreutils
+    diffutils
+    flex
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # Upstream's submodule, from its ARCHIVES entry.
+    mv ../gobject-introspection-tests gobject-introspection-tests
+    # Its library looks for typelibs in every package.
+    CPPFLAGS='-DGI_TYPELIB_DIRS="\"/sw/*/lib/girepository-1.0\""' \
+    meson setup build \
+        --prefix=/sw/gobject-introspection \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D cairo=disabled \
+        -D doctool=disabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/gobject-introspection
+    drop_debug $DESTDIR/sw/gobject-introspection
+}

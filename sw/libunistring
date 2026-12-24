@@ -1,0 +1,60 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.4.2
+
+# Unicode strings, for GnuTLS, as BLFS 13.1-systemd builds it.
+# From Fluffy's branch: upstream's tag and its generated files.
+ARCHIVES=(
+    ce890c086ceb6fce281775d731cc0e72adebd3f7 https://github.com/fluffy-linux/libunistring.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libunistring \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libunistring
+    drop_debug $DESTDIR/sw/libunistring
+    drop_la $DESTDIR/sw/libunistring
+}

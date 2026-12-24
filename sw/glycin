@@ -1,0 +1,84 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.1.5
+
+# Reads every picture for gdk-pixbuf, each format's code in a sandboxed
+# program of its own (a loader), as BLFS 13.1-systemd builds it.  From
+# Fluffy's branch: upstream's tag, its crates vendored, and a sandbox that
+# has /sw.
+#
+# Not built: the HEIF and JPEG XL loaders, whose libraries (libheif, libjxl)
+# and their codecs Fluffy has not got yet.
+ARCHIVES=(
+    d51f17fd1ed98015b2ad8ae99cad35cfb7852244 https://github.com/fluffy-linux/glycin.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    # The sandbox.
+    bubblewrap
+    cairo
+    fontconfig
+    glib
+    glibc
+    lcms2
+    libgcc
+    librsvg
+    libseccomp
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    rust
+    sed
+    vala
+    # What cairo's and librsvg's .pc files name.
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # The Rust binding to librsvg names a type of gdk-pixbuf's and calls
+    # nothing of it: gdk-pixbuf, which needs this package, need not be here.
+    export SYSTEM_DEPS_GDK_PIXBUF_2_0_NO_PKG_CONFIG=1 SYSTEM_DEPS_GDK_PIXBUF_2_0_LIB=glib-2.0
+    meson setup build \
+        --prefix=/sw/glycin \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D libglycin-gtk4=false \
+        -D loaders=glycin-image-rs,glycin-svg \
+        -D tests=false
+    ninja -C build
+}
+
+# Its tests need GTK 4; gdk-pixbuf's read pictures with it.
+
+INSTALL() {
+    config_shell
+    # ninja's install runs cargo again, and MAKE's environment is gone.
+    meson install -C build --no-rebuild
+    drop_docs $DESTDIR/sw/glycin
+    drop_debug $DESTDIR/sw/glycin
+}

@@ -1,0 +1,95 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.60.6
+
+# Accessibility: tells screen readers what programs show, with ATK, the
+# interface GTK 3 is built on, as BLFS 13.1-systemd builds it.  From Fluffy's
+# branch: upstream's tag, and its files for a session left in the package:
+# /etc is the administrator's, whose at-spi2/accessibility.conf it reads.
+ARCHIVES=(
+    26917fe81fe7b576f025a30a0b81dd060114e1eb https://github.com/fluffy-linux/at-spi2-core.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    dbus
+    glib
+    glibc
+    gsettings-desktop-schemas
+    libx11
+    libxi
+    libxres
+    libxtst
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    libxml2
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part at-spi2-core-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # Fluffy has no systemd: the bus is D-Bus's own daemon.
+    meson setup build \
+        --prefix=/sw/at-spi2-core \
+        --sysconfdir=/etc \
+        --buildtype=release \
+        -D dbus_daemon=/sw/dbus/bin/dbus-daemon \
+        -D default_bus=dbus-daemon \
+        -D gtk2_atk_adaptor=false \
+        -D use_systemd=false
+    ninja -C build
+}
+
+# BLFS installs the package first: the tests want its accessibility bus, and
+# the registry that this starts. Here both are the build's.
+CHECK() {
+    config_shell
+    dbus-run-session --config-file=$PWD/build/bus/accessibility.conf -- \
+        $CONFIG_SHELL -c '
+            export AT_SPI_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
+            build/registryd/at-spi2-registryd &
+            meson test -C build --print-errorlogs
+        '
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    # Copies the bus's address to Xwayland with systemd's busctl.
+    rm -r $DESTDIR/sw/at-spi2-core/etc/xdg/Xwayland-session.d
+    split_lang $DESTDIR/sw/at-spi2-core/share/locale $LANG_DESTDIR/sw/at-spi2-core-lang/share/locale
+    drop_docs $DESTDIR/sw/at-spi2-core
+    drop_debug $DESTDIR/sw/at-spi2-core
+}

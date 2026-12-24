@@ -1,0 +1,71 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.72.1
+
+# Rust declarations of a C library's headers, for Mesa's NVK, as BLFS
+# 13.1-systemd builds it.  From Fluffy's branch: upstream's tag and its
+# crates, vendored.
+ARCHIVES=(
+    6fce007439faff0f1fbe47fbd3ea3d942eef1061 https://github.com/fluffy-linux/rust-bindgen.git#refs/heads/fluffy/v$VERSION
+)
+
+# llvm: libclang.so, which it opens to read the headers.
+NEEDS=(
+    glibc
+    libgcc
+    llvm
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    gcc
+    grep
+    libstdcpp
+    linux-headers
+    rust
+)
+
+source drop.common
+
+MAKE() {
+    export CARGO_HOME="$PWD/cargo-home"
+    cargo build --frozen --release
+}
+
+# All but the four that BLFS says are known to fail: their expected bindings
+# are an older Clang's.
+CHECK() {
+    # On aarch64 it can't write out a function that takes a va_list, and the
+    # header of this test has one (upstream's issue 3234).
+    local skip=()
+    if test "$HOSTTYPE" = "aarch64"
+    then
+        skip=(--skip test_wrap_static_fns)
+    fi
+    export CARGO_HOME="$PWD/cargo-home"
+    cargo test --frozen --release -- \
+        --skip header_constified_enum_module_overflow_hpp \
+        --skip header_issue_544_stylo_creduce_2_hpp \
+        --skip header_nsbasehashtable_hpp \
+        --skip header_typedef_pointer_overlap_h \
+        "${skip[@]}"
+}
+
+INSTALL() {
+    install -Dm755 target/release/bindgen $DESTDIR/sw/rust-bindgen/bin/bindgen
+    install -Dm644 LICENSE $DESTDIR/sw/rust-bindgen/share/licenses/rust-bindgen/LICENSE
+    install -d $DESTDIR/sw/rust-bindgen/share/{bash-completion/completions,zsh/site-functions}
+    target/release/bindgen --generate-shell-completions bash > $DESTDIR/sw/rust-bindgen/share/bash-completion/completions/bindgen
+    target/release/bindgen --generate-shell-completions zsh > $DESTDIR/sw/rust-bindgen/share/zsh/site-functions/_bindgen
+    drop_debug $DESTDIR/sw/rust-bindgen
+}

@@ -1,0 +1,72 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.59
+
+# Reads XML in Perl, for intltool, as BLFS 13.1-systemd builds it.  From
+# Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    16fff0b90acbfb788f4c16ddc7c594ece91b5089 https://github.com/fluffy-linux/XML-Parser.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    expat
+    file-sharedir
+    glibc
+    perl
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    file-sharedir-install
+    findutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+# In a directory of its own, which Fluffy's perl looks in (sw/perl's
+# otherlibdirs), not in perl's.
+MAKE() {
+    config_shell
+    local lib=/sw/xml-parser/lib/perl5/5.44/vendor_perl
+    # Makefile.PL looks for the compiler through PATH's directories itself,
+    # and knows no wildcard: each of them.
+    local IFS=:
+    local dirs=($PATH)
+    PATH="${dirs[*]}" perl Makefile.PL \
+        INSTALLDIRS=vendor \
+        INSTALLVENDORLIB=$lib \
+        INSTALLVENDORARCH=$lib \
+        INSTALLVENDORMAN3DIR=/sw/xml-parser/share/man/man3 \
+        EXPATLIBPATH=/sw/expat/lib \
+        EXPATINCPATH=/sw/expat/include
+    make
+}
+
+CHECK() {
+    config_shell
+    make test
+}
+
+INSTALL() {
+    config_shell
+    make DESTDIR=$DESTDIR install
+    drop_docs $DESTDIR/sw/xml-parser
+    drop_debug $DESTDIR/sw/xml-parser
+}

@@ -1,0 +1,61 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.2.3
+
+# What resources each X client uses, and which process it is, as BLFS
+# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's
+# tag and the generated files a release tarball has): swbuild fetches the
+# pinned commit.
+ARCHIVES=(
+    a354fcbf56d4cf6e019a6779ea85942884fb3704 https://github.com/fluffy-linux/libxres.git#refs/heads/fluffy/libXres-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+    libxext
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxres \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libxres
+    drop_debug $DESTDIR/sw/libxres
+    drop_la $DESTDIR/sw/libxres
+}

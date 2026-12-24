@@ -1,0 +1,62 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0.16
+
+# The Unicode bidirectional algorithm (right-to-left text), Pango's, as
+# BLFS 13.1-systemd builds it.  Built straight from Fluffy's branch,
+# upstream's tag: swbuild fetches the pinned commit.
+ARCHIVES=(
+    68162babff4f39c4e2dc164a5e825af93bda9983 https://github.com/fluffy-linux/fribidi.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+# docs: man pages, which Fluffy ships none of.
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/fribidi \
+        --buildtype=release \
+        -D docs=false
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_debug $DESTDIR/sw/fribidi
+}

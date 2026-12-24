@@ -1,0 +1,52 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=8.2.10
+
+# Parses floating-point numbers fast: C++ headers, as BLFS 13.1-systemd builds
+# it.  From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    34164f547b7df3f5d794ff67e9f885c36819ebfc https://github.com/fluffy-linux/fast_float.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=()
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    grep
+    libgcc
+    libstdcpp
+    linux-headers
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -S . -B build -G Ninja \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_INSTALL_PREFIX=/sw/fast_float
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/fast_float
+    drop_debug $DESTDIR/sw/fast_float
+}

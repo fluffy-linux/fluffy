@@ -1,0 +1,58 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.19
+
+# PCI devices from programs: libdrm's Intel part and the X server's, as
+# BLFS 13.1-systemd builds it.  From Fluffy's branch, upstream's tag.
+ARCHIVES=(
+    38e6f15f839fba2c49982e7ad61cde681fd5d4d6 https://github.com/fluffy-linux/libpciaccess.git#refs/heads/fluffy/libpciaccess-$VERSION
+)
+
+NEEDS=(
+    glibc
+    # the names of the devices
+    hwdata
+    # hwdata's files may be compressed
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    gcc
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libpciaccess \
+        --buildtype=release \
+        -D pci-ids=/sw/hwdata/share/hwdata
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libpciaccess
+    drop_debug $DESTDIR/sw/libpciaccess
+}

@@ -1,0 +1,64 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.6.58
+
+# The PNG library, with animations, as BLFS 13.1-systemd builds it.  Built
+# straight from Fluffy's branch (BLFS's APNG patch and the scripts' shell as commits on
+# upstream's tag, which carries configure and the other generated files):
+# swbuild fetches the pinned commit.
+ARCHIVES=(
+    7d410b0cfe2b9361c4b5f9a0dfd9e7f17a5a3108 https://github.com/fluffy-linux/libpng.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    # libpng-config, a shell script.
+    bash
+    glibc
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libpng \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libpng
+    drop_debug $DESTDIR/sw/libpng
+    drop_la $DESTDIR/sw/libpng
+}

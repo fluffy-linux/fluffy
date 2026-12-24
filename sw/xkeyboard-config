@@ -1,0 +1,59 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.48
+
+# The descriptions of the world's keyboards, for the X server, xkbcomp and
+# libxkbcommon, as BLFS 13.1-systemd builds it.  From Fluffy's branch,
+# upstream's tag.
+ARCHIVES=(
+    cf8d1151bb4c9ef5b895828d0e6dd7860c0833e0 https://github.com/fluffy-linux/xkeyboard-config.git#refs/heads/fluffy/xkeyboard-config-$VERSION
+)
+
+NEEDS=()
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    gcc
+    gettext
+    glibc
+    libgcc
+    linux-headers
+    meson
+    ninja
+    perl
+    pkgconf
+    python
+)
+
+# Its translations but English, in the build-only part xkeyboard-config-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/xkeyboard-config \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/xkeyboard-config/share/locale $LANG_DESTDIR/sw/xkeyboard-config-lang/share/locale
+    drop_docs $DESTDIR/sw/xkeyboard-config
+}

@@ -1,0 +1,64 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=2.24.1
+
+# VA-API, video decoding by the graphics hardware, as BLFS 13.1-systemd
+# builds it, but for libva-glx: the book builds libva a second time for that,
+# after Mesa, which needs libva to build; and nothing uses it.  From Fluffy's
+# branch, upstream's tag.
+ARCHIVES=(
+    710eb465c6277ee2cac3e6948767b01eebe7e77a https://github.com/fluffy-linux/libva.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libdrm
+    libx11
+    libxcb
+    libxext
+    libxfixes
+    wayland
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    gcc
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+# The drivers are Mesa's.
+MAKE() {
+    config_shell
+    meson setup build.meson \
+        --prefix=/sw/libva \
+        --sysconfdir=/etc \
+        --buildtype=release \
+        -D driverdir=/sw/mesa/lib/dri
+    ninja -C build.meson
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build.meson install
+    drop_docs $DESTDIR/sw/libva
+    drop_debug $DESTDIR/sw/libva
+}

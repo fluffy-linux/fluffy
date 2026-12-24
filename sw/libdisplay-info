@@ -1,0 +1,63 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.4.0
+
+# Reads what a monitor says of itself (EDID, DisplayID), as BLFS 13.1-systemd
+# builds it.  From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    c67a3e9bedb05ab61c7443704a1a107e76254595 https://github.com/fluffy-linux/libdisplay-info.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    hwdata
+    libgcc
+    linux-headers
+    meson
+    ninja
+    # the tests compare outputs with it
+    patch
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libdisplay-info \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libdisplay-info
+    drop_debug $DESTDIR/sw/libdisplay-info
+}

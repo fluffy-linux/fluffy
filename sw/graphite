@@ -1,0 +1,63 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.3.14
+
+# Graphite2: shaping for fonts that carry their own rules (SIL's, for
+# scripts OpenType doesn't cover), HarfBuzz's, as BLFS 13.1-systemd builds
+# it.  Built straight from Fluffy's branch (BLFS's edits as commits on
+# upstream's tag): swbuild fetches the pinned commit.
+ARCHIVES=(
+    61deae0063581b39d6d0d0079b79f8e68c37afcd https://github.com/fluffy-linux/graphite.git#refs/heads/fluffy/$VERSION
+)
+
+# Its library is C++ without the C++ library.
+NEEDS=(
+    glibc
+    # gr2fonttest, its one program.
+    libgcc
+    libstdcpp
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    grep
+    linux-headers
+    ninja
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -S . -B build -G Ninja \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_INSTALL_PREFIX=/sw/graphite
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_debug $DESTDIR/sw/graphite
+    drop_la $DESTDIR/sw/graphite
+}

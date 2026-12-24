@@ -1,0 +1,55 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=50.0
+
+# GTK's own icons and cursors, as BLFS 13.1-systemd builds it.  From Fluffy's
+# branch: upstream's tag.
+ARCHIVES=(
+    551245ae75fdc42cde42a8cf24ca2ccab9d3a815 https://github.com/fluffy-linux/adwaita-icon-theme.git#refs/heads/fluffy/$VERSION
+)
+
+# adwaita-icon-theme-legacy: where it looks for an icon that it no longer has
+# itself (index.theme's Inherits), as Xfce's menu and file manager name some.
+# librsvg: most of its icons are SVG.
+NEEDS=(
+    adwaita-icon-theme-legacy
+    hicolor-icon-theme
+    librsvg
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    diffutils
+    gtk3-update-icon-cache
+    meson
+    ninja
+    python
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/adwaita-icon-theme \
+        --buildtype=release
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    # Its own install leaves this out when there is a DESTDIR.
+    gtk-update-icon-cache -qtf $DESTDIR/sw/adwaita-icon-theme/share/icons/Adwaita
+    drop_docs $DESTDIR/sw/adwaita-icon-theme
+}

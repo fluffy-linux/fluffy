@@ -1,0 +1,55 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.6.0
+
+# X.Org's transport code (a header and C files), which libX11, libICE,
+# libFS, libXfont2 and the X server compile in, as BLFS 13.1-systemd builds
+# it.  Built straight from Fluffy's branch (upstream's tag and the generated
+# files a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    87ba6258572e1d1f4e77258a67fd9ffb660cb7a0 https://github.com/fluffy-linux/xtrans.git#refs/heads/fluffy/xtrans-$VERSION
+)
+
+NEEDS=(
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    # Nothing is compiled: configure looks for fchown with the compiler.
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    glibc
+    grep
+    libgcc
+    linux-headers
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xtrans
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/xtrans
+}

@@ -1,0 +1,61 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=9.0.0
+
+# Checks and converts Unicode text fast, VTE's, as BLFS 13.1-systemd builds
+# it.  From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    ca7acbcea967b5dcbab490066e99e3a6e6925539 https://github.com/fluffy-linux/simdutf.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    grep
+    linux-headers
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -S . -B build -G Ninja \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_INSTALL_PREFIX=/sw/simdutf \
+        -D BUILD_SHARED_LIBS=ON
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/simdutf
+    drop_debug $DESTDIR/sw/simdutf
+}

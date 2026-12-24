@@ -1,0 +1,62 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.51.0
+
+# Translates desktop files, as BLFS 13.1-systemd builds it.
+# From Fluffy's branch: the release, generated files and all, as Debian keeps
+# it in git, and Fluffy's shell in intltoolize.
+ARCHIVES=(
+    41271594aa5ebce972849100dc67401c21e093dc https://github.com/fluffy-linux/intltool.git#refs/heads/fluffy/upstream/$VERSION
+)
+
+NEEDS=(
+    # bash, coreutils, grep, sed: intltoolize is a shell script.
+    bash
+    coreutils
+    grep
+    perl
+    sed
+    xml-parser
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    libgcc
+    linux-headers
+    make
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # BLFS's fix for perl 5.22 and later.
+    sed -i 's:\\\${:\\\$\\{:' intltool-update.in
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/intltool
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/intltool
+}

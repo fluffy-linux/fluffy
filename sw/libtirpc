@@ -1,0 +1,65 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.3.7
+
+# Sun's remote procedure calls over any transport, which the X servers'
+# SUN-DES-1 authentication uses, as BLFS 13.1-systemd builds it.  From Fluffy's
+# branch: upstream's tag, which has its generated files, and our change.
+ARCHIVES=(
+    1b6e78c4c53f8c9c27037ae330b46fafcd3cf9dc https://github.com/fluffy-linux/libtirpc.git#refs/heads/fluffy/upstream/$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # The transports and the ports to leave alone are every package's and
+    # /etc's, whose transports come first: of several entries for one the
+    # first counts.
+    # GSSAPI needs Kerberos.
+    local lists='-DNETCONFIG_FILES="\"/etc/netconfig:/sw/*/etc/netconfig\""'
+    lists+=' -DBLACKLIST_FILES="\"/sw/*/etc/bindresvport.blacklist:/etc/bindresvport.blacklist\""'
+    CPPFLAGS=$lists $CONFIG_SHELL ./configure \
+        --prefix=/sw/libtirpc \
+        --sysconfdir=/sw/libtirpc/etc \
+        --disable-static \
+        --disable-gssapi
+    make -j$(nproc)
+}
+
+# It has no tests.
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libtirpc
+    drop_debug $DESTDIR/sw/libtirpc
+    drop_la $DESTDIR/sw/libtirpc
+}

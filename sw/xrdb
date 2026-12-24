@@ -1,0 +1,63 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.2.3
+
+# Loads X resources (~/.Xresources) into the X server, as BLFS 13.1-systemd
+# builds it.  From Fluffy's branch: upstream's tag and the generated files a
+# release tarball has.
+ARCHIVES=(
+    9e190c4a78dc0a7bf26a2847d7a8cfd4776f2ff9 https://github.com/fluffy-linux/xrdb.git#refs/heads/fluffy/xrdb-$VERSION
+)
+
+NEEDS=(
+    # to run cpp
+    bash
+    glibc
+    libx11
+    libxmu
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # xrdb gives resources to gcc's preprocessor when that is installed, and
+    # reads them as they are when it isn't (or with -nocpp): gcc isn't in
+    # NEEDS, or every desktop would have a compiler.
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xrdb \
+        --with-cpp=/sw/gcc/bin/cpp
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/xrdb
+    drop_debug $DESTDIR/sw/xrdb
+}

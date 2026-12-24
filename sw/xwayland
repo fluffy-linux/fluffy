@@ -1,0 +1,84 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=24.1.13
+
+# The X server inside a Wayland window: Xwayland, and Xvfb, which has no
+# screen, as BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's tag
+# and Fluffy's changes.
+ARCHIVES=(
+    853f614400a30aa09f1ee42a5841dbaf2b1c709d https://github.com/fluffy-linux/xserver.git#refs/heads/fluffy/xwayland-$VERSION
+)
+
+NEEDS=(
+    bash
+    glibc
+    libdrm
+    libepoxy
+    libtirpc
+    libxau
+    libxcvt
+    libxdmcp
+    libxfont2
+    libxshmfence
+    mesa
+    openssl
+    pixman
+    wayland
+    xkbcomp
+    xkeyboard-config
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    coreutils
+    diffutils
+    font-util
+    gcc
+    grep
+    libgcc
+    libxkbfile
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    wayland-protocols
+    xorgproto
+    xtrans
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # Fonts come from the programs (Xft); the server has its two built in.
+    meson setup build \
+        --prefix=/sw/xwayland \
+        --buildtype=release \
+        -D default_font_path=built-ins \
+        -D libdecor=false \
+        -D sha1=libcrypto \
+        -D xkb_bin_dir=/sw/xkbcomp/bin \
+        -D xkb_dir=/sw/xkeyboard-config/share/X11/xkb \
+        -D xkb_output_dir=/var/lib/xkb \
+        -D xwayland_ei=false
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    install build/hw/vfb/Xvfb $DESTDIR/sw/xwayland/bin
+    drop_docs $DESTDIR/sw/xwayland
+    drop_debug $DESTDIR/sw/xwayland
+}

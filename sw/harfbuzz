@@ -1,0 +1,78 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=14.3.1
+
+# The text shaper, as BLFS 13.1-systemd builds it.  From Fluffy's branch:
+# upstream's tag and a later fix of upstream's (a broken PNG in a font could
+# ask for gigabytes).
+ARCHIVES=(
+    ec0e327ac0fd34492a8fad0d30007fd7605fdd88 https://github.com/fluffy-linux/harfbuzz.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    freetype
+    glib
+    glibc
+    graphite
+    icu
+    libgcc
+    libpng
+    libstdcpp
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # Without cairo, which the book leaves optional: hb-view draws with it.
+    meson setup build \
+        --prefix=/sw/harfbuzz \
+        --buildtype=release \
+        --wrap-mode=nofallback \
+        -D cairo=disabled \
+        -D docs=disabled \
+        -D gobject=enabled \
+        -D graphite2=enabled \
+        -D icu=enabled \
+        -D introspection=enabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/harfbuzz
+    drop_debug $DESTDIR/sw/harfbuzz
+}

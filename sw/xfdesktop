@@ -1,0 +1,86 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.20.2
+
+# Xfce's desktop: its background, icons and menu, as BLFS 13.1-systemd builds
+# it, but for startup-notification, which its source no longer uses.  Built
+# straight from Fluffy's branch (upstream's tag and the generated
+# files a release tarball has): swbuild fetches the pinned commit.
+ARCHIVES=(
+    35529ed727abeee17bdd4cfd9fec6b68fde16505 https://github.com/fluffy-linux/xfdesktop.git#refs/heads/fluffy/xfdesktop-$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    harfbuzz
+    pango
+    exo
+    garcon
+    libnotify
+    libx11
+    libxfce4ui
+    libxfce4util
+    libxfce4windowing
+    libyaml
+    thunar
+    xfconf
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    wayland
+    xorgproto
+)
+
+# Its translations but English, in the build-only part xfdesktop-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfdesktop \
+        --disable-static
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/xfdesktop/share/locale $LANG_DESTDIR/sw/xfdesktop-lang/share/locale
+    drop_docs $DESTDIR/sw/xfdesktop
+    drop_debug $DESTDIR/sw/xfdesktop
+    drop_la $DESTDIR/sw/xfdesktop
+}

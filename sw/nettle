@@ -1,0 +1,63 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=4.0
+
+# Cryptography for GnuTLS, as BLFS 13.1-systemd builds it.
+# From Fluffy's branch: upstream's tag and its generated files.
+ARCHIVES=(
+    66a8c287cffb43d7034cd4725bc1cc4916953ff4 https://github.com/fluffy-linux/nettle.git#refs/heads/fluffy/nettle_4.0_release_20260205
+)
+
+NEEDS=(
+    glibc
+    gmp
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    m4
+    make
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/nettle \
+        --disable-static \
+        --libdir=/sw/nettle/lib
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/nettle
+    drop_debug $DESTDIR/sw/nettle
+    drop_la $DESTDIR/sw/nettle
+}

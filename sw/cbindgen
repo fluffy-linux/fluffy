@@ -1,0 +1,57 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.29.4
+
+# C headers of a Rust library, for Mesa's NVK, as BLFS 13.1-systemd
+# builds it.  From Fluffy's branch: upstream's tag and its crates,
+# vendored.
+ARCHIVES=(
+    1a06e5a373878a40be47facce7f47320064d0661 https://github.com/fluffy-linux/cbindgen.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    libstdcpp
+    linux-headers
+    make
+    rust
+)
+
+source drop.common
+
+MAKE() {
+    export CARGO_HOME="$PWD/cargo-home"
+    cargo build --frozen --release
+}
+
+# Its tests compile the headers they made with gcc and g++, and make projects
+# that use it with CMake.  RUSTC_BOOTSTRAP: three of them expand macros with an
+# option that only a nightly compiler has without it.  CYTHON: Fluffy has no
+# Cython, so what they make for it is made but not compiled.
+CHECK() {
+    export CARGO_HOME="$PWD/cargo-home"
+    CBINDGEN_TEST_VERIFY=1 RUSTC_BOOTSTRAP=1 CYTHON=true cargo test --frozen --release
+}
+
+INSTALL() {
+    install -Dm755 target/release/cbindgen $DESTDIR/sw/cbindgen/bin/cbindgen
+    install -Dm644 LICENSE $DESTDIR/sw/cbindgen/share/licenses/cbindgen/LICENSE
+    drop_debug $DESTDIR/sw/cbindgen
+}

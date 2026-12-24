@@ -1,0 +1,77 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=0.30
+
+# Plays the desktop's sounds, as BLFS 13.1-systemd
+# builds it.  From Fluffy's branch: upstream's tag and its generated files,
+# BLFS's patch for Wayland, and ours, which finds every package's sounds.
+ARCHIVES=(
+    a4b28fc93a9301bba1780d0c662b04549d48b40f https://github.com/fluffy-linux/libcanberra.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    alsa-lib
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gstreamer
+    gtk3
+    harfbuzz
+    libtool
+    libvorbis
+    libx11
+    pango
+    sound-theme-freedesktop
+    udev
+    zlib
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # Where the sound themes are when XDG_DATA_DIRS doesn't say.
+    CPPFLAGS='-DDEFAULT_SOUND_DIRS="\"/sw/*/share/sounds\""' \
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libcanberra \
+        --disable-oss
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make install
+    # GNOME 2's sounds at login and logout.
+    rm -r $DESTDIR/sw/libcanberra/share/gnome
+    drop_docs $DESTDIR/sw/libcanberra
+    drop_debug $DESTDIR/sw/libcanberra
+    drop_la $DESTDIR/sw/libcanberra
+}

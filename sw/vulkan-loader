@@ -1,0 +1,62 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.4.357.0
+
+# libvulkan, which programs use Vulkan through: it finds the drivers
+# (Mesa's), as BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's tag and
+# wildcards in its search path.
+ARCHIVES=(
+    71e1634daf2bf39588b92b5aed52f9044c75d227 https://github.com/fluffy-linux/vulkan-loader.git#refs/heads/fluffy/vulkan-sdk-$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    libgcc
+    linux-headers
+    ninja
+    python
+    libx11
+    libxcb
+    libxrandr
+    pkgconf
+    vulkan-headers
+    wayland
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -B build -G Ninja \
+        -D CMAKE_INSTALL_PREFIX=/sw/vulkan-loader \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_SKIP_INSTALL_RPATH=ON \
+        -D SYSCONFDIR=/etc \
+        -D FALLBACK_DATA_DIRS='/sw/*/share'
+    ninja -C build
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/vulkan-loader
+    drop_debug $DESTDIR/sw/vulkan-loader
+}

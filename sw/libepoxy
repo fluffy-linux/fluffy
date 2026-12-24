@@ -1,0 +1,63 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.5.10
+
+# Finds OpenGL's functions at run time, GTK 3's, as BLFS 13.1-systemd builds
+# it.  From Fluffy's branch: upstream's tag.
+ARCHIVES=(
+    c84bc9459357a40e46e2fec0408d04fbdde2c973 https://github.com/fluffy-linux/libepoxy.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libx11
+    mesa
+)
+
+# The same finals in both modes: nothing the bootstrap builds needs this
+# package.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libepoxy \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libepoxy
+    drop_debug $DESTDIR/sw/libepoxy
+}
