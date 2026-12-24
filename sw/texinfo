@@ -39,8 +39,8 @@ then
         gcc
         gettext
         glibc
-        # its tests' locales (document languages): glibc's
-        # compiled locales are its build-only part since the language packs
+        # its tests' locales but English (the languages of documents),
+        # glibc's build-only part
         glibc-locales
         grep
         gzip
@@ -65,8 +65,8 @@ else
         gcc
         gettext
         glibc
-        # its tests' locales (document languages): glibc's
-        # compiled locales are its build-only part since the language packs
+        # its tests' locales but English (the languages of documents),
+        # glibc's build-only part
         glibc-locales
         grep
         gzip
@@ -82,13 +82,14 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part texinfo-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part texinfo-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -108,8 +109,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make $NO_DOCS install
-    mkdir -p $LANG_DESTDIR/sw/texinfo-lang/share
-    mv $DESTDIR/sw/texinfo/share/locale $LANG_DESTDIR/sw/texinfo-lang/share
+    split_lang $DESTDIR/sw/texinfo/share/locale $LANG_DESTDIR/sw/texinfo-lang/share/locale
     drop_docs $DESTDIR/sw/texinfo
     drop_debug $DESTDIR/sw/texinfo
     drop_la $DESTDIR/sw/texinfo

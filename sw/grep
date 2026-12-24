@@ -78,14 +78,15 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part grep-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part grep-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
 # gettext gives the build xgettext, msgmerge and msgfmt.
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -104,8 +105,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
-    mkdir -p $LANG_DESTDIR/sw/grep-lang/share
-    mv $DESTDIR/sw/grep/share/locale $LANG_DESTDIR/sw/grep-lang/share
+    split_lang $DESTDIR/sw/grep/share/locale $LANG_DESTDIR/sw/grep-lang/share/locale
     drop_docs $DESTDIR/sw/grep
     drop_debug $DESTDIR/sw/grep
 }

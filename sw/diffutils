@@ -75,8 +75,8 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part diffutils-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part diffutils-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
@@ -88,6 +88,7 @@ LANG_NEEDS=(glibc)
 # it, so in cross-build texinfo-pass1 stands in.
 source config_shell.common
 source drop.common
+source lang.common
 
 # po/Makefile, gettext's, sets SHELL = /bin/sh and its rules run
 # $(SHELL), and Fluffy has no /bin/sh: every make names bash.
@@ -108,8 +109,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make SHELL=/sw/bash/bin/bash install
-    mkdir -p $LANG_DESTDIR/sw/diffutils-lang/share
-    mv $DESTDIR/sw/diffutils/share/locale $LANG_DESTDIR/sw/diffutils-lang/share
+    split_lang $DESTDIR/sw/diffutils/share/locale $LANG_DESTDIR/sw/diffutils-lang/share/locale
     drop_docs $DESTDIR/sw/diffutils
     drop_debug $DESTDIR/sw/diffutils
 }

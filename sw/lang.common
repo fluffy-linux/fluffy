@@ -1,0 +1,21 @@
+# split_lang FROM TO: every language's directory in FROM (a package's
+# share/locale, glibc's lib/locale) moved into TO, in the package's
+# build-only part, but English's, which stays: English is in every
+# package, the others in the language packs (sw/lang).  C, the locale
+# without a language, stays too.  A language is the name up to the first
+# _, . or @.  FROM goes when nothing is left in it.
+split_lang() {
+    local entry language
+    mkdir -p $2
+    for entry in $1/*/
+    do
+        entry=${entry%/}
+        language=${entry##*/}
+        language=${language%%[_.@]*}
+        if test "$language" != "C" && test "$language" != "en"
+        then
+            mv $entry $2
+        fi
+    done
+    rmdir --ignore-fail-on-non-empty $1
+}

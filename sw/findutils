@@ -84,8 +84,8 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part findutils-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part findutils-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
@@ -96,6 +96,7 @@ LANG_NEEDS=(glibc)
 # so in cross-build texinfo-pass1 stands in.
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -127,8 +128,7 @@ INSTALL() {
     config_shell
     make install localstatedir=/sw/findutils/var/locate
     rm -rf $DESTDIR/sw/findutils/var
-    mkdir -p $LANG_DESTDIR/sw/findutils-lang/share
-    mv $DESTDIR/sw/findutils/share/locale $LANG_DESTDIR/sw/findutils-lang/share
+    split_lang $DESTDIR/sw/findutils/share/locale $LANG_DESTDIR/sw/findutils-lang/share/locale
     drop_docs $DESTDIR/sw/findutils
     drop_debug $DESTDIR/sw/findutils
 }

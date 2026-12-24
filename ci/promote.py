@@ -500,8 +500,8 @@ def main(args):
     native = pinned(the_plan, worlds)
     packages = plan_rows(rows, the_plan)
     todo, n_vetted = [], 0
-    # The vetted tags looked up 8 at once (a world's packages: lang's 210
-    # packs among them).
+    # The vetted tags looked up 8 at once (a world's packages: lang's 200 and
+    # more packs among them).
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         vetted_of = list(pool.map(lambda p: reg.digest(registry.recipe_tag(p["recipe"], part=p["part"])), packages))
     for p, vetted in zip(packages, vetted_of):

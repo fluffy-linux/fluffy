@@ -30,8 +30,8 @@ then
         gawk-pass1
         gcc
         glibc
-        # its tests' locales (en_US.UTF-8, zh_TW.big5, ...): glibc's
-        # compiled locales are its build-only part since the language packs
+        # its tests' locales but English (zh_TW.big5, ...), glibc's
+        # build-only part
         glibc-locales
         grep-pass1
         gzip-pass1
@@ -57,8 +57,8 @@ else
         gawk
         gcc
         glibc
-        # its tests' locales (en_US.UTF-8, zh_TW.big5, ...): glibc's
-        # compiled locales are its build-only part since the language packs
+        # its tests' locales but English (zh_TW.big5, ...), glibc's
+        # build-only part
         glibc-locales
         grep
         gzip
@@ -75,13 +75,14 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part bash-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part bash-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 # bash's configure writes SHELL = /bin/sh into its makefiles
 # (MAKE_SHELL), whose rules run $(SHELL) scripts, and Fluffy has no
@@ -145,8 +146,7 @@ fi
 
 # End /sw/bash/etc/profile
 EOF
-    mkdir -p $LANG_DESTDIR/sw/bash-lang/share
-    mv $DESTDIR/sw/bash/share/locale $LANG_DESTDIR/sw/bash-lang/share
+    split_lang $DESTDIR/sw/bash/share/locale $LANG_DESTDIR/sw/bash-lang/share/locale
     drop_docs $DESTDIR/sw/bash
     drop_debug $DESTDIR/sw/bash
 }

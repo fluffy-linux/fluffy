@@ -73,8 +73,8 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part m4-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part m4-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
@@ -85,6 +85,7 @@ LANG_NEEDS=(glibc)
 # gmp, which needs m4), so in cross-build their pass1 builds stand in.
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -107,8 +108,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make $NO_DOCS install
-    mkdir -p $LANG_DESTDIR/sw/m4-lang/share
-    mv $DESTDIR/sw/m4/share/locale $LANG_DESTDIR/sw/m4-lang/share
+    split_lang $DESTDIR/sw/m4/share/locale $LANG_DESTDIR/sw/m4-lang/share/locale
     drop_docs $DESTDIR/sw/m4
     drop_debug $DESTDIR/sw/m4
 }

@@ -81,13 +81,14 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part p11-kit-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part p11-kit-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     # subprojects/pkcs11-json, upstream's submodule (a meson subproject),
@@ -119,8 +120,7 @@ INSTALL() {
     ln -sfv ../libexec/p11-kit/trust-extract-compat \
         $DESTDIR/sw/p11-kit/bin/update-ca-certificates
     ln -sfv ./pkcs11/p11-kit-trust.so $DESTDIR/sw/p11-kit/lib/libnssckbi.so
-    mkdir -p $LANG_DESTDIR/sw/p11-kit-lang/share
-    mv $DESTDIR/sw/p11-kit/share/locale $LANG_DESTDIR/sw/p11-kit-lang/share
+    split_lang $DESTDIR/sw/p11-kit/share/locale $LANG_DESTDIR/sw/p11-kit-lang/share/locale
     drop_docs $DESTDIR/sw/p11-kit
     drop_debug $DESTDIR/sw/p11-kit
     drop_la $DESTDIR/sw/p11-kit

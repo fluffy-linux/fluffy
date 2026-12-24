@@ -162,7 +162,7 @@ VERIFY = os.environ.get("FLUFFY_VERIFY") == "1"
 LIGHT = os.environ.get("FLUFFY_CI_LIGHT") == "1"
 # The converge build's round: 2, or 3, the last (ci/step).
 ROUND = 3 if os.environ.get("FLUFFY_CI_ROUND") == "3" else 2
-POOL = 8  # registry requests at once, for a recipe's images (lang's 210 packs)
+POOL = 8  # registry requests at once, for a recipe's images (lang's 200 and more packs)
 # swbuild's compile caches, one directory per package (FLUFFY_CCACHE), and
 # their layer's media type.
 CCACHE = os.path.join(REPO, "work", "ccache")

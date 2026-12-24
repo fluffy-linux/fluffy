@@ -91,8 +91,10 @@ else
     )
 fi
 
-# glibc-locales (part locales): every compiled locale but C.UTF-8, and
-# glibc's own catalogs (libc.mo), which INSTALL moves there.  Build-only:
+# glibc-locales (part locales): every compiled locale but C.UTF-8 and
+# English's (en_US.UTF-8, en_GB.UTF-8...), and glibc's own catalogs
+# (libc.mo) but English's, which INSTALL moves there: a system always
+# speaks English (sw/lang.common).  Build-only:
 # no system NEEDS it; the language packs (sw/lang) BUILD_NEED it and sort
 # its locales and catalogs by language, each into its language's pack.
 # It NEEDS glibc, which reads locales and catalogs (in every
@@ -112,6 +114,7 @@ I18N_NEEDS=(glibc gzip)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -235,22 +238,13 @@ INSTALL() {
             ln -sT $name $DESTDIR/sw/glibc/lib/locale/$link
         fi
     done < ../localedata/SUPPORTED
-    # Every locale but C.UTF-8 into glibc-locales, and glibc's own
-    # catalogs (share/locale/<language>[_.@...]/) with them; locale.alias
-    # stays.  sw/lang sorts them by language, and fails on a language
-    # sw/languages.common lacks, or one there with no locale.
-    local locale language
-    mkdir -p $LOCALES_DESTDIR/sw/glibc-locales/lib/locale $LOCALES_DESTDIR/sw/glibc-locales/share/locale
-    for locale in $DESTDIR/sw/glibc/lib/locale/*
-    do
-        language=${locale##*/}
-        language=${language%%[_.@]*}
-        if test "$language" != "C"
-        then
-            mv $locale $LOCALES_DESTDIR/sw/glibc-locales/lib/locale
-        fi
-    done
-    mv $DESTDIR/sw/glibc/share/locale/*/ $LOCALES_DESTDIR/sw/glibc-locales/share/locale
+    # Every locale but C.UTF-8 and English's into glibc-locales, and
+    # glibc's own catalogs with them; locale.alias, a file, stays.
+    # sw/lang sorts them by language, and fails on a language
+    # sw/languages.common lacks, or one there that no locale or catalog
+    # is in.
+    split_lang $DESTDIR/sw/glibc/lib/locale $LOCALES_DESTDIR/sw/glibc-locales/lib/locale
+    split_lang $DESTDIR/sw/glibc/share/locale $LOCALES_DESTDIR/sw/glibc-locales/share/locale
     # The sources, into glibc-i18n (PARTS, above).
     mkdir -p $I18N_DESTDIR/sw/glibc-i18n/share
     mv $DESTDIR/sw/glibc/share/i18n $I18N_DESTDIR/sw/glibc-i18n/share

@@ -75,13 +75,14 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part flex-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part flex-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -104,8 +105,7 @@ INSTALL() {
     config_shell
     make $NO_DOCS install
     ln -sv flex $DESTDIR/sw/flex/bin/lex
-    mkdir -p $LANG_DESTDIR/sw/flex-lang/share
-    mv $DESTDIR/sw/flex/share/locale $LANG_DESTDIR/sw/flex-lang/share
+    split_lang $DESTDIR/sw/flex/share/locale $LANG_DESTDIR/sw/flex-lang/share/locale
     drop_docs $DESTDIR/sw/flex
     drop_debug $DESTDIR/sw/flex
     drop_la $DESTDIR/sw/flex

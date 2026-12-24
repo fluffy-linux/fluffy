@@ -65,13 +65,14 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part e2fsprogs-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part e2fsprogs-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 # e2fsprogs' makefiles (MCONFIG) set SHELL = /bin/sh and their rules
 # run $(SHELL), and Fluffy has no /bin/sh: every make names bash.
@@ -116,8 +117,7 @@ INSTALL() {
     install -dm755 $DESTDIR/sw/e2fsprogs/lib/systemd/system/{multi-user.target.wants,timers.target.wants}
     ln -sf ../e2scrub_reap.service $DESTDIR/sw/e2fsprogs/lib/systemd/system/multi-user.target.wants/e2scrub_reap.service
     ln -sf ../e2scrub_all.timer $DESTDIR/sw/e2fsprogs/lib/systemd/system/timers.target.wants/e2scrub_all.timer
-    mkdir -p $LANG_DESTDIR/sw/e2fsprogs-lang/share
-    mv $DESTDIR/sw/e2fsprogs/share/locale $LANG_DESTDIR/sw/e2fsprogs-lang/share
+    split_lang $DESTDIR/sw/e2fsprogs/share/locale $LANG_DESTDIR/sw/e2fsprogs-lang/share/locale
     drop_docs $DESTDIR/sw/e2fsprogs
     drop_debug $DESTDIR/sw/e2fsprogs
 }

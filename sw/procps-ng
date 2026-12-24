@@ -76,13 +76,14 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part procps-ng-lang,
-# which sw/lang sorts by language into its packs.
+# Its translations but English, in the build-only part procps-ng-lang, which
+# sw/lang sorts by language into its packs.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 # Without systemd, as LFS's sysvinit edition builds it (not
 # --with-systemd): libsystemd only gave ps its systemd fields (unit,
@@ -113,8 +114,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make SHELL=/sw/bash/bin/bash install
-    mkdir -p $LANG_DESTDIR/sw/procps-ng-lang/share
-    mv $DESTDIR/sw/procps-ng/share/locale $LANG_DESTDIR/sw/procps-ng-lang/share
+    split_lang $DESTDIR/sw/procps-ng/share/locale $LANG_DESTDIR/sw/procps-ng-lang/share/locale
     drop_docs $DESTDIR/sw/procps-ng
     drop_debug $DESTDIR/sw/procps-ng
     drop_la $DESTDIR/sw/procps-ng

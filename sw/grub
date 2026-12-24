@@ -79,17 +79,17 @@ else
     )
 fi
 
-# Its translations, share/locale, in the build-only part grub-lang,
-# which sw/lang sorts by language into its packs.  grub-install
-# copies the catalogs for grub's own messages at boot from its
-# share/locale, which grub no longer has: it warns ("cannot open
-# directory") and copies none.  Nothing is lost: grub at boot speaks the
+# Its translations but English, in the build-only part grub-lang, which
+# sw/lang sorts by language into its packs.  grub-install copies the
+# catalogs for grub's own messages at boot from its share/locale: now six
+# variants of English, which nothing reads.  grub at boot speaks the
 # language grub.cfg's lang names, and write_grub's names none.
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -122,8 +122,7 @@ NO_DOCS='INFO_DEPS='
 INSTALL() {
     config_shell
     make $NO_DOCS install
-    mkdir -p $LANG_DESTDIR/sw/grub-lang/share
-    mv $DESTDIR/sw/grub/share/locale $LANG_DESTDIR/sw/grub-lang/share
+    split_lang $DESTDIR/sw/grub/share/locale $LANG_DESTDIR/sw/grub-lang/share/locale
     drop_docs $DESTDIR/sw/grub
     drop_debug $DESTDIR/sw/grub
 }

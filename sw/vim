@@ -78,6 +78,7 @@ LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 # vim's src/Makefile sets SHELL = /bin/sh, and Fluffy has no /bin/sh:
 # every make names bash.
@@ -117,19 +118,21 @@ endif
 
 " End /sw/vim/etc/vimrc
 EOF
-    # vim's catalogs, $VIMRUNTIME/lang/<l>/LC_MESSAGES/vim.mo, into vim-lang
-    # as share/locale/<l>/LC_MESSAGES/vim.mo, every package's layout: vim
-    # binds its domain to $VIMRUNTIME/lang, and glibc's gettext then looks
-    # in every /sw/*/share/locale, a pack's among them.  no, Norwegian
-    # Bokmål's old code (glibc has no locale of it), is the same catalog
-    # as nb (vim's po/Makefile copies no.po to nb.po; byte for byte the
-    # same, or the build fails): dropped, nb kept.  The menu translations
+    # vim's catalogs, $VIMRUNTIME/lang/<l>/LC_MESSAGES/vim.mo, moved to
+    # share/locale/<l>/LC_MESSAGES/vim.mo, every package's layout, then
+    # split: vim binds its domain to $VIMRUNTIME/lang, and glibc's
+    # gettext then looks in every /sw/*/share/locale, vim's and a pack's
+    # among them.  no, Norwegian Bokmål's old code (glibc has no locale
+    # of it), is the same catalog as nb (vim's po/Makefile copies no.po
+    # to nb.po; byte for byte the same, or the build fails): dropped, nb
+    # kept.  The menu translations
     # (lang/menu_*.vim) stay: vim reads them from its runtimepath, not
     # through gettext.
     cmp $DESTDIR/sw/vim/share/vim/vim92/lang/{no,nb}/LC_MESSAGES/vim.mo
     rm -r $DESTDIR/sw/vim/share/vim/vim92/lang/no
-    mkdir -p $LANG_DESTDIR/sw/vim-lang/share/locale
-    mv $DESTDIR/sw/vim/share/vim/vim92/lang/*/ $LANG_DESTDIR/sw/vim-lang/share/locale
+    mkdir -p $DESTDIR/sw/vim/share/locale
+    mv $DESTDIR/sw/vim/share/vim/vim92/lang/*/ $DESTDIR/sw/vim/share/locale
+    split_lang $DESTDIR/sw/vim/share/locale $LANG_DESTDIR/sw/vim-lang/share/locale
 
     drop_docs $DESTDIR/sw/vim
     drop_debug $DESTDIR/sw/vim
