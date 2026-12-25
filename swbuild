@@ -284,7 +284,7 @@ recipe_parts_read() {
         fi
         by_var["$var"]="$part" part_names["$var"]=1
         # (An array of that very name: compgen's, -X keeping only it; no
-        # subshell, for lang's 210 packs.)
+        # subshell, for lang's 200 and more packs.)
         if ! compgen -A arrayvar -X "!${var}_NEEDS" "${var}_NEEDS" > /dev/null
         then
             fatal "part $part of $1 has no ${var}_NEEDS array (${var}_NEEDS=(), if it NEEDS nothing)"
@@ -1216,8 +1216,8 @@ tool_env() {
 # such a build runs (the user, 2026-12-21: "asking for their version by
 # tool (--version) and use that for host builds"); with the package's cache in
 # $checkout/work/ccache/PKG, which outlives the build: CI's step fills it
-# from the cache layer of the package's previous image and pushes it
-# beside the new one.  Never part of the image: a build without it (CI's
+# from the package's caches in the registry, cross's and native's, and
+# pushes it as its own mode's (ci/cache.py).  Never part of the image: a build without it (CI's
 # verify) must give the same bytes.  ccache (and with a build tool,
 # ccache-name, its prefix command) is copied into the work area at the
 # build's start (work/ccache.bin, work/ccache-name), since a phase's /sw
@@ -1684,20 +1684,22 @@ image_exec() (
 
 # install_notices SRC DEST: SRC's top-level licence and notice files
 # (COPYING, LICENSE, LICENCE, COPYRIGHT, NOTICE, AUTHORS, README, with any
-# suffix) into the package's root, DEST, unless the recipe installed one
-# of that name.  Part of the image format: swbuild's step, not the recipe's.
+# suffix; libyaml's License, git's LGPL-2.1) and a directory of licences
+# (curl's LICENSES, CMake's Licenses, Mesa's licenses) into the package's
+# root, DEST, unless the recipe installed one of that name.  Part of the
+# image format: swbuild's step, not the recipe's.
 install_notices() {
     local f n
-    for f in "$1"/{COPYING,LICENSE,LICENCE,COPYRIGHT,NOTICE,AUTHORS,README}*
+    for f in "$1"/{COPYING,LICENSE,LICENCE,License,LGPL,COPYRIGHT,NOTICE,AUTHORS,README}* "$1"/licenses
     do
-        if ! test -f "$f"
+        n="${f##*/}"
+        if ! test -f "$f" && ! { test "${n,,}" = licenses && test -d "$f"; }
         then
             continue
         fi
-        n="${f##*/}"
         if ! test -e "$2/$n" && ! test -L "$2/$n"
         then
-            cp -L -- "$f" "$2/$n"
+            cp -rL -- "$f" "$2/$n"
         fi
     done
 }
