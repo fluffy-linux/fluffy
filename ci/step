@@ -1288,15 +1288,15 @@ install-test)
     n1="$(awk '$1 == "native-1" { print $2 }' "$tmp/worlds.got")"
     # A world of another format than this checkout's (an older one, which
     # this swctl refuses: no compatibility shims) is never pinned as
-    # native-1 (ci/worlds.py pin, by fluffyci.world.FORMAT_N), and swctl
-    # upgrades to no older world (an older commit's build, made again once
-    # a newer one is the branch's): with none this commit comes after, the
-    # bare image takes this world directly.
-    if test -n "$n1" && git merge-base --is-ancestor "$(cut -c8-47 <<< "$n1")" HEAD
+    # native-1 (ci/worlds.py pin, by fluffyci.world.FORMAT_N).  A commit
+    # built again finds its own world the branch's, or a newer one's: swctl
+    # has nothing to upgrade then, or refuses the older.  With none to
+    # upgrade from, the bare image takes this world directly.
+    if test -n "$n1" && ! git merge-base --is-ancestor HEAD "$(cut -c8-47 <<< "$n1")"
     then
         from=(--from "$n1")
     else
-        echo "ci/step: install-test: no native-1 of this format that this commit comes after (${n1:-none}): no upgrade, the bare image takes $tag directly"
+        echo "ci/step: install-test: no native-1 to upgrade from (${n1:-none}): the bare image takes $tag directly"
     fi
     # First libfluffy's registry client and swctl against a registry of
     # the test's own on 127.0.0.1 (registry-test.sh: unprivileged, no
