@@ -1925,10 +1925,27 @@ link_duplicates() {
 # straight from it (write_grub) and grub's erofs reads only uncompressed
 # images; a host build's is lz4hc, the host's mkfs.erofs having no zstd
 # (erofs_host_zip).
+#   As many at a time as there are processors, since a file is compressed
+# by one thread: each of lang's 237 packs has a collation table that takes
+# it 3 s, 11 minutes on CI when they were made one after the other.  One
+# that fails ends the build once all are done.
 make_images() {
-    local -a zip
-    while (( $# > 0 ))
+    local -a zip running=()
+    local cpus failed=0
+    cpus="$(nproc)"
+    while (( $# > 0 || ${#running[@]} > 0 ))
     do
+        if (( $# == 0 || ${#running[@]} == cpus ))
+        then
+            # (By its PID: wait -n misses one that ended before it, in the
+            # host's bash 5.2.)
+            if ! wait "${running[0]}"
+            then
+                failed=1
+            fi
+            running=("${running[@]:1}")
+            continue
+        fi
         zip=("${erofs_zip[@]}")
         if test "$3" == linux
         then
@@ -1938,9 +1955,11 @@ make_images() {
             zip=("${erofs_host_zip[@]}")
         fi
         rm -f "$2"
-        mkfs.erofs --quiet "${erofs_block[@]}" -T1 -U 00000000-0000-0000-0000-000000000000 --all-root "${zip[@]}" "$2" "$1"
+        mkfs.erofs --quiet "${erofs_block[@]}" -T1 -U 00000000-0000-0000-0000-000000000000 --all-root "${zip[@]}" "$2" "$1" &
+        running+=($!)
         shift 3
     done
+    return $failed
 }
 
 # build_in_root: the package built by swbuild run again in FLUFFY's root
