@@ -177,9 +177,9 @@
 # seeded: its plan triggers the seed, a fluffy-phase build of its own
 # (FLUFFY_CI_SEED: the plan's builds once, no check, no gate), and waits
 # for it; then seeded-plan finds the seed's world in the cache (seed_world)
-# and plans the build again with it as native-1 (the meta-data
-# seed:world, FLUFFY_CI_SEEDED, which every step of that build and its
-# converge build takes as its native-1): what it promotes
+# and plans the build again with it as native-1 (seeded-plan's artifact
+# worlds/native-1.fstab, FLUFFY_CI_SEEDED, which every step of that build
+# and its converge build takes as its native-1): what it promotes
 # is built by a native toolchain, and converge checks its fixed point.
 #
 # Round 3 (the user, 2026-12-14: "Round 3 iff round 2 didn't converge",
@@ -593,23 +593,24 @@ worlds() {
     fi
     if test -n "$seeded"
     then
-        # A seeded build's native-1: the seed's world (seed_world).
-        agent /dev/null "$tmp/worlds/seed.got" meta-data get "${native_build[@]}" "seed:world"
-        python3 -I ci/rows.py --world "$tmp/worlds/native-1.fstab" "$tmp/worlds/seed.got"
+        # A seeded build's native-1: the seed's world (seed_world), in
+        # place of the one pinned, if any.
+        agent /dev/null /dev/null artifact download worlds/native-1.fstab "$tmp" "${native_build[@]}"
     fi
     world_args
 }
 
-# seed_world: the seeded-plan step's: the seed's world, stored as the
-# meta-data seed:world, and as this plan's native-1 (in place of the
-# one pinned, if any: world_args passes it on), headed by the world
-# format's line (rows.py --world), else swbuild takes it for an older
-# world's and not at all.  The seed, a build of its own, kept its rows in
-# its own meta-data; its world is found as every plan finds its cached
-# packages: its targets (the meta-data seed:targets) resolved from
-# nothing with the same pinned worlds, every package of it in the cache
-# by now, each one's row its image's.  One that isn't (a seed that didn't
-# finish) fails the step.
+# seed_world: the seeded-plan step's: the seed's world, as this plan's
+# native-1 (in place of the one pinned, if any: world_args passes it on)
+# and, for every step after it, as its artifact worlds/native-1.fstab
+# (worlds; not meta-data, whose values hold 100 KB, some 370 packages'
+# lines).  It is headed by the world format's line (rows.py --world), else
+# swbuild takes it for an older world's and not at all.  The seed, a build
+# of its own, kept its rows in its own meta-data; its world is found as
+# every plan finds its cached packages: its targets (the meta-data
+# seed:targets) resolved from nothing with the same pinned worlds, every
+# package of it in the cache by now, each one's row its image's.  One that
+# isn't (a seed that didn't finish) fails the step.
 seed_world() {
     local pkg state t
     local -a seed_targets=()
@@ -635,7 +636,7 @@ seed_world() {
         fi
     done < "$tmp/seed.states"
     python3 -I ci/rows.py --world "$tmp/worlds/native-1.fstab" "$tmp/seed.fstab"
-    agent "$tmp/worlds/native-1.fstab" /dev/null meta-data set "seed:world"
+    ( cd "$tmp" && agent /dev/null /dev/null artifact upload worlds/native-1.fstab )
     echo "ci/step: the seed's world: $(wc -l < "$tmp/seed.states") packages, from the cache"
 }
 
@@ -825,7 +826,7 @@ plan)
     fi
     # A seed (below) is the machine's world's alone (the target named
     # machine-world): a package only another end state has is native only
-    # (unkernel-world's: node, llvm, unkernel), and the seeded plan builds
+    # (unkernel-world's: node, zig, unkernel), and the seeded plan builds
     # it from the seed's world (rule A's (2)), as every later build does
     # from native-1, the machine's world.  Planned with the rest before
     # the seed, it has no image to come from when what it mounts isn't
