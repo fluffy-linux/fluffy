@@ -274,7 +274,12 @@ const SEED = `https://huggingface.co/datasets/fluffy-linux/images/resolve/main/$
 // loglevel=4: on the console, which is the shell's, only the kernel's
 // errors and worse (its info, and journald's and udevd's lines through
 // it, are in dmesg).
-const CMDLINE = "console=hvc0 loglevel=4 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb,commit=1 rw init=/swmount" +
+// norandmaps: a program gets the same addresses each time it runs, as in
+// the SDK's own guests.  Unkernel's emulator keeps the code it has
+// translated by address, so with Linux's default, random addresses, it
+// translates a program again at every start: 200 small programs took
+// 10.4 s, and take 3.7, and Xfce's programs start with a fifth less work.
+const CMDLINE = "console=hvc0 loglevel=4 norandmaps root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb,commit=1 rw init=/swmount" +
 	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
 // The data disk's name: OPFS kwdisk/fluffy-<version>/ (before, the
 // IndexedDB database kwdisk:fluffy-<version>).
