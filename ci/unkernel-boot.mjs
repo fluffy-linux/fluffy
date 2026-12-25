@@ -48,9 +48,10 @@ if (!dir || (more.length && (!add || more.length !== 2 || !/^[a-z0-9][a-z0-9+._-
 }
 // The page's line (the loader's, index.html on the branch pages): the seed /dev/wda, its sprout
 // /dev/wdb, mounted by the kernel as one root; Fluffy's PID 1; the
-// kernel's errors alone on the console; written data on the disk within
-// about a second (writeback and btrfs's commit each second).
-const CMDLINE = "console=hvc0 loglevel=4 root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb,commit=1 rw init=/swmount" +
+// kernel's errors alone on the console; no address randomization, so
+// that the emulator can use translated code again; written data on the
+// disk within about a second (writeback and btrfs's commit each second).
+const CMDLINE = "console=hvc0 loglevel=4 norandmaps root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb,commit=1 rw init=/swmount" +
 	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
 const man = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
 const kernel = path.join(dir, man.kernel.file);
