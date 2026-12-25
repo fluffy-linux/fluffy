@@ -1363,7 +1363,8 @@ struct meter {
 };
 
 /* on_unkernel: whether the running kernel is Unkernel's (its release ends
- * -unkernel, or -unkernel+: sw/config-7.3.8-unkernel's LOCALVERSION). */
+ * -unkernel, or -unkernel+: CONFIG_LOCALVERSION in sw/unkernel's
+ * configuration). */
 static int on_unkernel(void)
 {
     struct utsname u;
@@ -1629,6 +1630,11 @@ int fl_http_get(const char *url, const char *file, const char *protocols)
     /* (One transfer: the policy start() sets, and these.) */
     CURLM *m = curl_multi();
     start(m, &x);
+    /* (Now and then a connection to GitHub crawls for its whole life:
+     * GCC's source took a runner 1341 s once, 26 s any other time.  So a
+     * first try below 1 MB/s for a minute is given up for a new
+     * connection, and the others go on as slowly as the line does.) */
+    curl_easy_setopt(x.e, CURLOPT_LOW_SPEED_LIMIT, 1000000L);
     curl_easy_setopt(x.e, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(x.e, CURLOPT_PROTOCOLS_STR, protos);
     curl_easy_setopt(x.e, CURLOPT_REDIR_PROTOCOLS_STR, protos);

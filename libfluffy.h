@@ -207,7 +207,8 @@ int fl_reg_layer(const char *manifest, const char *mediatype, char *sum, long lo
  * as the manifest gives it. */
 char *fl_reg_image_digests(const char *dir, const char *tags);
 /* http_get: URL fetched into FILE by curl, with the registry's HTTP
- * policy (retries, timeouts), --fail; curl's exit status. */
+ * policy (retries, timeouts), its first try given up after a minute below
+ * 1 MB/s, --fail; curl's exit status. */
 int fl_http_get(const char *url, const char *file, const char *protocols);
 
 #endif
