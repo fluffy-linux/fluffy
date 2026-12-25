@@ -42,11 +42,12 @@ VERSION=0.3.0
 # root can be saved (the page's suspend); the commits for the busybox
 # base, reverted); then the sources its build
 # fetches itself, here archives of their own: Linux at Unkernel's base
-# (kernel/build.sh: LINUX_BASE, v7.4), Fluffy's branch, sw/linux's
-# (its build's scripts on /sw/bash; devtmpfs on the initial root's /dev
+# (kernel/build.sh: LINUX_BASE, v7.4), Fluffy's branch of it, this
+# recipe's own until the machines go to 7.4, with sw/linux's commits (its
+# build's scripts on /sw/bash; devtmpfs on the initial root's /dev
 # before the root is mounted, so that rootflags' device= finds the seed
-# and its sprout with no initramfs), whose series
-# (kernel/patches/linux) MAKE applies; and LLVM at Unkernel's pin
+# and its sprout with no initramfs), to which MAKE applies Unkernel's
+# series (kernel/patches/linux); and LLVM at Unkernel's pin
 # (LLVM_TAG), whose wasm-ld MAKE builds with Unkernel's patches
 # (kernel/patches/llvm), as its toolchain step does.  The configuration
 # is Unkernel's own, kw_defconfig, with Fluffy's fragment on top,
@@ -58,7 +59,7 @@ ARCHIVES=(
     42284be42175c3eff0e206877208ee5b187597e8 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261225-0e61fec
     a0ef94c83cb0712b8c20adc297fc769a9cfee562 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v7.4 linux
     ffbf53bafe93552fe0651b6d8b1cd8104ec8901e https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-22.1.8 llvm-project
-    4a62f8570eecc56ceb245b662fab2b1c0f974284be46a42de8d4460193d95fc1 file://config-7.4-unkernel
+    6065ccf8343819d0399a4966d3a7baa0d610c775a635deb700c1099e395d9807 file://config-7.4-unkernel
     5297fd66da31a2d772bfb76c22c6f73d9a704bf8507cf483fd9034e4986ecf6a file://unkernel.sdk.mjs
 )
 
@@ -207,8 +208,8 @@ MAKE() {
 # machine does"; ci/unkernel-boot.mjs).
 # Then upstream's tests of the SDK's host side, on the SDK as built: those
 # of package.json's "test" that need no kernel bundle, distro image,
-# network or device (kpatch needs kernel/tools, which import js/'s
-# sources; vk a header of the sources), their ../js/*.ts imports made
+# network or device (nor the page's sources, as vk does), their
+# ../js/*.ts imports made
 # ../js/*.js, beside a link to sdk/js; but simd's test of its embedded
 # module against simd.zig on the sources (build 331: it reads
 # js/core/simd.ts).  In one process
@@ -262,7 +263,7 @@ CHECK() {
     cp -r test sdk-test/test
     ln -s ../sdk/js sdk-test/js
     grep -rlZ '\.\./js/' sdk-test/test | xargs -0 sed -i -E "s#([\"'])\.\./js/([^\"']*)\.ts\1#\1../js/\2.js\1#g"
-    for t in 9p audio audio-in block bluetooth-host display gl-gpu guest-files http jit net-policy opfs-disk \
+    for t in 9p audio audio-in block bluetooth-host display gl-gpu guest-files http jit net net-policy opfs-disk \
         output serial-host simd tty usb-host va va-av1 va-camera va-decoders va-enc va-frames va-h264 worker-shared ws
     do
         tests+=("test/$t.test.ts")
