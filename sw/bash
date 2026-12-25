@@ -8,7 +8,7 @@ fi
 VERSION=5.3
 
 ARCHIVES=(
-    9eba8c7443134d72b3fb22ad1fe277cc0827753d https://github.com/fluffy-linux/bash.git#refs/heads/fluffy/bash-$VERSION
+    858f92ff2d3009f1c296d172e635902b8e5de51b https://github.com/fluffy-linux/bash.git#refs/heads/fluffy/bash-$VERSION
     87ef290ee333e41566fa7358cdc11b43218aaaf6 https://github.com/fluffy-linux/readline.git readline
 )
 
@@ -91,6 +91,7 @@ MAKE() {
     mv ../readline lib/readline
     config_shell
     local lists='-DSYS_PROFILE="\"/sw/*/etc/profile:/etc/profile\""'
+    lists+=' -DSYS_BASHRC="\"/sw/*/etc/bashrc:/etc/bashrc\""'
     lists+=' -DDEFAULT_HOSTS_FILE="\"/sw/*/etc/hosts:/etc/hosts\""'
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/bash \
@@ -135,15 +136,29 @@ INSTALL() {
 export PATH="/sw/*/bin"
 umask 022
 
-if [[ -n "${BASH_VERSION:-}" && $- == *i* ]]; then
-    if (( EUID == 0 )); then
-        PS1='\u@\h:\w# '
-    else
-        PS1='\u@\h:\w\$ '
-    fi
+# An interactive login shell reads its bashrc files too, which bash itself
+# reads only for the other interactive shells (a terminal's in a desktop).
+if [[ $- == *i* ]]
+then
+    for file in /sw/*/etc/bashrc /etc/bashrc
+    do
+        test -r $file && source $file
+    done
+    unset file
 fi
 
 # End /sw/bash/etc/profile
+EOF
+    cat > $DESTDIR/sw/bash/etc/bashrc << "EOF"
+# Begin /sw/bash/etc/bashrc
+
+# (\$ is # for root.  A shell that ssh starts for a command reads this too.)
+if [[ $- == *i* ]]
+then
+    PS1='\u@\h:\w\$ '
+fi
+
+# End /sw/bash/etc/bashrc
 EOF
     split_lang $DESTDIR/sw/bash/share/locale $LANG_DESTDIR/sw/bash-lang/share/locale
     drop_docs $DESTDIR/sw/bash
