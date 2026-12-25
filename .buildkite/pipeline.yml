@@ -142,6 +142,7 @@ steps:
         key: "light-join"
         depends_on: ["light-x86_64", "light-aarch64"]
         command: "ci/step join --light"
+        retry: {automatic: [{exit_status: -1, limit: 2}]}  # its runner lost: again, as ci/pipeline.py's steps
 
   # The light seed published (unkernel-light/: light.libfluffy.so),
   # as the images step below publishes main's, once the light join has
@@ -171,6 +172,7 @@ steps:
     key: "light-gate"
     depends_on: ["light-join", "light-images"]
     allow_dependency_failure: true
+    retry: {automatic: [{exit_status: -1, limit: 2}]}  # its runner lost: again, as ci/pipeline.py's steps
     command: |
       steps=light-join
       if test "$$BUILDKITE_BRANCH" == main && test "$${FLUFFY_VERIFY:-}" != 1
@@ -243,6 +245,7 @@ steps:
   - label: "join"
     key: "join"
     command: "ci/step join"
+    retry: {automatic: [{exit_status: -1, limit: 2}]}  # its runner lost: again, as ci/pipeline.py's steps
 
   # After the join, whether it passed or not, or ran at all.
   - wait:
