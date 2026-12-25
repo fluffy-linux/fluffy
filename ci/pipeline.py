@@ -285,8 +285,11 @@ class Steps:
         return self.queued(s, self.queue)
 
     def build(self, pkg, deps):
-        """build-PKG, after the build steps of deps."""
-        return [self.step(f"build-{pkg}", f"{self.cmd} build {self.recipe(pkg)}", [f"build-{d}" for d in deps])]
+        """build-PKG, after the build steps of deps.  A free runner takes a
+        build before a check (priority): other builds wait for it, but
+        only the end of the lane for a check."""
+        return [self.step(f"build-{pkg}", f"{self.cmd} build {self.recipe(pkg)}", [f"build-{d}" for d in deps],
+                          priority=1)]
 
     def check(self, pkg, built):
         """pkg's check steps, by the plan's: a step a piece of its CHECKS
