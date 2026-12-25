@@ -8,14 +8,14 @@ fi
 VERSION=2.6.0
 
 # Built straight from Fluffy's branch (our commits on upstream's v2.6.0
-# tag, the last of them the generated files a release tarball has:
+# tag, among them the generated files a release tarball has:
 # configure, Makefile.in and gettext's files, made by autogen.sh, as
 # upstream makes its release tarball, with the autoconf, automake and
 # libtool the release was made with (2.72, 1.18.1, 2.5.4), from their
 # Fluffy branches, and gettext's autopoint): swbuild fetches GitHub's
 # tarball of the pinned commit.
 ARCHIVES=(
-    a2cafeb22abbcfa3f045dd2a137d92f4e73830d6 https://github.com/fluffy-linux/attr.git#refs/heads/fluffy/v$VERSION
+    c58330c8204c5e49567630e0647ef0693f1f024d https://github.com/fluffy-linux/attr.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -76,6 +76,9 @@ source lang.common
 
 MAKE() {
     config_shell
+    # ATTR_CONF: which attributes cp, mv, install and sed copy is said by
+    # every package's xattr.conf and by /etc's, which has the last word.
+    CPPFLAGS='-DATTR_CONF="\"/sw/*/etc/xattr.conf:/etc/xattr.conf\""' \
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/attr \
         --disable-static \

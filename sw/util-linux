@@ -111,12 +111,17 @@ source lang.common
 # Fluffy's supervisor is not systemd.  With udev (libudev, found as in
 # LFS, but named: configure would otherwise go without it silently),
 # for lsblk's and findmnt's device properties.
+#
+# agetty's greeting is /etc/issue, the administrator's, or else a
+# package's, with the pieces of every issue.d: VENDOR_USRDIRS stands for
+# /usr/lib in its list of directories, and only for exactly that.
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site \
     $CONFIG_SHELL ./configure \
         --prefix=/sw/util-linux \
         --sbindir=/sw/util-linux/bin \
+        --sysconfdir=/etc \
         --runstatedir=/run \
         --enable-fs-paths-default='/sw/*/bin' \
         --disable-chfn-chsh \
@@ -140,6 +145,7 @@ MAKE() {
         --disable-asciidoc \
         --disable-poman \
         ADJTIME_PATH=/var/lib/hwclock/adjtime \
+        SYSCONFSTATICDIR=/usr/lib \
         CPPFLAGS='-DVENDOR_USRDIRS="\"/sw/*/etc:/sw/*/lib\"" -DVENDOR_LOGINDEFS="\"/sw/*/etc/login.defs\""' \
         --docdir=/sw/util-linux/share/doc/util-linux-$VERSION
     make -j$(nproc) usrsbin_execdir=/sw/util-linux/bin

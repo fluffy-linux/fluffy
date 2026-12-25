@@ -11,8 +11,8 @@ VERSION=2.15.3
 # tag, then BLFS's two edits as their own commits): swbuild fetches the
 # pinned commit with git.  As BLFS 13.1-systemd builds it, with meson,
 # history and ICU.  Fluffy's commits expand wildcards in the default
-# catalog list, which is every package's /sw/<pkg>/etc/xml/catalog, then
-# /etc/xml/catalog.
+# catalog list, which is /etc/xml/catalog and then every package's
+# /sw/<pkg>/etc/xml/catalog: the first that knows a name wins.
 ARCHIVES=(
     11592b27a4c27c7258647d482966a57a38afda13 https://github.com/fluffy-linux/libxml2.git#refs/heads/fluffy/v$VERSION
 )
@@ -76,7 +76,7 @@ MAKE() {
     config_shell
     mkdir -p build
     cd build
-    CFLAGS="-DXML_XML_DEFAULT_CATALOG='\"file:///sw/*/etc/xml/catalog file:///etc/xml/catalog\"' ${CFLAGS:-}" \
+    CFLAGS="-DXML_XML_DEFAULT_CATALOG='\"file:///etc/xml/catalog file:///sw/*/etc/xml/catalog\"' ${CFLAGS:-}" \
     meson setup .. \
         --prefix=/sw/libxml2 \
         --sysconfdir=/etc \

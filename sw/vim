@@ -8,10 +8,9 @@ fi
 VERSION=9.2.1025
 
 # Built straight from Fluffy's branch (our commits on upstream's v9.2.1025
-# tag, LFS's SYS_VIMRC_FILE edit among them, at /sw/vim/etc/vimrc):
-# swbuild fetches the pinned commit with git.
+# tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    07d6c2e4835aa050b0780025ef245286d7c49fd9 https://github.com/fluffy-linux/vim.git#refs/heads/fluffy/v$VERSION
+    03dd5e8f8b4b72f762e2326880a5038933b1f593 https://github.com/fluffy-linux/vim.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -84,6 +83,9 @@ source lang.common
 # every make names bash.
 MAKE() {
     config_shell
+    # LFS's edit, which names the system vimrc: here every package's, then
+    # /etc's, the administrator's.
+    echo '#define SYS_VIMRC_FILE "/sw/*/etc/vimrc:/etc/vimrc"' >> src/feature.h
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/vim \
         --with-tlib=ncurses
@@ -110,10 +112,6 @@ set mouse=
 syntax on
 if (&term == "xterm") || (&term == "vt100")
   set background=dark
-endif
-
-if filereadable('/etc/vimrc')
-  source /etc/vimrc
 endif
 
 " End /sw/vim/etc/vimrc

@@ -8,7 +8,7 @@ fi
 VERSION=4.0.1
 
 ARCHIVES=(
-    ac7e533c5ca7c58f75e4151a682db686eeadda8d https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION
+    63cad92b443f79d5f056a614546ac519196e587c https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION
     e79bbce6dc62e794eab651d4be29b3d499d6df5c https://github.com/fluffy-linux/fuzz-corpora.git corpora
 )
 
@@ -77,6 +77,7 @@ MAKE() {
         --openssldir='/sw/*/etc/ssl' \
         --libdir=lib \
         shared \
+        no-docs \
         zlib-dynamic
     make -j$(nproc)
 }
@@ -90,8 +91,7 @@ CHECK() {
 # DESTDIR = itself, which one in the environment doesn't override.
 INSTALL() {
     config_shell
-    make DESTDIR=$DESTDIR INSTALL_LIBS= MANSUFFIX=ssl OPENSSLDIR=/sw/openssl/etc/ssl install
-    drop_docs $DESTDIR/sw/openssl
+    make DESTDIR=$DESTDIR INSTALL_LIBS= OPENSSLDIR=/sw/openssl/etc/ssl install
     drop_debug $DESTDIR/sw/openssl
     # Not LFS's: openssl's perl scripts, etc/ssl/misc's CA.pl (a demo CA
     # around openssl req and ca) and tsget (RFC 3161 timestamps over HTTP,
@@ -99,4 +99,7 @@ INSTALL() {
     # packaged: the system's openssl needs no perl (user, 2026-12-12:
     # "Drop them"), and the openssl command does all they do.
     rm -r $DESTDIR/sw/openssl/etc/ssl/misc
+    # The same two files again, to compare with when the first ones were
+    # changed in place, which no one does here.
+    rm $DESTDIR/sw/openssl/etc/ssl/{openssl,ct_log_list}.cnf.dist
 }

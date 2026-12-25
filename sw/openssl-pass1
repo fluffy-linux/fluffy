@@ -3,7 +3,7 @@ source host-build
 VERSION=4.0.1
 
 ARCHIVES=(
-    ac7e533c5ca7c58f75e4151a682db686eeadda8d https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION
+    63cad92b443f79d5f056a614546ac519196e587c https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION
 )
 
 NEEDS=(
@@ -18,8 +18,6 @@ BUILD_NEEDS=(
     make-pass1
 )
 
-source drop.common
-
 # Configure, run by the build's perl (./config would run it by its #!,
 # /sw/perl/bin/perl, which this build doesn't mount), for this
 # architecture's target: linux-x86_64 or linux-aarch64.
@@ -29,6 +27,7 @@ MAKE() {
         --openssldir='/sw/*/etc/ssl' \
         --libdir=lib \
         shared \
+        no-docs \
         no-tests \
         no-static-engine \
         CC="$FLUFFY_TGT-gcc"
@@ -39,5 +38,4 @@ MAKE() {
 # DESTDIR = itself, which one in the environment doesn't override.
 INSTALL() {
     make DESTDIR=$DESTDIR INSTALL_LIBS= install_sw
-    drop_docs $DESTDIR/sw/openssl
 }

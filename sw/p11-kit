@@ -8,14 +8,14 @@ fi
 VERSION=0.26.5
 
 # Built straight from Fluffy's branch (our commits on upstream's 0.26.5
-# tag, BLFS's anchor hook among them, the last of them dropping the
+# tag, BLFS's anchor hook among them, and one that drops the
 # submodules): swbuild fetches GitHub's tarball of the pinned commit, and
 # of pkcs11-json's, its ARCHIVES entry.  Built with meson, as BLFS
 # 13.1-systemd builds it, without the man pages (meson's man option, off
 # by default: BLFS turns it on to make them with xsltproc) or the gtk-doc
 # HTML manual.
 ARCHIVES=(
-    4cbd68ff2bf3c74d11bea4443c8edbaf392c7638 https://github.com/fluffy-linux/p11-kit.git#refs/heads/fluffy/$VERSION
+    22729557f2c72d2f176e54fa1052cec003d884c9 https://github.com/fluffy-linux/p11-kit.git#refs/heads/fluffy/$VERSION
     6d56219d6cd640f3629fb621b01068d7e768efc6 https://github.com/fluffy-linux/pkcs11-json.git pkcs11-json
 )
 
@@ -98,12 +98,15 @@ MAKE() {
     config_shell
     mkdir -p build
     cd build
+    # /etc/pkcs11 is the administrator's.  The certificates to trust are the
+    # administrator's anchors, and the roots that OpenSSL and curl trust: each
+    # that has a hash link (sw/ca-certificates) in /etc or in a package.
     meson setup .. \
         --prefix=/sw/p11-kit \
-        --sysconfdir=/sw/p11-kit/etc \
+        --sysconfdir=/etc \
         --buildtype=release \
         --wrap-mode=nofallback \
-        -D trust_paths=/etc/pki/anchors:/sw/ca-certificates/etc/ssl/certs/ca-certificates.crt \
+        -D trust_paths='/etc/pki/anchors:/etc/ssl/certs/????????.[0-9]:/sw/*/etc/ssl/certs/????????.[0-9]' \
         -D bashcompdir=/sw/p11-kit/share/bash-completion/completions \
         -D systemduserunitdir=/sw/p11-kit/lib/systemd/user
     ninja

@@ -8,7 +8,7 @@ fi
 VERSION=5.3
 
 ARCHIVES=(
-    5de0bf1efc332911ca34f19b9190488860831e38 https://github.com/fluffy-linux/bash.git#refs/heads/fluffy/bash-$VERSION
+    9eba8c7443134d72b3fb22ad1fe277cc0827753d https://github.com/fluffy-linux/bash.git#refs/heads/fluffy/bash-$VERSION
     87ef290ee333e41566fa7358cdc11b43218aaaf6 https://github.com/fluffy-linux/readline.git readline
 )
 
@@ -30,9 +30,6 @@ then
         gawk-pass1
         gcc
         glibc
-        # its tests' locales but English (zh_TW.big5, ...), glibc's
-        # build-only part
-        glibc-locales
         grep-pass1
         gzip-pass1
         libgcc
@@ -93,12 +90,14 @@ MAKE() {
     # (keymaps.h).
     mv ../readline lib/readline
     config_shell
+    local lists='-DSYS_PROFILE="\"/sw/*/etc/profile:/etc/profile\""'
+    lists+=' -DDEFAULT_HOSTS_FILE="\"/sw/*/etc/hosts:/etc/hosts\""'
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/bash \
         --without-bash-malloc \
         --with-installed-readline \
         --docdir=/sw/bash/share/doc/bash-$VERSION \
-        CPPFLAGS='-DSYS_PROFILE="\"/sw/*/etc/profile:/etc/profile\""'
+        CPPFLAGS="$lists"
     make -j$(nproc) SHELL=/sw/bash/bin/bash
 }
 
