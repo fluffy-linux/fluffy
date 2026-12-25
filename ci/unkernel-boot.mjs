@@ -14,8 +14,8 @@
 // PID 1 (/swmount's exec of nitro) on the two-device root, the group
 // system holding unkernel-system alone, kwtty up (the SDK's vm.exec
 // works: these checks are its), and the kernel's release naming it
-// Unkernel's (-unkernel: what swctl picks Unkernel's world by, common.sh's
-// reg_manifest); the network as the page gives it one (the SDK's
+// Unkernel's (-unkernel: what swctl picks Unkernel's world by, libfluffy's
+// fl_reg_manifest); the network as the page gives it one (the SDK's
 // NetStack): unkernel-system's kwnet set the address and the route the
 // SDK fixes, and a name resolved by its resolv.conf's server, the
 // NetStack's (its backend here a stand-in that knows one name and

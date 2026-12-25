@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # ci/step KIND ARG...: one step of CI's pipeline (ci/pipeline.py), run by
-# the agent.  Past the plan step, it gets the rows the step takes from the
-# build's meta-data into a directory of its own, bootstraps the agent's
-# root and writes the rows as swbuild's fstab (its store's: work/sw/fstab) when the
-# step uses the root (not promote), runs the step as root, and stores what
-# the step leaves for the steps after it.  Rows are fstab lines: each
-# package's own line is the build's meta-data fstab:<pkg> (about 250
-# bytes), and a step takes the lines of the packages it needs, assembled
-# (rows); swbuild builds or checks with them.  swbuild knows no rows: only
-# its fstab.  Only this script talks to buildkite-agent, and names the
-# build's meta-data keys (targets, jobs, fstab:<pkg>, worlds), as the
-# agent's user: the job's token never reaches a command run as root,
-# which only reads and writes the rows' files.  Every call to it but an
-# annotation and an upload goes through agent, which fails the step if
-# it fails (buildkite-agent tries each request again itself); an upload
-# is made once too, since one that landed and lost its answer can't be
-# made again (its keys are used).
+# the agent.  Past the plan step, it gets the rows the step takes from
+# the build's meta-data into a directory of its own, bootstraps the
+# agent's root and writes the rows as swbuild's fstab (its store's:
+# work/sw/fstab) when the step uses the root (not promote), runs the
+# step as root, and stores what the step leaves for the steps after
+# it.  Rows are fstab lines: each package's own line is the build's
+# meta-data fstab:<pkg> (about 250 bytes), and a step takes the lines of
+# the packages it needs, assembled (rows); swbuild builds or checks with
+# them.  swbuild knows no rows: only its fstab.  Only this script talks
+# to buildkite-agent, and names the build's meta-data keys (targets,
+# jobs, fstab:<pkg>, worlds), as the agent's user: the job's token never
+# reaches a command run as root, which only reads and writes the rows'
+# files.  Every call to it but an annotation and an upload goes through
+# agent, which fails the step if it fails (buildkite-agent tries each
+# request again itself); an upload is made once too, since one that
+# landed and lost its answer can't be made again (its keys are used).
 #
 #   plan RECIPE...      the build's branch checked, its name one CI builds
 #                       (ci/worlds.py branch: [a-z][a-z0-9]{0,31}, its
@@ -70,10 +70,10 @@
 #                       whose round-2 image is cached is compared with
 #                       round 1's (ci/cache.py converged), and each one
 #                       left, whose image is to be built or which waits
-#                       for one (a cross ancestor it mounts: swbuild's
+#                       for one (swbuild's
 #                       native order), a converge-build step uploaded
-#                       (converge-PKG), each after those of the cross
-#                       ancestors it mounts, with the round's rows of
+#                       (converge-PKG), each after those of what it
+#                       mounts of this round, with the round's rows of
 #                       every package resolved (round-2:fstab:PKG), then
 #                       converged; or, with none to build, the round
 #                       decided at once, as converged decides it
@@ -88,8 +88,8 @@
 #                       natively, round 2 (or 3) of one package:
 #                       ci/cache.py converge RECIPE, with the round
 #                       before's world as --round-1, and as the store's
-#                       fstab but for the round's rows of the cross
-#                       ancestors its build mounts, all the way down: every
+#                       fstab but for the round's rows of what its build
+#                       waits for, all the way down: every
 #                       mount that round's image, but theirs, this
 #                       round's; its image published, and in round 3 it
 #                       must be round 2's; its rows of the round stored
@@ -115,7 +115,7 @@
 #                       ci/promote.py, with the world's rows (a file, not
 #                       the fstab: promote builds nothing, and uses no
 #                       root); it promotes a world recipe alone, an end
-#                       state of the build (world, or unkernel-world);
+#                       state of the build (cross-world, machine-world, ...);
 #                       --hold, commit-<commit>.<platform> published
 #                       alone, for the install test
 #   join [--light]      the commit's build's last step, of no
@@ -137,7 +137,8 @@
 # in parallel on that architecture's runners (FLUFFY_CI_ARCH, which every
 # step but join carries, and which must be this machine's: bash's
 # HOSTTYPE, as swbuild's recipe checksums take it), its cross build, then
-# its native build, then its converge build, each a Buildkite build of its
+# the light lane's native build, then its native build and that one's
+# converge build, each a Buildkite build of its
 # own (ci/pipeline.py, Phases), and a seeded native build's seed too;
 # then the join.  So a phase's meta-data keys are its build's own; the
 # converge build's rounds' have round-2: and round-3: before them
@@ -167,20 +168,22 @@
 # errexit throughout, so that a failure stops it before anything half
 # made is kept.
 #
-# Natively (no CROSS; the native build, once the cross build has promoted
+# Natively (no CROSS; a native build, once the cross build has promoted
 # its world), the plan step first pins the build's two worlds
 # (ci/worlds.py pin: native-1, the branch's last native world, none at
 # bootstrap; cross, this commit's cross world), verified, and stores the
 # record as the meta-data worlds; every later step fetches and verifies the
 # same two (ci/worlds.py fetch) and passes them on (--native-1, --cross).
-# With no native-1 (the branch's first native world), the native build is
-# seeded: its plan triggers the seed, a fluffy-phase build of its own
-# (FLUFFY_CI_SEED: the plan's builds once, no check, no gate), and waits
-# for it; then seeded-plan finds the seed's world in the cache (seed_world)
-# and plans the build again with it as native-1 (seeded-plan's artifact
-# worlds/native-1.fstab, FLUFFY_CI_SEEDED, which every step of that build
-# and its converge build takes as its native-1): what it promotes
-# is built by a native toolchain, and converge checks its fixed point.
+# When native-1 hasn't all that the packages of the cross world take
+# from it (none at all, on the branch's first native build), the native
+# build is seeded: its plan triggers the seed, a fluffy-phase build of
+# its own (FLUFFY_CI_SEED: those packages built natively once, no check,
+# no gate), and waits for it; then seeded-plan finds the seed's world in
+# the cache (seed_world) and plans the build again with it as native-1
+# (seeded-plan's artifact worlds/native-1.fstab, FLUFFY_CI_SEEDED, which
+# every step of that build and its converge build takes as its
+# native-1): what it promotes is built by a native toolchain, and
+# converge checks its fixed point.
 #
 # Round 3 (the user, 2026-12-14: "Round 3 iff round 2 didn't converge",
 # GCC's three-stage comparison, paid only when needed): when round 2
@@ -199,28 +202,31 @@
 # promote round 2's world.
 #
 # The rounds' order (the user, 2026-12-15: "Let's order native like
-# cross"): a native build mounts this round's image of each cross
-# ancestor (swbuild's native order: the plan's after=), the round before's
-# of the rest.  In round 1, the native build, a build step waits for the
-# build steps of those, as for rule (2)'s.  In rounds 2 and 3 (the round's
-# plan: round_plan) a converge-build step waits for those of the cross
-# ancestors its build mounts (ci/pipeline.py), and takes their rows of the
-# round (round-2:fstab:PKG, round-3:fstab:PKG: set by their own steps, or,
-# for one the round resolved, by the step that uploaded the round), as a
+# cross"; swbuild's native order: the plan's after=): a native build
+# mounts this round's image of what comes before it, everything it
+# mounts, or, where packages build with each other, those of its cross
+# ancestors; the round before's of the rest.  In round 1, the native
+# build, a build step waits for the build steps of those, as for rule
+# (2)'s.  In rounds 2 and 3 (the round's plan: round_plan) a
+# converge-build step waits for those its build mounts this round's
+# image of (ci/pipeline.py), and takes their rows of the round
+# (round-2:fstab:PKG, round-3:fstab:PKG: set by their own steps, or, for
+# one the round resolved, by the step that uploaded the round), as a
 # build step of round 1 takes fstab:PKG.
 #
-# A verify build (FLUFFY_VERIFY=1; see ci/pipeline.py) pins the commit's
-# own world instead (ci/worlds.py own: the world verified, and natively
-# the two its build was pinned to), and each build step takes that
-# world's lines as its rows and stores none: no step waits for another.
+# A verify build (FLUFFY_VERIFY=1; see ci/pipeline.py) pins natively the
+# two worlds the commit's own was built with (ci/worlds.py own).  Every
+# package is vetted then, and its row set by the plan step: no build step
+# waits for another, and none stores its rows.
 #
 # FLUFFY and CROSS are the build's, passed on to every command; sudo
 # keeps the agent's variables each command needs, and only those:
-# ci/cache.py (cache) the cache's, FLUFFY_VERIFY and FLUFFY_CI_ROUND; promote the cache's,
-# the build's branch and commit and FLUFFY_CI_SEEDED (a seeded build's
-# native-1 is its seed: ci/promote.py); publish the cache's.  No step here
-# has the world's signing key: the sign step runs on a hosted agent
-# (ci/pipeline.py's publishing).
+# ci/cache.py (cache) the cache's, FLUFFY_VERIFY and FLUFFY_CI_ROUND;
+# promote the cache's, the build's branch and commit and
+# FLUFFY_CI_SEEDED (a seeded build's native-1 is its seed:
+# ci/promote.py); publish the cache's.  No step here has the world's
+# signing key: the sign step runs on a hosted agent (ci/pipeline.py's
+# publishing).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -267,9 +273,9 @@ here="$state/$build"
 # converge build's rounds' (round_2, this_round).
 ns=""
 # The converge build reads its native build's meta-data, which it is the
-# round 2 of: the rows, the worlds, the targets and the seed's world, by
-# that build's id (FLUFFY_CI_NATIVE_BUILD, from its trigger: ci/pipeline.py);
-# what it reserves for itself is its own.
+# round 2 of: the rows, the worlds and the targets, and its artifact,
+# the seed's world, by that build's id (FLUFFY_CI_NATIVE_BUILD, from its
+# trigger: ci/pipeline.py); what it reserves for itself is its own.
 native_build=()
 if test -n "${FLUFFY_CI_NATIVE_BUILD:-}"
 then
@@ -421,7 +427,7 @@ plan_kept() {
 # round_plan FILE: into round_plan_file, the plan of the converge build's
 # rounds: the targets' (plan_kept), with FILE, the round before's world,
 # as --round-1 (swbuild plan): a build waits for (after=) the builds of
-# the cross ancestors it mounts, this round's, and takes every other
+# what it mounts of this round (swbuild's native order), and takes every other
 # mount from FILE.  The same plan whichever round's world FILE is (each
 # has every package's line), so kept once an agent, as plan_kept's.
 round_plan() {
@@ -494,7 +500,7 @@ needs() {
 
 # round_needs FILE PKG: into pkgs, what PKG's build waits for in the
 # converge build's rounds, all the way down (rows.py --of), by their plan
-# (round_plan FILE): the cross ancestors it mounts, this round's.
+# (round_plan FILE).
 round_needs() {
     round_plan "$1"
     python3 -I ci/rows.py --of "$round_plan_file" "$2" > "$tmp/needs"
@@ -562,14 +568,13 @@ world_args() {
     fi
 }
 
-# worlds: natively, or in a verify build, the build's pinned worlds (the
-# meta-data worlds) fetched and verified into $tmp/worlds, as wargs
-# (--native-1, --cross: natively); a verify build's own world too.  The
+# worlds: natively, the build's pinned worlds (the meta-data worlds)
+# fetched and verified into $tmp/worlds, as wargs (--native-1, --cross).  The
 # worlds are pinned by digest for the whole build, so an agent fetches
 # them once a build: kept in its state of the build (worlds_kept, as the
 # rows), once that is made (enter_build), and copied from there after.
 worlds() {
-    if test -z "$verify" && test -v CROSS
+    if test -v CROSS
     then
         return 0
     fi
@@ -603,30 +608,17 @@ worlds() {
 # seed_world: the seeded-plan step's: the seed's world, as this plan's
 # native-1 (in place of the one pinned, if any: world_args passes it on)
 # and, for every step after it, as its artifact worlds/native-1.fstab
-# (worlds; not meta-data, whose values hold 100 KB, some 370 packages'
-# lines).  It is headed by the world format's line (rows.py --world), else
-# swbuild takes it for an older world's and not at all.  The seed, a build
-# of its own, kept its rows in its own meta-data; its world is found as
-# every plan finds its cached packages: its targets (the meta-data
-# seed:targets) resolved from nothing with the same pinned worlds, every
-# package of it in the cache by now, each one's row its image's.  One that
-# isn't (a seed that didn't finish) fails the step.
+# (worlds).  It is headed by the world format's line (rows.py --world):
+# swbuild takes no other.  The seed, a
+# build of its own, kept its rows in its own meta-data; its world is found
+# as every plan finds its cached packages: its target (core, the plan
+# step's) resolved from nothing with the same pinned worlds, every package
+# of it in the cache by now, each one's row its image's.  One that isn't
+# (a seed that didn't finish) fails the step.
 seed_world() {
-    local pkg state t
-    local -a seed_targets=()
-    agent /dev/null "$tmp/seed-targets" meta-data get "seed:targets"
-    # (One a line; an empty line is none, as plan_kept's: meta-data get
-    # adds a newline of its own, and as a target it was swbuild's "not a
-    # recipe's path", build 375.)
-    while IFS= read -r t
-    do
-        if test -n "$t"
-        then
-            seed_targets+=("$t")
-        fi
-    done < "$tmp/seed-targets"
+    local pkg state
     : > "$tmp/seed.fstab"
-    bash ./swbuild resolve --fstab "$tmp/seed.fstab" "${wargs[@]}" "${seed_targets[@]}" > "$tmp/seed.states"
+    bash ./swbuild resolve --fstab "$tmp/seed.fstab" "${wargs[@]}" "$core" > "$tmp/seed.states"
     while read -r pkg state _
     do
         if test "$state" != vetted && test "$state" != built
@@ -692,7 +684,7 @@ world_rows() {
 round_1_world() {
     local round=""
     world_rows
-    cp "$tmp/in" "$1"
+    python3 -I ci/rows.py --world "$1" "$tmp/in"
 }
 
 # round_2 CMD ARG...: CMD with round 2's rows: the meta-data's round-2:
@@ -802,9 +794,9 @@ plan)
     ./mkuid.sh --check
     took mkuid
     # As the agent's user, with no root: swbuild plan and resolve read
-    # only recipes, the cache (natively, and the worlds pinned first; a
-    # verify build's, its own).
-    if test -n "$verify" || ! test -v CROSS
+    # only recipes, the cache (natively, and the worlds pinned first).
+    core="$(dirname "$1")/cross-world" from_cross=""
+    if ! test -v CROSS
     then
         mkdir "$tmp/worlds"
         pin=pin
@@ -813,9 +805,10 @@ plan)
             pin=own
         fi
         python3 -I ci/worlds.py "$pin" "$tmp/worlds" > "$tmp/worlds/pinned"
+        agent "$tmp/worlds/pinned" /dev/null meta-data set "${ns}worlds"
         world_args
         # A seeded build's plan takes the seed's world as native-1 (seed_world
-        # reads the seed's plan, by the worlds pinned, then puts the
+        # finds the seed's images by the worlds pinned, then puts the
         # seed's world in native-1's place).
         if test -n "$seeded"
         then
@@ -824,61 +817,20 @@ plan)
             world_args
         fi
     fi
-    # A seed (below) is the machine's world's alone (the target named
-    # machine-world): a package only another end state has is native only
-    # (unkernel-world's: node, zig, unkernel), and the seeded plan builds
-    # it from the seed's world (rule A's (2)), as every later build does
-    # from native-1, the machine's world.  Planned with the rest before
-    # the seed, it has no image to come from when what it mounts isn't
-    # native-1's (a branch's first native build, with no native-1; a
-    # native-1 line its recipe's NEEDS no longer match: build 346's swbuild,
-    # which now NEEDS libfluffy, so that node, which mounts it, couldn't be
-    # built by (2)), neither native-1's nor the cross world's.  So with
-    # other end states among the targets the machine's world is planned
-    # first, alone, and is the plan, to be seeded, when it takes anything
-    # from the cross world; else every target is planned.
-    # The light lane's native round (FLUFFY_CI_LIGHT=1) has Unkernel's
-    # light world alone as its target, whose pieces are native only too:
-    # its seed, when it seeds, is the machine's light world, light-world
-    # (the light lane's cross build's target), beside it.
-    # A seed build (FLUFFY_CI_SEED) plans the targets it was given, the
-    # ones its native build chose so.
-    planned=("$@") world_only=() plan_made=""
-    if test -z "$verify" && ! test -v CROSS && test -z "$seeded" && test "${FLUFFY_CI_SEED:-}" != 1
-    then
-        if test "${FLUFFY_CI_LIGHT:-}" == 1
-        then
-            world_only=("$(dirname "$1")/light-world")
-        fi
-        for t
-        do
-            if test "${t##*/}" == machine-world
-            then
-                world_only+=("$t")
-            fi
-        done
-        if (( ${#world_only[@]} > 0 )) && { test "${FLUFFY_CI_LIGHT:-}" == 1 || (( ${#world_only[@]} < $# )); }
-        then
-            bash ./swbuild plan "${wargs[@]}" "${world_only[@]}" > "$tmp/plan"
-            if test -n "$(python3 -I ci/rows.py --from-cross "$tmp/plan")"
-            then
-                planned=("${world_only[@]}") plan_made=1
-            fi
-        fi
-    fi
-    if test -z "$plan_made"
-    then
-        bash ./swbuild plan "${wargs[@]}" "${planned[@]}" > "$tmp/plan"
-    fi
-    # Natively, a plan that takes any mount from the cross world (the
-    # branch's first native world, with no native-1; or a package whose
-    # native-1 line no longer has its recipe's NEEDS) is seeded first: its
-    # builds once, as the seed, then planned again with the seed's world
-    # as native-1 (ci/pipeline.py), so that what it promotes is built by a
-    # native toolchain and converge finds its fixed point (the user: an
+    # Natively, whether the build is to be seeded: whether the packages of
+    # the cross world (core: NOTES, "Cross builds what builds with itself"),
+    # built natively, would take any mount from the cross world.  They do
+    # on a branch's first native build, with no native-1, and when one is
+    # new, or its native-1 line no longer has its recipe's NEEDS; no other
+    # package ever does.  Then they are built once, as the seed, a build of
+    # its own, and the targets planned with its world as native-1
+    # (ci/pipeline.py), so that what is promoted is built by a native
+    # toolchain, and converge finds its fixed point (the user: an
     # image taken from cross means an extra round, 2026-12-06 and
-    # 2026-12-08).  A converged native world takes nothing from cross, so
-    # an ordinary build is never seeded (main's at 637fc46: 0 of 106).
+    # 2026-12-08).  Asked of those packages, not of the targets', so that
+    # the light lane's build and the full one behind it are both seeded, or
+    # neither, and what both build is built once.  A converged native world
+    # takes nothing from cross, so an ordinary build is never seeded.
     # The seed is stage 1 of gcc's three (built with what came from cross),
     # the seeded build stage 2 (built from the seed's world alone), converge
     # stage 3 (built from stage 2, and the same; or, when it isn't, its
@@ -887,7 +839,8 @@ plan)
     # fails.
     if test -z "$verify" && ! test -v CROSS
     then
-        from_cross="$(python3 -I ci/rows.py --from-cross "$tmp/plan" | tr '\n' ' ')"
+        bash ./swbuild plan "${wargs[@]}" "$core" > "$tmp/core"
+        from_cross="$(python3 -I ci/rows.py --from-cross "$tmp/core" | tr '\n' ' ')"
         if test -n "$seeded" && test -n "$from_cross"
         then
             echo "ci/step: the seeded plan still takes ${from_cross}from the cross world" >&2
@@ -898,48 +851,37 @@ plan)
             echo "ci/step: the seed's plan takes nothing from the cross world: nothing to seed" >&2
             exit 1
         fi
-    fi
-    kept plan_file plan
-    mv -f "$tmp/plan" "$plan_file"
-    took plan
-    if test -e "$tmp/worlds/pinned"
-    then
-        agent "$tmp/worlds/pinned" /dev/null meta-data set "${ns}worlds"
+        took "the core's plan"
     fi
     # Seeded: the seed triggered and waited for, then seeded-plan
-    # (ci/pipeline.py --seed), the seed's targets stored for seed_world;
-    # nothing of the plan built here.
-    if test -z "$verify" && ! test -v CROSS && test -z "$seeded" && test "${FLUFFY_CI_SEED:-}" != 1 && test -n "$from_cross"
+    # (ci/pipeline.py --seed); nothing of the targets planned or built here.
+    if test -n "$from_cross" && test "${FLUFFY_CI_SEED:-}" != 1
     then
-        printf '%s\n' "${planned[@]}" > "$tmp/seed-targets"
-        agent "$tmp/seed-targets" /dev/null meta-data set "seed:targets"
         held seed:jobs
         mkdir "$tmp/up"
-        python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --seed "$tmp/up" "$@" > "$tmp/count"
+        python3 -I ci/pipeline.py steps "$tmp/core" --held "$held" --seed "$tmp/up" "$@" > "$tmp/count"
         read -r jobs uploads reserved < "$tmp/count"
         printf '%s\n' "$reserved" > "$tmp/reserved"
         agent "$tmp/reserved" /dev/null meta-data set "seed:jobs"
         upload "$tmp/up"
-        summary="$arch native: seeded, it takes ${from_cross}from the cross world: the seed of ${planned[*]##*/} triggered, then seeded-plan"
+        summary="$arch native: seeded, it takes ${from_cross}from the cross world: the seed of ${core##*/} triggered, then seeded-plan"
         echo "ci/step: $summary"
         printf '%s\n' "$summary" | buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-plan}" --style info || true
         exit 0
     fi
-    if test -n "$verify"
-    then
-        python3 -I ci/pipeline.py verify "$plan_file" "$@" > "$tmp/pipeline.json"
-        buildkite-agent pipeline upload "$tmp/pipeline.json"
-        exit 0
-    fi
+    bash ./swbuild plan "${wargs[@]}" "$@" > "$tmp/plan"
+    kept plan_file plan
+    mv -f "$tmp/plan" "$plan_file"
+    took plan
     # The targets, for every later step's plan (plan_kept), stored first.
     kept targets_file targets
-    printf '%s\n' "${planned[@]}" > "$targets_file.$$"
+    printf '%s\n' "$@" > "$targets_file.$$"
     mv -f "$targets_file.$$" "$targets_file"
     agent "$targets_file" /dev/null meta-data set "${ns}targets"
     # Every package resolved from nothing: each cached one's row set, the
     # rest the affected cone (to build, or waiting for what is).
     : > "$tmp/resolved"
-    bash ./swbuild resolve --fstab "$tmp/resolved" "${wargs[@]}" "${planned[@]}" > "$tmp/states"
+    bash ./swbuild resolve --fstab "$tmp/resolved" "${wargs[@]}" "$@" > "$tmp/states"
     took resolve
     cached=() built=() cone=() vetted=0
     while read -r pkg state _
@@ -956,6 +898,21 @@ plan)
         store_rows "$tmp/resolved" "${cached[@]}"
     fi
     took "rows set (${#cached[@]})"
+    # A verify build: every package built again, and compared with the one
+    # vetted.  (One that isn't vetted is a package whose image the commit's
+    # converge build made in its round 2, from round 1's world, which
+    # nobody published.)
+    if test -n "$verify"
+    then
+        if (( vetted < $(wc -l < "$tmp/states") ))
+        then
+            echo "ci/step: this commit's worlds can't be built again as they were: $(awk '$2 != "vetted" { printf "%s ", $1 }' "$tmp/states")came out of its converge build's round 2; verify the next commit's" >&2
+            exit 1
+        fi
+        python3 -I ci/pipeline.py verify "$plan_file" "$@" > "$tmp/pipeline.json"
+        buildkite-agent pipeline upload "$tmp/pipeline.json"
+        exit 0
+    fi
     # The checks: a cached image neither vetted nor .checked, at once; a
     # package of the cone, after its build (the seed's none: it is built,
     # not checked; nor the light lane's, whose builds the full build
@@ -975,7 +932,8 @@ plan)
         took "checks looked up"
     fi
     # The jobs: refused before any upload if the build could pass 4,000
-    # (ci/pipeline.py), and reserved, for an upload of the same build after this (round 3's).
+    # (ci/pipeline.py), and reserved, for an upload of the same build
+    # after this (round 3's).
     held "${ns}jobs"
     mkdir "$tmp/up"
     python3 -I ci/pipeline.py steps "$plan_file" --held "$held" --gates "${cone[@]}" "${checks[@]}" "$tmp/up" "$@" > "$tmp/count"
@@ -1011,15 +969,9 @@ build)
     took "the agent's state"
     worlds
     took worlds
-    if test -n "$verify"
-    then
-        # The world verified, whole, as the rows.
-        python3 -I ci/rows.py "$tmp/in" "$tmp/worlds/own.fstab"
-    else
-        needs "${recipe##*/}"
-        took "what its build mounts"
-        rows "${pkgs[@]}"
-    fi
+    needs "${recipe##*/}"
+    took "what its build mounts"
+    rows "${pkgs[@]}"
     took rows
     bootstrap
     took bootstrap
@@ -1060,8 +1012,8 @@ check|checked)
     then
         # The converge build's round 3: RECIPE's round-2 images, which
         # round 2's world takes, checked as they were built: its own
-        # lines round 2's, and those of the cross ancestors its build
-        # mounts (the round's plan, rows.py --of), every other mount
+        # lines round 2's, and those of what its build waited for (the
+        # round's plan, rows.py --of), every other mount
         # round 1's (--round-1).
         round_1_world "$tmp/round-1.fstab"
         round_needs "$tmp/round-1.fstab" "${recipe##*/}"
@@ -1091,9 +1043,9 @@ converge|converged)
     # As the agent's user, with no root: the round before's world is
     # every package's row (world_rows: round 1's, or in round 3 round
     # 2's), its native-1 too, and the round is resolved against them
-    # (natively there is no rule 2 then: every mount is native-1's but a
-    # cross ancestor's, this round's, so a package of the round waits only
-    # for those: swbuild's native order, the round's plan; --round-1, not
+    # (natively there is no rule 2 then: every mount is native-1's but
+    # those of this round, by swbuild's native order, so a package of the
+    # round waits only for those: the round's plan; --round-1, not
     # --native-1, so that the build tool is native-1's too, the round
     # before's, not the special case's built here: swbuild's mount_src).
     worlds
@@ -1112,15 +1064,14 @@ converge|converged)
     while true
     do
         # (Headed as a world of this format, as a seeded build's
-        # native-1 is, else swbuild takes none: "not taken, as at
-        # bootstrap", every converge before build 361.)
+        # native-1 is: swbuild takes no other.)
         python3 -I ci/rows.py --world "$tmp/before.fstab" "$tmp/in"
         cp "$tmp/in" "$tmp/after.fstab"
         wargs=(--round-1 "$tmp/before.fstab" --cross "$tmp/worlds/cross.fstab")
         round_plan "$tmp/before.fstab"
         bash ./swbuild resolve --fstab "$tmp/after.fstab" "${wargs[@]}" "$@" > "$tmp/states"
         took "resolve (round ${round:-2})"
-        # (wait: a cross ancestor it mounts is to be built this round.)
+        # (wait: one it mounts of this round is to be built.)
         converges=() cached=() resolved=() same=0
         while read -r pkg state _
         do
@@ -1227,8 +1178,8 @@ converge-build)
     # place of the pinned one; the cross world as pinned.
     python3 -I ci/rows.py --world "$tmp/before.fstab" "$tmp/in"
     wargs=(--round-1 "$tmp/before.fstab" --cross "$tmp/worlds/cross.fstab")
-    # The store's fstab: that world, but this round's rows of the cross
-    # ancestors its build mounts, all the way down (the round's plan:
+    # The store's fstab: that world, but this round's rows of what its
+    # build waits for, all the way down (the round's plan:
     # rows.py --of), each built by its own step before this one or
     # resolved by the step that uploaded the round: as a build step of
     # round 1 takes the rows of what its build waits for.
@@ -1262,10 +1213,10 @@ boot-test)
     # The world's rows (world_rows: every line, as promote takes them)
     # are the store's fstab: boot-test.sh's swbuild deploy takes the
     # targets and the package system (none: system alone) and all they
-    # NEED by its lines, as a system mounts them (the -passN builds left
-    # out), fetches the images not here, all at once, as swctl add
-    # installs a signed manifest's lines.  (Those of this build's steps
-    # aren't vetted yet: promote comes after this.)
+    # NEED by its lines, as a system mounts them, and fetches the images
+    # not here, all at once, as swctl add installs a signed manifest's
+    # lines.  (Those of this build's steps aren't vetted yet: promote
+    # comes after this.)
     trap 'boot_annotation; cleanup' EXIT
     worlds
     world_rows
@@ -1329,20 +1280,23 @@ install-test)
     fi
     tag="$(python3 -I ci/worlds.py tag commit "${BUILDKITE_COMMIT:?}" "$arch")"
     # From the branch's last native world (the build's pinned native-1,
-    # its line of the native build's meta-data worlds; none at bootstrap, or
-    # seeded), upgraded to this one by its own swctl, as users' are.
+    # its line of the native build's meta-data worlds, none on a branch
+    # with no native world), upgraded to this one by its own swctl, as
+    # users' are.
     from=()
     agent /dev/null "$tmp/worlds.got" meta-data get "${native_build[@]}" "${ns}worlds"
     n1="$(awk '$1 == "native-1" { print $2 }' "$tmp/worlds.got")"
     # A world of another format than this checkout's (an older one, which
     # this swctl refuses: no compatibility shims) is never pinned as
-    # native-1 (ci/worlds.py pin, by fluffyci.world.FORMAT_N): with none,
-    # the bare image takes this world directly.
-    if test -n "$n1"
+    # native-1 (ci/worlds.py pin, by fluffyci.world.FORMAT_N), and swctl
+    # upgrades to no older world (an older commit's build, made again once
+    # a newer one is the branch's): with none this commit comes after, the
+    # bare image takes this world directly.
+    if test -n "$n1" && git merge-base --is-ancestor "$(cut -c8-47 <<< "$n1")" HEAD
     then
         from=(--from "$n1")
     else
-        echo "ci/step: install-test: no native-1 (bootstrap, seeded, or of an older format): no upgrade, the bare image takes $tag directly"
+        echo "ci/step: install-test: no native-1 of this format that this commit comes after (${n1:-none}): no upgrade, the bare image takes $tag directly"
     fi
     # First libfluffy's registry client and swctl against a registry of
     # the test's own on 127.0.0.1 (registry-test.sh: unprivileged, no

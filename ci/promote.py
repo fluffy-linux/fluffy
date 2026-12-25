@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """ci/promote.py [--hold] --rows FILE [WORLDS] RECIPE: the last step of a
-phase of a CI build (a platform's cross or native world, on its
-machine's runners), after every check step and the boot test passed: every image of the
+phase of a CI build (a machine's cross world, or a platform's native
+one, on its machine's runners), after everything else in it passed: every image of the
 plan of RECIPE (a recipe file's path, as swbuild takes it) is vetted, all
 at once (a commit is all or nothing), then the world's manifest is
 published.  RECIPE must be a world recipe (fluffyci.world.RECIPES:
-machine-world, a machine's; unkernel-world, Unkernel's, on aarch64),
-alone: a world's
+cross-world, a machine's cross world; machine-world, its native one;
+unkernel-world, Unkernel's, on aarch64), alone: a world's
 tags mean the whole world, so nothing else is promoted.  The rows may be
 more than its plan's (aarch64's native build plans machine-world and
 unkernel-world together, each its own promote): its plan's are taken.
 WORLDS, natively:
---native-1 FSTAB (not at bootstrap) --cross FSTAB, the build's pinned
-worlds (ci/worlds.py), whose plan it is.
+--native-1 FSTAB --cross FSTAB, the build's pinned worlds (ci/worlds.py;
+a seeded build's native-1 is its seed's), whose plan it is.
 
 --hold (a native world's, before its install test, which installs it by
 its commit's tag): every image checked as for vetting, and the world's
@@ -47,35 +47,37 @@ The world manifest is the plan's fstab, written through libmount
 "# KEY VALUE" lines, its intro comment.  A native world leaves out the
 build-only parts (world_rows: the user, 2026-12-13, "those are only for
 lang pack aggregation and never make the final world manifest"): every
-part outside the NEEDS closure of the targets, glibc-locales and each
-<pkg>-lang, which only lang's build mounts.  They stay packages of the
+part that neither the targets nor a package kept NEEDS, glibc-locales and
+each <pkg>-lang, which only builds mount.  They stay packages of the
 plan, vetted above, and the cache keeps them by their recipe's row
 (ci/gc.py); the next native build, not finding them in its native-1,
 takes them from their recipes' builds (rule A's (2), cache hits when
-nothing changed).  A cross world keeps every row: it is the native
-plan's rule (3), and at bootstrap (no native-1) lang's build takes
-glibc-locales and every <pkg>-lang from it, as a build takes the
--passN packages, which no NEEDS closure has either.
+nothing changed).  A cross build makes no parts.
 
   # fluffy-world 3
   # commit <the commit built, in full>
   # created <its committer date, ISO 8601 UTC: 2026-11-29T12:34:56Z>
   # branch <the branch it was built on>
   # mode cross            (or native)
-  # targets world
+  # targets machine-world
   /var/sw/acl-2.3.2.<sha256>.erofs /sw/acl erofs X-fluffy.needs="attr",X-fluffy.recipe-checksum=...,X-fluffy.size=... 0 0
 
 A native world's header goes on with what its build was pinned to and
 took from where (fluffyci.world.NATIVE_KEYS), from its plan's from=:
 
-  # native-1 <its commit, - at bootstrap, or seed: this build's own seed>
+  # native-1 <its commit, or seed: this build's own seed>
   # cross <its commit>
   # from-native-1 MOUNT,...
   # from-here MOUNT,...
   # from-cross MOUNT,...
 
 the mount points its builds took from native-1, from this build and from
-cross (- for none).
+cross (- for none).  From cross there is none in a world promoted, or it
+is refused: a cross build proves that Fluffy can be built from any other
+system, and starts the native builds, whose seed takes from it (ci/step
+plan); nothing it made is in a world a system installs from, nor made
+anything there (the user, 2026-12-24: "no cross packages or host packages
+in the final works swctl gets for installing stuff").
 
 A row's image's file name carries its sha256, its blob (format 2; format
 1 had it in an X-fluffy.image-checksum option).  "created" is the
@@ -90,8 +92,8 @@ world.fstab.sig) of an OCI artifact of type application/vnd.fluffy.world.v1,
 whose annotations repeat the header (org.opencontainers.image.revision and
 .created, vnd.fluffy.world.mode, .branch, .targets; a native world's
 vnd.fluffy.world.native-1 and .cross), under two tags, its platform's
-(PLATFORM: x86_64 or aarch64 for world, the machine's, fluffyci.world.arch;
-unkernel for unkernel-world: fluffyci.world.platform; the header doesn't
+(PLATFORM: x86_64 or aarch64, the machine's, fluffyci.world.arch, or
+unkernel for Unkernel's worlds: fluffyci.world.platform; the header doesn't
 name it, and needn't: its targets and every recipe checksum do):
 
   commit-<commit>.<PLATFORM>[.cross]  this commit's world; never moved
@@ -136,18 +138,18 @@ docker multi arch one"), under the tags without a platform:
   <branch>                         the branch's newest index; moved forward
 
 which a system follows (etc/sw/toushun.fstab.image), its swctl taking its
-own platform's manifest from it, the kernel deciding (common.sh's
-reg_manifest).  The
+own platform's manifest from it, the kernel deciding (libfluffy's
+fl_reg_manifest).  The
 index is no more than its manifests, each signed: it names, and isn't
 signed.  A later build of the same commit with other platforms (a
 branch fast-forwarded to it) makes commit-<commit> again, of its own; the
 branch's tag moves as a platform's does.  The same policy: only a
 branch's build, and with every platform's world published.
 
-A light world (fluffyci.world.LIGHT's recipes: light-world, a machine's,
-built cross; unkernel-light-world, Unkernel's, by the light lane's native
-round: NOTES, "Light: a small browser world first, the full world behind
-it") is promoted as --hold promotes, whatever the flags, but without its
+A light world (fluffyci.world.LIGHT's recipes: light-world, a machine's;
+unkernel-light-world, Unkernel's: NOTES, "Light: a small browser world
+first, the full world behind it") is native, as the full ones are.  It
+is promoted as --hold promotes, whatever the flags, but without its
 checks (the light lane runs none; the full build behind it runs them
 all: the user, 2026-12-19, "The unchecked packages would simply be the
 cost of getting it out sooner to try"): every image .built and its row's,
@@ -192,7 +194,7 @@ def git(*args, env=None):
 
 
 def pinned(the_plan, worlds):
-    """A native plan's NATIVE_KEYS (fluffyci.world.manifest's native):
+    """A native plan's NATIVE_KEYS (fluffyci.world.write's native):
     the pinned worlds' commits, their signed headers read again, and the
     mount points its builds took from each (from=); None for cross."""
     if the_plan["mode"] != "native":
@@ -257,7 +259,6 @@ def publish(reg, packages, the_plan, native, hold, out):
     branch, commit = built
     mode, targets = the_plan["mode"], the_plan["targets"]
     platform = world.platform(targets[0])
-    # (A light world's tags the light ones, whatever its mode.)
     tmode = "light" if world.light(targets[0]) else mode
     name, btag = world.commit_tag(commit, tmode, platform), world.branch_tag(branch, tmode, platform)
     section("WORLD")
@@ -265,7 +266,7 @@ def publish(reg, packages, the_plan, native, hold, out):
         log(f"world: {name} is published already")
         write_json(os.path.join(out, "world.json"), nothing)
         if hold:
-            log(f"world: {btag} not moved: held for the {'light lane' if tmode == 'light' else 'install'} test")
+            log(f"world: {btag} not moved: held until the tests have passed")
             return
         advance_branch(reg, btag, name, commit)
         return
@@ -291,18 +292,14 @@ def world_rows(packages, targets):
     NEEDed or not, and with it what it NEEDS: so the manifest is closed
     under NEEDS, as a system installs it (llvm, in Unkernel's light world
     only to build the kernel, brings its part llvm-lib).  A mirror of
-    common.sh's needs_closure (NOTES, "One closure, in common.sh") for a
-    native plan alone, which has no -passN build: a -passN NEED (a cross
-    plan's, which needs_closure -f reads as its final) is refused, not
-    read some other way."""
+    common.sh's needs_closure (NOTES, "One closure, in common.sh"), for a
+    native plan alone, which has no -passN build."""
     by = {p["name"]: p for p in packages}
     closure, todo = set(), [*targets, *(p["name"] for p in packages if p["part"] is None)]
     while todo:
         n = todo.pop()
         if n in closure:
             continue
-        if re.search(r"-pass[0-9]+$", n):
-            fatal(f"promote: the plan's packages NEED {n}, a -passN build: a native world has none")
         if n not in by:
             fatal(f"promote: the plan's packages NEED {n}, which has no row")
         closure.add(n)
@@ -351,7 +348,7 @@ def publish_signed(reg, d):
             fatal(f"cache: could not publish {name}")
         log(f"world: published {name}, {w['images']} images")
     if w["hold"]:
-        log(f"world: {w['btag']} not moved: held for the install test")
+        log(f"world: {w['btag']} not moved: held until the tests have passed")
         return
     advance_branch(reg, w["btag"], name, w["commit"])
 
@@ -396,14 +393,13 @@ def join(reg, light):
     entries, created = [], None
     for p in platforms:
         tag = world.commit_tag(commit, tmode, p)
-        mode = world.LIGHT[p][1] if light else "native"
         status, _, body = reg.get(f"manifests/{tag}", "application/vnd.oci.image.manifest.v1+json")
         if status != 200:
             fatal(f"world: no {tag} to join (HTTP {status})")
         m = json.loads(body)
         ann = m.get("annotations") or {}
         if m.get("artifactType") != "application/vnd.fluffy.world.v1" or \
-                ann.get("org.opencontainers.image.revision") != commit or ann.get("vnd.fluffy.world.mode") != mode:
+                ann.get("org.opencontainers.image.revision") != commit or ann.get("vnd.fluffy.world.mode") != "native":
             fatal(f"world: {tag} is not {commit[:12]}'s {'light' if light else 'native'} world")
         created = created or ann.get("org.opencontainers.image.created")
         # The manifest's very bytes' digest and size, as the index names it.
@@ -500,6 +496,8 @@ def main(args):
     section("PREPARE")
     the_plan = plan.load(targets, worlds=worlds)
     native = pinned(the_plan, worlds)
+    if native and native["from-cross"] != "-":
+        fatal(f"promote: a native world is built with nothing from the cross world, but this one took {native['from-cross']}")
     packages = plan_rows(rows, the_plan)
     todo, n_vetted = [], 0
     # The vetted tags looked up 8 at once (a world's packages: lang's 200 and

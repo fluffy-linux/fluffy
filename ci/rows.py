@@ -8,9 +8,9 @@ fstab ci/ reads and writes.  Two different lines of one image are fatal.
 
 rows.py --world OUT FSTAB...: as OUT FSTAB..., headed by this world
 format's first line ("# fluffy-world N", fluffyci.world.FORMAT): a
-seeded build's native-1, the seed's world, which swbuild and libfluffy
-take only of the current format (a file with no such line is format -1:
-"not taken, as at bootstrap", build 356's seeded plan).
+native-1 of CI's own making (a seeded build's, the seed's world; a
+converge round's, the round before's), which swbuild and libfluffy take
+only of the current format (a file with no such line is format -1).
 
 rows.py --split FSTAB DIR PKG...: each PKG's line in FSTAB (the one
 naming its image: fluffyci.fstab.by_package) as the fstab DIR/PKG,
@@ -19,14 +19,13 @@ alone: the row CI stores for it.
 rows.py --over OUT BASE FSTAB...: BASE's lines, but each package's line
 in the FSTABs (by_package) in place of BASE's, as merged lines are (a
 converge-build step's: the round before's world, but this round's rows
-of the cross ancestors its build mounts).
+of what its build waits for).
 
 rows.py --of PLAN PKG...: the packages whose lines PKGs' builds take,
 printed a line each: every package of the recipes each build step waits
 for in PLAN (swbuild plan's records in a file: its after=), and of what
 those wait for, all the way down (cross, all they mount; natively, what
-they mount from this build: the cross ancestors', rule (2)'s, the build
-tool's), PKGs' own left out.  rows.py --own PLAN PKG: PKG's recipe's
+they mount from this build), PKGs' own left out.  rows.py --own PLAN PKG: PKG's recipe's
 packages, its own and its parts' (PARTS), a line each: what its build
 step makes.  rows.py --every PLAN: every package of PLAN, a line each.
 rows.py --from-cross PLAN: the mount points PLAN's builds take from the

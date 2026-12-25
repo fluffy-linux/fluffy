@@ -72,7 +72,7 @@ def world_args(args):
 def after(plan):
     """{recipe: the recipes its build step waits for}: its build's after=
     (cross, the recipes of all it mounts; natively, those it mounts from
-    this build: its cross ancestors', rule (2)'s and the build tool's).
+    this build).
     A recipe's package is named as the recipe is."""
     return {s["pkg"]: [a.split(":", 1)[1] for a in s["after"]] for s in plan["steps"] if s["kind"] == "build"}
 

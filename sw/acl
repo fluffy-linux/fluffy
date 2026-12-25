@@ -89,22 +89,9 @@ MAKE() {
     make -j$(nproc)
 }
 
-# The tests expected to fail: the suite's own two nfs tests, and, cross,
-# test/cp.run, as LFS notes of acl's tests while coreutils isn't built
-# with acl yet: coreutils-pass1's cp has no ACL support (it links only
-# libc), so cp -p can't keep an ACL.  Expected, not left out: should one
-# pass, the suite fails (XPASS).  The suite's TESTS names $(XFAIL_TESTS)
-# too, so its summary counts cp.run twice.  Chosen here, as the recipe is
-# read: a phase's environment has no CROSS.
-acl_xfail="test/nfs/nfsacl.run test/nfs/nfs-dir.run"
-if test -v CROSS
-then
-    acl_xfail+=" test/cp.run"
-fi
-
 CHECK() {
     config_shell
-    make -j$(nproc) check XFAIL_TESTS="$acl_xfail"
+    make -j$(nproc) check
 }
 
 INSTALL() {

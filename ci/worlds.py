@@ -3,7 +3,7 @@
 two worlds, pinned once by its plan step, before any step runs, and the
 same for every step after it (see NOTES, "Native builds and dependency
 cycles": rule A, pinned at plan time); or, for a verify build
-(FLUFFY_VERIFY=1), the commit's own world.
+(FLUFFY_VERIFY=1), those the commit's own worlds were built with.
 
 Every world pinned is this machine's architecture's (fluffyci.world.arch:
 a phase of a build runs on its architecture's runners), its platform's
@@ -13,29 +13,27 @@ pin DIR: native-1, the native world the branch's tag (<branch>.<arch>)
 names, by its own tag, commit-<commit>.<arch>, which never moves (the
 same manifest, or fatal); and cross, this commit's cross world
 (commit-<BUILDKITE_COMMIT>.<arch>.cross), published by this commit's
-cross build; in the light lane's native round (FLUFFY_CI_LIGHT=1), its
-light cross world instead (commit-<BUILDKITE_COMMIT>.<arch>.light,
-published by its light cross build).  Each is fetched and verified (fluffyci.world.fetch: signed
-by a trusted key, its header the tag's mode and commit, native-1's of the
-branch), into DIR/native-1.fstab and DIR/cross.fstab, beside its
-signature (.sig); and the record, a line "NAME TAG DIGEST" per world (its
-manifest's digest), printed, which the plan step stores as the build's
-meta-data worlds.  With no native world of the branch yet (bootstrap),
-or one of another format than this checkout's (fluffyci.world.FORMAT_N:
-an older one, which nothing reads), native-1 is left out.  native-1 is the machine's world (world's): a
-package only another end state's plan has (unkernel-world's, built on
-aarch64 too) is built in the build by rule A's (2), a cache hit when
-nothing it mounts changed.
+cross build.  The light lane's native build pins the same two as the full
+one behind it, so that what both build is built once.  Each is fetched
+and verified (fluffyci.world.fetch: signed by a trusted key, its header
+the tag's mode and commit, native-1's of the branch), into
+DIR/native-1.fstab and DIR/cross.fstab, beside its signature (.sig); and
+the record, a line "NAME TAG DIGEST" per world (its manifest's digest),
+printed, which the plan step stores as the build's meta-data worlds.
+With no native world of the branch yet (bootstrap), or one of another
+format than this checkout's (fluffyci.world.FORMAT_N: an older one, which
+nothing reads), native-1 is left out.  native-1 is the machine's world
+(machine-world's).  What only another end state's plan has
+(unkernel-world's, built on aarch64 too) it lacks, and needn't have: that
+is no package of the cross world, and those alone take their mounts from
+native-1.
 
-own DIR: a verify build's: this commit's own worlds, of the build's mode
-(commit-<BUILDKITE_COMMIT>.<arch>, or with CROSS
-commit-<BUILDKITE_COMMIT>.<arch>.cross), and natively those of every
-platform built on this machine (aarch64's, unkernel's: one build's end
-states), the ones being verified, their rows into DIR/own.fstab;
-natively, also the two worlds its build was pinned to, as its header
-names them (native-1, none at bootstrap, and cross), so that every
-recipe checksum is that build's.  The record as pin prints it, with a
-line "own TAG DIGEST" first for each.
+own DIR: a verify build's: the two worlds this commit's native build was
+pinned to, as the headers of its own name them (commit-<commit>.<arch>'s,
+and those of every other platform built on this machine: aarch64's,
+unkernel's: one build's end states): native-1 and cross, so that every
+recipe checksum is that build's: a seeded build's, whose native-1 nobody
+can fetch, are refused.  The record as pin prints it.
 
 fetch DIR: the worlds of the record (stdin), by their manifests'
 digests, fetched and verified again into DIR, as pin or own leaves them.
@@ -54,7 +52,7 @@ ci/unkernel-seed).
 
 Environment: FLUFFY_CACHE_REGISTRY, read anonymously (the step runs
 without sudo, and the token file is root's); BUILDKITE_BRANCH and
-BUILDKITE_COMMIT (pin, own, branch); CROSS (own); FLUFFY_CI_LIGHT (pin).
+BUILDKITE_COMMIT (pin, own, branch).
 """
 import os
 import re
@@ -63,9 +61,9 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log  # noqa: E402
-from fluffyci import fstab, registry, world  # noqa: E402
+from fluffyci import registry, world  # noqa: E402
 
-RECORD = re.compile(r"(own|native-1|cross) (?P<tag>" + world.TAG.pattern + r") (?P<digest>sha256:[0-9a-f]{64})")
+RECORD = re.compile(r"(native-1|cross) (?P<tag>" + world.TAG.pattern + r") (?P<digest>sha256:[0-9a-f]{64})")
 
 
 def want(tag, platforms):
@@ -75,8 +73,7 @@ def want(tag, platforms):
     m = world.TAG.fullmatch(tag)
     if not m or not m.group("name").startswith("commit-") or m.group("platform") not in platforms:
         fatal(f"worlds: {tag} is not a commit's world of {' or '.join(platforms)}")
-    mode = world.LIGHT[m.group("platform")][1] if m.group("light") else "cross" if m.group("cross") else "native"
-    return {"commit": m.group("name").removeprefix("commit-"), "mode": mode}
+    return {"commit": m.group("name").removeprefix("commit-"), "mode": "cross" if m.group("cross") else "native"}
 
 
 def mine():
@@ -110,7 +107,7 @@ def pin(reg, d):
         log(f"worlds: no native world of {branch} ({btag}): bootstrap, no native-1")
     else:
         fatal(f"worlds: GET manifest {btag}: HTTP {status}")
-    tag = world.commit_tag(commit, "light" if os.environ.get("FLUFFY_CI_LIGHT") == "1" else "cross", a)
+    tag = world.commit_tag(commit, "cross", a)
     digest, _ = world.fetch(reg, tag, os.path.join(d, "cross.fstab"), want(tag, [a]))
     out.append(f"cross {tag} {digest}")
     return out
@@ -120,49 +117,28 @@ def own(reg, d):
     commit = os.environ.get("BUILDKITE_COMMIT", "")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         fatal("worlds: own needs BUILDKITE_COMMIT (a SHA-1 commit)")
-    mode, a = "cross" if "CROSS" in os.environ else "native", world.arch()
-    out, heads = [], []
-    for p in mine() if mode == "native" else [a]:
-        tag = world.commit_tag(commit, mode, p)
-        f = os.path.join(d, f"own-{p}.fstab")
-        digest, head = world.fetch(reg, tag, f, want(tag, mine()))
-        out.append(f"own {tag} {digest}")
-        heads.append(head)
-    owns(d, out)
-    if mode == "native":
-        # (One build's end states: pinned alike.)
-        head = heads[0]
-        pins = [("native-1", head.get("native-1"), "native"), ("cross", head.get("cross"), "cross")]
-        for name, c, m in pins:
-            if any(h.get(name) != c for h in heads):
-                fatal(f"worlds: {commit}'s worlds name other {name} worlds: {' '.join(h.get(name) or '-' for h in heads)}")
-            if c == "seed":
-                fatal(f"worlds: {commit}'s worlds were seeded (their native-1 their own build's seed, never published): "
-                      "they can't be built again as they were")
-            if c in (None, "-"):
-                if name == "cross":
-                    fatal(f"worlds: {commit}'s worlds' headers name no cross world")
-                continue
-            t = world.commit_tag(c, m, a)
-            out.append(f"{name} {t} {world.fetch(reg, t, os.path.join(d, name + '.fstab'), want(t, [a]))[0]}")
+    a, out, heads = world.arch(), [], []
+    for p in mine():
+        tag = world.commit_tag(commit, "native", p)
+        heads.append(world.fetch(reg, tag, os.path.join(d, f"own-{p}.fstab"), want(tag, mine()))[1])
+    # (One build's end states: pinned alike.)
+    head = heads[0]
+    for name, mode in (("native-1", "native"), ("cross", "cross")):
+        c = head.get(name)
+        if any(h.get(name) != c for h in heads):
+            fatal(f"worlds: {commit}'s worlds name other {name} worlds: {' '.join(h.get(name) or '-' for h in heads)}")
+        if c == "seed":
+            fatal(f"worlds: {commit}'s worlds were seeded (their native-1 their own build's seed, never published): "
+                  "they can't be built again as they were")
+        if c in (None, "-"):
+            fatal(f"worlds: {commit}'s worlds' headers name no {name} world")
+        t = world.commit_tag(c, mode, a)
+        out.append(f"{name} {t} {world.fetch(reg, t, os.path.join(d, name + '.fstab'), want(t, [a]))[0]}")
     return out
 
 
-def owns(d, record):
-    """DIR/own.fstab: the rows of every own world of record (own-PLATFORM.fstab
-    each), a package's once: one build's end states have the same row of
-    each package they share."""
-    rows = {}
-    for line in record:
-        p = RECORD.fullmatch(line).group("platform")
-        for row in fstab.lines(os.path.join(d, f"own-{p}.fstab")):
-            if rows.setdefault(row["package"], row) != row:
-                fatal(f"worlds: two rows of {row['package']} in the commit's worlds")
-    fstab.write(os.path.join(d, "own.fstab"), list(rows.values()))
-
-
 def fetch(reg, d, record):
-    out, owned = [], []
+    out = []
     for line in record.split("\n"):
         if not line:
             continue
@@ -170,15 +146,10 @@ def fetch(reg, d, record):
         if not m:
             fatal(f"worlds: not a pinned world: {line!r}")
         name, tag, digest = m.group(1), m.group("tag"), m.group("digest")
-        f = os.path.join(d, (f"own-{m.group('platform')}" if name == "own" else name) + ".fstab")
-        if world.fetch(reg, digest, f, want(tag, mine()))[0] != digest:
+        if world.fetch(reg, digest, os.path.join(d, name + ".fstab"), want(tag, [world.arch()]))[0] != digest:
             fatal(f"worlds: {digest} is not the manifest fetched")
         out.append(name)
-        if name == "own":
-            owned.append(line)
-    if owned:
-        owns(d, owned)
-    if "own" not in out and "cross" not in out:
+    if "cross" not in out:
         fatal("worlds: no cross world pinned")
 
 

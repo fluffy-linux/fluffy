@@ -251,10 +251,7 @@ static char *change_snap;                /* the change's snapshot, once taken */
 /* The world's lines, by package (the name of their mount point, /sw/NAME,
  * its image's package), each read the first time it is needed
  * (world_line): w_fs, the line, and w_src, the image's file, as the world
- * names it, its sha256 in its name.  A cross world's -passN builds, the
- * bootstrap's stages mounted where their final is, are no package to
- * install (NOTES: they are never distributed): their lines are passed
- * over, and a NEED of one is read as the final there. */
+ * names it, its sha256 in its name. */
 static struct libmnt_table *world_table;
 static char *world_header;               /* KEY VALUE lines */
 static struct fl_map w_fs, w_src;
@@ -268,7 +265,8 @@ static struct fl_map installed;
 /* world_load: the world manifest FILE's lines into world_table (by
  * libmount, once) and its header; fatal unless it is one, of this
  * format (a world of another is refused by its number: no older world
- * is read, NOTES principle 0). */
+ * is read, NOTES principle 0), and native: a cross world is what the
+ * native ones are built from, never installed. */
 static void world_load(const char *file)
 {
     if (world_table)
@@ -281,6 +279,10 @@ static void world_load(const char *file)
     world_header = fl_world_header(world_table);
     if (!world_header)
         fatal("swctl: %s is no world manifest", file);
+    char *mode = fl_header_get(world_header, "mode");
+    if (strcmp(mode, "native"))
+        fatal("swctl: %s is a %s world, which nothing is installed from", file, mode);
+    free(mode);
 }
 static char *header(const char *key)
 {
@@ -310,9 +312,9 @@ static void world_check(const char *file)
 }
 
 /* world_check_lines: every line of the world checked, in one pass, where
- * a world comes in (swctl upgrade): each a -passN build's or a package's,
- * mounted on /sw/NAME, NAME plain, once, its image NAME's and named by its
- * sha256.  add and remove read only the lines they need (world_line). */
+ * a world comes in (swctl upgrade): each a package's, mounted on
+ * /sw/NAME, NAME plain, once, its image NAME's and named by its sha256.
+ * add and remove read only the lines they need (world_line). */
 static void world_check_lines(void)
 {
     struct fl_map seen = { 0 };
@@ -322,8 +324,6 @@ static void world_check_lines(void)
         const char *src = fl_str(mnt_fs_get_source(fs)), *tgt = fl_str(mnt_fs_get_target(fs));
         char *pkg = NULL;
         int named = fl_image_parts(src, &pkg, NULL, NULL) == 0;
-        if (named && fl_pass_suffix(pkg))
-            continue;
         const char *name = fl_base_name(tgt);
         if (strncmp(tgt, "/sw/", 4) || strcmp(tgt + 4, name) || !fl_plain_name(name))
             fatal("swctl: a world's line mounts no /sw/NAME: %s", tgt);
@@ -339,43 +339,26 @@ static void world_check_lines(void)
     mnt_free_iter(it);
 }
 
-/* world_line NAME: the world's line of the package NAME, looked up by
- * libmount the first time (w_fs, w_src); NULL if the world has none.  Its
- * line is the one mounted on /sw/NAME that is no -passN build's: in a
- * native world the only one there; in a cross world a pass's may come
- * first, and the lines after it are read until the final's. */
+/* world_line NAME: the world's line of the package NAME, the one mounted
+ * on /sw/NAME, looked up by libmount the first time (w_fs, w_src); NULL if
+ * the world has none. */
 static struct libmnt_fs *world_line(const char *name)
 {
-    struct libmnt_fs *fs = fl_map_get(&w_fs, name), *found = NULL;
+    struct libmnt_fs *fs = fl_map_get(&w_fs, name);
     if (fs)
         return fs;
     char *tgt = xasprintf("/sw/%s", name), *pkg = NULL;
-    struct libmnt_fs *first = mnt_table_find_target(world_table, tgt, MNT_ITER_FORWARD);
-    const char *src = "";
-    if (first) {
-        struct libmnt_iter *it = mnt_new_iter(MNT_ITER_FORWARD);
-        mnt_table_set_iter(world_table, it, first);
-        while (!found && mnt_table_next_fs(world_table, it, &fs) == 0) {
-            if (strcmp(fl_str(mnt_fs_get_target(fs)), tgt))
-                continue;
-            src = fl_str(mnt_fs_get_source(fs));
-            char *p = NULL;
-            int pass = fl_image_parts(src, &p, NULL, NULL) == 0 && fl_pass_suffix(p);
-            free(p);
-            if (!pass)
-                found = fs;
-        }
-        mnt_free_iter(it);
-    }
+    fs = mnt_table_find_target(world_table, tgt, MNT_ITER_FORWARD);
     free(tgt);
-    if (!found)
+    if (!fs)
         return NULL;
+    const char *src = fl_str(mnt_fs_get_source(fs));
     if (fl_image_parts(src, &pkg, NULL, NULL) < 0 || strcmp(pkg, name))
         fatal("swctl: the world's line of %s names no image of %s by its sha256: %s", name, name, src);
     free(pkg);
-    fl_map_put(&w_fs, name, found);
+    fl_map_put(&w_fs, name, fs);
     fl_map_put(&w_src, name, xstrdup(src));
-    return found;
+    return fs;
 }
 
 /* source_ref: where the root's one source's newest world is, REGISTRY:TAG
@@ -1573,7 +1556,6 @@ static void cmd_undo(int argc, char **argv)
     char *sel = xasprintf("%s/etc/sw/fstab", snap), *world = xasprintf("%s/var/sw/fstab", snap);
     if (!is_file(sel) || !is_file(world))
         fatal("swctl: %s has no /etc/sw/fstab or /var/sw/fstab: nothing to put back", snap);
-    world_load(world);
     fl_strv_add(&exit_rm, new_fstab);
     copy_reflink(sel, new_fstab, 0);
     change("undo", world, restore_images, snap);

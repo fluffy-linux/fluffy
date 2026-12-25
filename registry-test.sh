@@ -249,6 +249,10 @@ point w-nosum
 expect 1 "swctl: the world's line of quux names no image by its sha256" upgrade
 point w-otherpkg
 expect 1 "swctl: the world's line of zed names another package's image" upgrade
+point w-pass1
+expect 1 "swctl: the world's line of bar names another package's image" upgrade
+point w-cross
+expect 1 "is a cross world, which nothing is installed from" upgrade
 point w-noheader
 expect 1 "is no world manifest" upgrade
 point w-format2

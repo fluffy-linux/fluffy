@@ -4,21 +4,20 @@
 
 The binary cache's garbage collector.  It keeps:
   - the roots: for each world a build publishes (fluffyci.world.WORLDS:
-    cross and native x86_64 and aarch64, native unkernel, and each
-    platform's light world), the N (10) newest vetted
-    world manifests of the branch (main), each tagged
-    commit-<commit>.<platform>[.cross|.light], and the one its moving tag
-    (<branch>.<platform>[.cross|.light]) names (a light world, never
-    vetted, is a root by its moving tag alone), with every image their rows
-    name: a tag <recipe-checksum>, or
-    that with .built, .checked or .tree (the deferred checks' tree), and a
-    part's (PARTS), <recipe-checksum>-PART and its .built, whose
-    recipe checksum is a row's.  A world is vetted when every row's
+    each machine's cross world, and each platform's native world and light
+    one), the N (10) newest vetted world manifests of the branch (main),
+    each tagged commit-<commit>.<platform>[.cross|.light], and the one its
+    moving tag (<branch>.<platform>[.cross|.light]) names (a light world,
+    never vetted, is a root by its moving tag alone), with every image
+    their rows name: a tag <recipe-checksum>, or that with .built, .checked
+    or .tree (the deferred checks' tree), and a part's (PARTS),
+    <recipe-checksum>-PART and its .built, whose recipe checksum is a
+    row's.  A world is vetted when every row's
     recipe is (its tag <recipe-checksum> is there: promote vets a
-    recipe's parts before it, so its own tag stands for them): a held native world
-    whose install test failed is not, and is no root (the owner: "A
-    failing package has no need to stay"), nor does it take a vetted
-    world's place among the N;
+    recipe's parts before it, so its own tag stands for them): a held
+    native world whose install test failed is not, and is no root (the
+    owner: "A failing package has no need to stay"), nor does it take a
+    vetted world's place among the N;
   - the indexes joining a commit's worlds (commit-<commit>, and the
     branch's, <branch>: ci/promote.py --join) that name a root;
   - the compile cache of each package of a root (registry.cache_tag: the

@@ -1,0 +1,113 @@
+if test -v CROSS
+then
+    source cross-build
+else
+    source fluffy-build
+fi
+
+VERSION=1.0
+
+# The cross world: what the native builds start from (NOTES, "Cross builds
+# what builds with itself").  Every package is built natively, on Fluffy by
+# Fluffy; but gcc builds with glibc, and glibc with gcc, so their first
+# builds come from outside, from the host's tools.  These are the packages
+# that build with themselves in the end, and what those build with (the
+# user, 2026-12-24: "We only need cross builds for two purposes.  1.
+# Bootstrap out of host builds. 2. Solve circular package dependencies.").
+# Any other is built natively alone, once what it builds with is.  A native
+# plan that finds one missing here stops, and names it.
+#
+# They are the proof that Fluffy can be built from somewhere else, which
+# is how a new architecture starts (the user, the same day: "cross
+# packages only exist to prove we can build fluffy starting from a foreign
+# environment"), and nobody installs them: ci/promote.py refuses a native
+# world that took anything from them, and swctl a world that isn't
+# native.  So they aren't tested; what they build natively is.  These
+# are built natively as well, as the seed of a native build that has no
+# native world to start from (ci/step plan).
+NEEDS=(
+    acl
+    attr
+    autoconf
+    automake
+    bash
+    binutils
+    bison
+    bzip2
+    ca-certificates
+    ccache
+    cmake
+    coreutils
+    ctypes-sh
+    curl
+    dbus
+    dejagnu
+    diffutils
+    erofs-utils
+    expat
+    expect
+    file
+    findutils
+    flex
+    flit-core
+    gawk
+    gcc
+    gdbm
+    gettext
+    git
+    glib
+    glibc
+    gmp
+    gobject-introspection
+    gperf
+    grep
+    gzip
+    iana-etc
+    jinja2
+    kmod
+    less
+    libcap
+    libelf
+    libffi
+    libfluffy
+    libgcc
+    libstdcpp
+    libtool
+    libxcrypt
+    linux-headers
+    lz4
+    m4
+    make
+    markupsafe
+    meson
+    mpc
+    mpdecimal
+    mpfr
+    ncurses
+    nghttp2
+    ninja
+    openssl
+    packaging
+    patch
+    pcre2
+    perl
+    pkgconf
+    python
+    readline
+    sed
+    setuptools
+    sqlite
+    swbuild
+    swmount
+    tar
+    tcl
+    texinfo
+    udev
+    util-linux
+    wheel
+    xz
+    zlib
+    zstd
+)
+
+BUILD_NEEDS=("${NEEDS[@]}")

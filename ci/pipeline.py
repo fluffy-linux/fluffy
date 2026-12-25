@@ -8,13 +8,13 @@ a phase's of an architecture's (see Phases).  PLAN is the records of
 RECIPE..., the targets, recipe files' paths, as swbuild takes them, all in
 one directory, where every package's recipe is.
 
-steps PLAN [--held N] [--gates|--converged] [--build PKG]... [--check PKG]...
-[--check-builds] [--converge PKG]... [--boot-tests] DIR RECIPE...: the
-steps of the work the plan step (or a converge build's converge or
-converged step) found, as pipelines DIR/1.json,
-DIR/2.json, ..., each of at most UPLOAD steps (Buildkite takes 500 jobs an
-upload), a package's steps never split, uploaded in that order: an upload
-goes right after the step that makes it, so each later one lands ahead of
+steps PLAN [--held N] [--gates|--converged|--seed] [--build PKG]...
+[--check PKG]... [--check-builds] [--converge PKG]... [--boot-tests] DIR
+RECIPE...: the steps of the work the plan step (or a converge build's
+converge or converged step) found, as pipelines DIR/1.json, DIR/2.json,
+..., each of at most UPLOAD steps (Buildkite takes 500 jobs an upload), a
+package's steps never split, uploaded in that order: an upload goes right
+after the step that makes it, so each later one lands ahead of
 the ones before, and the first holds the wait and the gates, which so come
 after every step.  Printed: how many jobs, how many pipelines, and the
 jobs reserved: the jobs, each with every retry it can have (retry's
@@ -41,7 +41,7 @@ written: a phase that outgrows its build fails loudly before it starts.
                 before's world as native-1, compared with that world's
                 image (ci/step converge-build); after the converge-<pkg>
                 steps of the packages it waits for (PLAN's after=, the
-                round's: swbuild plan --round-1, its cross ancestors) that
+                round's: swbuild plan --round-1) that
                 are converged here too (--converge), as build-<pkg>'s
   boot-test, boot-test-system, unkernel-boot-test
                 --boot-tests (the converge build's round 3): the boot
@@ -54,13 +54,19 @@ makes all its packages, and whose check steps check that one build.
 --gates: after the steps, a wait, then CI's own policy, which the plan
 doesn't carry, for world recipes alone, each an end state (promote.py
 promotes them alone, one at a time, and refuses anything else:
-fluffyci.world.RECIPES): machine-world, a machine's; and natively on aarch64
+fluffyci.world.RECIPES).  The cross build's, cross-world's, nothing to
+boot and nobody's to install (NOTES, "Cross builds what builds with
+itself"):
+  cross-promote, cross-sign, cross-publish
+                the whole plan vetted at once, and the world's manifest
+                published (commit-<commit>.<arch>.cross, which the native
+                builds pin)
+The native build's end states are machine-world, a machine's; and on aarch64
 unkernel-world too, Unkernel's (the user, 2026-12-15: "arm64 has two
 'end' states - world and unkernel-world. They are smooshed in the same
 workflow and share step dependencies but end up in different end
 states"), its gates' keys unkernel- before them.  Targets that aren't
-all world recipes have no gates.  The cross and native builds' (the plan
-step's), each end state's boot tests:
+all world recipes have no gates.  Its gates are each end state's boot tests:
   boot-test     world's images booted (boot-test.sh: under QEMU, with
                 KVM where the runner has it)
   boot-test-system
@@ -72,11 +78,6 @@ step's), each end state's boot tests:
                 under Node, on Unkernel's kernel, through its SDK, as
                 the page boots it (ci/unkernel-boot.mjs)
   (a wait)
-and, for the cross build:
-  promote       the whole plan vetted at once, and the world's manifest
-                published (commit-<commit>.<arch>.cross, which the native
-                build pins)
-and, for the native build:
   converge      the converge build, triggered, and waited for (async:
                 false): round 2, every package resolved again with round
                 1's world as native-1, and round 3, with round 2's, only
@@ -84,8 +85,9 @@ and, for the native build:
                 its fixed point by round 3 fails the build (the user,
                 2026-12-06: "converge failure = build failure"; 2026-12-14,
                 "Round 3 iff round 2 didn't converge").  It reads this
-                build's meta-data (its rows, worlds, targets and seed), by
-                this build's id (FLUFFY_CI_NATIVE_BUILD).
+                build's meta-data (its rows, worlds and targets) and its
+                seed's world, an artifact, by this build's id
+                (FLUFFY_CI_NATIVE_BUILD).
 The converge build's: --converged, after its converge-<pkg> steps, a
 wait and the round decided once they have passed (ci/step converged);
 --gates, from the step that finds the world converged (its converge
@@ -106,21 +108,21 @@ A seed build has no gate (see Steps).  No pipeline is written when there
 is no step.
 
 The light lane's builds (FLUFFY_CI_LIGHT=1; NOTES, "Light: a small
-browser world first, the full world behind it"): its build steps alone,
-no check (the full build behind it runs every one); and its own gates,
-for its light world recipes (fluffyci.world.LIGHT), no boot test of
-their own and no converge build, each its world's promote (unchecked,
-held: ci/promote.py) and then its test, on the world as published:
+browser world first, the full world behind it"), native as the full ones
+behind them: their build steps alone, no check (the full build runs
+every one); and their own gates, for their light world recipes
+(fluffyci.world.LIGHT), no boot test of their own and no converge build,
+each its world's promote (unchecked, held: ci/promote.py) and then its
+test, on the world as published:
   light-promote, light-sign, light-publish, light-test
-                the light cross build's, light-world's: swctl installs
-                it on a bare VM, adds vim, removes it, each booted
-                (install-test.sh --light)
+                light-world's: swctl installs it on a bare VM, adds vim,
+                removes it, each booted (install-test.sh --light)
   unkernel-light-promote, unkernel-light-sign, unkernel-light-publish,
   unkernel-light-test
-                its native round's, unkernel-light-world's: its seed
+                unkernel-light-world's, aarch64's build's second: its seed
                 booted under Node, as the page boots it, vim added and
                 removed by its swctl, over the network
-                (ci/unkernel-boot-test --light)
+                (ci/unkernel-boot-test --add vim)
 The lane's join (ci/promote.py --join --light) moves the light tags once
 every platform's light test has passed: .buildkite/pipeline.yml.
 
@@ -134,19 +136,20 @@ promote round 2's world (ci/step world_rows).
 
 verify PLAN RECIPE...: a verify build's pipeline (FLUFFY_VERIFY=1), of a
 commit already promoted, static: its build steps alone, none waiting for
-another (each builds its package again from the commit's own world,
-ci/worlds.py own, and compares the image with the one vetted:
-ci/cache.py), keeping the image that differs as an artifact (verify/);
+another (each builds its package again, with the worlds the commit's own
+was built with, ci/worlds.py own, and compares the image with the one
+vetted: ci/cache.py), keeping the image that differs as an artifact (verify/);
 no check, boot test or promote.
 
 Phases.  A commit's build (.buildkite/pipeline.yml) is, for each
 architecture (fluffyci.world.ARCHES: x86_64, aarch64), in parallel, its
-cross build, then its native build, which triggers its converge build,
+cross build, then its light native build, then its native build, which
+triggers its converge build,
 each a build of its own (the fluffy-phase pipeline: .buildkite/phase.yml),
 with Buildkite's QUOTA jobs a build to itself (the user, 2026-12-11: "we
 split the jobs up to give us plenty of room not to hit buildkite limits as
 we add more packages").  So a step's key is its own within its build:
-build-gcc, promote.  A phase runs on its architecture's runners (swbuild's
+build-gcc, boot-test.  A phase runs on its architecture's runners (swbuild's
 recipe checksums are the machine's architecture's: X-Fluffy-Arch).
 
 Environment: FLUFFY, FLUFFY_CI_ARCH, CROSS and FLUFFY_CI_LIGHT, passed
@@ -201,10 +204,10 @@ class Steps:
     """The steps of a phase's build, PLAN's, each a dict as Buildkite
     takes it, whose command is ci/step's with the build's environment.
 
-    A native build whose plan takes anything from the cross world (the
-    branch's first native world, with no native-1) is seeded (ci/step
+    A native build that would take anything from the cross world (the
+    branch's first does, with no native-1) is seeded (ci/step
     plan; --seed): it triggers the seed, a build of its own
-    (FLUFFY_CI_SEED: the plan's builds once, each step in it, no gate),
+    (FLUFFY_CI_SEED: the cross world's packages built natively, once, each step in it, no gate),
     waits for it, then plans again with the seed as native-1 (seeded-plan:
     FLUFFY_CI_SEEDED, which every step of that build carries), so that what
     it promotes is built by a native toolchain and converge checks its
@@ -238,7 +241,6 @@ class Steps:
         self.light = os.environ.get("FLUFFY_CI_LIGHT") == "1"
         if self.light:
             env += "FLUFFY_CI_LIGHT=1 "
-        self.native_env = env
         self.seeded = os.environ.get("FLUFFY_CI_SEEDED") == "1"
         if "CROSS" in os.environ:
             env += "CROSS=" + shlex.quote(os.environ["CROSS"]) + " "
@@ -280,16 +282,6 @@ class Steps:
              "timeout_in_minutes": STEP_MINUTES, **more, "retry": RETRY}
         if deps:
             s["depends_on"] = [self.key(self.prefix + d) for d in deps]
-        return self.queued(s, self.queue)
-
-    def plan_step(self, name, more_env, deps):
-        """NAME: the native build planned again in this build (no CROSS),
-        with MORE_ENV, after DEPS (steps' names, as key takes them); retried
-        as every step is."""
-        s = {"label": name, "key": self.key(name), "command": literal(self.native_env + more_env + "ci/step plan" + self.tq),
-             "timeout_in_minutes": 30, "retry": RETRY}
-        if deps:
-            s["depends_on"] = [self.key(d) for d in deps]
         return self.queued(s, self.queue)
 
     def build(self, pkg, deps):
@@ -402,7 +394,7 @@ class Steps:
 
     def seeding(self):
         """A seeded native build's (see the class's doc): its seed, the
-        plan's targets (the machine's world's alone: ci/step plan),
+        plan's targets (cross-world: ci/step plan),
         triggered and waited for, its environment this build's; then, after
         the wait, seeded-plan, the build's targets planned again with the
         seed's world as native-1."""
@@ -415,13 +407,12 @@ class Steps:
         env = {"FLUFFY_CI_STEP": "plan", "FLUFFY_CI_ARCH": self.arch, "FLUFFY_CI_SEED": "1",
                "FLUFFY_CI_TARGET": " ".join(self.recipe(t) for t in self.plan["targets"]),
                "FLUFFY_CI_QUEUE": self.queue}
-        if self.light:
-            env["FLUFFY_CI_LIGHT"] = "1"
         seed = {"label": "seed", "key": self.key("seed"), "trigger": "fluffy-phase",
                 "build": {"commit": need["BUILDKITE_COMMIT"], "branch": literal(need["BUILDKITE_BRANCH"]),
                           "message": f"{self.arch} seed (fluffy-phase #{need['BUILDKITE_BUILD_NUMBER']})",
                           "env": {k: literal(v) for k, v in env.items()}}}
-        return [seed, {"wait": None}, self.plan_step("seeded-plan", "FLUFFY_CI_SEEDED=1 ", [])]
+        return [seed, {"wait": None},
+                self.step("seeded-plan", "FLUFFY_CI_SEEDED=1 " + self.cmd + " plan" + self.tq, timeout_in_minutes=30)]
 
     def gates(self):
         """The wait and CI's gates after it, the end states' alone (see
@@ -472,13 +463,11 @@ class Steps:
             out += [self.step(self.end_key(end, "advance"), self.cmd + " promote " + self.recipe(end), after)
                     for end in ends]
             return out
-        out += self.boot_tests()
-        out.append({"wait": None})
-        if self.plan["mode"] == "native":
-            out.append(self.converge_trigger())
-        else:
-            out += self.publishing("", "machine-world")
-        return out
+        if self.plan["mode"] == "cross":
+            for end in ends:
+                out += self.publishing("", end)
+            return out
+        return out + self.boot_tests() + [{"wait": None}, self.converge_trigger()]
 
     def publishing(self, hold, end):
         """END's promote [--hold], its world signed by sign, published by

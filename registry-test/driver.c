@@ -196,8 +196,8 @@ int main(int argc, char **argv)
     snprintf(l, sizeof(l), "file://%s/w.fstab", cwd);
     check_int("http_get, file://", fl_http_get(l, "out/http", "=https,file"), 0);
 
-    /* The entry points common.sh calls, on the good world. */
-    struct libmnt_table *t = fl_table_load("w.fstab");
+    /* The entry points common.sh calls, on the cross world. */
+    struct libmnt_table *t = fl_table_load("cross.fstab");
     char *h = fl_world_header(t);
     check("world header", h ? fl_header_get(h, "created") : NULL, "2026-12-16T12:00:00Z");
     check("table_names", fl_table_names_text(t), "bar-pass1 0x");
