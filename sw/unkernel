@@ -33,13 +33,13 @@ source fluffy-build
 VERSION=0.3.0
 
 # Built straight from Fluffy's branch (our commits on upstream's commit
-# 8c60aa6 of 2026-12-11, release 0.3.0's line: a prepared kernel tree,
+# 0e61fec of 2026-12-25, release 0.3.0's line: a prepared kernel tree,
 # #! lines on Fluffy, the build's real host tools, a kwbox of some tools,
 # park points in btrfs's kernel threads, so that a machine with a btrfs
 # root can be saved (the page's suspend); the commits for the busybox
 # base, reverted); then the sources its build
 # fetches itself, here archives of their own: Linux at Unkernel's base
-# (kernel/build.sh: LINUX_BASE, v7.3.8), Fluffy's branch, sw/linux's
+# (kernel/build.sh: LINUX_BASE, v7.4), Fluffy's branch, sw/linux's
 # (its build's scripts on /sw/bash; devtmpfs on the initial root's /dev
 # before the root is mounted, so that rootflags' device= finds the seed
 # and its sprout with no initramfs), whose series
@@ -47,15 +47,15 @@ VERSION=0.3.0
 # (LLVM_TAG), whose wasm-ld MAKE builds with Unkernel's patches
 # (kernel/patches/llvm), as its toolchain step does.  The configuration
 # is Unkernel's own, kw_defconfig, with Fluffy's fragment on top,
-# config-7.3.8-unkernel (beside this recipe): what Fluffy's boot needs
+# config-7.4-unkernel (beside this recipe): what Fluffy's boot needs
 # that kw_defconfig lacks, and the release that names the kernel
 # Unkernel's, by which swctl picks Unkernel's world (-unkernel).  And
 # unkernel.sdk.mjs (beside this recipe), which makes the SDK.
 ARCHIVES=(
-    4254484f8d367f99dc20fa055d57828bf3a3e312 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261211-8c60aa6
-    8bd28fefa04c1949f66fa4b89a0e8495751bfe41 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v7.3.8 linux
+    42284be42175c3eff0e206877208ee5b187597e8 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261225-0e61fec
+    a0ef94c83cb0712b8c20adc297fc769a9cfee562 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v7.4 linux
     ffbf53bafe93552fe0651b6d8b1cd8104ec8901e https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-22.1.8 llvm-project
-    2619801744ee3c62095ecc057ff2bb3314323de006da72c91016f4783e24b2d9 file://config-7.3.8-unkernel
+    4a62f8570eecc56ceb245b662fab2b1c0f974284be46a42de8d4460193d95fc1 file://config-7.4-unkernel
     5297fd66da31a2d772bfb76c22c6f73d9a704bf8507cf483fd9034e4986ecf6a file://unkernel.sdk.mjs
 )
 
@@ -108,13 +108,13 @@ source config_shell.common
 
 # What kernel/build.sh builds for the kernel, with the toolchain and the
 # kernel tree laid out first as its own steps would leave them:
-# - the kernel tree: Linux v7.3.8 with Unkernel's series applied, a tree,
+# - the kernel tree: Linux v7.4 with Unkernel's series applied, a tree,
 #   not a checkout (kernel/build.sh: KSRC), so its build stamps are given:
 #   the build "number" is this source's commit, Unkernel's way of telling
 #   two kernels apart; the time, the newest of the series' dates (the
 #   newest commit on the kernel tree, as kernel/build.sh takes it); and
 #   the + a checkout's build has (LOCALVERSION), after the fragment's
-#   -unkernel: 7.3.8-unkernel+; and
+#   -unkernel: 7.4.0-unkernel+; and
 #   Fluffy's fragment added to the end of kw_defconfig, whose later lines
 #   win (kernel/build.sh checks that every line it sets is in .config);
 # - the toolchain (build_toolchain's vendor/toolchain/bin): clang and
@@ -141,7 +141,7 @@ MAKE() {
             newest=$t
         fi
     done < kernel/patches/linux/series
-    cat ../config-7.3.8-unkernel >> ../linux/arch/wasm/configs/kw_defconfig
+    cat ../config-7.4-unkernel >> ../linux/arch/wasm/configs/kw_defconfig
     export KSRC="$PWD/../linux"
     export KBUILD_BUILD_VERSION="${ARCHIVES[0]:0:12}"
     export KBUILD_BUILD_TIMESTAMP="$(LC_ALL=C date -u -d "@$newest")"
@@ -200,17 +200,16 @@ MAKE() {
 # mounts: the seed's job boots those (NOTES, "Unkernel boots Fluffy as a
 # machine does"; ci/unkernel-boot.mjs).
 # Then upstream's tests of the SDK's host side, on the SDK as built: those
-# of package.json's that need no kernel bundle, distro image, network or
-# device (block, opfs-disk, net-policy, 9p, tty, http, ws, output, simd,
-# serial-host, bluetooth-host, usb-host, audio, display; kpatch needs
-# kernel/tools, which import js/'s sources), their ../js/*.ts imports made
+# of package.json's "test" that need no kernel bundle, distro image,
+# network or device (kpatch needs kernel/tools, which import js/'s
+# sources; vk a header of the sources), their ../js/*.ts imports made
 # ../js/*.js, beside a link to sdk/js; but simd's test of its embedded
 # module against simd.zig on the sources (build 331: it reads
 # js/core/simd.ts).  In one process
 # (--test-isolation=none): node's test runner starts a file's process by
 # process.execPath, which is Fluffy's loader, not node (sw/node).
 # Last, our fork's test of btrfs's park points, test/btrfs-park.test.ts,
-# on this kernel (btrfs built in: config-7.3.8-unkernel): a machine whose
+# on this kernel (btrfs built in: config-7.4-unkernel): a machine whose
 # root is btrfs, saved and restored under Node through the SDK as built,
 # as the page saves Fluffy's when a phone hides its tab.
 CHECK() {
@@ -251,7 +250,8 @@ CHECK() {
     cp -r test sdk-test/test
     ln -s ../sdk/js sdk-test/js
     grep -rlZ '\.\./js/' sdk-test/test | xargs -0 sed -i -E "s#([\"'])\.\./js/([^\"']*)\.ts\1#\1../js/\2.js\1#g"
-    for t in block opfs-disk net-policy 9p tty http ws output simd serial-host bluetooth-host usb-host audio display
+    for t in 9p audio audio-in block bluetooth-host display gl-gpu guest-files http jit net-policy opfs-disk \
+        output serial-host simd tty usb-host va va-av1 va-camera va-decoders va-enc va-frames va-h264 worker-shared ws
     do
         tests+=("test/$t.test.ts")
     done
