@@ -356,7 +356,7 @@ class Steps:
         unkernel-world's, once: the seed of unkernel-system from the
         world's lines, booted under Node with the kernel and SDK beside it
         (ci/step unkernel-boot-test), the seed, its data disk's template
-        and the kernel kept as artifacts, with seed.json (seed/*: the
+        and the kernels kept as artifacts, with seed.json (seed/*: the
         SDK's directory not; the images pipeline publishes its own, of the
         signed world)."""
         out = []

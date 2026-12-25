@@ -6,19 +6,20 @@
 #
 # The seed of unkernel-system, made by ci/unkernel-seed in the mode given
 # (its own flags, passed on as they are) into OUT/seed, and kept there
-# with the kernel and the SDK it put beside it (what a browser pins with
+# with the kernels and the SDK it put beside it (what a browser pins with
 # the seed, and the publisher uploads with it), then booted under Node
 # as the page boots it (ci/unkernel-boot.mjs, its console
 # OUT/console.log), with that kernel and SDK and Fluffy's node, all of
 # the seed's world (the user, 2026-12-15: "One does a plain arm64 boot
-# check as today and one does a unkernel boot check").  Node runs in a
-# Fluffy root of its own, OUT/root, made with node in it, bootstrap.sh,
-# and the root's own /swmount, which mounts its packages and execs node
-# (common.sh's in_root, as boot-test.sh runs a root's grub-install); the
-# seed's directory bound in it at /run/unkernel-boot, the test's script
-# copied to its /tmp.  Every mount in a mount namespace of its own, gone
-# when it ends; OUT/root removed once findmnt shows nothing mounted under
-# it.  OUT is given back to the user who ran sudo.
+# check as today and one does a unkernel boot check"); and once more with
+# the kernel for several processors, on two (OUT/console-smp.log).  Node
+# runs in a Fluffy root of its own, OUT/root, made with node in it,
+# bootstrap.sh, and the root's own /swmount, which mounts its packages
+# and execs node (common.sh's in_root, as boot-test.sh runs a root's
+# grub-install); the seed's directory bound in it at /run/unkernel-boot,
+# the test's script copied to its /tmp.  Every mount in a mount namespace
+# of its own, gone when it ends; OUT/root removed once findmnt shows
+# nothing mounted under it.  OUT is given back to the user who ran sudo.
 #
 # The world (default, or --world TAG): the seed is the signed world's
 # (ci/unkernel-seed: swctl upgrade from TAG, default the Unkernel world
@@ -35,20 +36,19 @@
 # from its commit's light world (commit-<commit>.unkernel.light).
 # --source, ci/unkernel-seed's: where the seed's source points.  --add
 # PKG (the light lane's test, its seed's source the world tested), the
-# boot's network the real one and PKG added and removed by the seed's own
-# swctl (ci/unkernel-boot.mjs --add), with more time for the boot (40
-# minutes, not 15).
+# first boot's network the real one and PKG added and removed by the
+# seed's own swctl (ci/unkernel-boot.mjs --add), with more time for it
+# (40 minutes, not 15).
 #
 # --deploy: the seed is the store's lines' (work/sw/fstab: a build's own
 # unkernel-world's rows, as the boot tests take them, before it is
 # promoted), CI's unkernel-boot-test step (ci/step), its seed, data
-# disk's template and kernel the step's artifacts (ci/pipeline.py's
-# seed/*).  OUT/root is swbuild deploy's of
-# node from those lines (and, as deploy puts in any root, the package
-# system), then bootstrap.sh.
+# disk's template and kernels the step's artifacts (ci/pipeline.py's
+# seed/*).  OUT/root is swbuild deploy's of node from those lines (and,
+# as deploy puts in any root, the package system), then bootstrap.sh.
 #
 # Environment, with --deploy: FLUFFY_CACHE_REGISTRY, the registry the
-# images (the kernel's and the SDK's too) are fetched from; FLUFFY,
+# images (the kernels' and the SDK's too) are fetched from; FLUFFY,
 # swbuild's build root (deploy runs there).
 set -euo pipefail
 
@@ -86,11 +86,11 @@ then
         mode+=(--source "$SOURCE")
     fi
 fi
-# The boot's (ci/unkernel-boot.mjs's) own flags, and its time.
-boot=() secs=900
+# The first boot's own flags (ci/unkernel-boot.mjs's), and its time.
+first=() secs=900
 if test -n "$ADD"
 then
-    boot=(--add "$ADD") secs=2400
+    first=(--add "$ADD") secs=2400
 fi
 if test "$(id -u)" != "0"
 then
@@ -183,20 +183,27 @@ then
 fi
 touch "$root/etc/resolv.conf"
 
+# boot LOG SECS [FLAG...]: the seed booted under Node, with the kernel
+# and the SDK beside it, by ci/unkernel-boot.mjs and its FLAGs, within
+# SECS seconds, its console OUT/LOG.  (The seed bound in a namespace of
+# the test's own, which in_root's copies.)
+boot() {
+    local log="$OUT/$1" secs="$2" rc=0
+    timeout "$secs" unshare -m --propagation private bash -c '
+        source "$1/common.sh" &&
+        mount --bind "$2" "$3/run/unkernel-boot" &&
+        mount --bind /etc/resolv.conf "$3/etc/resolv.conf" &&
+        in_root "$3" "${@:4}"' \
+        bash "$REPO" "$OUT/seed" "$root" /sw/node/bin/node /tmp/unkernel-boot.mjs \
+        /run/unkernel-boot "${@:3}" > "$log" || rc=$?
+    if test "$rc" != 0
+    then
+        tail -n 30 "$log" >&2
+        die "the seed's boot failed ($rc)"
+    fi
+}
 say "the seed booted under Node, with the kernel and the SDK beside it"
-rc=0
-# (The seed bound in a namespace of the test's own, which in_root's
-# copies.)
-timeout "$secs" unshare -m --propagation private bash -c '
-    source "$1/common.sh" &&
-    mount --bind "$2" "$3/run/unkernel-boot" &&
-    mount --bind /etc/resolv.conf "$3/etc/resolv.conf" &&
-    in_root "$3" "${@:4}"' \
-    bash "$REPO" "$OUT/seed" "$root" /sw/node/bin/node /tmp/unkernel-boot.mjs \
-    /run/unkernel-boot "${boot[@]}" > "$OUT/console.log" || rc=$?
-if test "$rc" != 0
-then
-    tail -n 30 "$OUT/console.log" >&2
-    die "the seed's boot failed ($rc)"
-fi
+boot console.log "$secs" "${first[@]}"
+say "and with the kernel for several processors, on two"
+boot console-smp.log 900 --cpus 2
 say "PASS: $(sed -n 's/.*"packages": \([0-9]*\).*/\1/p' "$OUT/seed/seed.json") packages, booted on Unkernel's kernel"

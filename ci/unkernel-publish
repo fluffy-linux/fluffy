@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ci/unkernel-publish [--repo REPO] [--branch BRANCH] [--top TOP] DIR: what
 ci/unkernel-seed made in DIR, booted by ci/unkernel-boot-test (the seed,
-its data disk's template, and the kernel and SDK it booted with, of the
+its data disk's template, and the kernels and SDK it booted with, of the
 seed's world), published to the Hugging Face dataset fluffy-linux/images
 (or REPO, a dataset, and BRANCH, not main: a test's) under unkernel/
 (or TOP: unkernel-light/, the light lane's seed, laid out the same),
@@ -16,6 +16,7 @@ amended, new directory format, ... no sha256 in filenames"):
     unkernel/<YYYY-MM-DDTHHMMZ>-<commit>/seed.btrfs
                                          template.kwsparse.gz
                                          vmlinux32.wasm
+                                         vmlinux32-smp.wasm
                                          sdk/...
                                          seed.json
     unkernel/seed.json
@@ -104,7 +105,8 @@ NAME = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{4}Z)-[0-9a-f]{7}")
 STAMP = "%Y-%m-%dT%H%MZ"
 # The files a directory holds, as ci/unkernel-seed names them: seed.json's
 # key for each, and its name; and the SDK's directory.
-FILES = {"seed": "seed.btrfs", "template": "template.kwsparse.gz", "kernel": "vmlinux32.wasm"}
+FILES = {"seed": "seed.btrfs", "template": "template.kwsparse.gz",
+         "kernel": "vmlinux32.wasm", "kernel-smp": "vmlinux32-smp.wasm"}
 SDK = "sdk/"
 # The .gitattributes line that keeps every btrfs file in Xet.
 BTRFS = "*.btrfs filter=lfs diff=lfs merge=lfs -text"
@@ -235,7 +237,7 @@ def publish(src, api, repo, branch, now, top):
         commit = api.create_commit(
             repo, ops, repo_type=KIND, revision=branch, parent_commit=head,
             commit_message=f"unkernel: {name}, the seed of {world}",
-            commit_description=f"{top}/{name}/: the seed, its data disk's template, its kernel and its SDK; "
+            commit_description=f"{top}/{name}/: the seed, its data disk's template, its kernels and its SDK; "
             + f"{top}/seed.json names it.  Deleted: {', '.join(old) or 'nothing'}.")
         log(f"{top}/{name} in {commit.oid}")
 

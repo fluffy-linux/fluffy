@@ -4,9 +4,12 @@
 # unkernel-world (which NEEDS it), aarch64's native build's second end
 # state (.buildkite/pipeline.yml; the user, 2026-12-13: "It shouldn't be
 # in world but it should be a target sitting beside world"; 2026-12-15:
-# "arm64 has two 'end' states - world and unkernel-world").  For now its
-# kernel, vmlinux32.wasm (the UP kernel, its
-# memory lowered to 32 bits), which boots Fluffy as a machine's kernel
+# "arm64 has two 'end' states - world and unkernel-world").  Its
+# kernel, vmlinux32.wasm (its memory lowered to 32 bits), which runs on
+# one processor, and the same built for several, vmlinux32-smp.wasm
+# (each processor a thread of the browser's or Node's, which share the
+# machine's memory: a browser allows that only on a page isolated from
+# other origins).  Either boots Fluffy as a machine's kernel
 # does: it mounts the btrfs root itself, the seed and its sprout, and
 # runs Fluffy's own PID 1, with no initramfs and so no busybox (the user,
 # 2026-12-14: "Unkernel should, ideally, boot how fluffy does today ... no
@@ -122,9 +125,10 @@ source config_shell.common
 #   built here against sw/llvm's LLVM (lld alone: its own sources and
 #   the build's shared cmake modules), with the stamp of the patches it
 #   has (.llvm-patches), so the kernel build takes it as is.
-# Then the UP kernel alone (kernel/build.sh kernel: no SMP kernel, no
-# base initramfs, no bundle, no data disk template).  Zig's caches
-# (kwemu, the emulator the kernel links) beside the source, ../zig-cache,
+# Then both kernels, one processor's (kernel/build.sh kernel) and several's
+# (smp: kw_smp.config on top of kw_defconfig, kwemu with atomics); no
+# base initramfs, no bundle, no data disk template.  Zig's caches
+# (kwemu, the emulator the kernels link) beside the source, ../zig-cache,
 # removed with the other sources once the kernel is built.  Last,
 # the SDK, sdk/: js/**/*.ts type-stripped by node into sdk/js/**/*.js
 # (unkernel.sdk.mjs; its ExperimentalWarning, Node 24's for
@@ -165,7 +169,7 @@ MAKE() {
     cat kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1 > vendor/toolchain/bin/.llvm-patches
 
     export ZIG=/sw/zig/bin/zig ZIG_GLOBAL_CACHE_DIR="$PWD/../zig-cache" ZIG_LOCAL_CACHE_DIR="$PWD/../zig-cache"
-    # sw/binaryen's wasm-opt lowers the kernel to a 32-bit memory
+    # sw/binaryen's wasm-opt lowers each kernel to a 32-bit memory
     # (vmlinux32.wasm), not the release binary kernel/build.sh downloads.
     export WASM_OPT=/sw/binaryen/bin/wasm-opt
     # The kernel's host programs (fixdep and the like, built with gcc:
@@ -174,6 +178,7 @@ MAKE() {
     # builds no ELF lld.
     export HOSTLDFLAGS=-fuse-ld=bfd
     bash kernel/build.sh kernel
+    bash kernel/build.sh smp
     node --disable-warning=ExperimentalWarning ../unkernel.sdk.mjs . sdk
 
     # The tree CHECK runs on is published (build --defer-check): what
@@ -182,12 +187,13 @@ MAKE() {
     rm -rf ../llvm-project ../lld-build ../linux ../zig-cache
 }
 
-# Unkernel's release smoke tests of the UP kernel, by its own CLI under
+# Unkernel's release smoke tests of its kernels, by its own CLI under
 # Node, the SDK's as built (sdk/js/cli.js, not js/cli.ts: kernel and SDK
 # each tested by the other): kwtest, the kernel's tests, with the
 # emulator's JIT and without; abitest, the arm64 user ABI without a libc,
 # once more with the kernel in a worker of its own (--worker: the SDK's
-# worker modules, started by their URLs).  Built as Unkernel's base
+# worker modules, started by their URLs); and both on the second kernel
+# with two processors.  Built as Unkernel's base
 # build builds them (guest/base/build.sh: kwtest a static aarch64 musl
 # program by Zig, abitest freestanding), in an initramfs of their own
 # that holds usr/bin and nothing else, each the kernel's rdinit: no base,
@@ -209,12 +215,12 @@ MAKE() {
 # (--test-isolation=none): node's test runner starts a file's process by
 # process.execPath, which is Fluffy's loader, not node (sw/node).
 # Last, our fork's test of btrfs's park points, test/btrfs-park.test.ts,
-# on this kernel (btrfs built in: config-7.4-unkernel): a machine whose
+# on both kernels (btrfs built in: config-7.4-unkernel): a machine whose
 # root is btrfs, saved and restored under Node through the SDK as built,
 # as the page saves Fluffy's when a phone hides its tab.
 CHECK() {
     config_shell
-    local jit kernel=vendor/build/kernel/vmlinux32.wasm t
+    local jit kernel=vendor/build/kernel/vmlinux32.wasm smp=vendor/build/kernel-smp/vmlinux32.wasm t
     local -a tests=()
     # Zig's caches in the tree: CHECK runs on the published tree (CI's
     # deferred check), whose parent, /work, is read-only there (build
@@ -238,6 +244,12 @@ CHECK() {
     node sdk/js/cli.js --worker --timeout 300 --kernel $kernel --initrd tests.cpio \
         --append "console=hvc0 rdinit=/usr/bin/abitest" < /dev/null > abitest-worker.log 2>&1 || true
     grep -q 'abitest: 0 failure(s)' abitest-worker.log
+    for t in kwtest abitest
+    do
+        node sdk/js/cli.js --cpus 2 --timeout 900 --kernel $smp --initrd tests.cpio \
+            --append "console=hvc0 rdinit=/usr/bin/$t" < /dev/null > $t-smp.log 2>&1 || true
+        grep -q "$t: 0 failure(s)" $t-smp.log
+    done
     true > root.btrfs
     mkfs.btrfs -q -r tests --shrink root.btrfs
     btrfstune -S 1 root.btrfs
@@ -261,14 +273,16 @@ CHECK() {
     # TypeScript and simd.zig beside it), run on them, as node runs .ts.
     node --test --test-isolation=none --test-name-pattern='^the embedded module' test/simd.test.ts
     (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$kernel" ZIG=/sw/zig/bin/zig node --test --test-isolation=none test/btrfs-park.test.ts)
+    (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$smp" UNKERNEL_TEST_CPUS=2 ZIG=/sw/zig/bin/zig node --test --test-isolation=none test/btrfs-park.test.ts)
 }
 
-# The kernel, and the SDK (its modules and package.json), which CI puts
+# The kernels, and the SDK (its modules and package.json), which CI puts
 # beside each seed and publishes with it (ci/unkernel-seed): what a
 # browser's page boots it with (the loader on the fluffy repo's branch
 # pages).
 INSTALL() {
     install -vDm644 vendor/build/kernel/vmlinux32.wasm "$DESTDIR/sw/unkernel/share/unkernel/vmlinux32.wasm"
+    install -vDm644 vendor/build/kernel-smp/vmlinux32.wasm "$DESTDIR/sw/unkernel/share/unkernel/vmlinux32-smp.wasm"
     mkdir -p "$SDK_DESTDIR/sw/unkernel-sdk/share"
     cp -rv sdk "$SDK_DESTDIR/sw/unkernel-sdk/share/unkernel-sdk"
     install -vDm644 LICENSE "$DESTDIR/sw/unkernel/share/licenses/unkernel/LICENSE"

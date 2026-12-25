@@ -1,4 +1,5 @@
-// ci/unkernel-boot.mjs SEEDDIR: what ci/unkernel-seed made in SEEDDIR
+// ci/unkernel-boot.mjs SEEDDIR [--cpus N | --add PKG]: what
+// ci/unkernel-seed made in SEEDDIR
 // (its seed.json names it), booted as the page boots it, under Node:
 // Unkernel's kernel beside the seed (vmlinux32.wasm,
 // sw/unkernel's) through the SDK beside it (sdk/, sw/unkernel's
@@ -26,6 +27,9 @@
 // does": a recipe's CHECK has its packages only as mounts, not as a
 // seed).  Exits 0 when every check passed; the console goes to stdout.
 //
+// With --cpus N, the same on N processors: the kernel built for several
+// (vmlinux32-smp.wasm), each processor a thread of Node's.
+//
 // With --add PKG (the light lane's test: NOTES, "Light: a small browser
 // world first, the full world behind it"; the user, 2026-12-20: "Light
 // mode should do a boot, add, remove, for x86_64, arm64, unkernel"), the
@@ -40,10 +44,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const [dir, ...more] = process.argv.slice(2);
-const add = more[0] === "--add" ? more[1] : null;
-if (!dir || (more.length && (!add || more.length !== 2 || !/^[a-z0-9][a-z0-9+._-]*$/.test(add)))) {
-	console.error("usage: node ci/unkernel-boot.mjs SEEDDIR [--add PKG]");
+const [dir, flag, value, ...more] = process.argv.slice(2);
+const add = flag === "--add" ? value : null, cpus = flag === "--cpus" ? Number(value) : 1;
+if (!dir || more.length || (flag && !/^[a-z0-9][a-z0-9+._-]*$/.test(add ?? "") && !(Number.isInteger(cpus) && cpus > 1))) {
+	console.error("usage: node ci/unkernel-boot.mjs SEEDDIR [--cpus N | --add PKG]");
 	process.exit(2);
 }
 // The page's line (the loader's, index.html on the branch pages): the seed /dev/wda, its sprout
@@ -54,7 +58,7 @@ if (!dir || (more.length && (!add || more.length !== 2 || !/^[a-z0-9][a-z0-9+._-
 const CMDLINE = "console=hvc0 loglevel=4 norandmaps root=/dev/wdb rootfstype=btrfs rootflags=device=/dev/wda,device=/dev/wdb,commit=1 rw init=/swmount" +
 	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
 const man = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
-const kernel = path.join(dir, man.kernel.file);
+const kernel = path.join(dir, man[cpus > 1 ? "kernel-smp" : "kernel"].file);
 const { createKernel, openDisk, createImageFromKwsparse, NetStack, directBackend } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unkernel-boot-"));
 const data = path.join(tmp, "data.img");
@@ -84,7 +88,7 @@ const backend = add ? directBackend() : {
 	},
 };
 const vm = await createKernel({
-	kernel, initrd: null, cmdline: CMDLINE, memoryMiB: 1024,
+	kernel, cpus, initrd: null, cmdline: CMDLINE, memoryMiB: 1024,
 	disks: [await openDisk(path.join(dir, man.seed.file), { readOnly: true }), await openDisk(data)],
 	net: new NetStack({ backend }),
 	log: (m) => console.error(`[host] ${m}`),
@@ -125,6 +129,12 @@ try {
 	check(/^0 -?bash$/m.test(shells), `root's shell on hvc0 (${shells.replace(/\n/g, ", ")})`);
 	check(/^[0-9a-f]{32}$/.test(await sh("cat /etc/machine-id")), "the machine's ID, made at its first boot");
 	check(/^\/sw\/nitro\/bin\/nitro /.test(await sh("tr '\\0' ' ' < /proc/1/cmdline")), "PID 1 is nitro (exec'd by /swmount)");
+	// (All but the first come up once the boot is over, at the machine's
+	// first idle moment.)
+	let online = "";
+	for (let i = 0; i < 30 && online !== (cpus > 1 ? `0-${cpus - 1}` : "0"); i++)
+		online = await sh(`${i ? "sleep 1; " : ""}cat /sys/devices/system/cpu/online`);
+	check(online === (cpus > 1 ? `0-${cpus - 1}` : "0"), `${cpus} processor${cpus > 1 ? "s" : ""} (${online})`);
 	check(await sh("findmnt -no FSTYPE /") === "btrfs", "the root is btrfs");
 	// (The kernel's view: base has no btrfs-progs.)
 	check(await sh("ls /sys/fs/btrfs/*/devices | sort | tr '\\n' ' '") === "wda wdb", "the root is the seed and its sprout");

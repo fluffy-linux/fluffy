@@ -1,9 +1,10 @@
-"""The kernel and the SDK a browser pins beside Unkernel's seed (NOTES,
+"""The kernels and the SDK a browser pins beside Unkernel's seed (NOTES,
 "Unkernel in the browser: the pin"; the user, 2026-12-15: a visitor is
 locked to exactly what booted on the first visit, the seed, the kernel and
-the SDK): unkernel's vmlinux32.wasm, and unkernel-sdk's tree, the modules
-the page imports, both of the seed's own world, by the names they are
-published by: the kernel vmlinux32.wasm, the SDK the directory sdk/, its
+the SDK): unkernel's vmlinux32.wasm, for one processor, its
+vmlinux32-smp.wasm, for several, and unkernel-sdk's tree, the modules
+the page imports, all of the seed's own world, by the names they are
+published by: the kernels by their own, the SDK the directory sdk/, its
 tree's sha256 (tree) in seed.json.  ci/unkernel-seed puts them beside the
 seed (stage) and names them in seed.json; ci/unkernel-boot.mjs boots
 them; ci/unkernel-publish checks each against seed.json and uploads them
@@ -24,6 +25,7 @@ from . import fatal, fstab, registry
 
 # Each: its package, and its path in the package (/sw/<package>/<path>).
 KERNEL = ("unkernel", "share/unkernel/vmlinux32.wasm")
+KERNEL_SMP = ("unkernel", "share/unkernel/vmlinux32-smp.wasm")
 SDK = ("unkernel-sdk", "share/unkernel-sdk")
 # What the page carries, each with its path in the page's source too: a
 # file or a directory; and where that source is, the branch pages (which
@@ -61,12 +63,12 @@ def tree(top):
 
 
 def stage(lines_path, name, out, tmp):
-    """The kernel and the SDK of the packages the fstab lines_path names
+    """The kernels and the SDK of the packages the fstab lines_path names
     (a signed world's manifest, or a build's rows), their images fetched
     by their sha256 from the registry name, anonymously, and unpacked in
     tmp, put in out by their names; their entries in seed.json:
-    {"kernel": {"file", "size", "sha256"}, "sdk": {"dir", "files",
-    "sha256"}}."""
+    {"kernel": {"file", "size", "sha256"}, "kernel-smp": the same,
+    "sdk": {"dir", "files", "sha256"}}."""
     lines = fstab.by_package(lines_path)
     reg = registry.Registry(name, None, what="pinned")
     root = {}
@@ -75,10 +77,11 @@ def stage(lines_path, name, out, tmp):
             fatal(f"pinned: {lines_path} has no {pkg}")
         root[pkg] = os.path.join(tmp, pkg)
         reg.unpack(lines[pkg], root[pkg])
-    kernel = os.path.join(root[KERNEL[0]], KERNEL[1])
-    k = sha256(kernel)
-    kfile = "vmlinux32.wasm"
-    shutil.copyfile(kernel, os.path.join(out, kfile))
+    entries = {}
+    for key, (pkg, path) in (("kernel", KERNEL), ("kernel-smp", KERNEL_SMP)):
+        kernel, kfile = os.path.join(root[pkg], path), os.path.basename(path)
+        shutil.copyfile(kernel, os.path.join(out, kfile))
+        entries[key] = {"file": kfile, "size": os.path.getsize(kernel), "sha256": sha256(kernel)}
     sdk = os.path.join(root[SDK[0]], SDK[1])
     t, n = tree(sdk)
     sdir = "sdk"
@@ -88,10 +91,7 @@ def stage(lines_path, name, out, tmp):
     if os.path.exists(dst):
         fatal(f"pinned: {dst} is there already (a run before into {out}: look, then remove it)")
     shutil.copytree(sdk, dst)
-    return {
-        "kernel": {"file": kfile, "size": os.path.getsize(kernel), "sha256": k},
-        "sdk": {"dir": sdir + "/", "files": n, "sha256": t},
-    }
+    return entries | {"sdk": {"dir": sdir + "/", "files": n, "sha256": t}}
 
 
 def page(lines_path, name, tmp):
