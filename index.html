@@ -301,6 +301,14 @@ const PIN = "fluffy";
 const WISP = "wss://relay.libfluffy.so/";
 const wisp = new URL(new URLSearchParams(location.search).get("wisp") ?? WISP, location.href).href;
 
+// The machine's processors: one, or with ?cpus=N that many (up to 16), each
+// a thread of this browser's, on the pin's kernel for several.  They
+// share the machine's memory, which a browser allows only on a page
+// isolated from other origins, by two headers GitHub Pages doesn't send:
+// sw.js answers for such a page, with them.
+const cpus = Math.min(16, Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("cpus"))) || 1));
+const KERNEL = cpus > 1 ? "kernel-smp" : "kernel";
+
 const status = document.getElementById("status");
 const light = document.getElementById("light");
 const reset = document.getElementById("reset");
@@ -663,6 +671,16 @@ async function controlled() {
 	await claimed;
 }
 
+// The newest sw.js in charge: a browser looks for one by itself only once
+// a page has loaded, and seldom.  (Not waited for longer than 5 s: another
+// tab's requests can hold the old one.)
+async function renewed() {
+	const reg = await navigator.serviceWorker.ready;
+	await reg.update().catch(() => {});
+	const sw = reg.installing ?? reg.waiting;
+	if (sw) await Promise.race([sleep(5000), new Promise((ok) => sw.addEventListener("statechange", () => { if (sw.state === "activated") ok(); }))]);
+}
+
 // A pinned file (the template, the kernel), whole, checked against its
 // pinned sha256 where the browser can (crypto.subtle: https, or this
 // machine).
@@ -823,9 +841,10 @@ async function session(mode, fn) {
 }
 const forget = () => session("readwrite", (s) => { s.clear(); });
 // What a session must have run on to resume here: this pin's seed, data
-// disk template, kernel and SDK; and the devices createKernel asks for
-// beyond those every session had (shm, since 2026-12-22).
-const ranOn = (pin) => JSON.stringify([...["seed", "template", "kernel", "sdk"].map((k) => pin.manifest[k].sha256), "shm"]);
+// disk template, kernel and SDK; the devices createKernel asks for beyond
+// those every session had (shm, since 2026-12-22); and, where there are
+// several, as many processors.
+const ranOn = (pin) => JSON.stringify([...["seed", "template", KERNEL, "sdk"].map((k) => pin.manifest[k].sha256), "shm", ...(cpus > 1 ? [cpus] : [])]);
 
 // The files sw.js kept (its cache CACHE, by content: pinned/<sha256>,
 // pinned/sdk-<tree>/...) that this pin doesn't name, deleted: a pin made
@@ -834,7 +853,7 @@ const ranOn = (pin) => JSON.stringify([...["seed", "template", "kernel", "sdk"].
 const CACHE = "fluffy-pinned";
 async function unpinnedDropped(pin) {
 	const m = pin.manifest;
-	const names = [m.seed.sha256, m.template.sha256, m.kernel.sha256, `sdk-${m.sdk.sha256}`];
+	const names = [m.seed.sha256, m.template.sha256, m.kernel.sha256, m["kernel-smp"]?.sha256, `sdk-${m.sdk.sha256}`];
 	const cache = await caches.open(CACHE);
 	for (const req of await cache.keys())
 		if (!names.includes(/\/pinned\/([^/?]+)/.exec(new URL(req.url).pathname)?.[1])) await cache.delete(req);
@@ -875,7 +894,7 @@ let loading = null; // the boot's diskLoad
 const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
 // The load of the pinned seed: start() it (once); started.
 function diskLoad(pin) {
-	const m = pin.manifest.seed, km = pin.manifest.kernel;
+	const m = pin.manifest.seed, km = pin.manifest[KERNEL];
 	const key = new URL(`pinned/${m.sha256}`, location.href).href;
 	const kkey = new URL(`pinned/${km.sha256}`, location.href).href;
 	const n = Math.ceil(m.size / CHUNK);
@@ -1238,6 +1257,20 @@ async function boot() {
 	const [pin] = await Promise.all([pinned(), controlled(), vtLoaded]);
 	if (!pin.directory)
 		return cannot("This browser's Fluffy was pinned by an older version of this page, which can't boot it. Factory reset deletes it, with its data disk, and boots the newest.");
+	if (cpus > 1) {
+		if (!pin.manifest[KERNEL])
+			return cannot("This browser's Fluffy was pinned before there was a kernel for several processors: without ?cpus= it boots as before. Factory reset deletes it, with its data disk, and boots the newest.");
+		// Not isolated: a load sw.js didn't answer (a first visit, or a
+		// Shift+Reload), or one that this browser's older sw.js did.  Once
+		// more, then, through the newest.
+		if (!crossOriginIsolated) {
+			if (sessionStorage.getItem("again")) throw new Error("this browser gives the page no memory that threads can share, so no ?cpus=");
+			sessionStorage.setItem("again", "1");
+			await renewed();
+			return location.reload();
+		}
+		sessionStorage.removeItem("again");
+	}
 	void unpinnedDropped(pin);
 	void storageWatched();
 	// The data disk claimed before anything touches it; asked when another
@@ -1259,7 +1292,7 @@ async function boot() {
 	// The ring from here: the kernel's download, then the seed's.
 	const load = loading = diskLoad(pin);
 	const template = await fetchPinned(file(pin, "template"), "the data disk's template");
-	const kernel = await fetchPinned(file(pin, "kernel"), "the kernel");
+	const kernel = await fetchPinned(file(pin, KERNEL), "the kernel");
 	// The tab with the disk keeps it in OPFS (moved there first if the page
 	// before kept it in IndexedDB); one without it, or a browser that
 	// refuses OPFS (a private window), runs a copy of the template in
@@ -1275,6 +1308,7 @@ async function boot() {
 	const start = (restore) => createKernel({
 		worker: true,
 		kernel,
+		...(cpus > 1 && { cpus }),
 		initrd: null,
 		cmdline: CMDLINE,
 		disks,

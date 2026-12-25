@@ -80,11 +80,28 @@ self.addEventListener("fetch", (e) => {
 	const url = e.request.url;
 	if (url.startsWith(SDK)) e.respondWith(sdk(new URL(url).pathname.slice(new URL(SDK).pathname.length)));
 	else if (url.startsWith(LOAD)) e.respondWith(load(Number(new URL(url).searchParams.get("piece"))));
+	// The page on several processors itself (?cpus=N), isolated.
+	else if (e.request.mode === "navigate" && several(url)) e.respondWith(isolated(e.request));
 	// A file of a Hugging Face dataset (or of a copy laid out alike: the
 	// page's ?seed=): the pinned directory's, kept here; any other (the
 	// newest seed.json, which a first visit reads) the network's.
 	else if (/\/resolve\/[^/]+\/./.test(new URL(url).pathname)) e.respondWith(resolved(e.request));
 });
+
+// The headers that isolate a page from other origins, without which a
+// browser gives it no memory that threads share: the machine's, on
+// several processors (?cpus=N: index.html).  For the page and for the
+// scripts of its workers, which must say so too, and only while a page
+// with ?cpus= is open: every other gets the answers it always got.
+const ISOLATED = { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" };
+const several = (url) => new URL(url).searchParams.has("cpus");
+async function isolated(request) {
+	const r = await fetch(request);
+	if (!r.ok) return r;
+	const headers = new Headers(r.headers);
+	for (const [k, v] of Object.entries(ISOLATED)) headers.set(k, v);
+	return new Response(r.body, { status: r.status, headers });
+}
 
 // The pin, or undefined.
 const pinned = () => new Promise((ok, fail) => {
@@ -111,8 +128,9 @@ function entry(pin, url) {
 	if (rest === man.seed.file) return { key: KEPT + man.seed.sha256, etag: man.seed.etag, size: man.seed.size };
 	if (rest === man.template.file) return { key: KEPT + man.template.sha256, etag: man.template.etag };
 	// (The kernel's bytes told the pages as they come: the page's ring
-	// counts them.)
-	if (rest === man.kernel.file) return { key: KEPT + man.kernel.sha256, etag: man.kernel.etag, told: true };
+	// counts them.  The kernel for several processors: since 2026-12-25.)
+	for (const k of [man.kernel, man["kernel-smp"]])
+		if (rest === k?.file) return { key: KEPT + k.sha256, etag: k.etag, told: true };
 	const path = rest.startsWith(man.sdk.dir) ? rest.slice(man.sdk.dir.length) : null;
 	if (path && Object.hasOwn(man.sdk.etags, path)) return { key: `${KEPT}sdk-${man.sdk.sha256}/${path}`, etag: man.sdk.etags[path] };
 	return null;
@@ -165,7 +183,8 @@ async function sdk(path) {
 	if (!r.ok) return new Response(`sw.js: ${url}: HTTP ${r.status}`, { status: r.status === 404 ? 404 : 502 });
 	const types = { js: "text/javascript", mjs: "text/javascript", json: "application/json", wasm: "application/wasm" };
 	const type = types[path.slice(path.lastIndexOf(".") + 1)] ?? r.headers.get("content-type") ?? "application/octet-stream";
-	return new Response(r.body, { headers: { "content-type": type } });
+	const isolate = (await self.clients.matchAll({ type: "window" })).some((c) => several(c.url));
+	return new Response(r.body, { headers: { "content-type": type, ...(isolate && ISOLATED) } });
 }
 
 // The pinned file at url, whole: CACHE's copy, else fetched, held to its
