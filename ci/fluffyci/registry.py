@@ -92,7 +92,10 @@ def request(url, headers, method="GET", *, what, into=None):
     -), so that a blob of gigabytes cut short isn't fetched again from its
     start: curl's own --retry (8.5) starts again from the first byte
     ("Throwing away N bytes").  A server that won't resume (curl's 33)
-    starts it again.
+    starts it again.  A minute below 1 MB/s ends a try too (a runner has
+    40 as a rule): a connection now and then crawls for its whole life,
+    and the next one doesn't (build 384: GCC's source, 22 minutes; 26 s
+    for every other job).  The last try takes what it gets.
 
     Python waits out GitHub's rate limits alone (403 or 429 with
     Retry-After, or with no requests left), however often; a request with
@@ -102,8 +105,9 @@ def request(url, headers, method="GET", *, what, into=None):
         tried += 1
         with tempfile.TemporaryDirectory() as d:
             dump, out = os.path.join(d, "headers"), into or os.path.join(d, "body")
+            slowest = 1_000_000 if into and tried < TRIES else 1
             args = ["curl", "--config", "-", "--silent", "--show-error", "--location",
-                    "--connect-timeout", "30", "--speed-limit", "1", "--speed-time", "60",
+                    "--connect-timeout", "30", "--speed-limit", str(slowest), "--speed-time", "60",
                     "--dump-header", dump, "--output", out, "--write-out", "%{http_code}"]
             if method != "GET":
                 args += ["--request", method]
@@ -289,13 +293,24 @@ class Registry:
         by content, so doing it again is safe, and a registry refuses a
         stream now and then (build 317's converge-perl: ghcr.io's HTTP/2
         REFUSED_STREAM mid-upload, which oras doesn't retry itself).  An
-        outage still fails the step, after the third try."""
+        outage still fails the step, after the third try.
+
+        A run has a minute and a second for each MB of the files it
+        pushes, then it is stopped and has failed: oras sets no limit of
+        its own, and a connection can stall for long (build 384's binutils:
+        573 s for a tree of 137 MiB, 4 s as a rule).  The third is let
+        run."""
         n = 2 if args[:1] == ["manifest"] else 1
+        files = [os.path.join(cwd or "", a.split(":")[0]) for a in args[n:]]
+        limit = 60 + sum(os.path.getsize(f) for f in files if os.path.isfile(f)) // 1_000_000
         for wait in (15, 60, None):
             with open(self.token_file) as tok:
-                if subprocess.run(["oras", *args[:n], "--password-stdin", "-u", "fluffy", *args[n:]],
-                                  stdin=tok, stdout=subprocess.DEVNULL, cwd=cwd).returncode == 0:
-                    return True
+                try:
+                    if subprocess.run(["oras", *args[:n], "--password-stdin", "-u", "fluffy", *args[n:]], stdin=tok,
+                                      stdout=subprocess.DEVNULL, cwd=cwd, timeout=limit if wait else None).returncode == 0:
+                        return True
+                except subprocess.TimeoutExpired:
+                    log(f"{self.what}: oras {' '.join(args[:n])} stopped after {limit} s")
             if wait is None:
                 return False
             log(f"{self.what}: oras {' '.join(args[:n])} failed; trying again in {wait} s")
