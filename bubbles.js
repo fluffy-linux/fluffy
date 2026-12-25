@@ -14,19 +14,20 @@ export function bubbles(layer) {
 	// A place's name -> where it is; and an icon's key -> it.
 	const spots = new Map(), icons = new Map();
 
-	// (Down the right edge, below the power button.)
+	// (Down the right edge, below the power button; x is from the right, so
+	// that it stays there in a layer that grows.)
 	const spot = (key) => {
 		if (!spots.has(key)) {
 			const taken = [...spots.values()].map((s) => s.y);
 			let y = 88;
 			while (taken.includes(y)) y += ROOM;
-			spots.set(key, { x: layer.clientWidth - ROOM, y });
+			spots.set(key, { x: ROOM - SIZE, y });
 		}
 		return spots.get(key);
 	};
 	// (CSS keeps it in a layer that shrinks.)
 	const put = (b, { x, y }) => {
-		b.style.left = `clamp(0px, ${x}px, 100% - ${SIZE}px)`;
+		b.style.right = `clamp(0px, ${x}px, 100% - ${SIZE}px)`;
 		b.style.top = `clamp(0px, ${y}px, 100% - ${SIZE}px)`;
 	};
 	const make = ({ place, name, icon, act }) => {
@@ -44,7 +45,7 @@ export function bubbles(layer) {
 		});
 		b.addEventListener("pointermove", (e) => {
 			if (!from || !(moved ||= Math.hypot(e.clientX - from.x0, e.clientY - from.y0) > SLOP)) return;
-			const at = { x: e.clientX - from.x, y: e.clientY - from.y };
+			const at = { x: layer.clientWidth - SIZE - (e.clientX - from.x), y: e.clientY - from.y };
 			spots.set(place, at);
 			put(b, at);
 		});
@@ -61,7 +62,7 @@ export function bubbles(layer) {
 		// The place with this name, where its icon is or will be.
 		at(place) {
 			const { x, y } = spot(place);
-			return { left: x, top: y, width: SIZE, height: SIZE };
+			return { left: layer.clientWidth - SIZE - x, top: y, width: SIZE, height: SIZE };
 		},
 		// The icons now: each { key, place, name, icon, act }, without an icon
 		// its name's initial.  Of the places, those that places has are kept.

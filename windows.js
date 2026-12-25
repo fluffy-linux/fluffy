@@ -126,6 +126,7 @@ export function windows(vm, { layer, console: toConsole }) {
 		// (The console's icon where the full screen's was, or will be: one
 		// place to tap, there and back.)
 		const full = all.filter((w) => w.fullscreen && !w.minimized), key = full.at(-1)?.key;
+		layer.classList.toggle("full", !!key);
 		icons.sync([
 			...all.filter((w) => w.minimized).map((w) => ({ key: w.key, place: w.key, name: nameOf(w), act: () => w.raise() })),
 			...(key ? [{ key: `${key} console`, place: key, name: "Console", icon: ICONS.console, act: () => { for (const w of full) w.minimize(); } }] : []),
@@ -161,10 +162,16 @@ export function windows(vm, { layer, console: toConsole }) {
 			onWindowsChange: changed,
 			// Apps that let the compositor draw their frame are told it does.
 			decorations: "server",
+			// (Alt+F9 to F11 are the apps': a desktop's window manager has
+			// them for its own windows.)
+			shortcuts: { keys: false },
 			// An app asks to be moved or resized by the pointer on it, or
-			// Alt is down as it is pressed.
+			// Alt is down as it is pressed.  (Alt and a press on one that
+			// fills the screen are its own, a desktop's.)
 			interactive(ev, press) {
-				frame.pull(wl.view.window(ev.conn, ev.surface), press, ev.edges);
+				const w = wl.view.window(ev.conn, ev.surface);
+				if (w?.fullscreen && ev.type === "alt-drag") return false;
+				frame.pull(w, press, ev.edges);
 				return true;
 			},
 			onEvent(e) {
