@@ -178,18 +178,10 @@ fl_text() {
     dlcall fl_free "$__ft_p"
 }
 
-# mount_image SRC TGT: the erofs image SRC mounted on TGT, read-only,
-# nodev, nosuid, straight from its file (libfluffy's); with no mount
-# command (a phase's /sw may have none; a minimal system has none).
-mount_image() {
-    fl_ok fl_mount_image "string:$1" "string:$2"
-}
-
 # sha256_keep FILE SHA256: SHA256, just worked out from FILE, into its
-# xattr; sha256_hash FILE VAR: FILE hashed into VAR, and kept; sha256_of
-# FILE VAR: FILE's sha256 into VAR, from the xattr if it has one;
-# check_sha256 FILE SHA256: whether FILE exists and has that checksum.
-# libfluffy's, by libcrypto.
+# xattr; sha256_hash FILE VAR: FILE hashed into VAR, and kept;
+# check_sha256 FILE SHA256: whether FILE exists and has that checksum (its
+# xattr's, if it has one).  libfluffy's, by libcrypto.
 call -n sha256_buf -r pointer calloc ulong:1 ulong:65
 sha256_keep() {
     dlcall fl_sha256_keep "string:$1" "string:$2"
@@ -199,12 +191,6 @@ sha256_hash() {
     fl_ok fl_sha256_hash "string:$1" "$sha256_buf"
     dlcall -r string -n __sh_out strstr "$sha256_buf" string:
     __sh_out="${__sh_out#string:}"
-}
-sha256_of() {
-    local -n __so_out="$2"
-    fl_ok fl_sha256_of "string:$1" "$sha256_buf"
-    dlcall -r string -n __so_out strstr "$sha256_buf" string:
-    __so_out="${__so_out#string:}"
 }
 check_sha256() {
     local r
@@ -251,17 +237,12 @@ table_add() {
     dlcall mnt_unref_fs "$__ta"
 }
 
-# table_each TABLE FUNCTION [FROM]: FUNCTION FS for each line FS of TABLE,
-# in order (from the line FROM on, with FROM), until FUNCTION returns
-# non-zero.
+# table_each TABLE FUNCTION: FUNCTION FS for each line FS of TABLE, in
+# order, until FUNCTION returns non-zero.
 table_each() {
     local __te_itr __te_p __te_ret
     local -a __te_val=(pointer:0)
     call -n __te_itr -r pointer mnt_new_iter "int:$MNT_ITER_FORWARD"
-    if test -n "${3:-}"
-    then
-        call mnt_table_set_iter "$1" "$__te_itr" "$3"
-    fi
     call -n __te_p -r pointer malloc "ulong:8"
     pack "$__te_p" __te_val
     while dlcall -r int -n __te_ret mnt_table_next_fs "$1" "$__te_itr" "$__te_p" && test "$__te_ret" == "int:0"
@@ -369,19 +350,6 @@ dfs() {
     done
 }
 
-# table_source VAR TABLE TARGET: into VAR, the source of TABLE's line
-# mounted at TARGET; empty without one.
-table_source() {
-    local -n __ts="$1"
-    local __f
-    __ts=""
-    dlcall -r pointer -n __f mnt_table_find_target "$2" "string:$3" int:0
-    if test "$__f" != "$NULL"
-    then
-        fs_str "$__f" source __ts
-    fi
-}
-
 # fstab_source VAR FILE TARGET: into VAR, the source of the fstab FILE's
 # line mounted at TARGET; empty without one.
 fstab_source() {
@@ -392,14 +360,13 @@ fstab_source() {
     fi
 }
 
-# fs_needs VAR FS [-f]: into the array VAR, the line FS's NEEDS
-# (X-fluffy.needs), as named; with -f, as a system mounts them, each
-# -passN NEED read as its final.
+# fs_needs VAR FS: into the array VAR, the line FS's NEEDS
+# (X-fluffy.needs), as named.
 fs_needs() {
     local -n __fn="$1"
     local __fn_s
     __fn=()
-    if ! fl_text __fn_s fl_fs_needs_text "$2" "int:$(test "${3:-}" == -f && echo 1 || echo 0)"
+    if ! fl_text __fn_s fl_fs_needs_text "$2" int:0
     then
         fl_fail
     fi
