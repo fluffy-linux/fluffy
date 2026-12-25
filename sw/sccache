@@ -1,0 +1,81 @@
+source fluffy-build
+
+VERSION=0.23.0
+
+# The compile cache of Rust, as ccache is of C (see NOTES, "A compile cache
+# beside each package's image"), for the builds that run rustc, which name
+# it in BUILD_NEEDS.  Rust's own is one of them, so this is built with Rust's
+# first compiler, not with sw/rust.
+source rust-stage0.common
+
+# From Fluffy's branch: upstream's tag, its crates vendored, and rustc known
+# by every library it loads: ours loads LLVM's from llvm-lib.
+ARCHIVES=(
+    8e79247b4839b7b9b14394c8cf4f6cbc4be86d99 https://github.com/fluffy-linux/sccache.git#refs/heads/fluffy/v$VERSION
+    "${STAGE0[@]}"
+)
+
+# Static, nothing in NEEDS: a phase mounts it beside its BUILD_NEEDS, and
+# it must bring nothing else there.
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    gcc
+    glibc
+    libgcc
+    linux-headers
+    # python, tar and xz: unpack_stage0's.
+    python
+    sed
+    tar
+    xz
+)
+
+source drop.common
+
+# A release build, static (glibc too), of the cache in a directory alone,
+# none of those on a network; the crates are the fork's, vendored.  Static
+# is a setting of --target's crates, on the command line: without --target
+# it would be the build scripts' and macros' too, and a macro is a library
+# that rustc loads; in RUSTFLAGS it would reach the cargo that a test runs.
+sccache_cargo() {
+    local command="$1"
+    shift
+    CARGO_HOME="$PWD/cargo-home" \
+        cargo "$command" --frozen --release --no-default-features --target $triple \
+        --config "target.$triple.rustflags = ['-C', 'target-feature=+crt-static']" "$@"
+}
+
+MAKE() {
+    unpack_stage0
+    PATH="$PWD/stage0/bin:$PATH" sccache_cargo build --bin sccache
+}
+
+# The tests run and write scripts for /bin/sh and /usr/bin/env, which
+# Fluffy doesn't have.  They look for a compiler entry by entry, so PATH is
+# the directories it names, one by one, as for ccache's tests; those of
+# compilers that aren't mounted here (Clang, nvcc) are skipped.  Some build
+# a crate in /tmp, where cargo finds the vendored ones by a configuration
+# in its home alone.  test_assembler_affects_cache puts another `as` first
+# on PATH for gcc to run, but ours looks in /sw/*/bin before PATH.
+CHECK() {
+    local d path="$PWD/stage0/bin"
+    sed -i 's|/usr/bin/env|/sw/coreutils/bin/env|; s|/bin/sh\b|/sw/bash/bin/sh|' \
+        src/{commands,mock_command}.rs src/compiler/compiler.rs tests/*.rs
+    install -D -m 0644 .cargo/config.toml cargo-home/config.toml
+    for d in /sw/*/bin
+    do
+        path+=":$d"
+    done
+    PATH="$path" sccache_cargo test --no-fail-fast -- --skip test_assembler_affects_cache
+}
+
+# As sccache-rustc alone, a name the fork knows as its own: named sccache,
+# the cc crate would run the C compiler by it too, and meson, which looks for
+# it on PATH.  C has ccache.
+INSTALL() {
+    install -D -m 0755 target/$triple/release/sccache $DESTDIR/sw/sccache/bin/sccache-rustc
+    install -D -m 0644 LICENSE $DESTDIR/sw/sccache/share/licenses/sccache/LICENSE
+    drop_debug $DESTDIR/sw/sccache
+}

@@ -1419,6 +1419,79 @@ ccache_env() {
     fi
 }
 
+# sccache_start: with the compile cache, in a phase that mounts sccache
+# (its recipe names it in BUILD_NEEDS: one that runs rustc): cargo runs
+# rustc by it (RUSTC_WRAPPER), its entries in the package's cache
+# directory beside ccache's.  It knows rustc by its file and every
+# library it loads (our fork's commit), but the linker, which it runs
+# for a macro, by its file alone, and that is ccache here: it hashes
+# every CARGO_ variable, and one has ccache's key.  What it caches
+# passes through a server, one for the phase, of the phase's process
+# group and on a socket of its network namespace, stopped at the phase's
+# end however that comes (sccache_stop).  Best effort: no server, no
+# cache for the phase.  One that dies on the way is started again by the
+# next rustc.
+sccache_bin=""
+sccache_start() {
+    local f
+    if ! ccache_on
+    then
+        return 0
+    fi
+    for f in /sw/*/bin/sccache-rustc
+    do
+        if test -x "$f"
+        then
+            sccache_bin="$f"
+        fi
+    done
+    if test -z "$sccache_bin"
+    then
+        return 0
+    fi
+    export SCCACHE_DIR="$ccache_dir/sccache" SCCACHE_SERVER_UDS='\x00sccache' \
+        SCCACHE_IDLE_TIMEOUT=0 SCCACHE_IGNORE_SERVER_IO_ERROR=1
+    if ! SCCACHE_NO_DAEMON=1 "$sccache_bin" --start-server < /dev/null &> /dev/null
+    then
+        log "swbuild: ${phase_now,,}: the Rust compile cache doesn't start: built without it"
+        sccache_bin=""
+        return 0
+    fi
+    trap sccache_stop EXIT
+    export RUSTC_WRAPPER="$sccache_bin" SCCACHE_CACHE_PROC_MACROS=1 \
+        CARGO_FLUFFY_LINKER="$CCACHE_COMPILERCHECK"
+}
+
+# sccache_stop: the phase's server, once it has written what it holds.
+sccache_stop() {
+    if test -n "$sccache_bin"
+    then
+        "$sccache_bin" --stop-server &> /dev/null || true
+        sccache_bin=""
+    fi
+}
+
+# sccache_said PHASE: after PHASE, how many of rustc's compiles were found
+# in the cache, of how many (not counted: what it doesn't cache, programs
+# and build scripts).
+sccache_said() {
+    local stats hit=0 miss=0
+    if test -z "$sccache_bin"
+    then
+        return 0
+    fi
+    stats="$("$sccache_bin" --show-stats --stats-format json)" || return 0
+    if [[ "$stats" =~ \"cache_hits\":\{\"counts\":\{\"Rust\":([0-9]+) ]]
+    then
+        hit="${BASH_REMATCH[1]}"
+    fi
+    if [[ "$stats" =~ \"cache_misses\":\{\"counts\":\{\"Rust\":([0-9]+) ]]
+    then
+        miss="${BASH_REMATCH[1]}"
+    fi
+    log "swbuild: ${1,,}: the Rust compile cache: $hit of $(( hit + miss )) compiles found"
+}
+
 # ccache_key VAR: into VAR, the compilers' identity: the images of what
 # they run, each compiler ccache stands for (ccache_links) asked, by its
 # path in /sw (ccache-name; with the host's tools, the compiler a link
@@ -1684,9 +1757,12 @@ lockdown_exec() (
     local t
     clock t
     ccache_zero
+    sccache_start
     ( "$@" )
     took_step "$t" "the recipe's $*"
     ccache_said "$1"
+    sccache_said "$1"
+    sccache_stop
 )
 
 # image_exec STEP [ARG...]: STEP ARGs, as root, in a sandbox

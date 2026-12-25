@@ -15,10 +15,10 @@ nothing): a build step publishes its image as <recipe>.built, which every
 later CI step, in any build, uses (the image is its recipe's output;
 whether it is tested is another tag), and its deferred check's tree as
 <recipe>.tree; a check step whose tests pass tags the same image
-<recipe>.checked, so a later build doesn't run them again.  Only the
-build's promote step (ci/promote.py), after every check and the boot test
-passed, tags the whole plan vetted, <recipe>: the only tag local builds,
-and anyone else, ask for.  A tag, once there, never moves: right before a
+<recipe>.checked, so a later build doesn't run them again.  Only a
+phase's promote step (ci/promote.py), after everything else in it passed,
+tags the whole plan vetted, <recipe>: the only tag local builds, and
+anyone else, ask for.  A tag, once there, never moves: right before a
 push or a tag, ci/ looks the tag up, and pushes nothing when it is there
 as the same image, and stops when it is there as another
 (Registry.there); but a .tree there already is kept whatever it holds,
@@ -65,8 +65,9 @@ converge (natively): round 2 of a native world (round 3 with
 FLUFFY_CI_ROUND=3), PKG built as build builds it, with WORLDS' --round-1
 the round before's world (swbuild's native-1, this build's own: round 1's,
 its native rows, every package's line; or round 2's: ci/step world_rows)
-and the root's fstab the same rows, so that every mount is that round's
-image, the build tool's too.  Converged: PKG's images are the ones its
+and the root's fstab the same rows, but this round's of what PKG waits
+for: every mount is that round's image, the build tool's too, or this
+round's (swbuild's native order).  Converged: PKG's images are the ones its
 lines there name.  Inputs that came out of the round before as they went
 in give its recipe checksum there, nothing built; others give another,
 whose images are built (or cached) and published as build publishes them.
@@ -298,12 +299,12 @@ def ccache_take(cache, name):
     """name's compile cache, swbuild's CCACHE/name, the build user's: what
     the last cross build and the last native one of name left (ccache_tag),
     one laid over the other, since an entry's name is the hash of all that
-    made it.  Most packages have the same compiler in both, so the native
-    round finds what the cross round has just compiled; what only the other
-    mode uses, a build that passes drops from its own.  Whatever an earlier
-    step on the agent left there goes first.  Best effort, as everything
-    about the cache: one that can't be taken (the registry, a layer that
-    doesn't unpack) is done without.  Said in a line each."""
+    made it.  Most of what cross builds has the same compiler in both, so
+    its native build finds what the cross one has just compiled; what only
+    the other mode uses, a build that passes drops from its own.  Whatever
+    an earlier step on the agent left there goes first.  Best effort, as
+    everything about the cache: one that can't be taken (the registry, a
+    layer that doesn't unpack) is done without.  Said in a line each."""
     d = os.path.join(CCACHE, name)
     shutil.rmtree(CCACHE, ignore_errors=True)
     os.makedirs(d)
@@ -336,12 +337,14 @@ def ccache_fetch(cache, tag, d):
     return f"{tag}, {mib(size)}"
 
 
-def ccache_keep(cache, name, since):
+def ccache_keep(cache, name, since, passed):
     """name's compile cache, as the build left it, pushed as its tag
     (ccache_tag), which moves to it: sorted, numeric owners 0 (the times
     stay: ccache's eviction reads them).  Not when the build, begun at
     since, neither found nor added an entry: one that compiled nothing, or
-    stopped before it could.  Best effort."""
+    stopped before it could.  Of Rust's part, sccache's, which can't do so
+    itself, a build that passed drops the entries it didn't use, as swbuild
+    has ccache do.  Best effort."""
     d, tz = os.path.join(CCACHE, name), os.path.join(CCACHE, name + ".tar.zst")
     # An entry found is touched, as one added is.  (stats, CACHEDIR.TAG:
     # ccache's own; tmp: what a build that was stopped was still writing.)
@@ -350,6 +353,10 @@ def ccache_keep(cache, name, since):
         return
     t = time.monotonic()
     try:
+        for r, _, fs in os.walk(os.path.join(d, "sccache")):
+            for f in fs:
+                if passed and os.path.getmtime(os.path.join(r, f)) < since:
+                    os.remove(os.path.join(r, f))
         tag = ccache_tag(name)
         if subprocess.run(f"tar --sort=name --numeric-owner --owner=0 --group=0 --exclude=./tmp -C '{d}' -cf - . | "
                           f"zstd -q -3 -T0 -o '{tz}'", shell=True).returncode:
@@ -388,7 +395,7 @@ def swbuild_kept(cache, name, *args):
         while subprocess.run(["pkill", "-KILL", "-s", str(run.pid)]).returncode == 0:
             pass
         log(f"{name}: stopped")
-    ccache_keep(cache, name, since)
+    ccache_keep(cache, name, since, not status)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
     if status:
         sys.exit(128 + signal.SIGTERM if stopped else status)

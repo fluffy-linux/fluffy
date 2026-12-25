@@ -4,32 +4,8 @@ source fluffy-build
 
 VERSION=1.97.1
 
-# Rust is written in Rust: each release is built by the one before.  The
-# first compiler is upstream's own binary of 1.96.0, a named exception to
-# building every source from git (as sw/zig): the four sha256s are those
-# of src/stage0, which x.py would download by.  Nothing of it is
-# installed: x.py builds the compiler with it, then the compiler again
-# with that one.
-stage0=1.96.0
-stage0_url=https://static.rust-lang.org/dist/2026-05-28
-case "$HOSTTYPE" in
-x86_64)
-    STAGE0=(
-        7d7fa1d0cfb0fab71a956bb78f41107202c17f30ab56c45288e869a37fd9633d $stage0_url/rustc-$stage0-x86_64-unknown-linux-gnu.tar.xz
-        c09c7c646248f14f473f5f7a029af15ee57c3a9f9bc93dfa72d9621938586b82 $stage0_url/rust-std-$stage0-x86_64-unknown-linux-gnu.tar.xz
-        dee75c3c8f9f600ad75bc0c93249e767d3047845a4dd668327ce43ab039ba266 $stage0_url/cargo-$stage0-x86_64-unknown-linux-gnu.tar.xz
-    )
-    loader=ld-linux-x86-64.so.2
-    ;;
-aarch64)
-    STAGE0=(
-        76b1a6e8dd1636e364d4bbba685485ff44eee5ff6434add089bab4c703c7e19d $stage0_url/rustc-$stage0-aarch64-unknown-linux-gnu.tar.xz
-        538e85452709687797d990579a491ff9b02f8bffba4a5d54cfa945e28868053e $stage0_url/rust-std-$stage0-aarch64-unknown-linux-gnu.tar.xz
-        09ea03e74aa94e07db7bc00bd2ec1ad86d90a7348c89fde3909a8922543b949f $stage0_url/cargo-$stage0-aarch64-unknown-linux-gnu.tar.xz
-    )
-    loader=ld-linux-aarch64.so.1
-    ;;
-esac
+# The first compiler, which builds the compiler, which then builds itself.
+source rust-stage0.common
 
 # The source from Fluffy's branch (our commits on upstream's 1.97.1 tag:
 # the crates of its Cargo.locks, vendored, and no submodules, which its
@@ -78,6 +54,7 @@ BUILD_NEEDS=(
     pkgconf
     procps-ng
     python
+    sccache
     sed
     sqlite
     tar
@@ -86,8 +63,6 @@ BUILD_NEEDS=(
 )
 
 source drop.common
-
-triple=$HOSTTYPE-unknown-linux-gnu
 
 # The libraries that cargo takes from Fluffy, not from copies in their
 # crates (which the fork's vendored crates don't have).  Cargo's own
@@ -100,38 +75,6 @@ rust_env() {
     local IFS=:
     local dirs=($PATH)
     export PATH="${dirs[*]}"
-}
-
-# The first compiler, in stage0.  Its programs' interpreter is
-# /lib64/ld-linux-x86-64.so.2 (/lib/ld-linux-aarch64.so.1), which Fluffy
-# doesn't have, and the path of Fluffy's own is longer than the room there
-# is for it: they get a short one, ld.so beside the source, a link to it.
-# (Not started through the loader as sw/node: cargo asks for its own path.)
-unpack_stage0() {
-    local a ld="${PWD%/*}/ld.so"
-    mkdir stage0
-    for a in rustc rust-std cargo
-    do
-        tar -xf ../$a-$stage0-$triple.tar.xz -C stage0 --strip-components=2 --exclude=manifest.in
-    done
-    ln -s /sw/glibc/lib/$loader "$ld"
-    python3 - "$ld" stage0/bin/rustc stage0/bin/rustdoc stage0/bin/cargo <<'END'
-import re, sys
-for path in sys.argv[2:]:
-    with open(path, "r+b") as f:
-        program = f.read()
-        old, = set(re.findall(rb"/lib(?:64)?/ld-linux-[a-z0-9-]+\.so\.[0-9]\0", program))
-        f.seek(program.index(old))
-        f.write(sys.argv[1].encode().ljust(len(old), b"\0"))
-END
-    # Upstream's rustc links with its own lld on x86_64, which knows
-    # nothing of Fluffy's library path: with ld, as ours will.
-    if test $HOSTTYPE = x86_64
-    then
-        mv stage0/bin/rustc stage0/bin/rustc.bin
-        printf '%s\n' '#!/sw/bash/bin/bash' "exec $PWD/stage0/bin/rustc.bin -Clinker-features=-lld \"\$@\"" > stage0/bin/rustc
-        chmod 755 stage0/bin/rustc
-    fi
 }
 
 # BLFS's configuration, with these differences: the settings that a
