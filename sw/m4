@@ -18,9 +18,19 @@ ARCHIVES=(
     6919f79a5ad68368dbcf5fc37b24cdaad5ae5746 https://github.com/fluffy-linux/m4.git#refs/heads/fluffy/v$VERSION
 )
 
-NEEDS=(
-    glibc
-)
+# bash: the shell syscmd and esyscmd run.
+if test -v CROSS
+then
+    NEEDS=(
+        bash-pass1
+        glibc
+    )
+else
+    NEEDS=(
+        bash
+        glibc
+    )
+fi
 
 if test -v CROSS
 then
@@ -89,8 +99,14 @@ source lang.common
 
 MAKE() {
     config_shell
+    # The shell of syscmd and esyscmd, named.  configure would look for it
+    # in the system's default PATH, which it prints twice (once to see
+    # whether getconf runs): one directory, Fluffy's /sw/*/bin, comes out
+    # as no directory at all.  It would then take /bin/sh, as a cross
+    # build does, and Fluffy has none.
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/m4
+        --prefix=/sw/m4 \
+        --with-syscmd-shell=/sw/bash/bin/sh
     # The translations as make dist merges them with m4.pot.
     make -j$(nproc) -C po update-po
     make -j$(nproc) $NO_DOCS
