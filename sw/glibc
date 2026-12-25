@@ -22,7 +22,7 @@ TZDATA_VERSION=2026c
 # tarball's; the tarball's leapseconds is generated, and INSTALL makes
 # it as the release's Makefile does.
 ARCHIVES=(
-    eb3a8caa9a67bae2197920423d6b4e39c1c8b187 https://github.com/fluffy-linux/glibc.git#refs/heads/fluffy/glibc-$VERSION
+    79273d68776e07458ee9ce2802117e6ddca84ee7 https://github.com/fluffy-linux/glibc.git#refs/heads/fluffy/glibc-$VERSION
     71f28b9ab3b67c0f9466803f6151812d4fc8e357 https://github.com/fluffy-linux/tz.git#refs/heads/fluffy/$TZDATA_VERSION
     0d0ebdf6c6a81658e352a96e703815779105a3489a52bc3c74746e07d368dda0 file://glibc.passwd
     b2b74131611f9116dfbae38c97575816812fe6273ccf795582bb12a5c21e2fea file://glibc.group
@@ -191,6 +191,12 @@ INSTALL() {
     # Serially: in parallel, two makes can install libc.so.6 at once, and
     # the second's mv of libc.so.6.new finds it gone (build 142, pass1).
     make install
+    # The list of character converters in one file made for looking them up
+    # (lib/gconv/gconv-modules.cache).  Without it every program that
+    # converts characters (gettext's messages, iconv) reads and sorts the
+    # text it is made of, gconv-modules, each time it starts: 5 million
+    # instructions.  By the iconvconfig just installed, as zic below.
+    $DESTDIR/sw/glibc/bin/iconvconfig --prefix=$DESTDIR
     # The locales as directories, one a locale (install-locale-files,
     # localedef --no-archive), where LFS makes the one locale-archive
     # (install-locales): glibc reads one archive file, which can't be
