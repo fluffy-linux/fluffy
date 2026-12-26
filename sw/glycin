@@ -10,7 +10,7 @@ VERSION=2.1.5
 # Not built: the HEIF and JPEG XL loaders, whose libraries (libheif, libjxl)
 # and their codecs Fluffy has not got yet.
 ARCHIVES=(
-    2e05bdb9ffbcfd7d2741397b00181692b8b4df62 https://github.com/fluffy-linux/glycin.git#refs/heads/fluffy/$VERSION-wasm64
+    1b7265514c10a33fd978860f00c45c40db6dd376 https://github.com/fluffy-linux/glycin.git#refs/heads/fluffy/$VERSION-wasm64
 )
 
 NEEDS=(
@@ -57,8 +57,15 @@ MAKE() {
     # The Rust binding to librsvg names a type of gdk-pixbuf's and calls
     # nothing of it: gdk-pixbuf, which needs this package, need not be here.
     export SYSTEM_DEPS_GDK_PIXBUF_2_0_NO_PKG_CONFIG=1 SYSTEM_DEPS_GDK_PIXBUF_2_0_LIB=glib-2.0
+    # (Which machine cargo builds for is an option of its own, as librsvg's.)
+    local triplet=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        triplet=(-D triplet=$CHOST)
+    fi
     meson setup build \
         --prefix=/sw/glycin \
+        "${triplet[@]}" \
         --buildtype=release \
         --wrap-mode=nofallback \
         -D libglycin-gtk4=false \
