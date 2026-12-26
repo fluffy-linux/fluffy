@@ -1281,6 +1281,8 @@ Nothing is built for arm64 any more. The user, 2026-12-26: "Let's replace arm64 
 
 - **CI:** x86_64's cross world, its light world, which has all that builds and boots the other, wasm64's light world by that one, booted under Node with vim added and removed; then the full ones in the same order. All twenty runners work at one machine's packages, and the second platform costs its packages once, not a cross, a seed and two rounds.
 
+- **With swbuild's next change:** each phase gets process numbers of its own (a PID namespace, beside its network, mounts and users), x86_64's too. Today a phase shares the machine's, and a test that ends "its" server by a number from a file can meet a stranger's process; a wasm64 program's numbers are Unkernel's, which make that likely, not only possible (found on 2026-12-26, before it happened).
+
 - **Missing:** each package's CHECK inside Unkernel, beside the build (GLib's: 369 of 386 tests passed); the packages `sw/world` names for wasm64 (`lacks`); a saved machine, which phones need: a snapshot of the kernel hasn't the programs' memories; a build of a package inside the machine by its own clang; glycin's loaders as fast as pictures read in the program. Its speed is parked until CI is green (the user: "This is performant enough. We can go back to performance after a successful CI build").
 
 ### Browser images: dated directories, one commit, the disk's load (2026-12-18, the user's rulings; built and proved locally the same day)
