@@ -1,0 +1,18 @@
+# The tests of sw/curl on wasm64, whose programs run in a machine beside the
+# check (sw/wasm-build): all but these.
+wasm_fail=(
+    # their servers are python's, or openssl's by perl, and so this PC's: the
+    # machine has a network of its own
+    1450 1452 3150 3151
+    # a file from 1940: the machine has the sandbox's files by 9P, and Linux
+    # knows no time before 1970 there
+    762
+)
+
+# What `make test` does; but in a cross build, as its configure takes ours for
+# one, that says only that it can't run them.
+CHECK() {
+    config_shell
+    make -C tests all quiet-test TEST='srcdir=. perl -I. ./runtests.pl' \
+        TEST_Q='-a -s' TFLAGS="-n -j$(nproc) ${wasm_fail[*]/#/!}"
+}

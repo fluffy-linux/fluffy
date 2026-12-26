@@ -91,15 +91,12 @@ MAKE() {
 
 CHECK() {
     config_shell
-    local tests=alltests
-    if test "$HOSTTYPE" = wasm64
-    then
-        # The machine's kernel (sw/unkernel) has no IPv6, which this one
-        # wants: the others ask first.
-        tests+=" -test_bio_dgram"
-    fi
-    HARNESS_JOBS=$(nproc) make -j$(nproc) test TESTS="$tests"
+    HARNESS_JOBS=$(nproc) make -j$(nproc) test
 }
+if test "$HOSTTYPE" = wasm64
+then
+    source openssl-wasm64.common
+fi
 
 # DESTDIR on make's command line: openssl's Makefile sets
 # DESTDIR = itself, which one in the environment doesn't override.

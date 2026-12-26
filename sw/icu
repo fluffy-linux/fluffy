@@ -8,7 +8,7 @@ VERSION=78.3
 # icudt78l.dat, so the build generates ICU's data from the sources in
 # icu4c/source/data, with python.
 ARCHIVES=(
-    31b070b4204d1558aef52fa235aa3e085d1c4702 https://github.com/fluffy-linux/icu.git#refs/heads/fluffy/release-$VERSION-wasm64
+    6b1a0b415168f46c578b2f91c1d6f46dc7a01e0c https://github.com/fluffy-linux/icu.git#refs/heads/fluffy/release-$VERSION-wasm64
 )
 
 NEEDS=(
@@ -39,21 +39,35 @@ BUILD_NEEDS=(
 source config_shell.common
 source drop.common
 
+# icu_host (wasm64): in host, ICU's tools for the machine that builds.  They
+# make its data, in some 4,000 runs, and a cross build looks for them in the
+# build directory of another ICU.
+icu_host() {
+    mkdir host
+    (
+        cd host
+        CONFIG_SITE= CC=$HOST_CC CXX=$HOST_CXX $CONFIG_SHELL ../configure \
+            --disable-extras \
+            --disable-icuio \
+            --disable-samples \
+            --disable-tests
+        make -j$(nproc) DATASUBDIR=
+    )
+}
+
 MAKE() {
     config_shell
     cd icu4c/source
-    local -a data=()
+    local -a cross=()
     if test "$HOSTTYPE" = wasm64
     then
-        # Its tools make its data: they run in the build's sandbox (a cross
-        # build wants another ICU's build directory).  The data as files,
-        # of which a program reads what it needs: a library would be copied
-        # into each process, all 33 MB.
-        export configure_runs=yes
-        data=(--with-data-packaging=files)
+        icu_host
+        # The data as files, of which a program reads what it needs: a
+        # library would be copied into each process, all 33 MB.
+        cross=(--with-cross-build=$PWD/host --with-data-packaging=files)
     fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        "${data[@]}" \
+        "${cross[@]}" \
         --prefix=/sw/icu \
         --sbindir=/sw/icu/bin
     make -j$(nproc)
@@ -69,6 +83,11 @@ INSTALL() {
     config_shell
     cd icu4c/source
     make install
+    if test "$HOSTTYPE" = wasm64
+    then
+        # (The data's files, which pkgdata installs as if they were programs.)
+        chmod -R a-x+X $DESTDIR/sw/icu/share/icu/$VERSION/icudt*
+    fi
     drop_docs $DESTDIR/sw/icu
     drop_debug $DESTDIR/sw/icu
 }
