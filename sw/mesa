@@ -75,7 +75,7 @@ then
     # No machine code can be made there, so no LLVM: softpipe, which draws
     # by itself, and no Vulkan.
     drivers=softpipe llvm=disabled
-    for n in cbindgen libva llvm llvm-lib rust rust-bindgen spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader
+    for n in cbindgen glslang libva llvm llvm-lib rust rust-bindgen spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader
     do
         NEEDS=("${NEEDS[@]/%$n/glibc}")
         BUILD_NEEDS=("${BUILD_NEEDS[@]/%$n/glibc}")
@@ -93,10 +93,14 @@ source drop.common
 # include path (sw/llvm): it is told.
 MAKE() {
     config_shell
-    local IFS=:
-    local dirs=(/sw/*/include)
-    export C_INCLUDE_PATH="${dirs[*]}"
-    unset IFS
+    if test "$HOSTTYPE" != wasm64
+    then
+        # (Which has no bindgen here, and these are x86_64's headers.)
+        local IFS=:
+        local dirs=(/sw/*/include)
+        export C_INCLUDE_PATH="${dirs[*]}"
+        unset IFS
+    fi
     meson setup build \
         --prefix=/sw/mesa \
         --sysconfdir=/etc \

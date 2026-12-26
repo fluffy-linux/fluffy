@@ -67,12 +67,26 @@ else
     )
 fi
 
+if test "$HOSTTYPE" = wasm64
+then
+    # x86_64's (MAKE).
+    BUILD_NEEDS+=(ninja)
+fi
+
 source config_shell.common
 source drop.common
 
 MAKE() {
     config_shell
-    python3 configure.py --bootstrap --verbose
+    if test "$HOSTTYPE" = wasm64
+    then
+        # By x86_64's ninja: the new one, by which it is built again in the
+        # end, can't start this machine's compiler.
+        python3 configure.py
+        ninja -v ninja
+    else
+        python3 configure.py --bootstrap --verbose
+    fi
 }
 
 CHECK() {

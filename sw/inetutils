@@ -52,8 +52,16 @@ source drop.common
 
 MAKE() {
     config_shell
+    local with=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Where ifconfig reads the kernel's list of interfaces: configure
+        # doesn't look for it when it builds for another machine.
+        with=(--with-path-procnet-dev=/proc/net/dev)
+    fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/inetutils \
+        "${with[@]}" \
         --localstatedir=/sw/inetutils/var \
         --disable-logger \
         --disable-whois \

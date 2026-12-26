@@ -13,6 +13,12 @@ ARCHIVES=(
     297fc8e356e6836a62087949245d09a28e9f1b13 https://github.com/fluffy-linux/markupsafe.git#refs/heads/fluffy/$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # Python is no mere tool here: its headers, and how it was built.
+    TOOLS=("${TOOLS[@]/python/}")
+fi
+
 NEEDS=(
     glibc
     python
@@ -50,11 +56,28 @@ fi
 source drop.common
 source pip.common
 
+# python_config (wasm64): setuptools compiles for the machine that Python's
+# own build data describe, and with that Python's headers: here the world's,
+# not those of the one that runs.
+python_config() {
+    if test "$HOSTTYPE" = wasm64
+    then
+        export _PYTHON_HOST_PLATFORM=linux-wasm64
+        export _PYTHON_SYSCONFIGDATA_NAME=_sysconfigdata__linux_wasm64-linux-gnu
+        export PYTHONPATH=$PWD/../config
+        mkdir -p ../config
+        ln -sf /sysroot/sw/python/lib/python3.14/$_PYTHON_SYSCONFIGDATA_NAME.py ../config
+        export CPPFLAGS=-I/sysroot/sw/python/include/python3.14
+    fi
+}
+
 MAKE() {
+    python_config
     pip_wheel "$PWD"
 }
 
 INSTALL() {
+    python_config
     pip_install /sw/markupsafe markupsafe
     drop_docs $DESTDIR/sw/markupsafe
     drop_debug $DESTDIR/sw/markupsafe

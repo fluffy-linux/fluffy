@@ -171,7 +171,13 @@ CHECK() {
         nptl) subdirs='$(filter nptl htl,$(subdirs))' ;;
         rt) subdirs='$(filter rt,$(subdirs))' ;;
     esac
-    if ! TIMEOUTFACTOR=10 make -j$(nproc) check "test-subdirs=$subdirs"
+    check_subdirs "$subdirs"
+}
+
+# check_subdirs SUBDIRS [ARG...]: make check of these, in build/, with
+# make's ARGs; what each test that failed said.
+check_subdirs() {
+    if ! TIMEOUTFACTOR=10 make -j$(nproc) check "test-subdirs=$1" "${@:2}"
     then
         if test -f tests.sum
         then
@@ -185,6 +191,14 @@ CHECK() {
     fi
 }
 
+# On wasm64, whose programs run on a machine beside the build, in other
+# pieces, and without what can't pass there: a file of its own, so that its
+# lists are no part of another machine's recipe.
+if test "$HOSTTYPE" = wasm64
+then
+    source glibc-wasm64.common
+fi
+
 INSTALL() {
     config_shell
     cd build
@@ -196,8 +210,8 @@ INSTALL() {
     # converts characters (gettext's messages, iconv) reads and sorts the
     # text it is made of, gconv-modules, each time it starts: 5 million
     # instructions.  By the iconvconfig just installed, as zic below, as
-    # LFS runs the installed ones; for wasm64, whose programs no machine
-    # here runs, x86_64's: the same glibc's, and they write the same.
+    # LFS runs the installed ones; for wasm64 x86_64's, which are the same
+    # glibc's and write the same, sooner than its own would.
     local bin=$DESTDIR/sw/glibc/bin
     local -a localedef=()
     if test "$HOSTTYPE" = wasm64
