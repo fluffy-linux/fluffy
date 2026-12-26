@@ -1,6 +1,6 @@
 source fluffy-build
 
-VERSION=7.3.8
+VERSION=7.4
 
 # The kernel's configuration: the kernel's own defconfig for the
 # architecture with Fluffy's needs on top, each line saying what needs it,
@@ -11,29 +11,29 @@ VERSION=7.3.8
 # Fluffy's to keep.  And the image it boots, per architecture.
 case "$HOSTTYPE" in
 x86_64)
-    config=(138229e85e177ce824be858187795c84352131eeff20c12ce86aac1ca28e7f3b file://config-$VERSION-x86_64)
+    config=(d1d7caf6bcaa07a44b9922c2bc2b063076ff9d94cd95c23dbea8191a4d5a7f0f file://config-$VERSION-x86_64)
     defconfig=arch/x86/configs/x86_64_defconfig
     image=bzImage # make's target, and its file in arch/x86/boot
     image_dir=arch/x86/boot
     ;;
 aarch64)
-    config=(a609518ce6c97f252dce8ff3997923692bc9ac5cccbe70260f132c7698329d98 file://config-$VERSION-aarch64)
+    config=(306c182a76b8cb25e83b894e8fc934fabf7d9d5f797eca57ee4fa2afdddb2669 file://config-$VERSION-aarch64)
     defconfig=arch/arm64/configs/defconfig
     image=Image # uncompressed, as grub's arm64 linux command boots it
     image_dir=arch/arm64/boot
     ;;
 esac
 
-# Built straight from Fluffy's branch (our commits on upstream's v7.3.8
+# Built straight from Fluffy's branch (our commits on upstream's v7.4
 # tag): swbuild fetches the pinned commit with git.  Not LFS 13.1's
-# 7.1.8: 7.1 is past its end of life upstream, and 7.3 is kernel.org's
-# stable series (the user, 2026-12-14: "we might as well bump kernel
-# headers if we're bumping the kernel"; NOTES, "The kernel: 7.3.8, not
-# LFS's 7.1.8").  Unkernel's kernel has a branch of its own, 7.4's, since
-# 2026-12-25 (sw/unkernel).
+# 7.1.8: 7.1 is past its end of life upstream.  It is the version, and the
+# branch, of Unkernel's kernel (sw/unkernel; the user, 2026-12-25: "we
+# should keep the kernels in sync just for sanity's sake"; 2026-12-14: "we
+# might as well bump kernel headers if we're bumping the kernel"; NOTES,
+# "The kernel: Unkernel's version, not LFS's").
 ARCHIVES=(
-    8bd28fefa04c1949f66fa4b89a0e8495751bfe41 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v$VERSION
-    c827586541b85259458509d0186f2dcc15a92e8049cd5e6ca6fd5efaac6874f0 file://config-$VERSION
+    a0ef94c83cb0712b8c20adc297fc769a9cfee562 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v$VERSION
+    8d86d7a94749d750ef073eb813bd905c2d389d408d1a9eb77cc511bd3829c6a2 file://config-$VERSION
     "${config[@]}"
 )
 
@@ -109,7 +109,8 @@ INSTALL() {
     cp -v $image_dir/$image $DESTDIR/sw/linux/boot/vmlinuz-$VERSION
     cp -v System.map $DESTDIR/sw/linux/boot/System.map-$VERSION
     cp -v .config $DESTDIR/sw/linux/boot/config-$VERSION
-    rm -f $DESTDIR/sw/linux/lib/modules/$VERSION/{build,source}
+    # (The kernel's own name for its release: 7.4 is 7.4.0.)
+    rm -f $DESTDIR/sw/linux/lib/modules/*/{build,source}
     drop_docs $DESTDIR/sw/linux
     drop_debug $DESTDIR/sw/linux
 }

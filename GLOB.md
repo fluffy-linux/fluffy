@@ -52,7 +52,7 @@ Fluffy elevates POSIX `<glob.h>` and `<fnmatch.h>` in `glibc` into the **single 
 8. **Preserve `glob_t` ABI — no `GLOB_MOUNTS` flag.**
    - `sizeof(glob_t)` and `sizeof(glob64_t)` remain upstream ABI-compatible. Language runtimes with in-process virtual filesystems (e.g., Tcl `//zipfs:/`) check whether a pattern touches a registered non-OS prefix and delegate native OS patterns to `glibc` `glob()`.
 9. **Kernel baseline: host kernel and Fluffy's own kernel only.**
-   - Supported kernels are the bootstrap host's (currently 7.0) and Fluffy's `sw/linux` (currently 7.3.8). No compatibility code for older kernels: `statx(STATX_MNT_ID_UNIQUE)`, `listmount`/`statmount` returning **all descendant mounts** (verified on 7.0), and multigrain timestamps are assumed. Fluffy's kernel is to carry a small patch exposing the mount-namespace change counter (§4.6; not built as of 2026-12-19: `fluffy/v7.3.8` has no such commit).
+   - Supported kernels are the bootstrap host's (currently 7.0) and Fluffy's `sw/linux` (currently 7.4). No compatibility code for older kernels: `statx(STATX_MNT_ID_UNIQUE)`, `listmount`/`statmount` returning **all descendant mounts** (verified on 7.0), and multigrain timestamps are assumed. Fluffy's kernel is to carry a small patch exposing the mount-namespace change counter (§4.6; not built as of 2026-12-25: `fluffy/v7.4` has no such commit).
 10. **High-bit custom flags, host-environment independence & timestamp-preserving patch hygiene.**
     - Custom `<glob.h>` and `<fnmatch.h>` flags are allocated downward from `(1 << 30)`.
     - All patches preserve upstream file modification timestamps (`TZ=UTC0`, applied with `patch -Z -Np1`). *(Moot since the git-sources move, 2026-11-30 .. 12-06: changes are commits on the forks' `fluffy/<tag>` branches, and swbuild extracts a source with `git archive`, every file with the commit's time.)*
@@ -379,7 +379,7 @@ Consequences: after a namespace is created or packages change, one dynamically l
 
 ### 4.6 Kernel Patch: Mount-Namespace Change Counter
 
-*Not built (2026-12-19): Phase 3; `fluffy/v7.3.8` carries no such commit, and the reader validates by `listmount` (§4.3).*
+*Not built (2026-12-25): Phase 3; `fluffy/v7.4` carries no such commit, and the reader validates by `listmount` (§4.3).*
 
 `struct mnt_namespace` already keeps `event`, bumped on every mount-tree change (it is what makes `poll()` on `/proc/<pid>/mountinfo` report `POLLPRI`). `sw/linux` would carry a small patch exposing it as a `__u64 event` field appended to `struct mnt_ns_info` returned by the existing size-versioned `NS_MNT_GET_INFO` `ioctl`. The reader uses it when the reported size includes it, and the `listmount` comparison otherwise. Exact layout follows upstream `nsfs` conventions at implementation time; the patch is suitable for upstream submission.
 
