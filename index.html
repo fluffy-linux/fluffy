@@ -1526,13 +1526,16 @@ async function boot() {
 	// A phone hides a tab and may close it at any time: suspended at once
 	// (while running, not already, and worth keeping: typed into, or
 	// resumed; a machine nobody used boots again in seconds; and kept: a
-	// machine on a copy in memory has no disk to resume on).  A desktop's
+	// machine on a copy in memory has no disk to resume on).  Not one whose
+	// programs are WebAssembly's (programsMiB): each has a memory of its
+	// own, which no snapshot of the kernel's holds, so what is kept is the
+	// disk, written at once, and the machine boots again.  A desktop's
 	// hidden tab runs on (a build left running is the user's work): its
 	// writes are asked to reach the data disk (the guest's sync).  Shown
 	// again: a held machine goes on; a stopped one resumes, by a reload.
 	const mobile = isMobile();
 	const hide = () => {
-		if (mobile && kept && running && touched && !suspending) suspend();
+		if (mobile && kept && running && touched && !suspending && !pin.manifest.programsMiB) suspend();
 		else if (running && !suspending) vm.sync().catch(() => {});
 	};
 	addEventListener("visibilitychange", () => {
