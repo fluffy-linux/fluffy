@@ -93,10 +93,14 @@ source drop.common
 # include path (sw/llvm): it is told.
 MAKE() {
     config_shell
-    local IFS=:
-    local dirs=(/sw/*/include)
-    export C_INCLUDE_PATH="${dirs[*]}"
-    unset IFS
+    if test "$HOSTTYPE" != wasm64
+    then
+        # (Which has no bindgen here, and these are x86_64's headers.)
+        local IFS=:
+        local dirs=(/sw/*/include)
+        export C_INCLUDE_PATH="${dirs[*]}"
+        unset IFS
+    fi
     meson setup build \
         --prefix=/sw/mesa \
         --sysconfdir=/etc \
