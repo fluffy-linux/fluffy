@@ -286,10 +286,10 @@ def found(cache, l, tag):
     return bool(d)
 
 
-def ccache_tag(name, mode=None):
+def ccache_tag(name, mode=None, branch=None):
     """The tag of name's compile cache in this build (registry.cache_tag),
-    or in the other mode's."""
-    branch = os.environ.get("BUILDKITE_BRANCH", "")
+    or in the other mode's, or in another branch's."""
+    branch = branch or os.environ.get("BUILDKITE_BRANCH", "")
     if not world.BRANCH.fullmatch(branch):
         raise RuntimeError(f"{branch!r} is no branch CI builds")
     return registry.cache_tag(branch, world.built_for() or world.arch(),
@@ -302,7 +302,8 @@ def ccache_take(cache, name):
     one laid over the other, since an entry's name is the hash of all that
     made it.  Most of what cross builds has the same compiler in both, so
     its native build finds what the cross one has just compiled; what only
-    the other mode uses, a build that passes drops from its own.  Whatever
+    the other mode uses, a build that passes drops from its own.  A branch
+    that has none yet of a mode begins with main's.  Whatever
     an earlier step on the agent left there goes first.  Best effort, as
     everything about the cache: one that can't be taken (the registry, a
     layer that doesn't unpack) is done without.  Said in a line each."""
@@ -312,7 +313,8 @@ def ccache_take(cache, name):
     for mode in ("cross", "native"):
         t = time.monotonic()
         try:
-            said = ccache_fetch(cache, ccache_tag(name, mode), d)
+            tags = dict.fromkeys((ccache_tag(name, mode), ccache_tag(name, mode, "main")))
+            said = next(filter(None, (ccache_fetch(cache, t, d) for t in tags)), f"no {' nor '.join(tags)}")
         except (Exception, SystemExit) as e:
             # (SystemExit: the registry's helpers end in fatal(), which has
             # said why just above.)
@@ -322,12 +324,12 @@ def ccache_take(cache, name):
 
 
 def ccache_fetch(cache, tag, d):
-    """Into d, the compile cache tag names; what was taken, in words.
-    Raises on anything that goes wrong."""
+    """Into d, the compile cache tag names; what was taken, in words, or
+    None when there is none.  Raises on anything that goes wrong."""
     # (The registry's own digest: the memo is for tags that never move.)
     digest = registry.Registry.digest(cache, tag)
     if not digest:
-        return f"no {tag}"
+        return None
     tz = d + ".tar.zst"
     cache.blob("sha256:" + digest, tz)
     size = os.path.getsize(tz)
