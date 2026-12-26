@@ -1,5 +1,7 @@
-# Binaryen, for its wasm-opt, one of Unkernel's build tools: it lowers the
-# kernel's wasm64 memory and table to 32 bits (vmlinux32.wasm).
+# Binaryen, for its wasm-opt: it lowers a module's 64-bit memory and table
+# to 32 bits, Unkernel's kernel's (vmlinux32.wasm) and, by the linker of the
+# WebAssembly world (sw/wasm64-ld), which has it tidy up the code too, every
+# program's.
 source fluffy-build
 
 VERSION=134.a
@@ -54,12 +56,12 @@ MAKE() {
 }
 
 # The GTest unit tests (test/gtest; the lit and check.py suites need
-# lit, FileCheck, node and wabt), and the pass Unkernel needs: wasm-opt
-# lowers a module's 64-bit table (--table64-lowering).  (Its help read
-# whole: grep -q would end the pipe early.)
+# lit, FileCheck, node and wabt), and the passes that it is here for.  (Its
+# help read whole: grep -q would end the pipe early.)
 CHECK() {
     build/bin/binaryen-unittests
     build/bin/wasm-opt --help > wasm-opt.help
+    grep -q -e --memory64-lowering wasm-opt.help
     grep -q -e --table64-lowering wasm-opt.help
 }
 
