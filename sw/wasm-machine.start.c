@@ -102,6 +102,7 @@ int main (int argc, char **argv)
 
 	if (!cwd)
 		die ("its directory is gone");
+	r->pid = getpid ();
 	r->uid = geteuid ();
 	r->gid = getegid ();
 	umask (r->umask = umask (0));

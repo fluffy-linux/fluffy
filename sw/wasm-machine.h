@@ -14,8 +14,9 @@
 struct run {
 	uint32_t size;		/* of all, the strings with it */
 	uint32_t id;
+	uint32_t pid;		/* the starter's, and so the program's */
 	uint32_t uid, gid, umask;
-	uint32_t arguments, variables, files;
+	uint32_t arguments, variables, files, zero;
 	uint64_t ignored, blocked;	/* signals: 1 << (number - 1) */
 	struct {
 		int32_t number;	/* the program's */

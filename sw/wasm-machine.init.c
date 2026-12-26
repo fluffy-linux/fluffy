@@ -29,7 +29,8 @@ enum {
 	SYS_getcwd = 17, SYS_dup3 = 24, SYS_fcntl = 25, SYS_ioctl = 29,
 	SYS_mkdirat = 34, SYS_symlinkat = 36, SYS_mount = 40, SYS_chdir = 49,
 	SYS_chroot = 51, SYS_openat = 56, SYS_close = 57, SYS_lseek = 62,
-	SYS_read = 63, SYS_write = 64, SYS_ppoll = 73, SYS_signalfd4 = 74,
+	SYS_read = 63, SYS_write = 64, SYS_pread64 = 67, SYS_pwrite64 = 68,
+	SYS_ppoll = 73, SYS_signalfd4 = 74,
 	SYS_exit_group = 94, SYS_kill = 129, SYS_rt_sigaction = 134,
 	SYS_rt_sigprocmask = 135, SYS_reboot = 142, SYS_setresuid = 147,
 	SYS_setresgid = 149, SYS_setgroups = 159, SYS_sethostname = 161,
@@ -42,7 +43,7 @@ enum {
 
 enum {
 	SIGPIPE = 13, SIGCHLD = 17, SIG_BLOCK = 0, SIG_SETMASK = 2, WNOHANG = 1,
-	POLLIN = 1, POLLOUT = 4, SEEK_SET = 0, SEEK_CUR = 1, O_RDONLY = 0, O_WRONLY = 1,
+	POLLIN = 1, POLLOUT = 4, SEEK_SET = 0, SEEK_CUR = 1, O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2,
 	O_ACCMODE = 3, O_APPEND = 02000, O_CLOEXEC = 02000000, F_SETFD = 2,
 	F_GETFL = 3, FD_CLOEXEC = 1, F_DUPFD_CLOEXEC = 1030, AT_FDCWD = -100,
 	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, SHUT_RD = 0, SHUT_WR = 1,
@@ -195,6 +196,25 @@ static void mount_packages (const char *table)
 	}
 }
 
+/* Says which process number was the last one given: so the next one's is N + 1,
+   if that is free.  Returns what it was.  */
+static long number_last (long n)
+{
+	static int fd = -1;
+	char was[20] = "", now[20];
+	long last = 0;
+
+	if (fd < 0)
+		fd = must (call (openat, AT_FDCWD, "/proc/sys/kernel/ns_last_pid", O_RDWR | O_CLOEXEC),
+			   "process numbers");
+	call (pread64, fd, was, sizeof was, 0);
+	for (const char *s = was; *s >= '0' && *s <= '9'; s++)
+		last = last * 10 + *s - '0';
+	TEXT (now, "%", n);
+	must (call (pwrite64, fd, now, length (now), 0), "process numbers");
+	return last;
+}
+
 static void make_machine (const char *more)
 {
 	const long quiet = MS_NOSUID | MS_NODEV;
@@ -238,6 +258,13 @@ static void make_machine (const char *more)
 	must (call (mount, ".", "/", 0, MS_MOVE, 0), "the root");
 	must (call (chroot, "."), "the root");
 	call (chdir, "/");
+	/* Process numbers are as on a PC, and those that programs here give to
+	   what they start itself are not ones that the PC is likely to have: a
+	   test that ends a process by its number may do so on the wrong side.  */
+	s = must (call (openat, AT_FDCWD, "/proc/sys/kernel/pid_max", O_WRONLY), "process numbers");
+	must (call (write, s, "4194304", 7), "process numbers");
+	call (close, s);
+	number_last (3000000);
 	call (sethostname, "localhost", 9);
 	struct { char name[16]; short flags; char rest[22]; } lo = { "lo", IFF_UP, "" };
 	s = call (socket, AF_INET, SOCK_DGRAM, 0);
@@ -326,9 +353,11 @@ static void start (int control, struct run *r)
 		if (r->file[i].position > 0)
 			call (lseek, file[i], r->file[i].position, SEEK_SET);
 	}
-	long pid = call (clone, SIGCHLD, 0, 0, 0, 0);
+	/* It has its starter's number, by which the test knows it.  */
+	long last = number_last (r->pid - 1), pid = call (clone, SIGCHLD, 0, 0, 0, 0);
 	if (!pid)
 		become (r, file);
+	number_last (last);
 	if (pid < 0)
 		say ("machine: no new process (error %)\n", -pid, 0);
 	p->id = r->id;
