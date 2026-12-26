@@ -36,9 +36,9 @@ enum {
 	SYS_setsid = 157, SYS_setgroups = 159, SYS_sethostname = 161,
 	SYS_umask = 166, SYS_getpid = 172, SYS_geteuid = 175,
 	SYS_getegid = 177, SYS_socket = 198, SYS_connect = 203,
-	SYS_shutdown = 210, SYS_munmap = 215, SYS_clone = 220,
-	SYS_execve = 221, SYS_mmap = 222, SYS_wait4 = 260, SYS_kcmp = 272,
-	SYS_statx = 291, SYS_open_tree = 428, SYS_move_mount = 429
+	SYS_shutdown = 210, SYS_clone = 220, SYS_execve = 221, SYS_mmap = 222,
+	SYS_wait4 = 260, SYS_prlimit64 = 261, SYS_kcmp = 272, SYS_statx = 291,
+	SYS_open_tree = 428, SYS_move_mount = 429
 };
 
 enum {
@@ -47,8 +47,8 @@ enum {
 	O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_ACCMODE = 3,
 	O_APPEND = 02000, O_CLOEXEC = 02000000, F_SETFD = 2, F_GETFL = 3,
 	FD_CLOEXEC = 1, F_DUPFD_CLOEXEC = 1030, AT_FDCWD = -100,
-	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, SHUT_RD = 0, SHUT_WR = 1,
-	OPEN_TREE_CLONE = 1, MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1,
+	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, RLIMIT_STACK = 3, SHUT_RD = 0,
+	SHUT_WR = 1, OPEN_TREE_CLONE = 1, MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1,
 	MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, MS_BIND = 4096,
 	MS_MOVE = 8192, PROT_READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x22,
 	AF_INET = 2, AF_VSOCK = 40, VMADDR_CID_HOST = 2, SOCK_STREAM = 1,
@@ -288,7 +288,8 @@ static void become (struct run *r, int *file)
 	const char *s = path + length (path) + 1;
 	const char **words = room ((r->arguments + r->variables + 2) * sizeof *words);
 	const char **environment = words + r->arguments + 1;
-	struct { long handler, flags, restorer, mask; } ignore = { 1, 0, 0, 0 };
+	const struct { long handler, flags, restorer, mask; } ignore = { 1, 0, 0, 0 };
+	const long stack[2] = { 8 << 20, -1 };
 	long e;
 
 	for (uint32_t i = 0; i < r->arguments; i++, s += length (s) + 1)
@@ -313,6 +314,9 @@ static void become (struct run *r, int *file)
 	call (setresgid, r->gid, r->gid, r->gid);
 	call (setresuid, r->uid, r->uid, r->uid);
 	call (rt_sigprocmask, SIG_SETMASK, &r->blocked, 0, 8);
+	/* Arguments may have a quarter of the stack's limit, two megabytes as on
+	   a PC: our own limit is a tenth of its.  */
+	call (prlimit64, 0, RLIMIT_STACK, stack, 0);
 	e = call (execve, path, words, environment);
 	say ("machine: $ cannot be run (error %)\n", (long) path, -e);
 	call (exit_group, 126);
@@ -607,7 +611,8 @@ void _start (long *stack)
 	struct { int fd; short events, revents; } wait[2];
 	char ignored[128];
 	int control, status;
-	long pid;
+	long pid, size = 0;
+	struct run *r;
 
 	if (stack[0] > 1)
 		bring_back ((const char *) stack[2], stack[0] - 1,
@@ -653,10 +658,12 @@ void _start (long *stack)
 					call (kill, p->pid, t.signal);
 			continue;
 		}
-		struct run *r = room (t.size);
+		/* (One place for all: a memory of WebAssembly never shrinks, and
+		   each program begins with a copy of ours.)  */
+		if (t.size > size)
+			r = room (size = 2 * t.size);
 		memcpy (r, &t, sizeof t);
 		read_all (control, (char *) r + sizeof t, t.size - sizeof t);
 		start (control, r);
-		call (munmap, r, t.size);
 	}
 }
