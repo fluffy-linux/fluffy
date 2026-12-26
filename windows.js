@@ -79,7 +79,7 @@ export function windows(vm, { layer, console: toConsole }) {
 	const known = new Set();
 	const icons = bubbles(layer);
 	let typing = null;
-	const type = () => (typing ??= keyboard(layer.querySelector(":scope > [contenteditable]")))();
+	const type = () => typing();
 	const frame = frames(() => wl, layer, icons, type);
 	// The room for windows, told to the apps: a maximized one leaves the
 	// strip with the power button free (index.html's --strip), for its title.
@@ -181,6 +181,7 @@ export function windows(vm, { layer, console: toConsole }) {
 			},
 		});
 		finger(wl.engine, (conn, surface) => !!wl.view.window(conn, surface)?.fullscreen);
+		typing = keyboard(layer.querySelector(":scope > [contenteditable]"));
 		room();
 		changed();
 	};
