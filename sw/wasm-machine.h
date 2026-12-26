@@ -37,7 +37,8 @@ struct run {
 /* A frame, on the connection of a program of this PC's.  A carried file I has
    two streams: 2 I, what the program reads there, and 2 I + 1, what it writes.
      DATA: SIZE bytes of stream I follow, at most WINDOW.
-     TAKEN: they are in their place, and the next may come.
+     TAKEN: they are in their place, and the next may come; from the host also
+        first of all, when somebody there waits for stream I.
      OVER: nothing more comes on stream I, or nobody takes more.
      SIGNAL: number I, for the program.
      ENDED: the program has, and what it wrote has come; a struct ended

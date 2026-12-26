@@ -1,0 +1,17 @@
+# The tests of sw/diffutils on wasm64: what fails there is expected to.
+wasm_fail=(
+    # its own expectation, on every machine
+    large-subopt
+    # gnulib's, of a fault that a handler catches: a WebAssembly program has
+    # no page that it may not touch, and one that has used up its stack ends
+    test-c-stack.sh test-sigsegv-catch-segv1 test-sigsegv-catch-segv2
+    test-sigsegv-catch-stackoverflow1 test-sigsegv-catch-stackoverflow2
+)
+
+CHECK() {
+    config_shell
+    # One of gnulib's tests doesn't compile: clang's float.h has no
+    # FLT_IS_IEC_60559 (C23).
+    sed -i 's/ test-float-h$(EXEEXT) / /' gnulib-tests/Makefile
+    make -j$(nproc) SHELL=/sw/bash/bin/bash check XFAIL_TESTS="${wasm_fail[*]}"
+}

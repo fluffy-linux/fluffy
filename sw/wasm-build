@@ -102,7 +102,9 @@ machine_wait() {
     exec {fd}< <(exec "$run/wasm-wait" /sw/node/bin/node "$run/wasm-machine.mjs" \
         /sw/unkernel/share/unkernel/vmlinux32-smp.wasm /sw/unkernel-sdk/share/unkernel-sdk < /dev/null)
     machine_pid=$!
+    # (And closed: a test may count on what numbers its files get.)
     read -r _ <&"$fd"
+    exec {fd}<&-
     if test "$phase_now" = CHECK
     then
         trap machine_used EXIT

@@ -107,6 +107,8 @@ MAKE() {
             -D hostperl=$PWD/host/miniperl
             -D hostgenerate=$PWD/host/generate_uudmap
             -D archname=wasm64-linux
+            # (Where a program doesn't begin as an ELF file, it takes ld.)
+            -D ld=cc
             # A thread has 1 MB of stack there, if it asks for no more, and a
             # pattern of a hundred groups, one in the other, takes more.
             -A ccflags=-DTHREAD_CREATE_NEEDS_STACK=4194304
@@ -156,7 +158,7 @@ INSTALL() {
         local config=($DESTDIR/sw/perl/lib/perl5/5.44/core_perl/Config{.pm,_heavy.pl})
         chmod u+w "${config[@]}"
         sed -i -E \
-            -e "s,/sysroot/sw/,/sw/,g" \
+            -e "s,(/sw/llvm/bin/\\.\\.)?/sysroot/sw/,/sw/,g" \
             -e "s,^full_ar=.*,full_ar='ar'," \
             -e "s,^(hostperl|hostgenerate)=.*,\\1=''," \
             "${config[@]}"

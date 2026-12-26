@@ -27,7 +27,7 @@ extern long linux_syscall (long nr, long a, long b, long c, long d, long e, long
 
 enum {
 	SYS_getcwd = 17, SYS_dup3 = 24, SYS_fcntl = 25, SYS_ioctl = 29,
-	SYS_mkdirat = 34, SYS_symlinkat = 36, SYS_mount = 40, SYS_chdir = 49,
+	SYS_mkdirat = 34, SYS_symlinkat = 36, SYS_mount = 40, SYS_faccessat = 48, SYS_chdir = 49,
 	SYS_chroot = 51, SYS_openat = 56, SYS_close = 57, SYS_lseek = 62,
 	SYS_read = 63, SYS_write = 64, SYS_pread64 = 67, SYS_pwrite64 = 68,
 	SYS_ppoll = 73, SYS_signalfd4 = 74, SYS_exit_group = 94,
@@ -36,9 +36,9 @@ enum {
 	SYS_setsid = 157, SYS_setgroups = 159, SYS_sethostname = 161,
 	SYS_umask = 166, SYS_getpid = 172, SYS_geteuid = 175,
 	SYS_getegid = 177, SYS_socket = 198, SYS_connect = 203,
-	SYS_shutdown = 210, SYS_munmap = 215, SYS_clone = 220,
-	SYS_execve = 221, SYS_mmap = 222, SYS_wait4 = 260, SYS_kcmp = 272,
-	SYS_statx = 291, SYS_open_tree = 428, SYS_move_mount = 429
+	SYS_shutdown = 210, SYS_clone = 220, SYS_execve = 221, SYS_mmap = 222,
+	SYS_wait4 = 260, SYS_prlimit64 = 261, SYS_kcmp = 272, SYS_statx = 291,
+	SYS_open_tree = 428, SYS_move_mount = 429
 };
 
 enum {
@@ -47,8 +47,8 @@ enum {
 	O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_ACCMODE = 3,
 	O_APPEND = 02000, O_CLOEXEC = 02000000, F_SETFD = 2, F_GETFL = 3,
 	FD_CLOEXEC = 1, F_DUPFD_CLOEXEC = 1030, AT_FDCWD = -100,
-	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, SHUT_RD = 0, SHUT_WR = 1,
-	OPEN_TREE_CLONE = 1, MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1,
+	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, RLIMIT_STACK = 3, SHUT_RD = 0,
+	SHUT_WR = 1, OPEN_TREE_CLONE = 1, MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1,
 	MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, MS_BIND = 4096,
 	MS_MOVE = 8192, PROT_READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x22,
 	AF_INET = 2, AF_VSOCK = 40, VMADDR_CID_HOST = 2, SOCK_STREAM = 1,
@@ -165,8 +165,9 @@ static void mount_at (const char *what, const char *where, const char *type,
 }
 
 /* The packages: each line of TABLE names an image, and where it belongs
-   (swmount does the same on a system).  Not where one is already.  */
-static void mount_packages (const char *table)
+   (swmount does the same on a system).  Not where one is already; and of the
+   PC's only those that the sandbox has, whose /sw is HAS.  */
+static void mount_packages (const char *table, int has)
 {
 	static char lines[1 << 20];
 	char from[4200], to[4200], *field[2];
@@ -175,6 +176,7 @@ static void mount_packages (const char *table)
 	while (fd >= 0 && (k = call (read, fd, lines + n, sizeof lines - 1 - n)) > 0)
 		n += k;
 	call (close, fd);
+	lines[n] = 0;
 	for (char *s = lines; *s; s++) {
 		for (int i = 0; i < 2; i++) {
 			field[i] = s;
@@ -185,7 +187,8 @@ static void mount_packages (const char *table)
 		}
 		while (*s && *s != '\n')
 			s++;
-		if (*field[0] == '/' && !call (mkdirat, AT_FDCWD, TEXT (to, "/root$", L (field[1])), 0755))
+		if (*field[0] == '/' && (has < 0 || !call (faccessat, has, field[1] + 4, 0))
+		    && !call (mkdirat, AT_FDCWD, TEXT (to, "/root$", L (field[1])), 0755))
 			mount_at (TEXT (from, "/root$", L (field[0])), to,
 				  "erofs", MS_RDONLY, "directio");
 		if (!*s)
@@ -232,9 +235,11 @@ static void make_machine (void)
 	/* A build installs into /sw/.build (DESTDIR), and runs programs from
 	   there.  */
 	long build = call (open_tree, AT_FDCWD, "/root/sw/.build", OPEN_TREE_CLONE);
+	int sw = call (openat, AT_FDCWD, "/root/sw", O_CLOEXEC);
 	mount_at ("tmpfs", "/root/sw", "tmpfs", quiet, "mode=0755");
-	mount_packages ("/root/var/sw/sysroot");
-	mount_packages ("/root/var/sw/inputs");
+	mount_packages ("/root/var/sw/sysroot", -1);
+	mount_packages ("/root/var/sw/inputs", sw);
+	call (close, sw);
 	if (build >= 0) {
 		call (mkdirat, AT_FDCWD, "/root/sw/.build", 0755);
 		must (call (move_mount, build, "", AT_FDCWD, "/root/sw/.build",
@@ -283,7 +288,8 @@ static void become (struct run *r, int *file)
 	const char *s = path + length (path) + 1;
 	const char **words = room ((r->arguments + r->variables + 2) * sizeof *words);
 	const char **environment = words + r->arguments + 1;
-	struct { long handler, flags, restorer, mask; } ignore = { 1, 0, 0, 0 };
+	const struct { long handler, flags, restorer, mask; } ignore = { 1, 0, 0, 0 };
+	const long stack[2] = { 8 << 20, -1 };
 	long e;
 
 	for (uint32_t i = 0; i < r->arguments; i++, s += length (s) + 1)
@@ -308,6 +314,9 @@ static void become (struct run *r, int *file)
 	call (setresgid, r->gid, r->gid, r->gid);
 	call (setresuid, r->uid, r->uid, r->uid);
 	call (rt_sigprocmask, SIG_SETMASK, &r->blocked, 0, 8);
+	/* Arguments may have a quarter of the stack's limit, two megabytes as on
+	   a PC: our own limit is a tenth of its.  */
+	call (prlimit64, 0, RLIMIT_STACK, stack, 0);
 	e = call (execve, path, words, environment);
 	say ("machine: $ cannot be run (error %)\n", (long) path, -e);
 	call (exit_group, 126);
@@ -439,7 +448,7 @@ static struct run *inherited (const char *first, uint32_t count, const char **va
 /* One of the two streams of a carried file (struct frame), at our end.  */
 struct stream {
 	int fd;			/* -1: there is none, or it is over */
-	bool waits;		/* even: for the host to take what we have read */
+	bool waits;		/* even: for the host, to want something or to take what we have read */
 	uint32_t size, done;	/* odd: of DATA, to be written */
 	char *data;
 };
@@ -500,9 +509,12 @@ static void end_as (struct run *r, struct stream *streams, const struct ended *e
 	bool more = false;
 
 	for (uint32_t n = 0; n < r->files; n++) {
+		int fd = r->file[n].number;
 		more |= streams[2 * n + 1].fd >= 0;
-		if (e->position[n] >= 0)
-			call (lseek, r->file[n].number, e->position[n], SEEK_SET);
+		/* (What it has read.  But others here have the open file, too,
+		   and may have read on.)  */
+		if (e->position[n] >= 0 && call (lseek, fd, 0, SEEK_CUR) == r->file[n].position)
+			call (lseek, fd, e->position[n], SEEK_SET);
 	}
 	if (more && !call (clone, SIGCHLD, 0, 0, 0, 0)) {
 		for (uint32_t n = 0; n < r->files; n++) {
@@ -545,6 +557,7 @@ static void bring_back (const char *first, uint32_t count, const char **variable
 		    || (r->file[n].flags & O_ACCMODE) == (i % 2 ? O_RDONLY : O_WRONLY))
 			continue;
 		streams[i].fd = r->file[n].number;
+		streams[i].waits = i % 2 == 0;
 		streams[i].data = room (WINDOW);
 	}
 	last[0].fd = call_host (PORT_BACK);
@@ -598,7 +611,8 @@ void _start (long *stack)
 	struct { int fd; short events, revents; } wait[2];
 	char ignored[128];
 	int control, status;
-	long pid;
+	long pid, size = 0;
+	struct run *r;
 
 	if (stack[0] > 1)
 		bring_back ((const char *) stack[2], stack[0] - 1,
@@ -644,10 +658,12 @@ void _start (long *stack)
 					call (kill, p->pid, t.signal);
 			continue;
 		}
-		struct run *r = room (t.size);
+		/* (One place for all: a memory of WebAssembly never shrinks, and
+		   each program begins with a copy of ours.)  */
+		if (t.size > size)
+			r = room (size = 2 * t.size);
 		memcpy (r, &t, sizeof t);
 		read_all (control, (char *) r + sizeof t, t.size - sizeof t);
 		start (control, r);
-		call (munmap, r, t.size);
 	}
 }
