@@ -101,13 +101,10 @@ MAKE() {
     if test "$HOSTTYPE" = wasm64
     then
         # Its modules in C are for the world's perl, whom configure asks how
-        # to build one, and to load it.
-        export configure_runs=yes
-        perl=(
-            PERL=/sysroot/sw/perl/bin/perl
-            PERL_EXT_CC="cc -I$core"
-            PERL_EXT_LDFLAGS=-L$core
-        )
+        # to build one, and to load it.  perl's headers and library are, by
+        # its own word, where x86_64's are now.
+        export configure_runs=yes MAKEFLAGS=perl_conf_CPPFLAGS=-I$core
+        perl=(PERL=/sysroot/sw/perl/bin/perl PERL_EXT_LDFLAGS=-L$core)
     fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/texinfo \
