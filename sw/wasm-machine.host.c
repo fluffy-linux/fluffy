@@ -52,7 +52,7 @@ enum {
 	Tmknod = 18, Treadlink = 22, Tgetattr = 24, Tsetattr = 26,
 	Txattrwalk = 30, Txattrcreate = 32, Treaddir = 40, Tfsync = 50,
 	Tlock = 52, Tgetlock = 54, Tlink = 70, Tmkdir = 72, Trenameat = 74,
-	Tunlinkat = 76, Tversion = 100, Tattach = 104, Tflush = 108,
+	Tunlinkat = 76, Tlseek = 80, Tversion = 100, Tattach = 104, Tflush = 108,
 	Twalk = 110, Tread = 116, Twrite = 118, Tclunk = 120
 };
 
@@ -594,6 +594,23 @@ static int read_directory (struct file *f)
 	return 0;
 }
 
+/* Where the next data, or the next hole, begins.  (Our own question: with it a
+   program steps over a hole that it would read for hours.  Asked by an open
+   file of its own, as F's may be the program's starter's, too.)  */
+static int seek (struct file *f)
+{
+	off_t offset = get (8);
+	int whence = get (4), fd = open (by_number (f->path), O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return -EOPNOTSUPP;
+	offset = lseek (fd, offset, whence);
+	int e = offset < 0 ? -errno : 0;
+	close (fd);
+	put (offset, 8);
+	return e;
+}
+
 /* NAME's value, or without a name the list of all names, becomes the file
    number N, to be read.  */
 static int read_attribute (struct file *f)
@@ -797,6 +814,8 @@ static int serve (uint8_t type, uint16_t tag)
 		put (0, 8);
 		put (v.f_namelen, 4);
 		return 0;
+	case Tlseek:
+		return seek (f);
 	case Tfsync:
 		/* It is written: the kernel here has it.  */
 		return 0;
