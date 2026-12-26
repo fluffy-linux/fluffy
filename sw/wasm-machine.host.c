@@ -73,8 +73,7 @@ struct start {
 	bool told;			/* the machine knows it */
 	int fds, fd[FILES];		/* its open files, -1: given away; */
 	int path[FILES];		/* their places, O_PATH */
-	/* Where one stands, by what was written there without a jump.  */
-	int64_t next_byte[FILES];
+	int64_t next_byte[FILES];	/* next_byte (), below */
 };
 static struct start *starts;
 static uint32_t last_id;
@@ -83,6 +82,7 @@ static uint32_t last_id;
    once opened, by its open file.  */
 struct file {
 	int path, io;			/* O_PATH; -1 */
+	int64_t next_byte;		/* next_byte (), below */
 	bool fifo;			/* others are at its other end */
 	uint32_t start, index;		/* START's file INDEX (0: none) */
 	/* Or an extended attribute's value, SIZE bytes: read, or to be written
@@ -667,11 +667,19 @@ static int read_attribute (struct file *f)
 	return 0;
 }
 
+/* Where the next write to F begins for the machine if it only goes on.  Then it
+   goes to where the open file here stands: which others may have, too, and write
+   to in turn (make -j's output; what a program and those that it starts say).  */
+static int64_t *next_byte (struct file *f)
+{
+	struct start *s = f->start ? start_of (f->start) : NULL;
+	return s ? &s->next_byte[f->index] : &f->next_byte;
+}
+
 static int write_file (uint8_t type, uint16_t tag, uint32_t n, struct file *f)
 {
 	off_t offset = get (8);
 	uint32_t count = get (4);
-	struct start *s;
 	ssize_t k;
 
 	if (in + count > in_end)
@@ -687,13 +695,10 @@ static int write_file (uint8_t type, uint16_t tag, uint32_t n, struct file *f)
 		return -EBADF;
 	if (f->fifo)
 		return fifo (type, tag, n, f->io, 0, in, count);
-	s = f->start ? start_of (f->start) : NULL;
-	if (s && (s->next_byte[f->index] == offset || s->run->file[f->index].flags & O_APPEND)) {
-		/* It writes on where it stands: so where the open file stands,
-		   which other programs may have, too (make -j's output).  */
+	if (*next_byte (f) == offset || fcntl (f->io, F_GETFL) & O_APPEND) {
 		k = write (f->io, in, count);
 		if (k > 0)
-			s->next_byte[f->index] = offset + k;
+			*next_byte (f) = offset + k;
 	} else
 		k = pwrite (f->io, in, count, offset);
 	if (k < 0)
@@ -1106,8 +1111,11 @@ static void say_ended (struct back *b)
 	if (b->told)
 		return;
 	b->told = true;
+	/* (Where it has read to.  What it has written the machine needs not to
+	   know: next_byte ().)  */
 	for (int i = 0; i < FILES; i++) {
-		e.position[i] = lseek (b->file[i], 0, SEEK_CUR);
+		int flags = fcntl (b->file[i], F_GETFL);
+		e.position[i] = (flags & O_ACCMODE) == O_RDONLY ? lseek (b->file[i], 0, SEEK_CUR) : -1;
 		if (b->file[i] >= 0)
 			close (b->file[i]);
 		b->file[i] = -1;
@@ -1215,26 +1223,36 @@ static int new_carry (struct back *b, uint32_t i, int flags)
 	return p[!ours];
 }
 
-/* The sandbox's file WHICH, as the machine has it open with FLAGS, for a program
-   that has the open files HAS already, N of them, and is to get no two for one.
-   A device, which the machine opens without us, is opened here.  */
-static int sandbox_file (uint64_t which, int flags, uint32_t *has, uint32_t n)
+/* The sandbox's file WHICH, as the machine has it open with FLAGS and stands
+   there at POSITION, for a program that has the open files HAS already, N of
+   them, and is to get no two for one.  Of several best one that stands there
+   here, too.  A device, which the machine opens without us, is opened here.  */
+static int sandbox_file (uint64_t which, int flags, int64_t position, uint32_t *has, uint32_t n)
 {
+	uint32_t found = files_room;
 	struct stat s;
 
-	for (has[n] = 0; has[n] < files_room; has[n]++) {
-		struct file *f = files[has[n]];
-		uint32_t i = 0;
-		if (!f || fstat (f->path, &s) || number (s.st_dev, s.st_ino) != which)
+	for (uint32_t k = 0; k < files_room; k++) {
+		struct file *f = files[k];
+		bool taken = !f || fstat (f->path, &s) || number (s.st_dev, s.st_ino) != which;
+		for (uint32_t i = 0; i < n; i++)
+			taken |= has[i] == k;
+		if (taken)
 			continue;
 		if (S_ISCHR (s.st_mode) && f->io < 0)
 			return open (by_number (f->path), flags & O_ACCMODE | O_CLOEXEC);
-		while (has[i] != has[n])
-			i++;
-		if (i == n && f->io >= 0 && !((fcntl (f->io, F_GETFL) ^ flags) & O_ACCMODE))
-			return fcntl (f->io, F_DUPFD_CLOEXEC, 0);
+		if (f->io < 0 || (fcntl (f->io, F_GETFL) ^ flags) & O_ACCMODE)
+			continue;
+		if (found == files_room || *next_byte (f) == position)
+			found = k;
 	}
-	return -1;
+	if (found == files_room)
+		return -1;
+	struct file *f = files[found];
+	has[n] = found;
+	if (position >= 0 && position != *next_byte (f))
+		*next_byte (f) = lseek (f->io, position, SEEK_SET);
+	return fcntl (f->io, F_DUPFD_CLOEXEC, 0);
 }
 
 /* In the child, which still has our memory: system calls, and little else.
@@ -1306,11 +1324,9 @@ static void start_back (struct back *b)
 		else if (r->file[i].which == CARRIED)
 			file[i] = new_carry (b, i, flags);
 		else
-			file[i] = b->file[i] = sandbox_file (r->file[i].which, flags, has, i);
+			file[i] = b->file[i] = sandbox_file (r->file[i].which, flags, r->file[i].position, has, i);
 		if (file[i] < 0)
 			fprintf (stderr, "machine: %s: no open file %d\n", words[0], r->file[i].number);
-		if (r->file[i].position >= 0)
-			lseek (file[i], r->file[i].position, SEEK_SET);
 	}
 	sigfillset (&all);
 	sigprocmask (SIG_SETMASK, &all, &old);

@@ -500,9 +500,12 @@ static void end_as (struct run *r, struct stream *streams, const struct ended *e
 	bool more = false;
 
 	for (uint32_t n = 0; n < r->files; n++) {
+		int fd = r->file[n].number;
 		more |= streams[2 * n + 1].fd >= 0;
-		if (e->position[n] >= 0)
-			call (lseek, r->file[n].number, e->position[n], SEEK_SET);
+		/* (What it has read.  But others here have the open file, too,
+		   and may have read on.)  */
+		if (e->position[n] >= 0 && call (lseek, fd, 0, SEEK_CUR) == r->file[n].position)
+			call (lseek, fd, e->position[n], SEEK_SET);
 	}
 	if (more && !call (clone, SIGCHLD, 0, 0, 0, 0)) {
 		for (uint32_t n = 0; n < r->files; n++) {
