@@ -87,6 +87,21 @@ TOOLS=(
     zig
 )
 
+# machine_wait: what runs the world's programs in a phase's sandbox:
+# Unkernel, the machine they are for, under Node, beside the phase and as
+# its user (sw/wasm-toolchain's run/wasm-machine.mjs).  This PC's kernel starts
+# such a program by run/wasm-binfmt (swbuild's sandbox_binfmt), which hands
+# it to the machine, with its open files, and ends as it ends.  The machine
+# sees the sandbox's files, but at its /sw the packages that the phase
+# links with (/var/sw/sysroot).  Here only waits what becomes the machine
+# with the first program, since most phases start none; it ends with this
+# shell.
+machine_wait() {
+    local fd run="/sw/$TOOLCHAIN/run"
+    exec {fd}< <(exec "$run/wasm-wait" "$run/node" "$run/wasm-machine.mjs" < /dev/null)
+    read -r _ <&"$fd"
+}
+
 # SWBUILD_ENV: a phase's environment, beside the build tool's (/sw's tools
 # in PATH): the target's compiler and its tools by the plain names, as
 # makefiles say them and as installed files keep them (python's, ncurses'
@@ -126,5 +141,10 @@ SWBUILD_ENV() {
                 *) printf '%s\n' "$line" ;;
             esac
         done < /sw/gobject-introspection/lib/pkgconfig/$pc > /tmp/$pc
+    fi
+    # (In a phase alone: where swbuild makes an image there is no toolchain.)
+    if test -x "/sw/$TOOLCHAIN/run/wasm-wait"
+    then
+        machine_wait
     fi
 }
