@@ -220,7 +220,15 @@ INSTALL() {
     install -vm755 $(udev_helpers)                 $d/lib/udev/
     install -vm644 ../network/99-default.link      $d/lib/udev/network/
 
-    ./systemd-hwdb --usr --root=$DESTDIR update
+    # The database has all of its sources: by itself it leaves out one that
+    # it can't read (--strict ends with an error), and only warns about a line
+    # that it doesn't understand.  Then it is asked for one entry each of
+    # three sources: USB's names, PCI's, and the keys of keyboards.
+    ./systemd-hwdb --strict --usr --root=$DESTDIR update 2>&1 | tee hwdb.log
+    test ! -s hwdb.log
+    ./systemd-hwdb --root=$DESTDIR query usb:v046D | grep Logitech
+    ./systemd-hwdb --root=$DESTDIR query pci:v00008086 | grep Intel
+    ./systemd-hwdb --root=$DESTDIR query evdev:atkbd:dmi:bvn:bvr:bd:svnDell:pn: | grep playpause
 
     # The groups of LFS's /etc/group that device nodes are given (udev's
     # rules name most), with the IDs the systemd package gave them.

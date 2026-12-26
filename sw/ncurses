@@ -97,6 +97,13 @@ CHECK() {
     # Only progs/: the top-level check also builds ncurses/ test drivers
     # (hardscroll, hashmap) that need --with-trace and fail to compile here.
     make -j$(nproc) -C progs check
+    # Wide characters and extended colours are in the library: configure
+    # leaves them out without an error where it guesses wrong, and then no
+    # terminal has more than 32767 colours.
+    mkdir -p terminfo
+    export LD_LIBRARY_PATH=lib
+    progs/tic -x -o terminfo -e xterm-direct misc/terminfo.src
+    test "$(TERMINFO=$PWD/terminfo progs/tput -T xterm-direct colors)" = 16777216
 }
 
 INSTALL() {
