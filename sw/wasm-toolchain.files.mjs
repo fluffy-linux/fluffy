@@ -15,7 +15,9 @@ export function reopen(f) { f.host = fs.openSync(f.path, f.flags & 0o2003); }
 /** The answer to a system call, or undefined if it isn't one of these. */
 export function files(m, p, c) {
 	const [a, b, d, e, g] = c.a, q = p.leader, view = () => new DataView(p.memory.buffer), u8 = (at, n) => new Uint8Array(p.memory.buffer, Number(at), Number(n)), fd = (n) => p.fds[Number(n)], now = () => Number(m.host.now());
-	const from = (dir) => dir === CWD ? q.cwd : fd(dir)?.path ?? "/", path = (dir, at) => m.host.rooted(resolve(from(dir), cstring(p, at))), put = (at, text) => { u8(at, text.length).set(text); return BigInt(text.length); };
+	const from = (dir) => dir === CWD ? q.cwd : fd(dir)?.path ?? "/", path = (dir, at) => named(resolve(from(dir), cstring(p, at))), put = (at, text) => { u8(at, text.length).set(text); return BigInt(text.length); };
+	// /proc/self/fd/N and /dev/fd/N are the process's own files, not Node's: a file by its number here.  (A pipe between programs has none.)
+	const OWN = /^\/(?:proc\/(?:thread-)?self|dev)\/fd\/(\d+)(?=\/|$)/, named = (name) => m.host.rooted(name.replace(OWN, (all, n) => fd(n)?.host !== undefined ? `/proc/self/fd/${fd(n).host}` : all));
 	switch (c.nr) {
 	case NATIVE: return native(m, p, c);
 	case 33: { const mode = Number(d), name = path(a, b); if ((mode & 0o170000) === 0o10000) { const s = spawnSync("mkfifo", ["-m", (mode & 0o777 & ~q.mask).toString(8), name]); return s.status ? -17n : 0n; } if (mode & 0o170000 && (mode & 0o170000) !== 0o100000) return E.PERM; return ok(() => fs.closeSync(fs.openSync(name, "wx", mode & 0o777 & ~q.mask))); }	// mknodat
@@ -30,12 +32,12 @@ export function files(m, p, c) {
 	case 50: return ok(() => { q.cwd = fd(a).path; });
 	case 52: return ok(() => fs.fchmodSync(fd(a).host, Number(b)));
 	case 53: return ok(() => fs.chmodSync(path(a, b), Number(d)));
-	case 56: { // openat; /dev/fd/N is the process's own
-		const name = path(a, b), own = name.match(/^\/dev\/(?:fd\/(\d+)|std(in|out|err))$/), flags = Number(d), x = !!(d & 0o2000000n);
-		if (own) { const f = fd(own[1] ?? { in: 0, out: 1, err: 2 }[own[2]]); return f ? BigInt(m.put(p, f, -1, x)) : E.NOENT; }
+	case 56: { // openat; one of the process's own files is opened anew, a pipe or a terminal is the same again
+		const given = resolve(from(a), cstring(p, b)).replace(/^\/dev\/std(in|out|err)$/, (all, n) => `/dev/fd/${{ in: 0, out: 1, err: 2 }[n]}`), own = given.match(OWN), old = own?.[0] === given ? fd(own[1]) : null, name = named(given), flags = Number(d), x = !!(d & 0o2000000n);
+		if (own && !fd(own[1])) return E.NOENT; if (old && !old.path) return BigInt(m.put(p, old, -1, x));
 		if (name === "/dev/tty") return E.NXIO;
 		if (flags & 0o20000000) return -95n;	// O_TMPFILE, which not every file system has: who asks for it can do without
-		let host; const r = ok(() => { host = fs.openSync(name, flags & 0o3703 | (flags & 0o40000 && 0o200000), Number(e) & ~q.mask); }); return r || BigInt(m.put(p, { host, path: name, at: 0, flags }, -1, x));	// (arm64 has other numbers for O_DIRECTORY)
+		let host; const r = ok(() => { host = fs.openSync(name, flags & 0o3703 | (flags & 0o40000 && 0o200000), Number(e) & ~q.mask); }); return r || BigInt(m.put(p, { host, path: old?.path ?? name, at: 0, flags }, -1, x));	// (arm64 has other numbers for O_DIRECTORY)
 	}
 	case 61: { // getdents64
 		const f = fd(a); if (!f?.path) return E.NOTDIR; try { f.list ??= [".", "..", ...fs.readdirSync(f.path)]; } catch (x) { return error(x); }
@@ -69,11 +71,11 @@ export function files(m, p, c) {
 	}
 	try { return put(d, Buffer.from(fs.readlinkSync(path(a, b))).subarray(0, Number(e))); } catch (x) { return error(x); }	// readlinkat
 	case 79: case 80: { // fstatat, fstat
-		let s; const name = c.nr === 79 ? cstring(p, b) : "", f = fd(a), r = ok(() => { s = name ? (e & NOFOLLOW ? fs.lstatSync : fs.statSync)(m.host.rooted(resolve(from(a), name)).replace(/^\/dev\/fd\/(\d+)$/, (all, n) => fd(n)?.path ?? all), big) : f?.host !== undefined ? fs.fstatSync(f.host, big) : null; });
+		let s; const name = c.nr === 79 ? cstring(p, b) : "", f = fd(a), r = ok(() => { s = name ? (e & NOFOLLOW ? fs.lstatSync : fs.statSync)(named(resolve(from(a), name)), big) : f?.host !== undefined ? fs.fstatSync(f.host, big) : null; });
 		if (name && !(c.nr === 80) && r) return r; if (!name && c.nr === 79 && !(e & EMPTY_PATH)) return E.NOENT; if (!s) return; putStat(p, c.nr === 80 ? b : d, s); return 0n;
 	}
 	case 291: { // statx: the same in another form
-		let s; const name = cstring(p, b), f = fd(a), r = ok(() => { s = name ? (d & NOFOLLOW ? fs.lstatSync : fs.statSync)(m.host.rooted(resolve(from(a), name)).replace(/^\/dev\/fd\/(\d+)$/, (all, n) => fd(n)?.path ?? all), big) : f?.host !== undefined ? fs.fstatSync(f.host, big) : null; });
+		let s; const name = cstring(p, b), f = fd(a), r = ok(() => { s = name ? (d & NOFOLLOW ? fs.lstatSync : fs.statSync)(named(resolve(from(a), name)), big) : f?.host !== undefined ? fs.fstatSync(f.host, big) : null; });
 		if (r) return r; if (!name && (!(d & EMPTY_PATH) || !f)) return name === "" && f ? E.NOENT : E.BADF; const v = view(), at = Number(g); u8(at, 256).fill(0); s ??= { mode: f.pipe ? 0o10600n : 0o20600n };
 		const w = (o, x) => v.setUint32(at + o, Number(x ?? 0), true), q = (o, x) => v.setBigUint64(at + o, BigInt(x ?? 0), true), t = (o, ns) => { q(o, (ns ?? 0n) / 1000000000n); w(o + 8, (ns ?? 0n) % 1000000000n); }, dev = (o, x = 0n) => { w(o, x >> 8n & 0xfffn); w(o + 4, x & 0xffn | x >> 12n & 0xfff00n); };
 		w(0, 0x1fff); w(4, s.blksize ?? 4096); w(16, s.nlink ?? 1); w(20, s.uid); w(24, s.gid); v.setUint16(at + 28, Number(s.mode), true); q(32, s.ino); q(40, s.size); q(48, s.blocks); t(64, s.atimeNs); t(80, s.birthtimeNs); t(96, s.ctimeNs); t(112, s.mtimeNs); dev(128, s.rdev); dev(136, s.dev); q(144, s.dev); return 0n;	// (The mount's number, for which the file system's stands here: systemd wants one.)
