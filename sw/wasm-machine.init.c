@@ -30,10 +30,10 @@ enum {
 	SYS_mkdirat = 34, SYS_symlinkat = 36, SYS_mount = 40, SYS_chdir = 49,
 	SYS_chroot = 51, SYS_openat = 56, SYS_close = 57, SYS_lseek = 62,
 	SYS_read = 63, SYS_write = 64, SYS_pread64 = 67, SYS_pwrite64 = 68,
-	SYS_ppoll = 73, SYS_signalfd4 = 74,
-	SYS_exit_group = 94, SYS_kill = 129, SYS_rt_sigaction = 134,
-	SYS_rt_sigprocmask = 135, SYS_reboot = 142, SYS_setresuid = 147,
-	SYS_setresgid = 149, SYS_setgroups = 159, SYS_sethostname = 161,
+	SYS_ppoll = 73, SYS_signalfd4 = 74, SYS_exit_group = 94,
+	SYS_kill = 129, SYS_rt_sigaction = 134, SYS_rt_sigprocmask = 135,
+	SYS_reboot = 142, SYS_setresuid = 147, SYS_setresgid = 149,
+	SYS_setsid = 157, SYS_setgroups = 159, SYS_sethostname = 161,
 	SYS_umask = 166, SYS_getpid = 172, SYS_geteuid = 175,
 	SYS_getegid = 177, SYS_socket = 198, SYS_connect = 203,
 	SYS_shutdown = 210, SYS_munmap = 215, SYS_clone = 220,
@@ -42,18 +42,18 @@ enum {
 };
 
 enum {
-	SIGPIPE = 13, SIGCHLD = 17, SIG_BLOCK = 0, SIG_SETMASK = 2, WNOHANG = 1,
-	POLLIN = 1, POLLOUT = 4, SEEK_SET = 0, SEEK_CUR = 1, O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2,
-	O_ACCMODE = 3, O_APPEND = 02000, O_CLOEXEC = 02000000, F_SETFD = 2,
-	F_GETFL = 3, FD_CLOEXEC = 1, F_DUPFD_CLOEXEC = 1030, AT_FDCWD = -100,
+	SIGPIPE = 13, SIGCHLD = 17, SIG_BLOCK = 0, SIG_SETMASK = 2,
+	WNOHANG = 1, POLLIN = 1, POLLOUT = 4, SEEK_SET = 0, SEEK_CUR = 1,
+	O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_ACCMODE = 3,
+	O_APPEND = 02000, O_CLOEXEC = 02000000, F_SETFD = 2, F_GETFL = 3,
+	FD_CLOEXEC = 1, F_DUPFD_CLOEXEC = 1030, AT_FDCWD = -100,
 	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, SHUT_RD = 0, SHUT_WR = 1,
-	OPEN_TREE_CLONE = 1,
-	MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1, MS_NOSUID = 2,
-	MS_NODEV = 4, MS_REMOUNT = 32, MS_BIND = 4096, MS_MOVE = 8192,
-	PROT_READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x22, AF_INET = 2,
-	AF_VSOCK = 40, VMADDR_CID_HOST = 2, SOCK_STREAM = 1, SOCK_DGRAM = 2,
-	SOCK_CLOEXEC = O_CLOEXEC, SIOCSIFFLAGS = 0x8914, IFF_UP = 1,
-	LINUX_REBOOT_CMD_POWER_OFF = 0x4321fedc
+	OPEN_TREE_CLONE = 1, MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1,
+	MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, MS_BIND = 4096,
+	MS_MOVE = 8192, PROT_READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x22,
+	AF_INET = 2, AF_VSOCK = 40, VMADDR_CID_HOST = 2, SOCK_STREAM = 1,
+	SOCK_DGRAM = 2, SOCK_CLOEXEC = O_CLOEXEC, SIOCSIFFLAGS = 0x8914,
+	IFF_UP = 1, LINUX_REBOOT_CMD_POWER_OFF = 0x4321fedc
 };
 
 #define PROGRAMS 1024		/* so many run at once, at most */
@@ -112,14 +112,11 @@ static void say (const char *format, long a, long b)
 	call (write, 2, line, length (line));
 }
 
-/* What must work, or there is no machine; no program, if we are not the first.
-   */
+/* What must work, or there is no machine, or no program.  */
 static long must (long result, const char *what)
 {
 	if (result < 0) {
 		say ("machine: $: error %\n", (long) what, -result);
-		if (call (getpid) == 1)
-			call (reboot, 0xfee1dead, 672274793, LINUX_REBOOT_CMD_POWER_OFF);
 		call (exit_group, 126);
 	}
 	return result;
@@ -597,7 +594,7 @@ static void bring_back (const char *first, uint32_t count, const char **variable
    its name.  */
 void _start (long *stack)
 {
-	uint64_t child = 1 << (SIGCHLD - 1);
+	const uint64_t child = 1 << (SIGCHLD - 1), all = -1;
 	struct { int fd; short events, revents; } wait[2];
 	char ignored[128];
 	int control, status;
@@ -610,7 +607,17 @@ void _start (long *stack)
 	for (int i = 0; i < 3; i++)
 		call (fcntl, i, F_SETFD, FD_CLOEXEC);
 	make_machine ();
-	call (rt_sigprocmask, SIG_BLOCK, &child, 0, 8);
+	/* Number 1 only waits, for all whose parents have ended.  The programs'
+	   parent is another: some end when they find 1 there, as if theirs were
+	   gone (curl's test servers).  */
+	pid = must (call (clone, SIGCHLD, 0, 0, 0, 0), "a second process");
+	if (pid) {
+		while (call (wait4, -1, 0, 0, 0) != pid)
+			;
+		call (reboot, 0xfee1dead, 672274793, LINUX_REBOOT_CMD_POWER_OFF);
+	}
+	call (setsid);
+	call (rt_sigprocmask, SIG_BLOCK, &all, 0, 8);
 	wait[1].fd = call (signalfd4, -1, &child, 8, O_CLOEXEC);
 	wait[0].fd = control = call_host (PORT_CONTROL);
 	wait[0].events = wait[1].events = POLLIN;
