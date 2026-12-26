@@ -1,0 +1,23 @@
+# The tests of sw/openssl on wasm64, whose programs run in a machine beside the
+# check (sw/wasm-build): all but these.
+wasm_fail=(
+    # wants IPv6, which the machine's kernel (sw/unkernel) doesn't have
+    test_bio_dgram
+    # perl stands between openssl's client and server, and changes what they
+    # say: it is this PC's, and the machine has a network of its own
+    test_certtypeext test_comp test_expected_rpk test_key_share
+    test_npn test_renegotiation test_sslcbcpadding test_sslcertstatus
+    test_sslextension test_sslmessages test_sslrecords
+    test_sslsessiontick test_sslsigalgs test_sslsignature
+    test_sslskewith0p test_sslversions test_sslvertol test_tls13alerts
+    test_tls13certcomp test_tls13cookie test_tls13downgrade
+    test_tls13hrr test_tls13kexmodes test_tls13messages test_tls13psk
+    test_tlsextms
+)
+
+CHECK() {
+    config_shell
+    # (The others that want IPv6 let perl look for it, and find this PC's.)
+    sed -i 's/^my $have_IPv6 = -1;/my $have_IPv6 = 0;/' util/perl/OpenSSL/Test/Utils.pm
+    HARNESS_JOBS=$(nproc) make -j$(nproc) test TESTS="alltests ${wasm_fail[*]/#/-}"
+}
