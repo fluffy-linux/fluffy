@@ -20,6 +20,12 @@ ARCHIVES=(
     6ace5e96ab6d81aee8c9ba74bb1d912b04bdacad https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # perl is no mere tool here: its headers, and what it knows of itself.
+    TOOLS=("${TOOLS[@]/perl/}")
+fi
+
 NEEDS=(
     bash
     glibc
@@ -91,10 +97,24 @@ source lang.common
 # /etc: what the administrator sets for texi2any (/etc/texinfo).
 MAKE() {
     config_shell
+    local perl=() core=/sysroot/sw/perl/lib/perl5/5.44/core_perl/CORE
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Its modules in C are for the world's perl, whom configure asks how
+        # to build one, and to load it.
+        export configure_runs=yes
+        perl=(
+            PERL=/sysroot/sw/perl/bin/perl
+            PERL_EXT_CC="cc -I$core"
+            PERL_EXT_LDFLAGS=-L$core
+        )
+    fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/texinfo \
-        --sysconfdir=/etc
-    make -j$(nproc) $NO_DOCS
+        --sysconfdir=/etc \
+        "${perl[@]}"
+    # (perl by the name that its scripts start with.)
+    make -j$(nproc) $NO_DOCS PERL=/sw/perl/bin/perl
 }
 
 # No documentation: the man pages (help2man's and pod2man's) are left out of every make.

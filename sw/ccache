@@ -82,8 +82,15 @@ source drop.common
 MAKE() {
     config_shell
     sed -i 's|#!/bin/sh|#!/sw/bash/bin/sh|' unittest/test_hashutil.cpp test/run test/suites/*.bash
+    local wasm=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Without its index of inodes, a file that all running ccaches map
+        # and write: each has a copy of its own there.
+        wasm=(-DHAVE_SYS_MMAN_H=0)
+    fi
     # /etc: the administrator's settings, /etc/ccache.conf.
-    ccache_configure -DDOCTEST_INCLUDE_DIR=$PWD/../doctest -DCMAKE_INSTALL_SYSCONFDIR=/etc
+    ccache_configure -DDOCTEST_INCLUDE_DIR=$PWD/../doctest -DCMAKE_INSTALL_SYSCONFDIR=/etc "${wasm[@]}"
     make -C build -j$(nproc)
     ccache_name
 }

@@ -20,6 +20,12 @@ ARCHIVES=(
     442a76e696bdcdeb2bd19de32e7c59696b0b87e3 https://github.com/fluffy-linux/bison.git#refs/heads/fluffy/v$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # gettext is no mere tool here: bison links its libtextstyle.
+    TOOLS=("${TOOLS[@]/gettext/}")
+fi
+
 # gettext: bison links its libtextstyle, as LFS's (built after gettext)
 # does, for --color.
 NEEDS=(
@@ -95,6 +101,11 @@ source lang.common
 
 MAKE() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Its manual asks the new bison for its options: it runs here.
+        export configure_runs=yes
+    fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/bison \
         --docdir=/sw/bison/share/doc/bison-$VERSION \
