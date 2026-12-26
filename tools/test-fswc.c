@@ -207,7 +207,7 @@ resolve_self_exe (const char *argv0, char *buf, size_t buf_sz)
 static void
 write_tiny_exit0_exe (const char *path)
 {
-#if defined (__linux__) && (defined (__x86_64__) || defined (__aarch64__))
+#if defined (__linux__) && defined (__x86_64__)
   struct
   {
     Elf64_Ehdr ehdr;
@@ -230,15 +230,9 @@ write_tiny_exit0_exe (const char *path)
   img.ehdr.e_ehsize = sizeof (Elf64_Ehdr);
   img.ehdr.e_phentsize = sizeof (Elf64_Phdr);
   img.ehdr.e_phnum = 1;
-# if defined (__x86_64__)
   img.ehdr.e_machine = EM_X86_64;
   static const uint8_t stub[] =
     { 0x31, 0xff, 0xb8, 0x3c, 0x00, 0x00, 0x00, 0x0f, 0x05 };
-# elif defined (__aarch64__)
-  img.ehdr.e_machine = EM_AARCH64;
-  static const uint8_t stub[] =
-    { 0x00, 0x00, 0x80, 0xd2, 0xa8, 0x0b, 0x80, 0xd2, 0x01, 0x00, 0x00, 0xd4 };
-# endif
   memcpy (img.code, stub, sizeof (stub));
   size_t total = offsetof (__typeof__ (img), code) + sizeof (stub);
   img.phdr.p_type = PT_LOAD;

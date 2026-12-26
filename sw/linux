@@ -2,28 +2,6 @@ source fluffy-build
 
 VERSION=7.4
 
-# The kernel's configuration: the kernel's own defconfig for the
-# architecture with Fluffy's needs on top, each line saying what needs it,
-# config-$VERSION (both architectures') and config-$VERSION-ARCH (the
-# user, 2026-12-14: "redo make defconfig on x64/arm64 preserving our
-# needs (btrfs integrated, squashfs integrated, zstd...)"): made here at
-# every build, so it follows defconfig, and nothing else of it is
-# Fluffy's to keep.  And the image it boots, per architecture.
-case "$HOSTTYPE" in
-x86_64)
-    config=(d1d7caf6bcaa07a44b9922c2bc2b063076ff9d94cd95c23dbea8191a4d5a7f0f file://config-$VERSION-x86_64)
-    defconfig=arch/x86/configs/x86_64_defconfig
-    image=bzImage # make's target, and its file in arch/x86/boot
-    image_dir=arch/x86/boot
-    ;;
-aarch64)
-    config=(306c182a76b8cb25e83b894e8fc934fabf7d9d5f797eca57ee4fa2afdddb2669 file://config-$VERSION-aarch64)
-    defconfig=arch/arm64/configs/defconfig
-    image=Image # uncompressed, as grub's arm64 linux command boots it
-    image_dir=arch/arm64/boot
-    ;;
-esac
-
 # Built straight from Fluffy's branch (our commits on upstream's v7.4
 # tag): swbuild fetches the pinned commit with git.  Not LFS 13.1's
 # 7.1.8: 7.1 is past its end of life upstream.  It is the version, and the
@@ -31,16 +9,18 @@ esac
 # should keep the kernels in sync just for sanity's sake"; 2026-12-14: "we
 # might as well bump kernel headers if we're bumping the kernel"; NOTES,
 # "The kernel: Unkernel's version, not LFS's").
+# And its configuration, config-$VERSION: Fluffy's needs, each line saying
+# what needs it, on top of the kernel's own x86_64_defconfig (the user,
+# 2026-12-14: "redo make defconfig ... preserving our needs (btrfs
+# integrated, squashfs integrated, zstd...)"); put together at every
+# build, so it follows defconfig, and nothing else of it is Fluffy's to
+# keep.
 ARCHIVES=(
     a0ef94c83cb0712b8c20adc297fc769a9cfee562 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v$VERSION
-    8d86d7a94749d750ef073eb813bd905c2d389d408d1a9eb77cc511bd3829c6a2 file://config-$VERSION
-    "${config[@]}"
+    aab20fd72157024e2ffd6b28a600352eea6e1c8550b6a62bd2d801c5334cfce7 file://config-$VERSION
 )
 
 NEEDS=()
-
-# python builds: aarch64's defconfig has Qualcomm's msm GPU driver, whose
-# register headers a python script generates (drivers/gpu/drm/msm/Makefile).
 
 BUILD_NEEDS=(
     bash
@@ -63,7 +43,6 @@ BUILD_NEEDS=(
     make
     openssl
     perl
-    python
     sed
     tar
     xz
@@ -87,7 +66,7 @@ MAKE() {
     # later lines win; then every line of Fluffy's must be in .config as
     # written (Kconfig drops an option whose dependencies are not met,
     # without a word).
-    cat $defconfig ../config-$VERSION ../config-$VERSION-$HOSTTYPE > ${defconfig%/*}/fluffy_defconfig
+    cat arch/x86/configs/x86_64_defconfig ../config-$VERSION > arch/x86/configs/fluffy_defconfig
     make -j$(nproc) fluffy_defconfig
     local line
     while read -r line
@@ -97,16 +76,16 @@ MAKE() {
             echo "linux: .config lacks $line" >&2
             return 1
         fi
-    done < <(grep -h -E '^CONFIG_|^# CONFIG_.* is not set$' ../config-$VERSION ../config-$VERSION-$HOSTTYPE)
+    done < <(grep -E '^CONFIG_|^# CONFIG_.* is not set$' ../config-$VERSION)
 
-    make -j$(nproc) $image modules
+    make -j$(nproc) bzImage modules
 }
 
 INSTALL() {
     config_shell
     make INSTALL_MOD_PATH=$DESTDIR/sw/linux modules_install
     mkdir -p $DESTDIR/sw/linux/boot
-    cp -v $image_dir/$image $DESTDIR/sw/linux/boot/vmlinuz-$VERSION
+    cp -v arch/x86/boot/bzImage $DESTDIR/sw/linux/boot/vmlinuz-$VERSION
     cp -v System.map $DESTDIR/sw/linux/boot/System.map-$VERSION
     cp -v .config $DESTDIR/sw/linux/boot/config-$VERSION
     # (The kernel's own name for its release: 7.4 is 7.4.0.)

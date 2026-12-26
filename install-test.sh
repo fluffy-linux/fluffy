@@ -65,8 +65,8 @@
 # Environment: SIZE (the image's size, default 16G: world's images too),
 # and boot-test.sh's (MEM, SMP...; GUEST_WAIT is 1800 s here unless
 # given: a guard against a hung guest script alone, which under KVM
-# takes well under a minute, and emulated, as on aarch64's runners,
-# which have no KVM, minutes).
+# takes well under a minute, and emulated, on a host without KVM,
+# minutes).
 set -euo pipefail
 export GUEST_WAIT="${GUEST_WAIT:-1800}"
 
@@ -679,7 +679,7 @@ live() {
         before_ns["$name"]="$(ns "${before[$name]}")"
     done
     # (When each change starts and ends, by the guest's clock: on an
-    # emulated machine, aarch64's runners', they take far longer.)
+    # emulated machine they take far longer.)
     read -r up _ < /proc/uptime
     echo "swctl $*: at ${up} s"
     if ! said="$("$swctl" "$@" 2>&1)"
@@ -729,10 +729,8 @@ tree() {
     local -A name=()
     # PID 1's mounts read once, into a table by device, the first mount
     # of each (image_name's for one path): image_name for each package
-    # read them all again, 320 times with world, and in an emulated
-    # aarch64 guest each whole took minutes (build 362's step 3, against
-    # under a minute on x86_64; 22 s natively for the lookups alone,
-    # 0.08 s so).
+    # would read them all again, 320 times with world, which took 22 s,
+    # not 0.08, and minutes in an emulated guest (build 362's step 3).
     while read -r m src
     do
         if test -z "${name[$m]:-}"
@@ -1460,10 +1458,9 @@ echo "journald $journald through the generations, still taking the ticker's stre
 # (the systemd fork's) leaves a stream's lines in its socket until they
 # are in the journal (MSG_PEEK), so the batch it had written and not yet
 # taken off the socket when it was killed is written again.
-# Each wait is for its condition, up to 120 s: emulated (aarch64's
-# runners), the new journald takes seconds to start and to take the
-# stream back (Buildkite #291: a fixed 1.5 s found no tick after the
-# kill).
+# Each wait is for its condition, up to 120 s: emulated, the new
+# journald takes seconds to start and to take the stream back (Buildkite
+# #291: a fixed 1.5 s found no tick after the kill).
 killed_at="$(< /run/install-test-ticker)"
 kill -KILL "$journald"
 for _ in $(seq 1200)
