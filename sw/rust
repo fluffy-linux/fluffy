@@ -1,5 +1,7 @@
 # Rust: rustc, rustdoc, cargo, clippy and rustfmt.  cbindgen,
-# rust-bindgen, Mesa's NVK and librsvg build with it.
+# rust-bindgen, Mesa's NVK and librsvg build with it.  And its library for
+# wasm64-unknown-linux-gnu beside this machine's: the WebAssembly world's
+# packages are built by it, too (sw/wasm-build).
 source fluffy-build
 
 VERSION=1.97.1
@@ -8,14 +10,14 @@ VERSION=1.97.1
 source rust-stage0.common
 
 # The source from Fluffy's branch (our commits on upstream's 1.97.1 tag:
-# the crates of its Cargo.locks, vendored, and no submodules, which its
-# install step doesn't ask for), and its
-# two submodules that a build uses: cargo, and the standard library's
-# backtrace.
+# the crates of its Cargo.locks, vendored, no submodules, which its
+# install step doesn't ask for, and wasm64-unknown-linux-gnu as one more
+# target), and its two submodules that a build uses: cargo, and the
+# standard library's backtrace, which that target has none of.
 ARCHIVES=(
-    1a20dbd35e545ae908b848031410c40f5e8e384e https://github.com/fluffy-linux/rust.git#refs/heads/fluffy/$VERSION
+    d6db6d3115788ae911174178fc057ec694a45648 https://github.com/fluffy-linux/rust.git#refs/heads/fluffy/$VERSION-wasm64
     f0a8602ed98e350039ecfa453970faa2af68771c https://github.com/fluffy-linux/cargo.git#refs/heads/fluffy/0.98.0 cargo
-    28ec93b503bf0410745bc3d571bf3dc1caac3019 https://github.com/fluffy-linux/backtrace-rs.git backtrace
+    5040a35fad08e7bec022109e64a9a071f1b570ba https://github.com/fluffy-linux/backtrace-rs.git#refs/heads/fluffy/$VERSION-wasm64 backtrace
     "${STAGE0[@]}"
 )
 
@@ -80,9 +82,11 @@ rust_env() {
 # BLFS's configuration, with these differences: the settings that a
 # release tarball's build has by default (profile dist, vendor), said here,
 # for a build from git; the first compiler; what x.py install packs
-# and unpacks again on its way, compressed once and fast; and Rust's own
+# and unpacks again on its way, compressed once and fast; Rust's own
 # versions of the few functions, such as 128-bit division, that a release
-# tarball takes from its copy of LLVM's compiler-rt.
+# tarball takes from its copy of LLVM's compiler-rt; and the second target,
+# whose library is compiled and packed, but not linked, so that it takes
+# nothing of the WebAssembly world to build it.
 MAKE() {
     rust_env
     mv ../cargo src/tools/cargo
@@ -103,6 +107,7 @@ link-shared = true
 
 [build]
 build = "$triple"
+target = ["$triple", "wasm64-unknown-linux-gnu"]
 description = "Fluffy Linux"
 cargo = "$PWD/stage0/bin/cargo"
 rustc = "$PWD/stage0/bin/rustc"
@@ -142,10 +147,11 @@ END
 # library built with debug information; short-ice, which counts frames
 # that link-time optimization folds (BLFS knows both to fail); and
 # static-pie, which links with clang, and Fluffy's clang doesn't know where
-# glibc's startup files are (see llvm).
+# glibc's startup files are (see llvm).  And only this machine's: what is
+# compiled for wasm64-unknown-linux-gnu doesn't run here.
 CHECK() {
     rust_env
-    python3 x.py test --no-fail-fast \
+    python3 x.py test --no-fail-fast --target $triple \
         --exclude src/tools/rust-analyzer \
         --exclude src/rustdoc-json-types \
         --exclude src/tools/tidy \
