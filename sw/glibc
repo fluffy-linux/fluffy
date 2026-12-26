@@ -150,28 +150,95 @@ EOF
 # check otherwise holds back until the rest have finished (in build
 # 182: early 14 minutes, nptl and rt together 9).
 CHECKS=(early-1 early-2 nptl rt)
+if test "$HOSTTYPE" = wasm64
+then
+    # In smaller pieces, two of them the longest directories alone: all
+    # programs of a check run on the one processor of a machine beside it
+    # (sw/wasm-build).
+    CHECKS=(early-{1..8} math stdio-common nptl rt)
+fi
+
+# Tests that no program for wasm64 can pass, each with what it wants.  (Known
+# from 889 of them, run in Unkernel; the others show it when they run.)
+wasm_fail=(
+    # memory that two processes share, or a file that both map: each has
+    # a copy of its own
+    tst-arc4random-fork tst-barrier2 tst-cancel16 tst-cancel7
+    tst-cancelx16 tst-cancelx7 tst-cond12 tst-cond13 tst-cond4 tst-cond6
+    tst-flock2 tst-mmap-offset tst-mqueue3 tst-mqueue5 tst-mutex4
+    tst-mutex9 tst-mutexpi4 tst-mutexpi9 tst-robust-fork tst-rwlock12
+    tst-rwlock4 tst-sem16 tst-sem3 tst-sem4 tst-sem7 tst-sem8 tst-sem9
+    tst-shm tst-signal1 tst-signal2 tst-spin2
+    # getcontext and makecontext: a program has one stack for each
+    # thread, which only the engine can change
+    tst-setcontext10 tst-setcontext2 tst-setcontext3 tst-setcontext4
+    tst-setcontext5 tst-setcontext6 tst-setcontext7 tst-setcontext8
+    tst-setcontext9 tst-swapcontext1 tst-swapcontext2
+    # mlock, mseal, mprotect, madvise: no page tables
+    test-errno tst-mlock2 tst-mseal
+    # servers of FUSE: /dev/fuse takes the pages of its reader, and a
+    # program's memory has none for the kernel
+    tst-copy_file_range-large tst-fchmod-fuse tst-lstat-nofollow
+    # the same library loaded twice (dlmopen): a program has one copy of
+    # its data
+    tst-getrandom2
+    # 2 GiB in a forked child
+    test-bz22786
+    # signalling NaNs: clang leaves x * 1.0 out, and a conversion to
+    # long double doesn't make them quiet
+    basic-test test-ldouble-modf
+    # clang's own <tgmath.h>
+    test-tgmath test-tgmath2
+)
 
 CHECK() {
     config_shell
-    local subdirs d half
-    local -a early=()
+    local subdirs="$1" d i n=0 size
+    local -a early=() wasm=()
     cd build
+    for d in "${CHECKS[@]}"
+    do
+        if [[ "$d" = early-* ]]
+        then
+            n=$(( n + 1 ))
+        fi
+    done
     for d in $(sed -n 's/^sorted-subdirs := //p' sysd-sorted)
     do
-        case "$d" in
-            nptl|htl|rt) ;;
-            *) early+=("$d") ;;
-        esac
+        if [[ " ${CHECKS[*]} htl " != *" $d "* ]]
+        then
+            early+=("$d")
+        fi
     done
     (( ${#early[@]} > 1 ))
-    half=$(( (${#early[@]} + 1) / 2 ))
+    size=$(( (${#early[@]} + n - 1) / n ))
     case "$1" in
-        early-1) subdirs="${early[*]:0:half}" ;;
-        early-2) subdirs="${early[*]:half} ." ;;
+        early-*)
+            i=${1#early-}
+            subdirs="${early[*]:(i - 1) * size:size}"
+            if test $i = $n
+            then
+                subdirs+=" ."
+            fi
+            ;;
         nptl) subdirs='$(filter nptl htl,$(subdirs))' ;;
         rt) subdirs='$(filter rt,$(subdirs))' ;;
     esac
-    if ! TIMEOUTFACTOR=10 make -j$(nproc) check "test-subdirs=$subdirs"
+    if test "$HOSTTYPE" = wasm64
+    then
+        # (Its make files run no test of a cross build; here they can.)
+        wasm=(run-built-tests=yes)
+        for d in "${wasm_fail[@]}"
+        do
+            wasm+=("test-xfail-$d=yes")
+        done
+        # Long doubles are printed by one code for all twelve functions like
+        # printf, and each test of them prints 21,000, of up to 4,933
+        # digits: printf's own six take some twenty minutes, all seventy-two
+        # more hours than a check has.
+        wasm+=("fmt-xprintf-stems=$(echo tst-printf-format-{{p,as,d,f,s,sn,v,vas,vd,vf,vs,vsn}-double,p-ldouble}-{E,e,F,f,G,g})")
+    fi
+    if ! TIMEOUTFACTOR=10 make -j$(nproc) check "test-subdirs=$subdirs" "${wasm[@]}"
     then
         if test -f tests.sum
         then
@@ -196,8 +263,8 @@ INSTALL() {
     # converts characters (gettext's messages, iconv) reads and sorts the
     # text it is made of, gconv-modules, each time it starts: 5 million
     # instructions.  By the iconvconfig just installed, as zic below, as
-    # LFS runs the installed ones; for wasm64, whose programs no machine
-    # here runs, x86_64's: the same glibc's, and they write the same.
+    # LFS runs the installed ones; for wasm64 x86_64's, which are the same
+    # glibc's and write the same, sooner than its own would.
     local bin=$DESTDIR/sw/glibc/bin
     local -a localedef=()
     if test "$HOSTTYPE" = wasm64
