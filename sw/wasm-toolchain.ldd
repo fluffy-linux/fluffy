@@ -2,6 +2,7 @@
 # ldd FILE...: which libraries a file of the WebAssembly world names, as
 # glibc's ldd prints them (that one would run the file): for g-ir-scanner,
 # which asks how a library is called.
+shopt -s nullglob
 for f
 do
     if ! names=$(/sw/wasm-toolchain/bin/objdump -p "$f")
@@ -12,7 +13,8 @@ do
     do
         if test "$tag" = NEEDED
         then
-            printf '\t%s => %s (0x0)\n' "$name" "$(compgen -G "/sysroot/sw/*/lib/$name" | head -n 1)"
+            found=(/sysroot/sw/*/lib/"$name")
+            printf '\t%s => %s (0x0)\n' "$name" "${found[0]-}"
         fi
     done <<< "$names"
 done
