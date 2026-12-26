@@ -138,7 +138,7 @@ recipe_arg() {
 recipe_eval() {
     local back="$PWD" var
     unset -f MAKE CHECK INSTALL SWBUILD_ENV
-    unset SWBUILD
+    unset SWBUILD TOOLCHAIN
     unset KEEP
     # The NAME_NEEDS of every part read so far gone (part_names): a part
     # whose recipe forgot its NEEDS must not find another recipe's.  (An
@@ -150,7 +150,7 @@ recipe_eval() {
     do
         unset "${var}_NEEDS"
     done
-    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() CHECKS=() PARTS=()
+    VERSION="" ARCHIVES=() NEEDS=() BUILD_NEEDS=() CHECKS=() PARTS=() TOOLS=()
     cd "$1"
     builtin source "./$2"
     cd "$back"
@@ -204,7 +204,9 @@ recipe_eval() {
     if test -n "$SWBUILD"
     then
         require_plain_name "$SWBUILD" "invalid package name: $SWBUILD"
-        if declare -F SWBUILD_ENV > /dev/null
+        # (For another architecture, SWBUILD_ENV adds to the tool's: its
+        # TOOLCHAIN's, sw/wasm-build.)
+        if declare -F SWBUILD_ENV > /dev/null && ! test -v TOOLCHAIN
         then
             fatal "$2's build environment names a build tool ($SWBUILD) and defines SWBUILD_ENV: the tool's is the phases'"
         fi
@@ -830,7 +832,7 @@ EOF
 # hold in the root as outside it).  root_enter: chroot, and to the
 # root's /.
 root_mounts() {
-    mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,sw,var/tmp,var/sw,"$checkout"}
+    mkdir -p "$FLUFFY"/{dev,proc,sys,run,etc,tmp,sw,sysroot,var/tmp,var/sw,"$checkout"}
     call mount string:/dev "string:$FLUFFY/dev" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     call mount string:/dev/pts "string:$FLUFFY/dev/pts" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     call mount string:proc "string:$FLUFFY/proc" string:proc ulong:0 "$NULL"
@@ -843,8 +845,17 @@ root_mounts() {
     call mount "string:$checkout" "string:$FLUFFY$checkout" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
     call mount string:/var/sw "string:$FLUFFY/var/sw" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
+# (By pivot_root, not chroot: the kernel makes no user namespace, which
+# sandbox_binfmt needs, for a process in a chroot.  It has no libc wrapper.)
 root_enter() {
-    call chroot "string:$FLUFFY"
+    local pivot_root=155
+    if test "$MACHTYPE" != "${MACHTYPE#aarch64}"
+    then
+        pivot_root=41
+    fi
+    call chdir "string:$FLUFFY"
+    call syscall "long:$pivot_root" string:. string:.
+    call umount2 string:. int:2 # MNT_DETACH: the machine's own tree
     call chdir string:/
 }
 
@@ -1145,12 +1156,70 @@ sandbox_ns() {
 # bash there too (host_bash), as the tree replaced setup's /sw.
 sandbox_tools() {
     sandbox_ns
+    if test -v TOOLCHAIN
+    then
+        sandbox_sysroot
+        local t n
+        local -a names=()
+        local -A lines=()
+        table_load t /var/sw/inputs
+        table_names lines "$t"
+        for n in "$TOOLCHAIN" "$@"
+        do
+            if test -n "${lines[$n]:-}"
+            then
+                names+=("$n")
+            fi
+        done
+        dlcall mnt_free_table "$t"
+        set -- "${names[@]}"
+    fi
     mount_pkgs "$@"
     call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT ))" "$NULL"
     if test -z "$SWBUILD"
     then
         host_bash
     fi
+}
+
+# sandbox_sysroot: for another architecture (TOOLCHAIN), the packages a
+# phase links with (target_inputs) at /sysroot/sw, where the TOOLCHAIN
+# looks for them: swmount's tree, made at /sw and moved there.  It takes
+# the place of the build tool's tree, whose swmount is gone with it: the
+# checkout's own mounts both.
+sandbox_sysroot() {
+    local t
+    swmount_bin="$checkout/work/swmount"
+    table_load t /var/sw/sysroot
+    call mount string:tmpfs string:/sysroot string:tmpfs "ulong:$(( MS_NOSUID | MS_NODEV ))" string:mode=0755
+    make_dirs /sysroot/sw
+    if test -s /var/sw/sysroot
+    then
+        swmount_lines "$swmount_bin" "$t"
+        call mount string:/sw string:/sysroot/sw "$NULL" "ulong:$(( MS_MOVE ))" "$NULL"
+    fi
+    dlcall mnt_free_table "$t"
+    call mount string:none string:/sysroot "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
+}
+
+# sandbox_binfmt: for another architecture, the kernel starts its programs
+# in this sandbox by the TOOLCHAIN's starter, as a build runs some of what
+# it has just made (glibc its localedef): binfmt_misc's list, of which a
+# user namespace has its own (Linux 6.7).  Every id is in it what it is
+# outside, which only a process outside may say: the one started first.
+sandbox_binfmt() {
+    local pid="$BASHPID" fd
+    exec {fd}> >(
+        read -r _
+        echo "0 0 4294967295" > "/proc/$pid/uid_map"
+        echo "0 0 4294967295" > "/proc/$pid/gid_map"
+    )
+    call unshare "int:$(( CLONE_NEWUSER | CLONE_NEWNS ))"
+    echo >&"$fd"
+    exec {fd}>&-
+    wait $!
+    call mount string:binfmt_misc string:/proc/sys/fs/binfmt_misc string:binfmt_misc ulong:0 "$NULL"
+    printf '%s' ":$HOSTTYPE:M::\\x00asm::/sw/$TOOLCHAIN/run/wasm-binfmt:P" > /proc/sys/fs/binfmt_misc/register
 }
 
 # host_bash: the host's bash as /sw/bash/bin/bash, and sh beside it, by
@@ -1203,6 +1272,9 @@ sandbox_env() {
     set +h
     umask 022
     local saved_term="${TERM:-dumb}" var
+    # (HOSTTYPE, given from outside for another architecture's build, is
+    # the recipe's to read, and nobody else's.)
+    export -n HOSTTYPE
     for var in $(compgen -e)
     do
         if [[ "$var" != @(PWD|SHLVL|_) ]]
@@ -1214,7 +1286,9 @@ sandbox_env() {
     if test -n "$SWBUILD"
     then
         tool_env
-    else
+    fi
+    if test -z "$SWBUILD" || test -v TOOLCHAIN
+    then
         SWBUILD_ENV
     fi
 }
@@ -1706,6 +1780,12 @@ phase_mounts() {
     else
         call mount "string:$wd" "string:$dir" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
     fi
+    # The answers for a configure script, by the name recipes give it, are
+    # the target's.
+    if test -v TOOLCHAIN
+    then
+        call mount "string:/sw/$TOOLCHAIN/share/config.site" string:/sw/glibc/share/config.site "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
+    fi
     call mount string:none string:/sw "$NULL" "ulong:$(( MS_BIND | MS_REMOUNT | MS_RDONLY ))" "$NULL"
 }
 
@@ -1733,6 +1813,10 @@ lockdown_exec() (
     sandbox_tools "${BUILD_NEEDS[@]}"
     phase_mounts "$1" "$wd" "$sub"
     sandbox_root "$wd"
+    if test -v TOOLCHAIN
+    then
+        sandbox_binfmt
+    fi
     cd "/work$sub"
     call setgroups ulong:0 "$NULL"
     call setresgid "uint32:$SUDO_GID" "uint32:$SUDO_GID" "uint32:$SUDO_GID"
@@ -1996,7 +2080,7 @@ build_in_root() (
     export PATH='/sw/*/bin'
     # The build tool, a package (its mount point /sw/swbuild, a -passN's
     # too), builds: the checkout's swbuild only got it here.
-    /sw/bash/bin/bash /sw/swbuild/bin/swbuild build-one "$checkout" "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk" "$check_piece"
+    HOSTTYPE="$HOSTTYPE" /sw/bash/bin/bash /sw/swbuild/bin/swbuild build-one "$checkout" "$ci_mode" "$recipe_dir/$pkg" "$progress" "$recipe_chk" "$check_piece"
 )
 
 # check_tree (swbuild check): CHECK on the tree a deferred build left,
@@ -2357,6 +2441,22 @@ format_recipe_mime() {
     then
         printf '%s\n' "${deps[@]}"
     fi
+    # For another architecture, its tools: the tools' world's images.
+    if test -n "$tools_world"
+    then
+        mime_part text/plain tools
+        local -a tools=()
+        local -A lines=()
+        tools_of tools lines "$pkg"
+        for dep in "${tools[@]}"
+        do
+            if ! fs_sum chk "${lines[$dep]}"
+            then
+                fatal "$tools_world: the line of $dep names no image by its sha256"
+            fi
+            printf '%s:%s\r\n' "$dep" "$chk"
+        done
+    fi
     printf -- '--%s--\r\n' "$boundary"
 }
 
@@ -2391,7 +2491,7 @@ format_recipe_mime() {
 # and the build tool's special case.
 plan_native="" native_1="" cross_world="" round_2=""
 declare -a targets=() order=()
-declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_sourced=() pkg_has_check=() pkg_checks=()
+declare -A pkg_dir=() pkg_ver=() pkg_bneeds=() pkg_needs=() pkg_links=() pkg_tools=() pkg_world=() pkg_sourced=() pkg_has_check=() pkg_checks=()
 declare -A pkg_recipe=() pkg_parts=() named_by=()
 declare -A pkg_mounts=() bneeds_mounts=() plan_run=() plan_at=() mount_rank=()
 declare -A pkg_recipe_chk=() pkg_img_chk=() pkg_img_size=() plan_state=() cache_tag=()
@@ -2414,7 +2514,7 @@ with_parts() {
 # there.
 plan_load() {
     local -a targets=() order=() root_nodes=()
-    local -A pkg_dir=() pkg_ver=() pkg_needs=() pkg_bneeds=() pkg_sourced=() pkg_has_check=() pkg_checks=() branch_pin=()
+    local -A pkg_dir=() pkg_ver=() pkg_needs=() pkg_links=() pkg_bneeds=() pkg_tools=() pkg_world=() pkg_sourced=() pkg_has_check=() pkg_checks=() branch_pin=()
     local -A pkg_recipe=() pkg_parts=()
 
     # in_dir PKG DIR: PKG's recipe is DIR/PKG; fatal if it was another's.
@@ -2503,8 +2603,33 @@ plan_load() {
         fi
         pkg_recipe["$pkg_name"]="$pkg_name"
 
-        local -a bneeds=(${SWBUILD:+"$SWBUILD"} "${BUILD_NEEDS[@]}")
+        # What its build mounts: the build tool and its BUILD_NEEDS.  For
+        # another architecture (TOOLCHAIN) that is two trees: these, as
+        # tools, of the tools' world (pkg_tools), and what it links with or
+        # reads, of this build's: the BUILD_NEEDS that aren't TOOLS, and
+        # what those NEED that aren't (pkg_links).
+        if test -n "$tools_world" && ! test -v TOOLCHAIN
+        then
+            fatal "$pkg_name's build environment names no TOOLCHAIN for $HOSTTYPE: --tools is for another architecture's builds"
+        elif test -z "$tools_world" && test -v TOOLCHAIN
+        then
+            fatal "$pkg_name is built for $HOSTTYPE by another architecture's world: --tools FSTAB names it"
+        fi
+        local -a bneeds=(${SWBUILD:+"$SWBUILD"} "${BUILD_NEEDS[@]}") links=("${NEEDS[@]}")
+        if test -v TOOLCHAIN
+        then
+            pkg_tools["$pkg_name"]="${bneeds[*]} $TOOLCHAIN"
+            linked bneeds "$pkg_name" "${BUILD_NEEDS[@]}"
+            linked links "" "${NEEDS[@]}"
+            # (A recipe with no TOOLS is a world's or a system's: it is made
+            # of what it names, and all that those NEED to run.)
+            if (( ${#TOOLS[@]} == 0 ))
+            then
+                pkg_world["$pkg_name"]=1
+            fi
+        fi
         pkg_bneeds["$pkg_name"]="${bneeds[*]}"
+        pkg_links["$pkg_name"]="${links[*]}"
 
         # Its parts, each a package: built as it is, by its build (its
         # BUILD_NEEDS, its VERSION), its NEEDS its own.  A part's name is no
@@ -2526,6 +2651,8 @@ plan_load() {
             pkg_recipe["$p"]="$pkg_name"
             pkg_ver["$p"]="$VERSION"
             pkg_needs["$p"]="${recipe_part_needs[$part]}"
+            linked links "" ${recipe_part_needs[$part]}
+            pkg_links["$p"]="${links[*]}"
             pkg_bneeds["$p"]="${bneeds[*]}"
             pkg_checks["$p"]=""
             pkg_has_check["$p"]=0
@@ -2564,6 +2691,22 @@ plan_load() {
         done
     }
 
+    # linked VAR OWN NAME...: into the array VAR, those NAMEs that aren't
+    # TOOLS alone (none are but for another architecture: sw/wasm-build),
+    # nor OWN: what a package builds with of its own name is a tool.
+    linked() {
+        local -n __ln="$1"
+        local n
+        __ln=()
+        for n in "${@:3}"
+        do
+            if [[ " ${TOOLS[*]} $2 " != *" $n "* ]]
+            then
+                __ln+=("$n")
+            fi
+        done
+    }
+
     # part_owner NAME DIR WHAT: NAME, which names no recipe in DIR, a part
     # of a recipe there (pkg_recipe): of one whose name NAME starts with,
     # then a -, its part the rest (foo-doc, foo's part doc).  Each such
@@ -2595,10 +2738,34 @@ plan_load() {
             load_pkg_meta "$pkg_name"
         fi
         case "$mode" in
-            build) for dep in ${pkg_bneeds[$pkg_name]:-}; do step_deps+=("run:$dep"); done ;;
+            build)
+                if test -z "${pkg_world[$pkg_name]:-}"
+                then
+                    for dep in ${pkg_bneeds[$pkg_name]:-}; do step_deps+=("run:$dep"); done
+                    return 0
+                fi
+                # (NEEDS may loop: glibc's bash.)
+                local -a todo=(${pkg_bneeds[$pkg_name]:-})
+                local -A seen=()
+                while (( ${#todo[@]} > 0 ))
+                do
+                    dep="${todo[0]}" todo=("${todo[@]:1}")
+                    if test -n "${seen[$dep]:-}"
+                    then
+                        continue
+                    fi
+                    seen["$dep"]=1
+                    if test -z "${pkg_recipe[$dep]:-}"
+                    then
+                        load_pkg_meta "$dep"
+                    fi
+                    step_deps+=("build:${pkg_recipe[$dep]}")
+                    todo+=(${pkg_needs[$dep]:-})
+                done
+                ;;
             run)
                 step_deps+=("build:${pkg_recipe[$pkg_name]}")
-                for dep in ${pkg_needs[$pkg_name]:-}; do step_deps+=("run:$dep"); done
+                for dep in ${pkg_links[$pkg_name]:-}; do step_deps+=("run:$dep"); done
                 ;;
             *) fatal "unknown plan mode: $mode" ;;
         esac
@@ -2654,7 +2821,7 @@ plan_load() {
         fi
     done
     with_parts order "${recipes[@]}"
-    declare -p targets order pkg_dir pkg_ver pkg_bneeds pkg_sourced pkg_needs pkg_has_check pkg_checks pkg_recipe pkg_parts
+    declare -p targets order pkg_dir pkg_ver pkg_bneeds pkg_tools pkg_world pkg_sourced pkg_needs pkg_links pkg_has_check pkg_checks pkg_recipe pkg_parts
 }
 
 # plan_pkgs RECIPE...: the plan (plan_load) as globals, with each
@@ -2696,7 +2863,12 @@ plan_mounts() {
     # by plan_needs_step, dfs's step over the plan's NEEDS.
     plan_needs_step() {
         # (Names are plain, checked: split as words, no here-string's pipe.)
-        step_deps=(${pkg_needs[$1]:-})
+        if test -n "$needs_world"
+        then
+            step_deps=(${pkg_needs[$1]:-})
+        else
+            step_deps=(${pkg_links[$1]:-})
+        fi
     }
     run_set() {
         if test -n "${plan_run[$1]+x}"
@@ -2707,8 +2879,14 @@ plan_mounts() {
         dfs -s r plan_needs_step "$1"
         plan_run["$1"]="${r[*]}"
     }
-    # (Packages with the same BUILD_NEEDS mount the same: worked out once.)
-    local key="+${pkg_bneeds[$1]:-}"
+    # (Packages with the same BUILD_NEEDS mount the same: worked out once.
+    # A world's are with all that they NEED, for another architecture.)
+    local needs_world="${pkg_world[$1]:-}"
+    if test -n "$needs_world"
+    then
+        plan_run=()
+    fi
+    local key="$needs_world+${pkg_bneeds[$1]:-}"
     if test -n "${bneeds_mounts[$key]+x}"
     then
         pkg_mounts["$1"]="${bneeds_mounts[$key]}"
@@ -2717,7 +2895,7 @@ plan_mounts() {
     # The BUILD_NEEDS latest in the plan first: a BUILD_NEED already
     # among the mounts brought all it NEEDS with it, so it is passed over.
     local -a m=() bs=() at
-    for b in ${key#+}
+    for b in ${key#*+}
     do
         bs[${plan_at[$b]}]="$b"
     done
@@ -2737,6 +2915,10 @@ plan_mounts() {
     done
     pkg_mounts["$1"]="${m[*]}"
     bneeds_mounts["$key"]="${m[*]}"
+    if test -n "$needs_world"
+    then
+        plan_run=()
+    fi
 }
 
 # The binary cache (see NOTES, "The cache's tags by recipe checksum"):
@@ -2975,6 +3157,9 @@ cmd_build() {
         if test -n "$plan_native"
         then
             native_inputs "$next"
+        elif test -n "$tools_world"
+        then
+            target_inputs "$next"
         fi
         build_single_pkg "${pkg_dir[$next]}/$next" "$(plan_label "$next")" "${pkg_recipe_chk[$next]}"
         # Its lines, its own package's and its parts'.
@@ -3180,6 +3365,49 @@ native_inputs() {
     done
     reg_get "${get[@]}"
     table_save "$t" /var/sw/inputs
+    dlcall mnt_free_table "$t"
+    dlcall mnt_free_table "$built"
+}
+
+# target_inputs PKG: for another architecture, the lines PKG's build
+# mounts: its tools' (tools_of) as /var/sw/inputs, which its mount_pkgs
+# read, each image here, fetched if not; and this build's, what it links
+# with, as /var/sw/sysroot (sandbox_sysroot).
+target_inputs() {
+    local m t built line
+    local -a get=() tools=()
+    local -A lines=() names=() l=()
+    tools_of tools lines "$1"
+    table_new t
+    for m in "${tools[@]}"
+    do
+        fs_line "${lines[$m]}" l
+        l[src]="/var/sw/${l[src]##*/}"
+        if ! check_sha256 "${l[src]}" "${l[img]}"
+        then
+            get+=("${l[src]}" "${l[img]}" "${l[size]}")
+        fi
+        table_add line "$t" "${l[fs]}"
+        call mnt_fs_set_source "$line" "string:${l[src]}"
+    done
+    reg_get "${get[@]}"
+    table_save "$t" /var/sw/inputs
+    dlcall mnt_free_table "$t"
+    # (A -passN's place is its final's, once both are there, as in
+    # mount_pkgs.)
+    local name
+    table_load built "$FSTAB"
+    table_names names "$built"
+    table_new t
+    for m in ${pkg_mounts[$1]}
+    do
+        mount_name name "$m"
+        if test "$name" == "$m" || [[ " ${pkg_mounts[$1]} " != *" $name "* ]]
+        then
+            table_add line "$t" "${names[$m]}"
+        fi
+    done
+    table_save "$t" /var/sw/sysroot
     dlcall mnt_free_table "$t"
     dlcall mnt_free_table "$built"
 }
@@ -3566,6 +3794,39 @@ plan_resolve() {
     fi
 }
 
+# tools_world: for another architecture (HOSTTYPE names it: wasm64, whose
+# programs no machine runs as its own), the world whose tools build it, this
+# machine's native one, finished: --tools FSTAB.  Such a build is no native
+# one and no cross one: every package it links with is this build's, each
+# built once, in the order of what they link with, which has no cycle, as
+# no tool of it is a package of its own.
+#
+# tools_of VAR LINES PKG: into VAR, the tools PKG's build mounts, all that
+# they NEED with them, by the tools' world's lines, LINES by name.  What
+# that world has not (unkernel-tools) can only be linked with, or fatal.
+tools_world="" tools_table=""
+declare -A tools_names=()
+tools_of() {
+    local n
+    local -a names=()
+    if test -z "$tools_table"
+    then
+        table_load tools_table "$tools_world"
+        table_names tools_names "$tools_table"
+    fi
+    for n in ${pkg_tools[$3]}
+    do
+        if test -n "${tools_names[$n]:-}"
+        then
+            names+=("$n")
+        elif [[ " ${pkg_bneeds[$3]} " != *" $n "* ]]
+        then
+            fatal "$3 builds with $n, a tool that $tools_world has not"
+        fi
+    done
+    needs_closure "$1" "$2" "$tools_table" -f "${names[@]}"
+}
+
 # world_opts ARG...: natively (no CROSS), plan_native set and the leading
 # --native-1 FSTAB and --cross FSTAB taken, a native plan's or build's
 # pinned worlds (native_1, cross_world); world_n, how many words they are.
@@ -3579,6 +3840,15 @@ world_opts() {
         return 0
     fi
     plan_native=1
+    if test "${1:-}" == --tools
+    then
+        if ! test -f "${2:-}"
+        then
+            fatal "--tools ${2:-}: no such file"
+        fi
+        plan_native="" tools_world="$2" world_n=2
+        return 0
+    fi
     while [[ "${1:-}" == --@(native-1|round-1|cross) ]]
     do
         if test -z "${2:-}"

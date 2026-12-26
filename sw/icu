@@ -11,6 +11,12 @@ ARCHIVES=(
     b08eb8d105bdfe3c98c61c7feb02dea2f61fb06e https://github.com/fluffy-linux/icu.git#refs/heads/fluffy/release-$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: with our commits for wasm64; to be on the same branch.)
+    ARCHIVES[0]=1c7bb4e065733fd029eed8c1727f5b3ad5e92e36 ARCHIVES[1]=https://github.com/fluffy-linux/icu.git
+fi
+
 NEEDS=(
     bash
     glibc
@@ -42,7 +48,18 @@ source drop.common
 MAKE() {
     config_shell
     cd icu4c/source
+    local -a data=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Its tools make its data: they run in the build's sandbox (a cross
+        # build wants another ICU's build directory).  The data as files,
+        # of which a program reads what it needs: a library would be copied
+        # into each process, all 33 MB.
+        export configure_runs=yes
+        data=(--with-data-packaging=files)
+    fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
+        "${data[@]}" \
         --prefix=/sw/icu \
         --sbindir=/sw/icu/bin
     make -j$(nproc)

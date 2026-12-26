@@ -14,6 +14,15 @@ ARCHIVES=(
     a0ef94c83cb0712b8c20adc297fc769a9cfee562 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: Unkernel's Linux, with arch/wasm; to be a commit of the
+    # same branch.)
+    ARCHIVES=(4597ec17e846ca928dbf815a5591ef8a834c9397 https://github.com/fluffy-linux/linux.git)
+    # What its build compiles are programs that it runs.
+    TOOLS+=(glibc xz)
+fi
+
 if ! test -v CROSS
 then
     BUILD_NEEDS=(
@@ -37,9 +46,14 @@ fi
 source config_shell.common
 
 MAKE() {
+    local arch=()
     config_shell
-    make -j$(nproc) mrproper
-    make -j$(nproc) headers
+    if test "$HOSTTYPE" = wasm64
+    then
+        arch=(ARCH=wasm HOSTCC=$CC_FOR_BUILD)
+    fi
+    make -j$(nproc) "${arch[@]}" mrproper
+    make -j$(nproc) "${arch[@]}" headers
     find usr/include -type f ! -name '*.h' -delete
 }
 

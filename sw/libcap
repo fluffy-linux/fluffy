@@ -58,9 +58,20 @@ fi
 source config_shell.common
 source drop.common
 
+# (wasm64: without libpsx, which has each machine's own structures for a
+# system call in every thread; only Go wants it.)
+libcap_make() {
+    local -a psx=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        psx=(PTHREADS=no)
+    fi
+    make "${psx[@]}" prefix=/sw/libcap lib=lib sbin=bin "$@"
+}
+
 MAKE() {
     config_shell
-    make -j$(nproc) prefix=/sw/libcap lib=lib sbin=bin
+    libcap_make -j$(nproc)
 }
 
 CHECK() {
@@ -70,7 +81,7 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make prefix=/sw/libcap lib=lib sbin=bin install
+    libcap_make install
     drop_docs $DESTDIR/sw/libcap
     drop_debug $DESTDIR/sw/libcap
 }

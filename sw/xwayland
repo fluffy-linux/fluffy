@@ -9,6 +9,12 @@ ARCHIVES=(
     853f614400a30aa09f1ee42a5841dbaf2b1c709d https://github.com/fluffy-linux/xserver.git#refs/heads/fluffy/xwayland-$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: with our commits for wasm64; to be on the same branch.)
+    ARCHIVES[0]=2a43eca9b768dd7e5d92c03a09ee60406dbb7ad0 ARCHIVES[1]=https://github.com/fluffy-linux/xserver.git
+fi
+
 NEEDS=(
     bash
     glibc
@@ -55,8 +61,16 @@ source drop.common
 MAKE() {
     config_shell
     # Fonts come from the programs (Xft); the server has its two built in.
+    local gl=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # GL is softpipe's there, slower than the server's own drawing; and
+        # programs share no memory with each other.
+        gl=(-D glamor=false -D glx=false -D dri3=false -D mitshm=false)
+    fi
     meson setup build \
         --prefix=/sw/xwayland \
+        "${gl[@]}" \
         --buildtype=release \
         -D default_font_path=built-ins \
         -D libdecor=false \

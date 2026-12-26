@@ -54,7 +54,8 @@ drop_debug() (
         fi
         seen[$f]=1
         IFS= read -r -N 4 magic < "$f" || true
-        if test "$magic" == $'\x7fELF'
+        # (WebAssembly's magic begins with a NUL, which read leaves out.)
+        if test "$magic" == $'\x7fELF' || test "$magic" == $'asm\x01'
         then
             strip_file --strip-unneeded "$f"
         fi

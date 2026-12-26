@@ -1,0 +1,113 @@
+# The build environment of wasm64's packages: programs for Unkernel, whose
+# processors run WebAssembly.  No machine builds on it, so its packages are
+# made on x86_64, by the tools of Fluffy's finished x86_64 world
+# (swbuild --tools); fluffy-build sources this for HOSTTYPE wasm64, so a
+# recipe is the same as for any other architecture.
+#
+# A build mounts two trees: /sw, the tools, x86_64's packages of all its
+# BUILD_NEEDS and the TOOLCHAIN; and /sysroot/sw, what it links with or
+# whose files it reads, wasm64's packages of those BUILD_NEEDS that aren't
+# TOOLS.  (So this is no cross build as x86_64's first one is, which proves
+# that Fluffy can be built on another system: there is no first pass, and
+# nothing to converge.)
+
+# The compiler and linker for wasm64, their settings, and the starter for
+# its programs that a build runs.
+TOOLCHAIN=wasm-toolchain
+
+# What is a tool alone: nothing links with it, or reads its files.  A
+# recipe whose build does says so (it takes the name out), and one that
+# uses another package as a tool alone adds it.
+TOOLS=(
+    autoconf
+    automake
+    bash
+    bc
+    binutils
+    bison
+    bubblewrap
+    ca-certificates
+    cargo-c
+    cbindgen
+    class-inspector
+    cmake
+    coreutils
+    dejagnu
+    desktop-file-utils
+    diffutils
+    expect
+    file
+    file-sharedir
+    file-sharedir-install
+    findutils
+    flex
+    flit-core
+    gawk
+    gcc
+    gettext
+    git
+    gobject-introspection
+    gperf
+    grep
+    gtk3-update-icon-cache
+    gzip
+    iana-etc
+    intltool
+    jinja2
+    less
+    libgcc
+    libtool
+    m4
+    make
+    mako
+    markupsafe
+    meson
+    ninja
+    node
+    packaging
+    patch
+    perl
+    pkgconf
+    procps-ng
+    pycparser
+    python
+    pyyaml
+    rust
+    rust-bindgen
+    sccache
+    sed
+    setuptools
+    spirv-tools
+    tar
+    tcl
+    texinfo
+    vala
+    wheel
+    which
+    xml-parser
+    zig
+)
+
+# SWBUILD_ENV: a phase's environment, beside the build tool's (/sw's tools
+# in PATH): the target's compiler by the plain names too, as makefiles say
+# them, and x86_64's own, for what a build runs, by its whole path.
+SWBUILD_ENV() {
+    local t=wasm64-unknown-linux-gnu
+    export PATH="/sw/$TOOLCHAIN/bin:$PATH"
+    export CHOST=$t
+    export CC=$t-clang CXX=$t-clang++ AR=$t-ar RANLIB=$t-ranlib NM=$t-nm
+    export STRIP=$t-strip OBJCOPY=$t-objcopy OBJDUMP=$t-objdump READELF=$t-readelf
+    # (As elsewhere, only a build that names pkgconf has one.)
+    if test -e /sw/pkgconf
+    then
+        export PKG_CONFIG=$t-pkg-config
+    fi
+    export CMAKE_TOOLCHAIN_FILE=/sw/$TOOLCHAIN/share/toolchain.cmake
+    # Crates ask pkg-config, and compile what is written in C, for both.
+    export PKG_CONFIG_ALLOW_CROSS=1 HOST_CC=/sw/gcc/bin/gcc HOST_CXX=/sw/gcc/bin/g++ HOST_AR=/sw/binutils/bin/ar
+    # (Of the same C as clang's: a program of the build is often given what
+    # configure found out about the target, bash's mkbuiltins its config.h.)
+    export CC_FOR_BUILD='/sw/gcc/bin/gcc -std=gnu17' CXX_FOR_BUILD=/sw/gcc/bin/g++
+    export BUILD_CC=$CC_FOR_BUILD
+    export BINARYEN_CORES=2
+}

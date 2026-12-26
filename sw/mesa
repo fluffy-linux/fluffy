@@ -71,6 +71,19 @@ BUILD_NEEDS=(
     xorgproto
 )
 
+drivers=auto llvm=auto
+if test "$HOSTTYPE" = wasm64
+then
+    # No machine code can be made there, so no LLVM: softpipe, which draws
+    # by itself, and no Vulkan.
+    drivers=softpipe llvm=disabled
+    for n in cbindgen libva llvm llvm-lib rust rust-bindgen spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader
+    do
+        NEEDS=("${NEEDS[@]/%$n/glibc}")
+        BUILD_NEEDS=("${BUILD_NEEDS[@]/%$n/glibc}")
+    done
+fi
+
 source config_shell.common
 source drop.common
 
@@ -92,8 +105,9 @@ MAKE() {
         --buildtype=release \
         --wrap-mode=nodownload \
         -D platforms=x11,wayland \
-        -D gallium-drivers=auto \
-        -D vulkan-drivers=auto \
+        -D gallium-drivers=$drivers \
+        -D vulkan-drivers=${drivers/softpipe/} \
+        -D llvm=$llvm \
         -D valgrind=disabled \
         -D libunwind=disabled
     ninja -C build

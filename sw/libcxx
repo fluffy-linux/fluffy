@@ -1,0 +1,69 @@
+source fluffy-build
+
+VERSION=22.1.8
+
+# LLVM's C++ library, with its C++ ABI and unwinder in it: wasm64's, whose
+# compiler is clang.  From the same source as the compiler.
+# (Prototype: our commits for wasm64-linux-gnu; to be sw/llvm's branch.)
+ARCHIVES=(
+    9f91941dc375f4f165352d4342f2e9dac2fe25fc https://github.com/fluffy-linux/llvm-project.git
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    cmake
+    coreutils
+    gcc
+    glibc
+    grep
+    libgcc
+    linux-headers
+    ninja
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    local t=$CHOST
+    # The unwinder goes into the C++ ABI library, and the compiler's own
+    # functions come with the compiler (compiler-rt).
+    cmake -G Ninja -S runtimes -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/sw/libcxx \
+        -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+        -DCMAKE_{C,CXX,ASM}_COMPILER_TARGET=$t \
+        -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DLLVM_ENABLE_RUNTIMES='libunwind;libcxxabi;libcxx' \
+        -DLLVM_ENABLE_PER_TARGET_RUNTIME_DIR=OFF \
+        -DLLVM_INCLUDE_TESTS=OFF \
+        -DLLVM_INCLUDE_DOCS=OFF \
+        -DLLVM_HOST_TRIPLE=x86_64-pc-linux-gnu \
+        -DLLVM_DEFAULT_TARGET_TRIPLE=$t \
+        -DLIBUNWIND_ENABLE_SHARED=OFF \
+        -DLIBUNWIND_USE_COMPILER_RT=ON \
+        -DLIBUNWIND_ENABLE_ASSERTIONS=OFF \
+        -DLIBCXXABI_ENABLE_ASSERTIONS=OFF \
+        -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
+        -DLIBCXXABI_ENABLE_STATIC_UNWINDER=ON \
+        -DLIBCXXABI_USE_COMPILER_RT=ON \
+        -DLIBCXX_ENABLE_STATIC_ABI_LIBRARY=ON \
+        -DLIBCXX_CXX_ABI=libcxxabi \
+        -DLIBCXX_USE_COMPILER_RT=ON \
+        -DLIBCXX_INCLUDE_BENCHMARKS=OFF \
+        -DLIBCXX_HAS_ATOMIC_LIB=OFF
+    ninja -C build
+}
+
+INSTALL() {
+    ninja -C build install
+    drop_debug $DESTDIR/sw/libcxx
+}

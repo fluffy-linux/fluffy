@@ -72,7 +72,14 @@ MAKE() {
     mv ../corpora fuzz/corpora
     config_shell
 
-    ./config \
+    # (wasm64: its name for a 64-bit Linux without an assembler, as config
+    # would find the machine that builds.)
+    local config=(./config)
+    if test "$HOSTTYPE" = wasm64
+    then
+        config=(./Configure linux-generic64)
+    fi
+    "${config[@]}" \
         --prefix=/sw/openssl \
         --openssldir='/sw/*/etc/ssl' \
         --libdir=lib \

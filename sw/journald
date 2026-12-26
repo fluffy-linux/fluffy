@@ -13,6 +13,12 @@ ARCHIVES=(
     ef4e479fd76a74899ee41a8db8eb9f8ad174f28b940deed04445f7918deb35b9 file://journald.nitro-journald
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: with our commit for wasm64; to be on the same branch.)
+    ARCHIVES[0]=11aace42fa23dc044a1d9285276769aa7d4f5480 ARCHIVES[1]=https://github.com/fluffy-linux/systemd.git
+fi
+
 # What the programs load: libsystemd-shared links glibc alone and loads
 # the rest by dlopen when it needs them: zstd, which journald compresses
 # the journal's files with, and acl, with which it lets each user read
@@ -119,6 +125,15 @@ INSTALL() {
     install -vm644 ../../journald.conf $d/etc/systemd/journald.conf
     install -Dm0755 ../../journald.nitro-journald $d/etc/nitro/journald/run
     touch $d/etc/nitro/journald/fdstore
+    if test "$HOSTTYPE" = wasm64
+    then
+        # A file is mapped by one window, of 2 MB (mmap-cache.c in our fork).
+        printf 'SystemMaxFileSize=2M\nRuntimeMaxFileSize=2M\n' >> $d/etc/systemd/journald.conf
+        # ioctl's third argument is one of its "...", which are passed in
+        # memory: dlcall has to know.
+        sed -i 's,dlcall ioctl,dlcall -f 2 ioctl,; s,dlcall -n r -r int ioctl,dlcall -f 2 -n r -r int ioctl,' \
+            $d/etc/nitro/journald/run
+    fi
     drop_docs $d
     drop_debug $d
 }

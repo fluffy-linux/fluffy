@@ -20,12 +20,14 @@ MNT_ITER_FORWARD=0 # walk a table first line to last
 
 # Linux
 CLONE_NEWNS=0x00020000 # unshare: a mount namespace of our own
+CLONE_NEWUSER=0x10000000 # unshare: a user namespace of our own
 MS_RDONLY=0x00000001 # mount: read-only
 MS_NOSUID=0x00000002 # mount: setuid/setgid bits ignored
 MS_NODEV=0x00000004 # mount: device files can't be opened
 MS_NOEXEC=0x00000008 # mount: nothing on it runs
 MS_REMOUNT=0x00000020 # mount: change an existing mount's flags
 MS_BIND=0x00001000 # mount: a tree seen again at a second place
+MS_MOVE=0x00002000 # mount: a mount, moved to another place
 MS_REC=0x00004000 # mount: with BIND or PRIVATE, every mount below too
 MS_PRIVATE=0x00040000 # mount: mounts and unmounts don't propagate
 MNT_DETACH=2 # umount2: unmount now, free once no longer in use

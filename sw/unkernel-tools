@@ -8,9 +8,9 @@
 # Unkernel's static musl, so that its accounts are Fluffy's
 # (/sw/*/etc/passwd: vm.exec as nobody).  On aarch64 alone: Unkernel's
 # guest is aarch64, where CI builds unkernel-world.
-if test "$HOSTTYPE" != aarch64
+if test "$HOSTTYPE" != aarch64 && test "$HOSTTYPE" != wasm64
 then
-    echo "sw/unkernel-tools: aarch64 only (Unkernel's guest is aarch64)" >&2
+    echo "sw/unkernel-tools: aarch64 and wasm64 only (Unkernel's machines)" >&2
     exit 1
 fi
 source fluffy-build
@@ -46,6 +46,11 @@ BUILD_NEEDS=(
     linux-headers
     node
 )
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: x86_64's world has no node, which only CHECK wants.)
+    BUILD_NEEDS=("${BUILD_NEEDS[@]/%node/bash}")
+fi
 
 source drop.common
 

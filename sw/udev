@@ -23,12 +23,19 @@ ARCHIVES=(
     e8401f244238e2feaf355ed1a216755e897ae3454fd13bade0bf80c93e034263 file://udev.nitro-coldplug
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: with our commit for wasm64; to be on the same branch.)
+    ARCHIVES[0]=11aace42fa23dc044a1d9285276769aa7d4f5480 ARCHIVES[1]=https://github.com/fluffy-linux/systemd.git
+fi
+
 # udev NEEDS util-linux (libblkid, for its blkid builtin) and util-linux
 # NEEDS udev (libudev, for lsblk and findmnt): in a cross build, udev
 # NEEDS (and builds with) util-linux-pass1, so the two don't loop;
 # natively, the final util-linux, as a native build mounts the last
-# worlds' images (NOTES, "Native builds and dependency cycles").
-if test -v CROSS
+# worlds' images (NOTES, "Native builds and dependency cycles").  wasm64
+# has no last world's to take, and does as a cross build.
+if test -v CROSS || test "$HOSTTYPE" = wasm64
 then
     NEEDS=(
         acl
@@ -51,7 +58,7 @@ else
     )
 fi
 
-if test -v CROSS
+if test -v CROSS || test "$HOSTTYPE" = wasm64
 then
     BUILD_NEEDS=(
         acl

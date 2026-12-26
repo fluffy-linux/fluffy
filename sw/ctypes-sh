@@ -17,6 +17,14 @@ ARCHIVES=(
     4f7fab908719abd1686ed5cfd2ef7b496e54c85e https://github.com/fluffy-linux/ctypes.sh.git#refs/heads/fluffy/v$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: with our commit for wasm64; to be on the same branch.)
+    ARCHIVES[0]=603eb5852434c70864e054379370d13457acfcfd ARCHIVES[1]=https://github.com/fluffy-linux/ctypes.sh.git
+    # bash is no mere tool here: its headers, and what it is loaded into.
+    TOOLS=("${TOOLS[@]/bash/}")
+fi
+
 # ctypes.so is a bash builtin, loaded into bash, linking libffi and libc.
 NEEDS=(
     bash
@@ -78,6 +86,13 @@ source drop.common
 
 MAKE() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # configure loads a builtin into bash: into wasm64's.
+        mkdir bash
+        ln -s /sysroot/sw/bash/bin/bash bash/bash
+        PATH="$PWD/bash:$PATH"
+    fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/ctypes-sh
     make -j$(nproc)

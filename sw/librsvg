@@ -8,6 +8,12 @@ ARCHIVES=(
     7c188ec3fe80087ef785456ec17115589e5287b0 https://github.com/fluffy-linux/librsvg.git#refs/heads/fluffy/$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: with our commits for wasm64; to be on the same branch.)
+    ARCHIVES[0]=32defe835025df1ee5acf39724b620187be08281 ARCHIVES[1]=https://github.com/fluffy-linux/librsvg.git
+fi
+
 NEEDS=(
     cairo
     fontconfig
@@ -50,8 +56,15 @@ MAKE() {
     export CARGO_HOME="$PWD/cargo-home"
     # BLFS has it with gdk-pixbuf, for a few deprecated functions:
     # gdk-pixbuf needs glycin, and glycin this.
+    # (Which machine cargo builds for is an option of its own.)
+    local triplet=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        triplet=(-D triplet=$CHOST)
+    fi
     meson setup build \
         --prefix=/sw/librsvg \
+        "${triplet[@]}" \
         --buildtype=release \
         --wrap-mode=nofallback \
         -D avif=disabled \

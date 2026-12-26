@@ -30,6 +30,13 @@ ARCHIVES=(
     39f82ee81fc29be4a2b5644ade0c9a810076c25591367a25fb26650c5f4f7b68 file://glibc.config.site
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: the port, our commits on the one above; to be commits of
+    # the same branch.)
+    ARCHIVES[0]=8d28c262a05e47974dee68fe9b376bac4ffa339f ARCHIVES[1]=https://github.com/fluffy-linux/glibc.git
+fi
+
 if test -v CROSS
 then
     NEEDS=(
@@ -195,8 +202,16 @@ INSTALL() {
     # (lib/gconv/gconv-modules.cache).  Without it every program that
     # converts characters (gettext's messages, iconv) reads and sorts the
     # text it is made of, gconv-modules, each time it starts: 5 million
-    # instructions.  By the iconvconfig just installed, as zic below.
-    $DESTDIR/sw/glibc/bin/iconvconfig --prefix=$DESTDIR
+    # instructions.  By the iconvconfig just installed, as zic below, as
+    # LFS runs the installed ones; for wasm64, whose programs no machine
+    # here runs, x86_64's: the same glibc's, and they write the same.
+    local bin=$DESTDIR/sw/glibc/bin
+    local -a localedef=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        bin=/sw/glibc/bin localedef=(LOCALEDEF="I18NPATH=. LC_ALL=C /sw/glibc/bin/localedef")
+    fi
+    $bin/iconvconfig --prefix=$DESTDIR
     # The locales as directories, one a locale (install-locale-files,
     # localedef --no-archive), where LFS makes the one locale-archive
     # (install-locales): glibc reads one archive file, which can't be
@@ -206,7 +221,7 @@ INSTALL() {
     # (--no-hard-links), so they come out the same in any order.  (The
     # archive was installed serially: its layout followed the order, and
     # glibc's image never came out the same twice.)
-    make -j$(nproc) localedata/install-locale-files
+    make -j$(nproc) "${localedef[@]}" localedata/install-locale-files
     # A locale named without its codeset (fr_FR, ISO-8859-1; zh_TW, BIG5)
     # also as named with it, normalized as glibc looks names up
     # (fr_FR.iso88591, zh_TW.big5, fr_FR.iso885915@euro): localedef's
@@ -273,8 +288,7 @@ INSTALL() {
     tar -xf ../../tz.tar
     cd tz
     make leapseconds
-    # The zic just installed, as LFS runs the installed one.
-    local zic=$DESTDIR/sw/glibc/bin/zic
+    local zic=$bin/zic
     ZONEINFO=$DESTDIR/sw/glibc/share/zoneinfo
     mkdir -pv $ZONEINFO/{posix,right}
     for tz in etcetera southamerica northamerica europe africa antarctica asia australasia backward
