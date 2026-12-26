@@ -1,0 +1,60 @@
+source fluffy-build
+
+VERSION=1.0
+
+# The machine that runs a program of Fluffy's WebAssembly world (HOSTTYPE
+# wasm64) on x86_64 while another is built or tested: Unkernel, which they
+# are for, under Node, beside the phase and in its sandbox (sw/wasm-build
+# starts it).  sw/wasm-toolchain has it as its run/, and tests it.  A package
+# of its own for the compile cache, which knows a compiler by its image: a
+# new machine builds that world's packages again, but compiles nothing again.
+ARCHIVES=(
+    f5139cb8a89db42c4bc335a273bdffcad0492e08b8273849f10c3738147f84a0 file://wasm-machine.h
+    b38b8732678bb2432fd4710fadf19cc3c25ba8bdc2bddf69325f5c576c51227e file://wasm-machine.start.c
+    c8c017cbef36eb50ebd85e66c12f1d63db8f1dabb615f2e9b37292b65cd44ebb file://wasm-machine.host.c
+    335fd5d654bd4178210b15b1d7ba4c555696fbb9ad27880b45b188a6dba8143d file://wasm-machine.init.c
+    ac637e761844de4d7b4839ef94271414f8b77e6c97bdbdfef70155cf0bc857ce file://wasm-machine.mjs
+)
+
+NEEDS=(
+    # it runs on it
+    node
+    # its kernel, and what boots it
+    unkernel
+    unkernel-sdk
+)
+
+# llvm-clang, wasm64-ld: init is one of that world's programs.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    binutils
+    coreutils
+    gcc
+    glibc
+    libgcc
+    linux-headers
+    llvm-clang
+    wasm64-ld
+)
+
+# wasm-binfmt, which this PC's kernel calls for each program of the world
+# (swbuild's sandbox_binfmt), hands it to the machine and ends as it ends; as
+# wasm-wait it waits for the first one, and becomes the machine.  Static:
+# LD_LIBRARY_PATH may name the world's libraries.  host.node is this PC's
+# half of the machine, loaded into Node by wasm-machine.mjs: it serves the
+# sandbox's files.  init is the machine's first program, without a C library,
+# which is built later, and by this package.
+MAKE() {
+    local warn=(-O2 -Wall -Wextra -Werror -Wno-parentheses -Wno-sign-compare -Wno-missing-field-initializers)
+    mkdir run
+    gcc -static "${warn[@]}" -o run/wasm-binfmt wasm-machine.start.c
+    ln run/wasm-binfmt run/wasm-wait
+    gcc -shared -fPIC "${warn[@]}" -I/sw/node/include/node -o run/host.node wasm-machine.host.c
+    clang --target=wasm64-unknown-linux-gnu -static -nostdlib -ffreestanding -fno-builtin "${warn[@]}" -o run/init wasm-machine.init.c
+    install -m 0644 wasm-machine.mjs run/wasm-machine.mjs
+}
+
+INSTALL() {
+    mkdir -p $DESTDIR/sw/wasm-machine
+    cp -R run $DESTDIR/sw/wasm-machine/run
+}

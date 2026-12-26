@@ -4,10 +4,10 @@ VERSION=1.0
 
 # What builds the packages of Fluffy's WebAssembly world (HOSTTYPE wasm64)
 # on x86_64, as one name: sw/wasm-build's TOOLCHAIN, which swbuild mounts in
-# each of their builds.  The compiler is sw/llvm's, the linker sw/wasm64-ld.
-# Here are the names by which makefiles call them, the settings of configure,
-# Meson, CMake and pkg-config, and run/, the machine that runs a program of
-# that world while another is built or tested.
+# each of their builds.  The compiler is sw/llvm's, the linker sw/wasm64-ld,
+# and what runs a program of that world while another is built or tested is
+# sw/wasm-machine.  Here are the names by which makefiles call them, and the
+# settings of configure, Meson, CMake and pkg-config.
 ARCHIVES=(
     88e085dafd8d3cd8f6c341fb3101c4b6cfea6d2fb250f589368af105a3cdaccc file://wasm-toolchain.cc
     5878009ed62d2fae3335e4f486dd6d376b76cb34717db9ea01ef11915e7d29a1 file://wasm-toolchain.ldd
@@ -17,11 +17,6 @@ ARCHIVES=(
     9e7f174bf4c463c4dc4ba19a62cb31c78206b759d327b184fb5e0e5528ce3b14 file://wasm-toolchain.config.site
     37918b3414d1be7952b145287417606504eb277f248a255d4203bc00d04ac942 file://wasm-toolchain.meson.cross
     14914aa73b6cc34d45de0258c073cfb3b008795e459c885f72029fbdb4b9b19e file://wasm-toolchain.toolchain.cmake
-    f5139cb8a89db42c4bc335a273bdffcad0492e08b8273849f10c3738147f84a0 file://wasm-machine.h
-    b38b8732678bb2432fd4710fadf19cc3c25ba8bdc2bddf69325f5c576c51227e file://wasm-machine.start.c
-    c8c017cbef36eb50ebd85e66c12f1d63db8f1dabb615f2e9b37292b65cd44ebb file://wasm-machine.host.c
-    335fd5d654bd4178210b15b1d7ba4c555696fbb9ad27880b45b188a6dba8143d file://wasm-machine.init.c
-    ac637e761844de4d7b4839ef94271414f8b77e6c97bdbdfef70155cf0bc857ce file://wasm-machine.mjs
 )
 
 NEEDS=(
@@ -29,52 +24,22 @@ NEEDS=(
     bash
     # the compiler, ar and ranlib
     llvm-clang
-    # the machine runs on it (run/)
-    node
-    # the machine: its kernel, and what boots it
-    unkernel
-    unkernel-sdk
+    # run/, the machine
+    wasm-machine
     # the linker, nm, strip and the like
     wasm64-ld
 )
 
 BUILD_NEEDS=(
     "${NEEDS[@]}"
-    binutils
     coreutils
-    gcc
-    glibc
-    libgcc
-    linux-headers
 )
-
-# run/: what runs the world's programs while a package is built or tested on
-# x86_64: one machine that they are for, Unkernel under Node, beside the
-# phase and in its sandbox (sw/wasm-build starts it).  wasm-binfmt, which
-# this PC's kernel calls for each program of the world (swbuild's
-# sandbox_binfmt), hands it to the machine and ends as it ends; as
-# wasm-wait it waits for the first one, and becomes the machine.  Static:
-# LD_LIBRARY_PATH may name the world's libraries.  host.node is this PC's
-# half of the machine, loaded into Node by wasm-machine.mjs: it serves the
-# sandbox's files.  init is the machine's first program, one of the world
-# without a C library, which is built later, and by this package.
-MAKE() {
-    local warn=(-O2 -Wall -Wextra -Werror -Wno-parentheses -Wno-sign-compare -Wno-missing-field-initializers)
-    mkdir run
-    gcc -static "${warn[@]}" -o run/wasm-binfmt wasm-machine.start.c
-    ln run/wasm-binfmt run/wasm-wait
-    gcc -shared -fPIC "${warn[@]}" -I/sw/node/include/node -o run/host.node wasm-machine.host.c
-    install -m 0755 wasm-toolchain.cc run/cc
-    run/cc -static -nostdlib -ffreestanding -fno-builtin "${warn[@]}" -o run/init wasm-machine.init.c
-    rm run/cc
-    install -m 0644 wasm-machine.mjs run/wasm-machine.mjs
-}
 
 # A program of the world without a C library, compiled and linked by the
 # plain name, and started in the machine: it says a word by Linux's write,
 # and ends by exit_group.
 CHECK() {
-    local status=0
+    local status=0 run=/sw/wasm-machine/run
     mkdir check
     install -m 0755 wasm-toolchain.cc check/cc
     cat > check/hello.c <<'END'
@@ -89,10 +54,10 @@ void _start(void)
 END
     check/cc -O2 -nostdlib -static -o check/hello check/hello.c
     # (As sw/wasm-build's machine_wait.)
-    exec 5< <(exec run/wasm-wait /sw/node/bin/node run/wasm-machine.mjs \
+    exec 5< <(exec $run/wasm-wait /sw/node/bin/node $run/wasm-machine.mjs \
         /sw/unkernel/share/unkernel/vmlinux32-smp.wasm /sw/unkernel-sdk/share/unkernel-sdk < /dev/null)
     read -r _ <&5
-    run/wasm-binfmt check/hello hello > check/out || status=$?
+    $run/wasm-binfmt check/hello hello > check/out || status=$?
     test $status = 7
     test "$(cat check/out)" == hello
 }
@@ -136,5 +101,5 @@ INSTALL() {
     do
         install -m 0644 wasm-toolchain.$n $d/share/$n
     done
-    cp -R run $d/run
+    ln -s /sw/wasm-machine/run $d/run
 }
