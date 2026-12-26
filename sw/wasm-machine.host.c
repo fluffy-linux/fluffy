@@ -25,6 +25,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,7 @@
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
+#include <time.h>
 #include <unistd.h>
 #include <node_api.h>
 #include <uv.h>
@@ -114,6 +116,8 @@ static struct { ready *ready; int fd; }
 	starters = { greet, -1 },	/* the socket on which they call */
 	moments = { look_again, -1 };	/* some milliseconds */
 static bool there;			/* the machine is, and takes programs */
+static int unwanted;			/* so many pipes of the machine a program of this PC's has, that nobody has read from yet: want () */
+static void want (int fd), look_for_readers (void);
 
 static napi_env env;
 static napi_async_context context;
@@ -390,7 +394,15 @@ static void look (void *whose)
 	send_to (TO_FILES, reply, out - reply);
 }
 
-/* Some time has passed: the FIFOs that had no reader.  */
+/* For what nothing tells us we look every five milliseconds.  */
+static void soon (void)
+{
+	struct itimerspec t = { { 0, 5000000 }, { 0, 5000000 } };
+	timerfd_settime (moments.fd, 0, &t, NULL);
+}
+
+/* Some time has passed: the FIFOs that had no reader, the pipes that nobody has
+   read from.  */
 static void look_again (void *whose)
 {
 	struct later *l, *next;
@@ -407,7 +419,9 @@ static void look_again (void *whose)
 			look (l);
 		}
 	}
-	if (!any)
+	if (unwanted)
+		look_for_readers ();
+	if (!any && !unwanted)
 		timerfd_settime (moments.fd, 0, &(struct itimerspec) { 0 }, NULL);
 }
 
@@ -431,12 +445,11 @@ static int fifo (uint8_t type, uint16_t tag, uint32_t n, int fd, int flags,
 	}
 	l->next = laters;
 	laters = l;
-	if (fd < 0) {
-		/* Nothing tells when a FIFO gets its reader: we ask again after
-		   10 ms each time.  */
-		struct itimerspec t = { { 0, 10000000 }, { 0, 10000000 } };
-		timerfd_settime (moments.fd, 0, &t, NULL);
-	} else {
+	if (fd < 0)
+		soon ();	/* (Nothing tells when a FIFO gets its reader.)  */
+	else {
+		if (unwanted && type == Tread)
+			want (fd);
 		l->fd = dup (fd);
 		watch (l->fd, type == Tread ? EPOLLIN : EPOLLOUT, l);
 	}
@@ -718,6 +731,8 @@ static int read_file (uint8_t type, uint16_t tag, uint32_t n, struct file *f)
 		count = MSIZE - 11;
 	if (f->fifo && !count) {
 		/* For poll (): would a read wait, or at offset 1 a write?  */
+		if (unwanted && !offset)
+			want (f->io);
 		poll (&p, 1, 0);
 		put (0, 4);
 		return p.revents & POLLERR ? -EPIPE : p.revents & p.events ? 0 : p.revents ? -EPIPE : -EAGAIN;
@@ -1071,6 +1086,7 @@ struct back {
 	uint8_t frame[sizeof (struct frame) + WINDOW];	/* what came last, GOT bytes of it */
 	size_t got;
 	int pid, pidfd, status;
+	time_t begun;
 	bool ended, told;		/* told: the machine knows */
 	int file[FILES];		/* those of the sandbox's that it has, or -1 */
 	struct carry *carry[2 * FILES];
@@ -1085,6 +1101,8 @@ struct carry {
 	uint32_t i;			/* odd: the program writes */
 	int fd;
 	uint32_t size, done;		/* of DATA, for the program to read */
+	ino_t pipe;			/* it reads from this one, and */
+	bool wanted;			/* somebody has: want () */
 	bool waits;			/* for the machine to take what the program wrote */
 	bool drained;			/* of what it had written when it ended */
 	uint8_t data[WINDOW];
@@ -1134,6 +1152,7 @@ static void await (struct carry *c, int events)
 
 static void drop (struct carry *c)
 {
+	unwanted -= c->i % 2 == 0 && !c->wanted;
 	await (c, -1);
 	/* (For a socket, whose other stream may go on.  A pipe takes no notice
 	   of it.)  */
@@ -1181,6 +1200,111 @@ static void carry (void *whose)
 		say_ended (b);
 }
 
+/* What the machine has in a pipe we bring to a program here only when somebody
+   waits for it.  For many have it only from who has started them, and don't
+   read: `while read x; do date; done`, where date's input is the loop's, and
+   what we had brought would be lost for it.  Then the machine sends all it has,
+   piece by piece (TAKEN), as we can't know how much a program will ask for.  */
+static void want_pipe (ino_t pipe)
+{
+	for (struct back *b = backs; b; b = b->next)
+		for (int i = 0; i < 2 * FILES; i += 2) {
+			struct carry *c = b->carry[i];
+			if (!c || c->wanted || c->pipe != pipe)
+				continue;
+			c->wanted = true;
+			unwanted--;
+			send_frame (b, TAKEN, i, NULL, 0);
+		}
+}
+
+/* A program of the world waits for something from FD.  */
+static void want (int fd)
+{
+	struct stat s;
+	if (!fstat (fd, &s))
+		want_pipe (s.st_ino);
+}
+
+/* The file of /proc that FORMAT names, into TEXT.  */
+static void __attribute__ ((format (printf, 2, 3))) read_proc (char text[500], const char *format, ...)
+{
+	char name[100];
+	va_list v;
+	va_start (v, format);
+	vsnprintf (name, sizeof name, format, v);
+	va_end (v);
+	int fd = open (name, O_RDONLY | O_CLOEXEC);
+	ssize_t n = fd < 0 ? 0 : read (fd, text, 499);
+	text[n > 0 ? n : 0] = 0;
+	close (fd);
+}
+
+/* Has PID the pipe PIPE as its file NUMBER, or (-1) as any?  */
+static bool has_pipe (int pid, long number, ino_t pipe)
+{
+	char name[100];
+	struct stat s;
+	for (long i = number < 0 ? 0 : number; i <= (number < 0 ? NUMBERS : number); i++) {
+		snprintf (name, sizeof name, "/proc/%d/fd/%ld", pid, i);
+		if (!stat (name, &s) && s.st_ino == pipe && !S_ISREG (s.st_mode))
+			return true;
+	}
+	return false;
+}
+
+/* Does PID, or a program that it has started, wait for something from PIPE?
+   (/proc says in which system call each thread is, with its first arguments.)
+   */
+static bool waits_for (int pid, ino_t pipe)
+{
+	char name[100], text[500], *at;
+	bool yes = false;
+	struct dirent *e;
+
+	snprintf (name, sizeof name, "/proc/%d/task", pid);
+	DIR *threads = opendir (name);
+	while (threads && !yes && (e = readdir (threads))) {
+		long call = -1, first = -1, second = -1, child;
+		int n;
+		if (*e->d_name == '.')
+			continue;
+		read_proc (text, "/proc/%d/task/%s/syscall", pid, e->d_name);
+		sscanf (text, "%ld %lx %lx", &call, &first, &second);
+		switch (call) {
+		case SYS_read: case SYS_readv: case SYS_recvfrom: case SYS_recvmsg:
+		case SYS_splice: case SYS_copy_file_range:
+			yes = has_pipe (pid, first, pipe);
+			break;
+		case SYS_sendfile:
+			yes = has_pipe (pid, second, pipe);
+			break;
+		case SYS_poll: case SYS_ppoll: case SYS_select: case SYS_pselect6:
+		case SYS_epoll_wait: case SYS_epoll_pwait: case SYS_epoll_pwait2:
+			yes = has_pipe (pid, -1, pipe);
+			break;
+		}
+		read_proc (text, "/proc/%d/task/%s/children", pid, e->d_name);
+		for (at = text; !yes && sscanf (at, "%ld%n", &child, &n) == 1; at += n)
+			yes = waits_for (child, pipe);
+	}
+	if (threads)
+		closedir (threads);
+	return yes;
+}
+
+/* (After a second it counts as asked for: there may be ways to wait that are not
+   among those above.)  */
+static void look_for_readers (void)
+{
+	for (struct back *b = backs; b; b = b->next)
+		for (int i = 0; i < 2 * FILES; i += 2) {
+			struct carry *c = b->carry[i];
+			if (c && !c->wanted && (time (NULL) > b->begun + 1 || waits_for (b->pid, c->pipe)))
+				want_pipe (c->pipe);
+		}
+}
+
 static void back_ended (void *whose)
 {
 	struct back *b = whose;
@@ -1204,6 +1328,7 @@ static void back_ended (void *whose)
 static int new_carry (struct back *b, uint32_t i, int flags)
 {
 	int p[2], mode = flags & O_ACCMODE, ours = mode == O_RDONLY;
+	struct stat s;
 
 	if (mode == O_RDWR ? socketpair (AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, p) : pipe2 (p, O_CLOEXEC))
 		return -1;
@@ -1216,6 +1341,9 @@ static int new_carry (struct back *b, uint32_t i, int flags)
 		c->i = 2 * i + writes;
 		c->fd = fcntl (p[ours], F_DUPFD_CLOEXEC, 0);
 		fcntl (c->fd, F_SETFL, O_NONBLOCK);
+		fstat (p[!ours], &s);
+		c->pipe = s.st_ino;
+		unwanted += !writes;
 		b->carry[c->i] = c;
 		await (c, writes ? EPOLLIN : 0);
 	}
@@ -1338,6 +1466,9 @@ static void start_back (struct back *b)
 		if (r->file[i].same < 0 && r->file[i].which == CARRIED)
 			close (file[i]);
 	free (words);
+	b->begun = time (NULL);
+	if (unwanted)
+		soon ();
 	b->ready = back_ended;
 	b->pidfd = b->pid < 0 ? -1 : syscall (SYS_pidfd_open, b->pid, 0);
 	if (b->pidfd >= 0) {

@@ -27,7 +27,7 @@ extern long linux_syscall (long nr, long a, long b, long c, long d, long e, long
 
 enum {
 	SYS_getcwd = 17, SYS_dup3 = 24, SYS_fcntl = 25, SYS_ioctl = 29,
-	SYS_mkdirat = 34, SYS_symlinkat = 36, SYS_mount = 40, SYS_chdir = 49,
+	SYS_mkdirat = 34, SYS_symlinkat = 36, SYS_mount = 40, SYS_faccessat = 48, SYS_chdir = 49,
 	SYS_chroot = 51, SYS_openat = 56, SYS_close = 57, SYS_lseek = 62,
 	SYS_read = 63, SYS_write = 64, SYS_pread64 = 67, SYS_pwrite64 = 68,
 	SYS_ppoll = 73, SYS_signalfd4 = 74, SYS_exit_group = 94,
@@ -165,8 +165,9 @@ static void mount_at (const char *what, const char *where, const char *type,
 }
 
 /* The packages: each line of TABLE names an image, and where it belongs
-   (swmount does the same on a system).  Not where one is already.  */
-static void mount_packages (const char *table)
+   (swmount does the same on a system).  Not where one is already; and of the
+   PC's only those that the sandbox has, whose /sw is HAS.  */
+static void mount_packages (const char *table, int has)
 {
 	static char lines[1 << 20];
 	char from[4200], to[4200], *field[2];
@@ -175,6 +176,7 @@ static void mount_packages (const char *table)
 	while (fd >= 0 && (k = call (read, fd, lines + n, sizeof lines - 1 - n)) > 0)
 		n += k;
 	call (close, fd);
+	lines[n] = 0;
 	for (char *s = lines; *s; s++) {
 		for (int i = 0; i < 2; i++) {
 			field[i] = s;
@@ -185,7 +187,8 @@ static void mount_packages (const char *table)
 		}
 		while (*s && *s != '\n')
 			s++;
-		if (*field[0] == '/' && !call (mkdirat, AT_FDCWD, TEXT (to, "/root$", L (field[1])), 0755))
+		if (*field[0] == '/' && (has < 0 || !call (faccessat, has, field[1] + 4, 0))
+		    && !call (mkdirat, AT_FDCWD, TEXT (to, "/root$", L (field[1])), 0755))
 			mount_at (TEXT (from, "/root$", L (field[0])), to,
 				  "erofs", MS_RDONLY, "directio");
 		if (!*s)
@@ -232,9 +235,11 @@ static void make_machine (void)
 	/* A build installs into /sw/.build (DESTDIR), and runs programs from
 	   there.  */
 	long build = call (open_tree, AT_FDCWD, "/root/sw/.build", OPEN_TREE_CLONE);
+	int sw = call (openat, AT_FDCWD, "/root/sw", O_CLOEXEC);
 	mount_at ("tmpfs", "/root/sw", "tmpfs", quiet, "mode=0755");
-	mount_packages ("/root/var/sw/sysroot");
-	mount_packages ("/root/var/sw/inputs");
+	mount_packages ("/root/var/sw/sysroot", -1);
+	mount_packages ("/root/var/sw/inputs", sw);
+	call (close, sw);
 	if (build >= 0) {
 		call (mkdirat, AT_FDCWD, "/root/sw/.build", 0755);
 		must (call (move_mount, build, "", AT_FDCWD, "/root/sw/.build",
@@ -439,7 +444,7 @@ static struct run *inherited (const char *first, uint32_t count, const char **va
 /* One of the two streams of a carried file (struct frame), at our end.  */
 struct stream {
 	int fd;			/* -1: there is none, or it is over */
-	bool waits;		/* even: for the host to take what we have read */
+	bool waits;		/* even: for the host, to want something or to take what we have read */
 	uint32_t size, done;	/* odd: of DATA, to be written */
 	char *data;
 };
@@ -548,6 +553,7 @@ static void bring_back (const char *first, uint32_t count, const char **variable
 		    || (r->file[n].flags & O_ACCMODE) == (i % 2 ? O_RDONLY : O_WRONLY))
 			continue;
 		streams[i].fd = r->file[n].number;
+		streams[i].waits = i % 2 == 0;
 		streams[i].data = room (WINDOW);
 	}
 	last[0].fd = call_host (PORT_BACK);
