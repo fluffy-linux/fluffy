@@ -242,6 +242,7 @@ static void make_machine (const char *more)
 		call (mkdirat, AT_FDCWD, "/root/sw/.build", 0755);
 		must (call (move_mount, build, "", AT_FDCWD, "/root/sw/.build",
 			    MOVE_MOUNT_F_EMPTY_PATH), "/sw/.build");
+		call (close, build);
 	}
 	mount_at (0, "/root/sw", 0, MS_REMOUNT | MS_BIND | MS_RDONLY | quiet, 0);
 	mount_at ("proc", "/root/proc", "proc", quiet, 0);
