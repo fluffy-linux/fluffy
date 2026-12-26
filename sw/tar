@@ -104,7 +104,16 @@ MAKE() {
 
 CHECK() {
     config_shell
-    make -j$(nproc) check TESTSUITEFLAGS=-j$(nproc)
+    local flags="-j$(nproc)"
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Without the two that store a file with a hole of 8 GiB: a program
+        # that runs beside the build (sw/wasm-build) can't ask where the
+        # sandbox's files have holes, and tar reads them, by 512 bytes, for
+        # an hour.
+        flags+=" -k !sparse03,!sparse06"
+    fi
+    make -j$(nproc) check TESTSUITEFLAGS="$flags"
 }
 
 INSTALL() {
