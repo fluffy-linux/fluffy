@@ -215,7 +215,7 @@ static long number_last (long n)
 	return last;
 }
 
-static void make_machine (const char *more)
+static void make_machine (void)
 {
 	const long quiet = MS_NOSUID | MS_NODEV;
 	const char elf[] = ":pc:M::\177ELF::/init:PF";
@@ -230,7 +230,7 @@ static void make_machine (const char *more)
 	call (close, s);
 
 	TEXT (options, "trans=fd,rfdno=%,wfdno=%,version=9p2000.L,cache=none,"
-	      "msize=131072,remotefifo,$", files, files, L (more));
+	      "msize=131072,remotefifo,access=client,posixacl", files, files);
 	mount_at ("host", "/root", "9p", 0, options);
 	/* A build installs into /sw/.build (DESTDIR), and runs programs from
 	   there.  */
@@ -421,7 +421,7 @@ static struct run *inherited (const char *first, uint32_t count, const char **va
 				r.file[n].same = i;
 		r.file[n].flags = flags;
 		r.file[n].position = call (lseek, fd, 0, SEEK_CUR);
-		call (statx, fd, "", AT_EMPTY_PATH, 0x7ff, &s);
+		must (call (statx, fd, "", AT_EMPTY_PATH, 0x7ff, &s), "its open file");
 		/* (Linux's 9P client has added 2 to the host's number.)  */
 		r.file[n].which = s.on[0] == root.on[0] && s.on[1] == root.on[1] ? s.inode - 2 : CARRIED;
 		r.files++;
@@ -592,9 +592,9 @@ static void bring_back (const char *first, uint32_t count, const char **variable
 	}
 }
 
-/* On the stack: how many arguments there are, and the arguments.  The machine's
-   first program has one at most: more options for mounting the sandbox's files.
-   In a program's place we have its path, and its own: one at least.  */
+/* On the stack: how many arguments there are, and the arguments.  In a program's
+   place we have its path, and its own; the machine's first program has none but
+   its name.  */
 void _start (long *stack)
 {
 	uint64_t child = 1 << (SIGCHLD - 1);
@@ -603,13 +603,13 @@ void _start (long *stack)
 	int control, status;
 	long pid;
 
-	if (stack[0] > 2)
+	if (stack[0] > 1)
 		bring_back ((const char *) stack[2], stack[0] - 1,
 			    (const char **) stack + stack[0] + 2);
 	/* (The console is ours alone.)  */
 	for (int i = 0; i < 3; i++)
 		call (fcntl, i, F_SETFD, FD_CLOEXEC);
-	make_machine (stack[0] > 1 ? (const char *) stack[2] : "access=any");
+	make_machine ();
 	call (rt_sigprocmask, SIG_BLOCK, &child, 0, 8);
 	wait[1].fd = call (signalfd4, -1, &child, 8, O_CLOEXEC);
 	wait[0].fd = control = call_host (PORT_CONTROL);

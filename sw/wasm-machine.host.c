@@ -71,7 +71,8 @@ struct start {
 	struct run *run;		/* what it sent, HAVE bytes of it */
 	size_t have;
 	bool told;			/* the machine knows it */
-	int fds, fd[FILES];		/* its open files, -1: given away */
+	int fds, fd[FILES];		/* its open files, -1: given away; */
+	int path[FILES];		/* their places, O_PATH */
 	/* Where one stands, by what was written there without a jump.  */
 	int64_t next_byte[FILES];
 };
@@ -464,8 +465,8 @@ static int walk_one (int at, const char *name, uint32_t *id, uint32_t *index)
 
 	if (sscanf (name, FILE_NAME "%n", id, index, &end) == 2 && !name[end]) {
 		struct start *s = start_of (*id);
-		if (s && *index < s->run->files && s->fd[*index] >= 0)
-			return open (by_number (s->fd[*index]), O_PATH | O_CLOEXEC);
+		if (s && *index < s->run->files)
+			return fcntl (s->path[*index], F_DUPFD_CLOEXEC, 0);
 	}
 	*id = 0;
 	return openat (at, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
@@ -705,10 +706,17 @@ static int read_file (uint8_t type, uint16_t tag, uint32_t n, struct file *f)
 {
 	uint64_t offset = get (8);
 	uint32_t count = get (4);
+	struct pollfd p = { f->io, offset ? POLLOUT : POLLIN };
 	ssize_t k;
 
 	if (count > MSIZE - 11)
 		count = MSIZE - 11;
+	if (f->fifo && !count) {
+		/* For poll (): would a read wait, or at offset 1 a write?  */
+		poll (&p, 1, 0);
+		put (0, 4);
+		return p.revents & POLLERR ? -EPIPE : p.revents & p.events ? 0 : p.revents ? -EPIPE : -EAGAIN;
+	}
 	if (f->attribute) {
 		k = offset < f->size ? f->size - offset : 0;
 		k = k < count ? k : count;
@@ -930,6 +938,7 @@ static void tell (struct start *s)
 	s->run->id = ++last_id;
 	for (int i = 0; i < s->fds; i++) {
 		s->next_byte[i] = s->run->file[i].position;
+		s->path[i] = open (by_number (s->fd[i]), O_PATH | O_CLOEXEC);
 		/* (The same open file as an earlier one: once is enough, and
 		   twice would keep a pipe open.)  */
 		if (s->run->file[i].same >= 0) {
@@ -946,9 +955,12 @@ static void end_start (struct start *s)
 	while (*p != s)
 		p = &(*p)->next;
 	*p = s->next;
-	for (int i = 0; i < s->fds; i++)
+	for (int i = 0; i < s->fds; i++) {
 		if (s->fd[i] >= 0)
 			close (s->fd[i]);
+		if (s->told)
+			close (s->path[i]);
+	}
 	close (s->socket);
 	free (s->run);
 	free (s);

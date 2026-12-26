@@ -1,17 +1,14 @@
-// wasm-machine.mjs KERNEL SDK [OPTIONS]: Unkernel, a Linux kernel in
+// wasm-machine.mjs KERNEL SDK: Unkernel, a Linux kernel in
 // WebAssembly (KERNEL, its module; SDK, the library that runs it), for the
 // programs of the world that a build or a test starts.  It runs beside them, in
 // their sandbox: wasm-machine.start.c hands it each program,
 // wasm-machine.host.c (host.node) serves it the sandbox's files, and
 // wasm-machine.init.c (init) starts the programs in it.
-//   OPTIONS are for the machine's mount of those files, in place of access=any,
-// one user for them all, which is this process's.  access=client,posixacl: with
-// access lists, which cost two questions more for each name.
 //   File 3 is the socket on which the starters call.
 import { readFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
 
-const [kernel, sdk, options = "access=any"] = process.argv.slice(2);
+const [kernel, sdk] = process.argv.slice(2);
 const { createKernel } = await import(`${sdk}/js/node.js`);
 const host = createRequire(import.meta.url)("./host.node");
 const init = readFileSync(new URL("init", import.meta.url));
@@ -32,7 +29,7 @@ const initrd = Buffer.concat([
 
 const vm = await createKernel({
 	kernel, initrd, memoryMiB: 1024, log: say, onOutput: (bytes) => writeSync(2, bytes),
-	cmdline: `console=hvc0 rdinit=/init norandmaps panic=-1 loglevel=4 -- ${options}`,
+	cmdline: `console=hvc0 rdinit=/init norandmaps panic=-1 loglevel=4`,
 });
 vm.exited.then((how) => {
 	say(`the kernel has ended: ${JSON.stringify(how)}`);

@@ -89,19 +89,13 @@ MAKE() {
     make -j$(nproc)
 }
 
-# (wasm64: the machine that runs the programs under test sees the
-# sandbox's files with access lists.  The tests preload a library with
-# users and groups of their own into all programs, so it is there once
-# more for this PC's, the perl and the shell that run them.)
-if test "$HOSTTYPE" = wasm64
-then
-    MACHINE=(access=client,posixacl)
-fi
-
 CHECK() {
     config_shell
     if test "$HOSTTYPE" = wasm64
     then
+        # The tests preload a library with users and groups of their own
+        # into all programs: here it is there once more, for this PC's, the
+        # perl and the shell that run them.
         make libtestlookup.la
         $CC_FOR_BUILD -shared -fPIC -Iinclude -include config.h -o .libs/testlookup.build.so test/test_{passwd,group}.c
         sed -i "s,export LD_PRELOAD=,export LD_PRELOAD=$PWD/.libs/testlookup.build.so WASM_LD_PRELOAD=," test/runwrapper
