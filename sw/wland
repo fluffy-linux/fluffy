@@ -13,8 +13,8 @@
 #                 Unkernel, and a Wayland app started from the next login
 #                 on opens a window in the page.
 #
-# In Unkernel's world, unkernel-world, which NEEDS both.  Zig builds it
-# (sw/zig).
+# The page's side is the machine's world's (sw/machine-world), the
+# guest's Unkernel's (sw/unkernel-world).  Zig builds it (sw/zig).
 source fluffy-build
 
 # Upstream's newest tag, v0.1.0-261208-e72f4c9: a snapshot each, named by
@@ -46,11 +46,40 @@ BUILD_NEEDS=(
     zig
 )
 
+# Zig writes no code for wasm64, but C, which the compiler does: C for
+# arm64, whose structures, constants and numbers of system calls are the
+# same, the system calls themselves calls of the C library (relay_by_c).
+if test "$HOSTTYPE" = wasm64
+then
+    ARCHIVES+=(
+        c7b849429707c84a10c9c55f828fb7aa103676fc2acfc61a45243a5a238c59d5 file://wland-relay.zig-c.py
+        a58f1d90097226a4123accb23ddcb58e4255c43b4b2ffb63c8028550609a6f7e file://wland-relay.zig-c.c
+    )
+    RELAY_NEEDS+=(glibc)
+    BUILD_NEEDS+=(
+        gcc
+        glibc
+        linux-headers
+        python
+    )
+fi
+
 # Zig's caches in the tree: CHECK runs on the published tree, whose
 # parent is read-only there.
 zig_build() {
+    local target=(-Dtarget=x86_64-linux)
+    if test "$HOSTTYPE" = wasm64
+    then
+        target=(-Dtarget=aarch64-linux-gnu -Dofmt=c)
+    fi
     export ZIG_GLOBAL_CACHE_DIR="$PWD/zig-cache" ZIG_LOCAL_CACHE_DIR="$PWD/zig-cache"
-    /sw/zig/bin/zig build "$@" -Dtarget="$HOSTTYPE"-linux -Doptimize=ReleaseSmall
+    /sw/zig/bin/zig build "$@" "${target[@]}" -Doptimize=ReleaseSmall
+}
+
+relay_by_c() {
+    python3 -I ../wland-relay.zig-c.py zig-out/bin/wlandr.c wlandr.c
+    gcc -Os -w -std=c11 -D_DEFAULT_SOURCE -fno-strict-aliasing -I/sw/zig/lib/zig -o zig-out/bin/wlandr wlandr.c ../wland-relay.zig-c.c
+    strip zig-out/bin/wlandr
 }
 
 # The relay alone, as the guest uses it: without the web server upstream's
@@ -60,6 +89,10 @@ zig_build() {
 # for the CPU it runs on.
 MAKE() {
     zig_build -Dhttp=false -Dsession=false
+    if test "$HOSTTYPE" = wasm64
+    then
+        relay_by_c
+    fi
     node ../wland.strip.mjs lib page
     cp lib/wland.wasm LICENSE page
 }
@@ -68,9 +101,15 @@ MAKE() {
 # page's side that need no npm package, on the wasm built here, in node's
 # own process (--test-isolation=none: its test runner starts a file's
 # process by process.execPath, which is Fluffy's loader, not node:
-# sw/node).
+# sw/node).  On wasm64 Zig can't make its tests: there the relay says what
+# it is, and x86_64's build has tested the rest.
 CHECK() {
     local t tests=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        zig-out/bin/wlandr --version
+        return
+    fi
     zig_build test
     for t in client engine stream-link keymap clipboard dnd core-abi handles
     do
