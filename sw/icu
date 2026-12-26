@@ -8,7 +8,7 @@ VERSION=78.3
 # icudt78l.dat, so the build generates ICU's data from the sources in
 # icu4c/source/data, with python.
 ARCHIVES=(
-    6b1a0b415168f46c578b2f91c1d6f46dc7a01e0c https://github.com/fluffy-linux/icu.git#refs/heads/fluffy/release-$VERSION-wasm64
+    e1f84a921ffb9c9e3f0cea038631cdfde3756006 https://github.com/fluffy-linux/icu.git#refs/heads/fluffy/release-$VERSION-wasm64
 )
 
 NEEDS=(
@@ -87,7 +87,13 @@ INSTALL() {
     then
         # (The data's files, which pkgdata installs as if they were programs.)
         chmod -R a-x+X $DESTDIR/sw/icu/share/icu/$VERSION/icudt*
+        # The library is built without an error if it doesn't know where they
+        # will be.
+        grep -q /sw/icu/share/icu/$VERSION $DESTDIR/sw/icu/lib/libicuuc.so
     fi
+    # The data are installed, a library or files, and can be read.
+    test "$(LD_LIBRARY_PATH=$DESTDIR/sw/icu/lib ICU_DATA=$DESTDIR/sw/icu/share/icu/$VERSION \
+        $DESTDIR/sw/icu/bin/uconv -f utf-8 -t utf-8 -x Any-Latin <<< Москва)" == Moskva
     drop_docs $DESTDIR/sw/icu
     drop_debug $DESTDIR/sw/icu
 }

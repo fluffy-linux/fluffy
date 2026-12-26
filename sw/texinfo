@@ -117,14 +117,19 @@ MAKE() {
 # No documentation: the man pages (help2man's and pod2man's) are left out of every make.
 NO_DOCS='man_MANS='
 
+# TEXINFO_XS: a module in C that can't be loaded is an error, and not a
+# reason to do its work in Perl.
 CHECK() {
     config_shell
-    make -j$(nproc) $NO_DOCS check
+    TEXINFO_XS=required make -j$(nproc) $NO_DOCS check
 }
 
 INSTALL() {
     config_shell
     make $NO_DOCS install
+    # configure leaves the modules in C out without an error.
+    local modules=($DESTDIR/sw/texinfo/lib/texi2any/XS_extension/*.so)
+    test ${#modules[@]} = 12
     split_lang $DESTDIR/sw/texinfo/share/locale $LANG_DESTDIR/sw/texinfo-lang/share/locale
     drop_docs $DESTDIR/sw/texinfo
     drop_debug $DESTDIR/sw/texinfo

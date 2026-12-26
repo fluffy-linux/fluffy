@@ -164,6 +164,10 @@ INSTALL() {
             "${config[@]}"
         chmod u-w "${config[@]}"
     fi
+    # What is installed starts, on libperl.so, and loads a module in C.
+    local lib=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
+    test "$(LD_LIBRARY_PATH=$lib/CORE PERL5LIB=$lib $DESTDIR/sw/perl/bin/perl \
+        -MList::Util=sum -e 'print sum 1, 2')" == 3
     drop_docs $DESTDIR/sw/perl
     drop_debug $DESTDIR/sw/perl
 }
