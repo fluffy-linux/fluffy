@@ -314,10 +314,11 @@ then
     failed=1
 fi
 said 0 remove big <<< $'big removed\n3.0 MiB freed'
-# On Unkernel's kernel (its release faked, -unkernel+ after the host's:
-# uname interposed by LD_PRELOAD) and a terminal, the relay's notice
-# before the first request, erased before the meter and the summary; off
-# a terminal, nothing of it.
+# On Unkernel's kernel, as it names itself to a program compiled to
+# WebAssembly (uname interposed by LD_PRELOAD: -unkernel+ after the host's
+# release, the machine wasm64), and a terminal, the relay's notice before
+# the first request, erased before the meter and the summary; off a
+# terminal, nothing of it.
 cat > "$OUT/unkernel-uname.c" << 'UNAME'
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -328,6 +329,7 @@ int uname(struct utsname *u)
     int (*real)(struct utsname *) = (int (*)(struct utsname *))dlsym(RTLD_NEXT, "uname");
     int rc = real(u);
     strncat(u->release, "-unkernel+", sizeof(u->release) - strlen(u->release) - 1);
+    strcpy(u->machine, "wasm64");
     return rc;
 }
 UNAME
@@ -349,9 +351,10 @@ fi
 point w-drop
 expect 0 "bar stays as installed" upgrade
 # An upgrade: foo 2.1's image for 2.2's, 1 MiB more; bar, kept as
-# installed, the world's again, the same image.
-point w-newfoo
-said 0 upgrade <<< $'foo upgraded\n1.0 MiB used'
+# installed, the world's again, the same image.  From the index, whose
+# world for wasm64 it is.
+point w-index
+LD_PRELOAD="$OUT/unkernel-uname.so" said 0 upgrade <<< $'foo upgraded\n1.0 MiB used'
 point w-good
 
 cp "$r/etc/sw/fstab" "$OUT/selection"

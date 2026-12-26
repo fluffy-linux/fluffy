@@ -846,16 +846,12 @@ root_mounts() {
     call mount string:/var/sw "string:$FLUFFY/var/sw" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
 # (By pivot_root, not chroot: the kernel makes no user namespace, which
-# sandbox_binfmt needs, for a process in a chroot.  It has no libc wrapper.)
+# sandbox_binfmt needs, for a process in a chroot.  It has no libc
+# wrapper: 155 is its number on x86_64.)
 root_enter() {
-    local pivot_root=155
-    if test "$MACHTYPE" != "${MACHTYPE#aarch64}"
-    then
-        pivot_root=41
-    fi
     call chdir "string:$FLUFFY"
-    call syscall "long:$pivot_root" string:. string:.
-    call umount2 string:. int:2 # MNT_DETACH: the machine's own tree
+    call syscall long:155 string:. string:.
+    call umount2 string:. "int:$MNT_DETACH" # the machine's own tree
     call chdir string:/
 }
 
@@ -1347,7 +1343,9 @@ ccache_setup() {
 # else, where it would without: a configure script that records a
 # compiler's path (Python's sysconfig) records the same one, and /sw
 # holds no package more (Python's configure looks through /sw/*; meson
-# uses a ccache it finds on PATH).
+# uses a ccache it finds on PATH).  For another architecture, the
+# TOOLCHAIN's compilers alone: this machine's have the same names, by
+# which ccache finds a compiler, and compile little.
 #
 # With the host's tools, whose phases' PATH is a list of directories
 # (SWBUILD_ENV's), ccache stands in front of them instead: a link to it
@@ -1380,7 +1378,12 @@ ccache_links() {
     fi
     : > /sw/.build/ccache/ccache-name
     call mount "string:$work_dir/ccache-name" string:/sw/.build/ccache/ccache-name "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
-    for d in /sw/*/bin
+    local -a dirs=(/sw/*/bin)
+    if test -v TOOLCHAIN
+    then
+        dirs=("/sw/$TOOLCHAIN/bin")
+    fi
+    for d in "${dirs[@]}"
     do
         for name in "${ccache_compilers[@]}"
         do
@@ -1534,6 +1537,19 @@ sccache_start() {
     trap sccache_stop EXIT
     export RUSTC_WRAPPER="$sccache_bin" SCCACHE_CACHE_PROC_MACROS=1 \
         CARGO_FLUFFY_LINKER="$CCACHE_COMPILERCHECK"
+    # (A TOOLCHAIN's rustc is a script, which runs this machine's.)
+    if test -v TOOLCHAIN
+    then
+        local who
+        if ! ccache_ident "$(rustc --print sysroot)/bin/rustc" who
+        then
+            log "swbuild: ${phase_now,,}: the Rust compiler can't be told: built without its cache"
+            sccache_stop
+            unset RUSTC_WRAPPER
+            return 0
+        fi
+        CARGO_FLUFFY_LINKER+=" $who"
+    fi
 }
 
 # sccache_stop: the phase's server, once it has written what it holds.
@@ -1650,6 +1666,26 @@ ccache_compiler() {
         ccache_ident "$f" who || return 1
         onto+=("$who")
     done
+    # A TOOLCHAIN's compilers are clang by another name, and clang's code is
+    # in its libraries: which, the dynamic loader says.
+    if test -v TOOLCHAIN
+    then
+        f=$("${@:3}" -print-prog-name=clang) || return 1
+        if [[ "$f" != /* ]]
+        then
+            return 1
+        fi
+        ccache_ident "$f" who || return 1
+        onto+=("$who")
+        while read -r prog _ f _
+        do
+            if [[ "$prog" == lib@(LLVM|clang)* ]]
+            then
+                ccache_ident "$f" who || return 1
+                onto+=("$who")
+            fi
+        done < <(LD_TRACE_LOADED_OBJECTS=1 "$f")
+    fi
 }
 
 # (who, not id: a name VAR refers to must be none of ccache_image's
@@ -2998,18 +3034,10 @@ cmd_build_one() {
 # lower_priority: this process and its children at nice 9 and the idle I/O
 # class, so the host stays responsive.  Not 19: glibc's posix/tst-nice
 # needs nice(10) to raise the value by 10.  ioprio_set has no libc
-# wrapper: its number is the architecture's (left alone on others).
+# wrapper: 251 is its number on x86_64.
 lower_priority() {
-    local ioprio_set=""
     dlcall setpriority int:0 int:0 int:9
-    case "$HOSTTYPE" in
-        x86_64) ioprio_set=251 ;;
-        aarch64) ioprio_set=30 ;;
-    esac
-    if test -n "$ioprio_set"
-    then
-        dlcall syscall "long:$ioprio_set" int:1 int:0 "int:$(( 3 << 13 ))"
-    fi
+    dlcall syscall long:251 int:1 int:0 "int:$(( 3 << 13 ))"
 }
 
 # build_swmount: the checkout's sw/swmount.c compiled with the host's cc

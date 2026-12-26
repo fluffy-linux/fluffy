@@ -1,9 +1,9 @@
-# A commit's build: for each architecture, in parallel, its cross build,
-# which the native ones start from; then the light lane (below); then its
-# native build, which triggers its converge build; then the join
-# of the platforms' native worlds: x86_64's, aarch64's, and Unkernel's,
-# aarch64's native build's second end state (the user, 2026-12-15: "arm64
-# has two 'end' states - world and unkernel-world").  Each phase is a build of its own,
+# A commit's build: x86_64's cross build, which its native ones start
+# from; then the light lane (below); then its native build, which triggers
+# its converge build, and by the world that makes, wasm64's: Unkernel's,
+# whose programs are WebAssembly's, and which no machine runs (the user,
+# 2026-12-26: "Let's replace arm64 if we can"); then the join of the two
+# worlds.  Each phase is a build of its own,
 # of the fluffy-phase pipeline (.buildkite/phase.yml), with Buildkite's
 # 4,000 jobs a build to itself (the user, 2026-12-11: "we split the jobs
 # up to give us plenty of room not to hit buildkite limits as we add more
@@ -14,15 +14,16 @@
 # A phase's build takes this one's commit and branch, and from the
 # trigger's env: its one step (FLUFFY_CI_STEP), its targets
 # (FLUFFY_CI_TARGET: world recipes, each an end state, its own promote and
-# test: on aarch64 natively two, planned
-# together, their steps shared), its architecture (FLUFFY_CI_ARCH,
-# which must be its runners'), its queues (every step's,
+# test), its architecture (FLUFFY_CI_ARCH, which must be its runners'),
+# the platform it builds for when no machine runs that (FLUFFY_CI_FOR:
+# wasm64), its queues (every step's,
 # and the sign step's, a Buildkite hosted queue whose jobs alone may read
 # the world manifests' signing key: ci/pipeline.py), CROSS for the cross
 # build, FLUFFY_CI_LIGHT for the light lane's, and
 # FLUFFY_VERIFY, a verify build's (see ci/pipeline.py).  The phases share
 # nothing but what the registry holds: the native builds pin this
-# commit's cross world (commit-<commit>.<arch>.cross, ci/worlds.py), and
+# commit's cross world (commit-<commit>.<arch>.cross, ci/worlds.py),
+# wasm64's this commit's world of x86_64 (light in the light lane), and
 # the join takes the native worlds (commit-<commit>.<platform>).
 
 # lock, unlock and the join, which build nothing.
@@ -48,7 +49,7 @@ steps:
     concurrency: 1
     concurrency_group: "fluffy/ci"
 
-  # Each architecture's cross world (sw/cross-world; NOTES, "Cross builds
+  # x86_64's cross world (sw/cross-world; NOTES, "Cross builds
   # what builds with itself"): the packages that build with themselves in
   # the end, built from the runner's Ubuntu, untested, for the native
   # builds after it to start from, and no system's to install.  It proves,
@@ -72,30 +73,15 @@ steps:
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             CROSS: "1"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
-      - label: "aarch64"
-        key: "cross-aarch64"
-        trigger: "fluffy-phase"
-        build:
-          commit: "${BUILDKITE_COMMIT}"
-          branch: "${BUILDKITE_BRANCH}"
-          message: "aarch64 cross (fluffy #${BUILDKITE_BUILD_NUMBER})"
-          env:
-            FLUFFY_CI_STEP: "plan"
-            FLUFFY_CI_TARGET: "sw/cross-world"
-            FLUFFY_CI_ARCH: "aarch64"
-            FLUFFY_CI_QUEUE: "gha-arm64"
-            FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
-            CROSS: "1"
-            FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
 
   # The light lane (NOTES, "Light: a small browser world first, the full
   # world behind it"; the user, 2026-12-20: "Light mode should do a boot,
   # add, remove, for x86_64, arm64, unkernel.  All three pass, publish
   # light manifest that try.libfluffy.so/light can grab from a swctl
   # upgrade.  Then the remainder of the build follows as part of the same
-  # chain as today"): each machine's light world (sw/light-world), and on
-  # aarch64 Unkernel's too (sw/unkernel-light-world), built natively, as
-  # the full build behind it builds them, but with no check
+  # chain as today"): the machine's light world (sw/light-world), which
+  # has what builds the other, then Unkernel's (sw/unkernel-light-world),
+  # built as the full build behind it builds them, but with no check
   # (FLUFFY_CI_LIGHT: the full build runs them all), promoted unchecked
   # and held, and tested: a machine's by swctl's install, add vim and
   # remove vim, booted; Unkernel's by its seed, booted under Node, and vim
@@ -122,25 +108,26 @@ steps:
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             FLUFFY_CI_LIGHT: "1"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
-      - label: "aarch64"
-        key: "light-aarch64"
-        depends_on: "cross-aarch64"
+      - label: "wasm64"
+        key: "light-wasm64"
+        depends_on: "light-x86_64"
         trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
           branch: "${BUILDKITE_BRANCH}"
-          message: "aarch64 light (fluffy #${BUILDKITE_BUILD_NUMBER})"
+          message: "wasm64 light (fluffy #${BUILDKITE_BUILD_NUMBER})"
           env:
             FLUFFY_CI_STEP: "plan"
-            FLUFFY_CI_TARGET: "sw/light-world sw/unkernel-light-world"
-            FLUFFY_CI_ARCH: "aarch64"
-            FLUFFY_CI_QUEUE: "gha-arm64"
+            FLUFFY_CI_TARGET: "sw/unkernel-light-world"
+            FLUFFY_CI_ARCH: "x86_64"
+            FLUFFY_CI_FOR: "wasm64"
+            FLUFFY_CI_QUEUE: "gha"
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             FLUFFY_CI_LIGHT: "1"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
       - label: "join"
         key: "light-join"
-        depends_on: ["light-x86_64", "light-aarch64"]
+        depends_on: ["light-x86_64", "light-wasm64"]
         command: "ci/step join --light"
         retry: {automatic: [{exit_status: -1, limit: 2}]}  # its runner lost: again, as ci/pipeline.py's steps
 
@@ -189,13 +176,12 @@ steps:
         fi
       done
 
-  # Each architecture's native world, built alike, the way a multi-
-  # architecture container image is; the two never wait for each
-  # other.  Each starts once the light lane has passed (the
-  # light gate), never beside it: light is there to be quick, and the
-  # full lane on the same runners would slow it (the user, 2026-12-21:
-  # "Why do we do light?").  The light worlds' packages are cache hits by
-  # then: it adds the rest, and every check.
+  # The native worlds: x86_64's, and by it, once it has converged and
+  # its tests have passed, wasm64's.  They start once the light lane has
+  # passed (the light gate), never beside it: light is there to be quick,
+  # and the full lane on the same runners would slow it (the user,
+  # 2026-12-21: "Why do we do light?").  The light worlds' packages are
+  # cache hits by then: it adds the rest, and every check.
   - group: "native"
     depends_on: "lock"
     steps:
@@ -214,29 +200,29 @@ steps:
             FLUFFY_CI_QUEUE: "gha"
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
-      - label: "aarch64"
-        key: "native-aarch64"
-        depends_on: "light-gate"
+      - label: "wasm64"
+        key: "native-wasm64"
+        depends_on: "native-x86_64"
         trigger: "fluffy-phase"
         build:
           commit: "${BUILDKITE_COMMIT}"
           branch: "${BUILDKITE_BRANCH}"
-          message: "aarch64 native (fluffy #${BUILDKITE_BUILD_NUMBER})"
+          message: "wasm64 native (fluffy #${BUILDKITE_BUILD_NUMBER})"
           env:
             FLUFFY_CI_STEP: "plan"
-            FLUFFY_CI_TARGET: "sw/machine-world sw/unkernel-world"
-            FLUFFY_CI_ARCH: "aarch64"
-            FLUFFY_CI_QUEUE: "gha-arm64"
+            FLUFFY_CI_TARGET: "sw/unkernel-world"
+            FLUFFY_CI_ARCH: "x86_64"
+            FLUFFY_CI_FOR: "wasm64"
+            FLUFFY_CI_QUEUE: "gha"
             FLUFFY_CI_SIGN_QUEUE: "hosted-sign"
             FLUFFY_VERIFY: "${FLUFFY_VERIFY:-}"
 
   - wait
 
   # The join: the platforms' native worlds, commit-<commit>.<platform>
-  # each, published by their converge builds' promotes, as one OCI image
-  # index, commit-<commit>, each with its platform (linux/amd64,
-  # linux/arm64, and Unkernel's linux/arm64 with the variant unkernel),
-  # and the branch's tag (<branch>: main) moved to it (ci/promote.py
+  # each, published by their builds' promotes, as one OCI image
+  # index, commit-<commit>, each with its platform (linux/amd64, and
+  # Unkernel's linux/wasm), and the branch's tag (<branch>: main) moved to it (ci/promote.py
   # --join): what a system's swctl follows, taking its own platform's
   # world from it, the kernel deciding (the user, 2026-12-15: "All three
   # worlds converge into a single published multi-document manifest like

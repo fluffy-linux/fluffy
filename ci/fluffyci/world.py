@@ -24,36 +24,29 @@ FORMAT_N = 3  # erofs images since 2026-12-17 (2: SquashFS); libfluffy's FL_WORL
 FORMAT = f"# fluffy-world {FORMAT_N}"
 KEYS = ("commit", "created", "branch", "mode", "targets")
 NATIVE_KEYS = ("native-1", "cross", "from-native-1", "from-here", "from-cross")
-# A world of FOR's (below) has these in their place: the commit of the world
-# whose tools built it.
+# A world of a platform that no machine runs (FOR, below) has these in their
+# place: the commit whose world's tools built it.
 TOOLS_KEYS = ("tools",)
 # The machines CI builds on, as swbuild names them (bash's HOSTTYPE,
 # which its recipe checksums carry: X-Fluffy-Arch), each its own runners.
-ARCHES = ("x86_64", "aarch64")
+# (arm64 was one until 2026-12-26, for the browser alone, whose programs
+# are WebAssembly's now: the user, "Let's replace arm64 if we can".)
+ARCHES = ("x86_64",)
 # The platforms a world is published for, each: its world recipe, the
 # machine it is built on, and its OCI platform, its entry in the index
 # that joins a commit's native worlds (ci/promote.py --join), which a
-# system's swctl picks its own from (libfluffy's fl_reg_manifest).  A
-# machine's world, machine-world (world, all of Fluffy's software, and a
-# machine's own: named world until 2026-12-17), its machine's; Unkernel's,
-# unkernel-world,
-# built on aarch64 (its guest's user mode is arm64: Unkernel's kernel
-# reports aarch64), an entry of arm64's with the variant unkernel, which
-# swctl takes on Unkernel's kernel alone (the user, 2026-12-15: "Kernel
-# deciding sounds nice").  (OCI's variant is a CPU's, v8 for arm64; an
-# unknown one keeps generic clients, containerd's matcher, off the entry
-# for plain linux/arm64, which os.features, closer in meaning, wouldn't:
-# they ignore it on Linux.)
+# system's swctl picks its own from, the kernel deciding (libfluffy's
+# fl_reg_manifest: uname's machine; the user, 2026-12-15: "Kernel deciding
+# sounds nice").  A machine's world, machine-world (world, all of Fluffy's
+# software, and a machine's own), its machine's; Unkernel's,
+# unkernel-world, programs compiled to WebAssembly, for the kernel in a
+# browser's page or in Node.
 PLATFORMS = {
     "x86_64": ("machine-world", "x86_64", {"architecture": "amd64", "os": "linux"}),
-    "aarch64": ("machine-world", "aarch64", {"architecture": "arm64", "os": "linux"}),
-    "unkernel": ("unkernel-world", "aarch64", {"architecture": "arm64", "os": "linux", "variant": "unkernel"}),
     "wasm64": ("unkernel-world", "x86_64", {"architecture": "wasm", "os": "linux"}),
 }
-# The platforms that no machine runs, each built for by the finished world
-# of its machine (swbuild --tools; FLUFFY_CI_FOR): Unkernel's with programs
-# compiled to WebAssembly.  (Not in the index of a commit's worlds yet:
-# joined below.)
+# The platforms that no machine runs, each built by the finished world of
+# its machine (swbuild --tools; FLUFFY_CI_FOR), after that is promoted.
 FOR = ("wasm64",)
 # The light lane's world recipe of each platform (NOTES, "Light: a small
 # browser world first, the full world behind it"): the light world it
@@ -62,8 +55,7 @@ FOR = ("wasm64",)
 # commit-<commit>.<platform>.light, <branch>.<platform>.light, and the
 # index joining them, commit-<commit>.light and <branch>.light), never
 # under a full world's.
-LIGHT = {"x86_64": "light-world", "aarch64": "light-world", "unkernel": "unkernel-light-world",
-         "wasm64": "unkernel-light-world"}
+LIGHT = {"x86_64": "light-world", "wasm64": "unkernel-light-world"}
 # The recipe of each machine's cross world (NOTES, "Cross builds what
 # builds with itself"), which its native builds start from and no system
 # installs: no platform's, and in no index.
@@ -122,8 +114,7 @@ def built_for():
 def platform(recipe):
     """The platform whose world the world recipe recipe's plan is, built
     on this machine: machine-world and cross-world, this machine's;
-    unkernel-world, unkernel on aarch64, wasm64 on x86_64; a light world
-    recipe likewise (LIGHT)."""
+    unkernel-world, wasm64; a light world recipe likewise (LIGHT)."""
     a = arch()
     if recipe == CROSS:
         return a
@@ -188,14 +179,20 @@ def format_of(path):
 
 
 def verify(path, sig):
-    """The header of the world manifest path ({"commit", "created",
-    "mode", "branch", "targets"}, and a native world's NATIVE_KEYS), if sig
-    is a good signature of it by a trusted key and it is a world manifest
-    of this format (FORMAT); else None."""
+    """The header of the world manifest path (header), if sig is a good
+    signature of it by a trusted key; else None."""
     s = signify()
     if not any(subprocess.run([s, "-V", "-q", "-p", k, "-m", path, "-x", sig],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 for k in keys()):
         return None
+    return header(path)
+
+
+def header(path):
+    """The header of the world manifest path ({"commit", "created",
+    "mode", "branch", "targets"}, and a native world's NATIVE_KEYS or
+    TOOLS_KEYS), or None if it is no world manifest of this format
+    (FORMAT).  No signature is checked: verify's."""
     # The header, the intro comment: its "#" lines before the rows, up to
     # a blank line.
     lines = fstab.read(path)[0].split("\n")

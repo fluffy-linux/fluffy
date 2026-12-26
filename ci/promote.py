@@ -6,13 +6,14 @@ plan of RECIPE (a recipe file's path, as swbuild takes it) is vetted, all
 at once (a commit is all or nothing), then the world's manifest is
 published.  RECIPE must be a world recipe (fluffyci.world.RECIPES:
 cross-world, a machine's cross world; machine-world, its native one;
-unkernel-world, Unkernel's, on aarch64), alone: a world's
-tags mean the whole world, so nothing else is promoted.  The rows may be
-more than its plan's (aarch64's native build plans machine-world and
-unkernel-world together, each its own promote): its plan's are taken.
+unkernel-world, Unkernel's), alone: a world's tags mean the whole world,
+so nothing else is promoted.  The rows may be more than its plan's: its
+plan's are taken.
 WORLDS, natively:
 --native-1 FSTAB --cross FSTAB, the build's pinned worlds (ci/worlds.py;
-a seeded build's native-1 is its seed's), whose plan it is.
+a seeded build's native-1 is its seed's), whose plan it is; or --tools
+FSTAB, for a platform that no machine runs (fluffyci.world.FOR), the
+world that built it.
 
 --hold (a native world's, before its install test, which installs it by
 its commit's tag): every image checked as for vetting, and the world's
@@ -22,10 +23,8 @@ install test, so a world whose install test fails is never anyone's: the
 same promote without --hold, once the install test has passed, vets it
 and moves the branch's tag (its commit-<commit>.<platform> published
 already).  So nothing of a phase of a build is vetted until all of that
-phase's tests have passed (the user, 2026-12-06: no torn world): in
-aarch64's native build, whose end states are machine-world and
-unkernel-world, neither is advanced until both are held and
-machine-world's install test has passed (ci/pipeline.py).
+phase's tests have passed (the user, 2026-12-06: no torn world;
+ci/pipeline.py).
 
 The rows (FILE: the world's every line, its packages' rows, see ci/step)
 name each image: each package of the plan (swbuild plan) has the row
@@ -77,7 +76,11 @@ is refused: a cross build proves that Fluffy can be built from any other
 system, and starts the native builds, whose seed takes from it (ci/step
 plan); nothing it made is in a world a system installs from, nor made
 anything there (the user, 2026-12-24: "no cross packages or host packages
-in the final works swctl gets for installing stuff").
+in the final works swctl gets for installing stuff").  A world of a
+platform that no machine runs has one line in their place, the commit
+whose world of its machine built it, every package of it:
+
+  # tools <its commit>
 
 A row's image's file name carries its sha256, its blob (format 2; format
 1 had it in an X-fluffy.image-checksum option).  "created" is the
@@ -92,9 +95,9 @@ world.fstab.sig) of an OCI artifact of type application/vnd.fluffy.world.v1,
 whose annotations repeat the header (org.opencontainers.image.revision and
 .created, vnd.fluffy.world.mode, .branch, .targets; a native world's
 vnd.fluffy.world.native-1 and .cross), under two tags, its platform's
-(PLATFORM: x86_64 or aarch64, the machine's, fluffyci.world.arch, or
-unkernel for Unkernel's worlds: fluffyci.world.platform; the header doesn't
-name it, and needn't: its targets and every recipe checksum do):
+(PLATFORM: x86_64, the machine's, fluffyci.world.arch, or wasm64 for
+Unkernel's worlds: fluffyci.world.platform; the header doesn't name it,
+and needn't: its targets and every recipe checksum do):
 
   commit-<commit>.<PLATFORM>[.cross]  this commit's world; never moved
   <branch>.<PLATFORM>[.cross]         the branch's newest world; moved forward
@@ -128,9 +131,8 @@ ci/promote.py --join: the build's last step, once every architecture's
 phases have passed (ci/step join): the commit's native worlds,
 commit-<commit>.<PLATFORM> each, of every PLATFORM (fluffyci.world.PLATFORMS:
 a world missing is fatal), joined as one OCI image index,
-each manifest with its platform (linux/amd64, linux/arm64, and
-Unkernel's linux/arm64 with the variant unkernel: PLATFORMS), as a
-multi-architecture container image is (the user, 2026-12-15: "All three
+each manifest with its platform (linux/amd64, and Unkernel's linux/wasm:
+PLATFORMS), as a multi-architecture container image is (the user, 2026-12-15: "All three
 worlds converge into a single published multi-document manifest like a
 docker multi arch one"), under the tags without a platform:
 
@@ -390,9 +392,7 @@ def join(reg, light):
     commit-<commit>.<platform>, and the branch's tag moved to it; light,
     of its light worlds (.light), and the branch's light tags too, the
     index's and each platform's."""
-    # (Those of world.FOR are built after the others, and aren't in the
-    # index yet.)
-    platforms = [p for p in (world.LIGHT if light else world.PLATFORMS) if p not in world.FOR]
+    platforms = list(world.LIGHT if light else world.PLATFORMS)
     tmode = "light" if light else "native"
     built = branch_build()
     if not built:
@@ -416,7 +416,7 @@ def join(reg, light):
         entries.append({"mediaType": "application/vnd.oci.image.manifest.v1+json",
                         "digest": "sha256:" + hashlib.sha256(body).hexdigest(), "size": len(body),
                         "platform": dict(platform)})
-        log(f"world: {tag} is {'/'.join(platform[k] for k in ('os', 'architecture', 'variant') if k in platform)}'s, "
+        log(f"world: {tag} is {platform['os']}/{platform['architecture']}'s, "
             f"{entries[-1]['digest']}")
     index = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
              "artifactType": "application/vnd.fluffy.world.v1", "manifests": entries,

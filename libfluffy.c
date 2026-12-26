@@ -1165,13 +1165,13 @@ int fl_write_grub(const char *root)
     char *top_dir = fmt("%s/", root), *cfg = fmt("%s/boot/grub/grub.cfg", root);
     char *uuid, *partuuid, *subvol;
     /* A root that grub doesn't boot, none installed on it (no
-     * /boot/grub/i386-pc, x86_64-efi or arm64-efi, grub-install's): left
-     * alone, nothing said, as a CI build root or Unkernel's, whose kernel
-     * the page boots.  (The boot test writes it again once it has
-     * installed grub.) */
-    const char *platforms[] = { "i386-pc", "x86_64-efi", "arm64-efi" };
+     * /boot/grub/i386-pc or x86_64-efi, grub-install's): left alone,
+     * nothing said, as a CI build root or Unkernel's, whose kernel the
+     * page boots.  (The boot test writes it again once it has installed
+     * grub.) */
+    const char *platforms[] = { "i386-pc", "x86_64-efi" };
     int installed = 0;
-    for (size_t i = 0; i < 3; i++) {
+    for (size_t i = 0; i < 2; i++) {
         char *d = fmt("%s/boot/grub/%s", root, platforms[i]);
         struct stat st;
         installed |= stat(d, &st) == 0 && S_ISDIR(st.st_mode);
@@ -1963,9 +1963,9 @@ static const char *index_entry(const char *p, const char **start)
 /* A tag naming an OCI image index (a world joined for every platform CI
  * builds) gives the manifest of this system's platform's world, fetched by
  * its digest.  The kernel decides (the user, 2026-12-15: "Kernel deciding
- * sounds nice"): on Unkernel's kernel (its release ends -unkernel, or
- * -unkernel+), linux/arm64 with the variant unkernel; else the machine's,
- * linux/amd64 for x86_64, linux/arm64 with no variant for aarch64. */
+ * sounds nice"), by the machine it names: x86_64 takes linux/amd64, and
+ * wasm64, what Unkernel's kernel tells a program compiled to WebAssembly,
+ * linux/wasm. */
 int fl_reg_manifest(const char *tag, char **out)
 {
     char tmpl[] = "/tmp/tmp.XXXXXXXXXX", code[1][4] = { "000" };
@@ -2002,31 +2002,25 @@ int fl_reg_manifest(const char *tag, char **out)
     }
     struct utsname u;
     uname(&u);
-    const char *platform = !strcmp(u.machine, "x86_64") ? "amd64" : !strcmp(u.machine, "aarch64") ? "arm64" : NULL;
+    const char *platform = !strcmp(u.machine, "x86_64") ? "amd64" : !strcmp(u.machine, "wasm64") ? "wasm" : NULL;
     if (!platform) {
         fl_log("registry: no world is built for %s", u.machine);
         return free(m), 1;
     }
-    const char *variant = on_unkernel() ? "unkernel" : "";
-    char *digest = NULL;
+    char *arch_re = fmt("\"architecture\"[[:space:]]*:[[:space:]]*\"%s\"", platform), *digest = NULL;
     const char *rest = strstr(m, "\"manifests\"");
     rest = rest ? strchr(rest, '[') : NULL;
     if (rest)
         rest++;
     for (const char *start, *end; rest && !digest && (end = index_entry(rest, &start)); rest = end) {
-        char *entry = need(strndup(start, (size_t)(end - start))), *var = NULL, *arch_re, *dg = NULL;
-        arch_re = fmt("\"architecture\"[[:space:]]*:[[:space:]]*\"%s\"", platform);
-        int has_var = re_find("\"variant\"[[:space:]]*:[[:space:]]*\"([^\"]*)\"", entry, &var);
-        if (re_find(arch_re, entry, NULL) && re_find("\"os\"[[:space:]]*:[[:space:]]*\"linux\"", entry, NULL) &&
-            (has_var ? !strcmp(var, variant) : !*variant) &&
-            re_find("\"digest\"[[:space:]]*:[[:space:]]*\"(sha256:[0-9a-f]{64})\"", entry, &dg))
-            digest = dg;
-        free(entry), free(var), free(arch_re);
+        char *entry = need(strndup(start, (size_t)(end - start)));
+        if (re_find(arch_re, entry, NULL) && re_find("\"os\"[[:space:]]*:[[:space:]]*\"linux\"", entry, NULL))
+            re_find("\"digest\"[[:space:]]*:[[:space:]]*\"(sha256:[0-9a-f]{64})\"", entry, &digest);
+        free(entry);
     }
-    free(m);
+    free(arch_re), free(m);
     if (!digest) {
-        fl_log("registry: %s names no world of linux/%s%s%s (kernel %s)", tag, platform, *variant ? "/" : "", variant,
-               u.release);
+        fl_log("registry: %s names no world of linux/%s", tag, platform);
         return 1;
     }
     int rc = fl_reg_manifest(digest, out);

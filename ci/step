@@ -55,9 +55,9 @@
 #                       --deploy): the seed of unkernel-system made from
 #                       the world's rows (world_rows), booted under Node by
 #                       Unkernel's kernel and SDK as a browser pins them
-#                       beside it, all of the build's own; the seed, the
-#                       data disk's template, the kernel and the SDK kept
-#                       (unkernel-boot-test/)
+#                       beside it, of the world that built them; the seed,
+#                       the data disk's template, the kernel and the SDK
+#                       kept (unkernel-boot-test/)
 #   converge RECIPE...  natively, round 2, the converge build's first
 #                       step: every package of the native build's plan
 #                       resolved (swbuild resolve) with round 1's world,
@@ -103,7 +103,7 @@
 #   unkernel-light-test RECIPE
 #                       the light lane's, of Unkernel's light world
 #                       (unkernel-light-world) once promoted (held:
-#                       commit-<commit>.unkernel.light): its seed, its
+#                       commit-<commit>.wasm64.light): its seed, its
 #                       source that world, booted under Node, vim added
 #                       and removed by its own swctl over the network
 #                       (ci/unkernel-boot-test --add vim)
@@ -1246,14 +1246,14 @@ unkernel-boot-test)
         refuse "Usage: ci/step unkernel-boot-test"
     fi
     # The world's rows, as the boot tests take them, the store's fstab:
-    # the seed's packages (unkernel-system and all it NEEDS) and those
-    # that boot it (node, Unkernel's kernel and SDK) taken by their lines,
-    # their images fetched.
+    # the seed's packages (unkernel-system and all it NEEDS) taken by their
+    # lines, their images fetched; and what boots it (node, Unkernel's
+    # kernel and SDK) by those of the world that built them.
     worlds
     world_rows
     bootstrap
     as_fstab
-    sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./ci/unkernel-boot-test --deploy unkernel-boot-test
+    sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./ci/unkernel-boot-test --deploy "$tmp/worlds/tools.fstab" unkernel-boot-test
     ;;
 light-test)
     if test $# -ne 1 || test "${1##*/}" != light-world
@@ -1282,8 +1282,8 @@ unkernel-light-test)
     # world (no branch's tag names it yet: the light join moves them once
     # every light test has passed), and vim added and removed by its
     # swctl from it.
-    tag="$(python3 -I ci/worlds.py tag commit "${BUILDKITE_COMMIT:?}" "${for:-unkernel}" light)"
-    sudo --preserve-env=BUILDKITE,FLUFFY_CI_TOOLS "${env[@]}" ./ci/unkernel-boot-test --world "$tag" --source "$tag" --add vim unkernel-light-test
+    tag="$(python3 -I ci/worlds.py tag commit "${BUILDKITE_COMMIT:?}" "${for:?}" light)"
+    sudo --preserve-env=BUILDKITE "${env[@]}" ./ci/unkernel-boot-test --world "$tag" --source "$tag" --add vim unkernel-light-test
     ;;
 install-test)
     if test $# -ne 0
@@ -1386,9 +1386,8 @@ join)
         echo "ci/step: a verify build publishes nothing: nothing to join"
         exit 0
     fi
-    # Every platform's world (aarch64's native build makes two: aarch64
-    # and unkernel), every one of whose builds has passed by now: the
-    # join comes after them all.
+    # Every platform's world, every one of whose builds has passed by
+    # now: the join comes after them all.
     sudo --preserve-env="BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE,BUILDKITE_BRANCH,BUILDKITE_COMMIT,BUILDKITE_PULL_REQUEST" \
         python3 -I ci/promote.py --join "${light[@]}"
     ;;

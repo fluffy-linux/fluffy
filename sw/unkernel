@@ -1,65 +1,61 @@
-# Unkernel (github.com/pithings/unkernel: Linux on WebAssembly, an
-# aarch64 userland under an emulator in the browser or Node), the pieces
-# Fluffy's demo in the browser is made of.  Not in world: in Unkernel's,
-# unkernel-world (which NEEDS it), aarch64's native build's second end
-# state (.buildkite/pipeline.yml; the user, 2026-12-13: "It shouldn't be
-# in world but it should be a target sitting beside world"; 2026-12-15:
-# "arm64 has two 'end' states - world and unkernel-world").  Its
+# Unkernel (github.com/pithings/unkernel: Linux on WebAssembly, in a
+# browser or Node), the pieces that Fluffy in the browser is made of.  Its
 # kernel, vmlinux32.wasm (its memory lowered to 32 bits), which runs on
 # one processor, and one for several, vmlinux32-smp.wasm (upstream's
 # kw_smp.config on top: each processor a thread of the browser's or
-# Node's, which share the machine's memory: a browser allows that only
-# on a page isolated from other origins; and what a Kubernetes node asks
-# of a kernel).  Either boots Fluffy as a machine's kernel
-# does: it mounts the btrfs root itself, the seed and its sprout, and
-# runs Fluffy's own PID 1, with no initramfs and so no busybox (the user,
-# 2026-12-14: "Unkernel should, ideally, boot how fluffy does today ... no
-# busybox yeah, no initramfs"; "If the kernel must remain unpackaged from
-# the disk thats fine"):
+# Node's, which share the machine's memory: a browser allows that only on
+# a page isolated from other origins; and what a Kubernetes node asks of a
+# kernel).  The programs they run are WebAssembly modules too, the
+# packages of Fluffy's wasm64 world, by the browser's or Node's own
+# engine; and arm64's, by upstream's emulator.  Either kernel boots Fluffy
+# as a machine's kernel does: it mounts the btrfs root itself, the seed
+# and its sprout, and runs Fluffy's own PID 1, with no initramfs and so no
+# busybox (the user, 2026-12-14: "Unkernel should, ideally, boot how
+# fluffy does today ... no busybox yeah, no initramfs"; "If the kernel
+# must remain unpackaged from the disk thats fine"):
 #   console=hvc0 root=/dev/wdb rootfstype=btrfs
 #   rootflags=device=/dev/wda,device=/dev/wdb rw init=/swmount
 # the seed the first disk, read-only, the data disk its sprout (NOTES,
 # "Unkernel boots Fluffy as a machine does").  And its part unkernel-sdk,
 # Unkernel's JavaScript SDK (js/), which boots the kernel in a browser or
 # under Node, its TypeScript type-stripped by Node, not bundled (NOTES,
-# "Unkernel in the browser": a short cut).  The guest's own pieces are
-# packages of the guest, unkernel-tools and unkernel-system; the page is
-# the fluffy repo's branch pages (the loader); the seed is CI's
-# (ci/unkernel-seed).  On aarch64 alone, the architecture of Unkernel's
-# guest, where CI builds unkernel-world.
-if test "$HOSTTYPE" != aarch64
-then
-    echo "sw/unkernel: aarch64 only (Unkernel's guest is aarch64)" >&2
-    exit 1
-fi
+# "Unkernel in the browser": a short cut).  Both are data, the same
+# whatever machine builds them, and the browser's machine has neither on
+# its disk: x86_64's world has them, and wasm64's, which it builds,
+# doesn't (ci/unkernel-seed puts them beside the seed).  The guest's own
+# pieces are packages of the guest, unkernel-tools and unkernel-system;
+# the page is the fluffy repo's branch pages (the loader); the seed is
+# CI's (ci/unkernel-seed).
 source fluffy-build
 
 VERSION=0.3.0
 
 # Built straight from Fluffy's branch (our commits on upstream's commit
-# 0e61fec of 2026-12-25, release 0.3.0's line: a prepared kernel tree,
-# #! lines on Fluffy, the build's real host tools, a kwbox of some tools,
+# 0e61fec of 2026-12-25, release 0.3.0's line: a prepared kernel tree, #!
+# lines on Fluffy, the build's real host tools, a kwbox of some tools,
 # park points in btrfs's kernel threads, so that a machine with a btrfs
-# root can be saved (the page's suspend); the commits for the busybox
-# base, reverted); then the sources its build
-# fetches itself, here archives of their own: Linux at Unkernel's base
-# (kernel/build.sh: LINUX_BASE, v7.4), Fluffy's branch of it, sw/linux's
-# (its build's scripts on /sw/bash; devtmpfs on the initial root's /dev
-# before the root is mounted, so that rootflags' device= finds the seed
-# and its sprout with no initramfs), to which MAKE applies Unkernel's
-# series (kernel/patches/linux); and LLVM at Unkernel's pin
+# root can be saved; a data disk flushed in a worker of its own; and
+# programs that are WebAssembly modules, as Linux's ordinary ones, with
+# fork, threads and signals, on one processor and on several, whose
+# compiled code a browser keeps from visit to visit); then the sources its
+# build fetches itself, here archives of their own: Linux at Unkernel's
+# base (kernel/build.sh: LINUX_BASE, v7.4), Fluffy's branch of it,
+# sw/linux's (its build's scripts on /sw/bash; devtmpfs on the initial
+# root's /dev before the root is mounted, so that rootflags' device= finds
+# the seed and its sprout with no initramfs), to which MAKE applies
+# Unkernel's series (kernel/patches/linux); and LLVM at Unkernel's pin
 # (LLVM_TAG), whose wasm-ld MAKE builds with Unkernel's patches
-# (kernel/patches/llvm), as its toolchain step does.  The configuration
-# is Unkernel's own, kw_defconfig, with Fluffy's fragment on top,
-# config-7.4-unkernel (beside this recipe): what Fluffy's boot needs
-# that kw_defconfig lacks, and the release that names the kernel
-# Unkernel's, by which swctl picks Unkernel's world (-unkernel).  And
-# unkernel.sdk.mjs (beside this recipe), which makes the SDK.
+# (kernel/patches/llvm), as its toolchain step does.  The configuration is
+# Unkernel's own, kw_defconfig, with Fluffy's fragment on top,
+# config-7.4-unkernel (beside this recipe): what Fluffy's boot needs that
+# kw_defconfig lacks, and the release that names the kernel Unkernel's
+# (-unkernel).  And unkernel.sdk.mjs (beside this recipe), which makes the
+# SDK.
 ARCHIVES=(
-    72359adf6281b4b641889129911d4967729deec1 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261225-0e61fec
+    4071f5aed3918d5f707ff9be9a23b9a25f498021 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261225-0e61fec-wasm64
     a0ef94c83cb0712b8c20adc297fc769a9cfee562 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v7.4 linux
     ffbf53bafe93552fe0651b6d8b1cd8104ec8901e https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-22.1.8 llvm-project
-    6065ccf8343819d0399a4966d3a7baa0d610c775a635deb700c1099e395d9807 file://config-7.4-unkernel
+    c45b5e00aa720592c7f8244c4948be464f0b5e5985d41e7f2b98221c4c729012 file://config-7.4-unkernel
     5297fd66da31a2d772bfb76c22c6f73d9a704bf8507cf483fd9034e4986ecf6a file://unkernel.sdk.mjs
 )
 
@@ -219,6 +215,11 @@ MAKE() {
 # on both kernels (btrfs built in: config-7.4-unkernel): a machine whose
 # root is btrfs, saved and restored under Node through the SDK as built,
 # as the page saves Fluffy's when a phone hides its tab.
+#
+# All these programs are arm64's, which Zig compiles on any machine.
+# WebAssembly's need wasm64's glibc and its toolchain, and are tested by
+# their world, which boots on these kernels under Node before it is
+# promoted (ci/unkernel-boot-test).
 CHECK() {
     config_shell
     local jit kernel=vendor/build/kernel/vmlinux32.wasm smp=vendor/build/kernel-smp/vmlinux32.wasm t
@@ -264,7 +265,7 @@ CHECK() {
     ln -s ../sdk/js sdk-test/js
     grep -rlZ '\.\./js/' sdk-test/test | xargs -0 sed -i -E "s#([\"'])\.\./js/([^\"']*)\.ts\1#\1../js/\2.js\1#g"
     for t in 9p audio audio-in block bluetooth-host display gl-gpu guest-files http jit net net-policy opfs-disk \
-        output serial-host simd tty usb-host va va-av1 va-camera va-decoders va-enc va-frames va-h264 worker-shared ws
+        output prog-store serial-host simd tty usb-host va va-av1 va-camera va-decoders va-enc va-frames va-h264 worker-shared ws
     do
         tests+=("test/$t.test.ts")
     done

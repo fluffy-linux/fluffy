@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""ci/worlds.py pin DIR | own DIR | fetch DIR | branch | tag KIND NAME PLATFORM: a native build's
-two worlds, pinned once by its plan step, before any step runs, and the
-same for every step after it (see NOTES, "Native builds and dependency
-cycles": rule A, pinned at plan time); or, for a verify build
+"""ci/worlds.py pin DIR | own DIR | fetch DIR | branch | tag KIND NAME PLATFORM | tools FSTAB OUT:
+a native build's two worlds, pinned once by its plan step, before any step
+runs, and the same for every step after it (see NOTES, "Native builds and
+dependency cycles": rule A, pinned at plan time); or, for a verify build
 (FLUFFY_VERIFY=1), those the commit's own worlds were built with.
 
 Every world pinned is this machine's architecture's (fluffyci.world.arch:
@@ -22,18 +22,20 @@ the record, a line "NAME TAG DIGEST" per world (its manifest's digest),
 printed, which the plan step stores as the build's meta-data worlds.
 With no native world of the branch yet (bootstrap), or one of another
 format than this checkout's (fluffyci.world.FORMAT_N: an older one, which
-nothing reads), native-1 is left out.  native-1 is the machine's world
-(machine-world's).  What only another end state's plan has
-(unkernel-world's, built on aarch64 too) it lacks, and needn't have: that
-is no package of the cross world, and those alone take their mounts from
-native-1.
+nothing reads), native-1 is left out; of another branch than main, main's
+is taken then, so that a branch begins where main is.
+
+For a platform that no machine runs (FLUFFY_CI_FOR: fluffyci.world.FOR),
+one world alone: tools, the world of this machine that builds it, this
+commit's own, promoted by now (commit-<commit>.<arch>; in the light lane
+its light one), or that of the commit FLUFFY_CI_TOOLS (a phase tried
+alone).
 
 own DIR: a verify build's: the two worlds this commit's native build was
-pinned to, as the headers of its own name them (commit-<commit>.<arch>'s,
-and those of every other platform built on this machine: aarch64's,
-unkernel's: one build's end states): native-1 and cross, so that every
-recipe checksum is that build's: a seeded build's, whose native-1 nobody
-can fetch, are refused.  The record as pin prints it.
+pinned to, as the header of its own names them (commit-<commit>.<arch>'s):
+native-1 and cross, so that every recipe checksum is that build's: a
+seeded build's, whose native-1 nobody can fetch, are refused.  The record
+as pin prints it.
 
 fetch DIR: the worlds of the record (stdin), by their manifests'
 digests, fetched and verified again into DIR, as pin or own leaves them.
@@ -49,6 +51,11 @@ branch BRANCH (<branch>.<platform>, its newest), or with light its light
 world's (.light after it), printed: world.py names every
 world's tag, for the scripts that ask one (ci/step's install test,
 ci/unkernel-seed).
+
+tools FSTAB OUT: FSTAB a world of a platform that no machine runs (its
+header read, its signature checked by whoever fetched it): the world whose
+tools built it, which has what runs it too (Unkernel's kernel and SDK,
+node), fetched and verified into OUT; its tag printed.
 
 Environment: FLUFFY_CACHE_REGISTRY, read anonymously (the step runs
 without sudo, and the token file is root's); BUILDKITE_BRANCH and
@@ -76,21 +83,14 @@ def want(tag, platforms):
     return {"commit": m.group("name").removeprefix("commit-"), "mode": "cross" if m.group("cross") else "native"}
 
 
-def mine():
-    """The platforms this machine's worlds are: its own, and natively the
-    other end states built on it (unkernel, on aarch64)."""
-    return [p for p, (_, m, _) in world.PLATFORMS.items() if m == world.arch() and p not in world.FOR]
-
-
 def pin(reg, d):
     commit, branch = os.environ.get("BUILDKITE_COMMIT", ""), os.environ.get("BUILDKITE_BRANCH", "")
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not branch:
         fatal("worlds: pin needs BUILDKITE_COMMIT (a SHA-1 commit) and BUILDKITE_BRANCH")
     out, a = [], world.arch()
     if world.built_for():
-        # The tools: this commit's own world of this machine, promoted by
-        # now (or FLUFFY_CI_TOOLS's, a commit: a phase tried alone).
-        tag = world.commit_tag(os.environ.get("FLUFFY_CI_TOOLS") or commit, "native", a)
+        tag = world.commit_tag(os.environ.get("FLUFFY_CI_TOOLS") or commit,
+                               "light" if os.environ.get("FLUFFY_CI_LIGHT") == "1" else "native", a)
         digest, _ = world.fetch(reg, tag, os.path.join(d, "tools.fstab"), want(tag, [a]))
         return [f"tools {tag} {digest}"]
     btag = world.branch_tag(branch, "native", a)
@@ -130,21 +130,16 @@ def own(reg, d):
     commit = os.environ.get("BUILDKITE_COMMIT", "")
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         fatal("worlds: own needs BUILDKITE_COMMIT (a SHA-1 commit)")
-    a, out, heads = world.arch(), [], []
-    for p in mine():
-        tag = world.commit_tag(commit, "native", p)
-        heads.append(world.fetch(reg, tag, os.path.join(d, f"own-{p}.fstab"), want(tag, mine()))[1])
-    # (One build's end states: pinned alike.)
-    head = heads[0]
+    a, out = world.arch(), []
+    tag = world.commit_tag(commit, "native", a)
+    head = world.fetch(reg, tag, os.path.join(d, "own.fstab"), want(tag, [a]))[1]
     for name, mode in (("native-1", "native"), ("cross", "cross")):
         c = head.get(name)
-        if any(h.get(name) != c for h in heads):
-            fatal(f"worlds: {commit}'s worlds name other {name} worlds: {' '.join(h.get(name) or '-' for h in heads)}")
         if c == "seed":
-            fatal(f"worlds: {commit}'s worlds were seeded (their native-1 their own build's seed, never published): "
-                  "they can't be built again as they were")
+            fatal(f"worlds: {commit}'s world was seeded (its native-1 its own build's seed, never published): "
+                  "it can't be built again as it was")
         if c in (None, "-"):
-            fatal(f"worlds: {commit}'s worlds' headers name no {name} world")
+            fatal(f"worlds: {commit}'s world's header names no {name} world")
         t = world.commit_tag(c, mode, a)
         out.append(f"{name} {t} {world.fetch(reg, t, os.path.join(d, name + '.fstab'), want(t, [a]))[0]}")
     return out
@@ -164,6 +159,17 @@ def fetch(reg, d, record):
         out.append(name)
     if ("tools" if world.built_for() else "cross") not in out:
         fatal("worlds: no cross world pinned, or no tools'")
+
+
+def tools(reg, path, out):
+    head = world.header(path)
+    if not head or not re.fullmatch(r"[0-9a-f]{40}", head.get("tools", "")):
+        fatal(f"worlds: {path}'s header names no world whose tools built it")
+    light = any(world.light(t) for t in head["targets"].split())
+    p = next(p for p, (_, m, _) in world.PLATFORMS.items() if m == world.arch() and p not in world.FOR)
+    t = world.commit_tag(head["tools"], "light" if light else "native", p)
+    world.fetch(reg, t, out, want(t, [p]))
+    return t
 
 
 def branch():
@@ -190,13 +196,17 @@ def main(args):
             fatal(f"Usage: {sys.argv[0]} tag commit|branch <name> <platform> [light]")
         print(tag(*args[1:4], *args[4:]))
         return
-    if len(args) != 2 or args[0] not in ("pin", "own", "fetch") or not os.path.isdir(args[1]):
-        fatal(f"Usage: {sys.argv[0]} pin|own|fetch <directory> | branch | tag commit|branch <name> <platform> [light]")
+    if not (len(args) == 3 and args[0] == "tools" or
+            len(args) == 2 and args[0] in ("pin", "own", "fetch") and os.path.isdir(args[1])):
+        fatal(f"Usage: {sys.argv[0]} pin|own|fetch <directory> | branch | tag commit|branch <name> <platform> [light]"
+              " | tools <fstab> <out>")
     name = os.environ.get("FLUFFY_CACHE_REGISTRY")
     if not name:
         fatal("worlds: FLUFFY_CACHE_REGISTRY names no cache")
     reg = registry.Registry(name, None, what="worlds")
-    if args[0] in ("pin", "own"):
+    if args[0] == "tools":
+        print(tools(reg, *args[1:]))
+    elif args[0] in ("pin", "own"):
         out = (pin if args[0] == "pin" else own)(reg, args[1])
         log("worlds: pinned " + ", ".join(out))
         print("\n".join(out))

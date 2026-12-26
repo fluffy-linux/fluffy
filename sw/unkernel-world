@@ -1,23 +1,24 @@
 # Unkernel's world: everything Fluffy offers on Unkernel's kernel, which
 # an Unkernel install follows (its swctl takes this world's entry of the
 # index, the kernel deciding: libfluffy's fl_reg_manifest) and CI promotes,
-# signed, as the platform unkernel (ci/promote.py).  A package of ours
+# signed, as the platform wasm64 (ci/promote.py).  Its programs are
+# WebAssembly's, as that kernel's processors run them (sw/wasm-build), so
+# it is for wasm64 alone.  A package of ours
 # (the user, 2026-12-14: "Likely what we will do is like a 'shared-world'
 # that world consumes and adds non-unkernel stuff atop, and unkernel-world
 # consumes and adds kwbox etc atop"): world, all of Fluffy's software,
 # and Unkernel's own, never a machine's (linux, grub: sw/machine-world).
-# Its CI end state is aarch64's native build's second (the user,
-# 2026-12-15: "arm64 has two 'end' states - world and unkernel-world";
-# that world is machine-world since 2026-12-17): planned with
-# machine-world, their steps shared, its own promote and its own boot
-# test, the seed booted under Node (ci/unkernel-seed,
-# ci/unkernel-boot.mjs).  On aarch64 alone, as Unkernel's pieces are.
-if test "$HOSTTYPE" != aarch64
+# What boots it, Unkernel's kernel among it, is a host's, and so in the
+# machine's world: sw/machine-world.  Its boot test is its seed booted
+# under Node (ci/unkernel-seed, ci/unkernel-boot.mjs).
+if test "$HOSTTYPE" != wasm64
 then
-    echo "sw/unkernel-world: aarch64 only (Unkernel's guest is aarch64)" >&2
+    echo "sw/unkernel-world: wasm64 only (Unkernel's machine)" >&2
     exit 1
 fi
 source fluffy-build
+# It is made of what it NEEDS, tools among them.
+TOOLS=()
 
 VERSION=1.0
 
@@ -28,19 +29,8 @@ NEEDS=(
     # the system Unkernel's seed boots, its group system's (base and
     # unkernel-tools, the guest agent).
     unkernel-system
-    # Unkernel's kernel, which the page boots it on, and the SDK it boots
-    # it with: published with each week's seed, from this world, which
-    # names and vets them (ci/unkernel-seed, ci/unkernel-publish).
-    unkernel
-    unkernel-sdk
-    # the page's console's terminal, libghostty-vt's wasm: the page carries
-    # it itself (its branch pages), this world's byte for byte, which the
-    # seed's job checks (ci/unkernel-seed: pinned.py's page).
-    ghostty-vt
-    # the page's Wayland compositor, which the page carries too, checked
-    # alike; and its relay in the guest, which swctl add wland-relay puts
-    # on a system.
-    wland
+    # the page's Wayland compositor's relay in the guest, which swctl add
+    # wland-relay puts on a system.
     wland-relay
 )
 

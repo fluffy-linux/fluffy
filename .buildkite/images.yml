@@ -1,16 +1,16 @@
 # The disk publisher (NOTES, "Unkernel in the browser: the publisher"):
-# the seed of the signed world main.unkernel, made and booted with that
-# world's kernels and SDK, then the seed, its data disk's template, the
-# kernels and the SDK published together to the Hugging Face dataset
+# the seed of the signed world main.wasm64, made and booted with the
+# kernels and SDK of the world that built it, then the seed, its data
+# disk's template, the kernels and the SDK published together to the
+# Hugging Face dataset
 # fluffy-linux/images, a directory of their own, where the page
 # (try.libfluffy.so) reads them, and pins a browser to them for good.
 # Run at the end of every green build of main (the user, 2026-12-18: "if
 # huggingface is so cheap maybe we should just always publish at the end
 # of CI"): the fluffy pipeline's last step triggers a build of this one,
 # for its commit, and doesn't wait for it (.buildkite/pipeline.yml); and
-# builds by hand (the infra repo's terraform/images.tf).  On the
-# gha-arm64 queue, whose runner the scaler starts for an images build
-# (one): aarch64, as the boot test runs Fluffy's own aarch64 node, with
+# builds by hand (the infra repo's terraform/images.tf).  On the gha
+# queue, whose runner the scaler starts for an images build (one), with
 # sudo (the seed's loop devices and mounts).
 #
 # One step, one publish at a time: concurrency 1 in a group of its own
@@ -21,9 +21,9 @@
 # not published again: main's builds whose Unkernel world didn't move
 # publish nothing.
 #
-#   - The seed, of main.unkernel (ci/unkernel-seed, its world mode, as it
-#     is), with that world's kernels and SDK beside it, booted under
-#     Node on each kernel, with that world's own node
+#   - The seed, of main.wasm64 (ci/unkernel-seed, its world mode, as it
+#     is), with the kernels and SDK of the world that built it beside it,
+#     booted under Node on each kernel, with that world's own node
 #     (ci/unkernel-boot-test, its world mode): nothing that didn't boot
 #     is published.
 #   - Hugging Face's own client, huggingface_hub, its release pinned
@@ -41,12 +41,12 @@
 # The light seed (FLUFFY_IMAGES_LIGHT=1: the build the fluffy pipeline's
 # light images step triggers, NOTES, "Light: a small browser world first, the
 # full world behind it"): the same, of the branch's light Unkernel world
-# (main.unkernel.light), its source the light index (main.light, which
+# (main.wasm64.light), its source the light index (main.light, which
 # the light browser's swctl upgrades from), published under
 # unkernel-light/ (light.libfluffy.so reads it).
 #
 # The token: the cluster secret HF_IMAGES_TOKEN (a token that may write
-# fluffy-linux/images alone; only this pipeline's gha-arm64 jobs may read
+# fluffy-linux/images alone; only this pipeline's gha jobs may read
 # it), fetched once the seed has booted and given to the client alone,
 # as HF_TOKEN in its environment: never in the job's environment (the
 # boot test runs the world's code as root), on a command line, or in the
@@ -59,7 +59,7 @@ steps:
       world=() top=unkernel
       if test "$${FLUFFY_IMAGES_LIGHT:-}" == 1
       then
-        world=(--world "$$BUILDKITE_BRANCH.unkernel.light" --source "$$BUILDKITE_BRANCH.light") top=unkernel-light
+        world=(--world "$$BUILDKITE_BRANCH.wasm64.light" --source "$$BUILDKITE_BRANCH.light") top=unkernel-light
       fi
       sudo --preserve-env=BUILDKITE ./ci/unkernel-boot-test "$${world[@]}" images
       python3 -m venv images/venv
@@ -77,4 +77,4 @@ steps:
     concurrency: 1
     concurrency_group: "fluffy/images"
     agents:
-      queue: "gha-arm64"
+      queue: "gha"

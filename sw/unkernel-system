@@ -2,18 +2,15 @@
 # a machine's (the user, 2026-12-14: "a package like world or system.
 # 'unkernel-system' should be added to the 'system' swctl group, which in
 # turn should be the only packages present on an unkernel system on
-# initial boot. Basically the equivalent of 'system' for x86/arm64"): the
-# seed's group system holds it alone, as a machine's holds system.
-# Unkernel isn't a machine (the user: "Aarch64 is its own bootable system
-# independent of unkernel and should use 'system'"), so it is base,
-# Unkernel's guest agent and the guest's network, and none of a
-# machine's (a kernel, grub, udev's devices, dhcpcd).  Ours, so a change
-# to its NEEDS is delivered by
-# Unkernel's world, unkernel-world, which holds it.  On aarch64 alone, as
+# initial boot"): the seed's group system holds it alone, as a machine's
+# holds system.  Unkernel isn't a machine, so it is base, Unkernel's guest
+# agent and the guest's network, and none of a machine's (a kernel, grub,
+# udev's devices, dhcpcd).  Ours, so a change to its NEEDS is delivered by
+# Unkernel's world, unkernel-world, which holds it.  For wasm64 alone, as
 # unkernel-tools is.
-if test "$HOSTTYPE" != aarch64 && test "$HOSTTYPE" != wasm64
+if test "$HOSTTYPE" != wasm64
 then
-    echo "sw/unkernel-system: aarch64 and wasm64 only (Unkernel's machines)" >&2
+    echo "sw/unkernel-system: wasm64 only (Unkernel's machines)" >&2
     exit 1
 fi
 source fluffy-build
@@ -41,8 +38,8 @@ NEEDS=(
     # tar: the page's download and upload, of a folder (below).
     tar
     # the SDK's way in: the console, vm.exec, mounts and host commands
-    # (kwtty serve, a nitro service); kwbox, which download and upload
-    # are links to.
+    # (kwtty serve, a nitro service); kwbox, which download, upload and
+    # programs are links to; and kwprogs, its service here.
     unkernel-tools
 )
 
@@ -84,6 +81,13 @@ BUILD_NEEDS=("${NEEDS[@]}")
 # profile sets.  What each does is the page's (its "Files in and out"):
 # a folder as a tar, the guest's.
 #
+# The programs of every package made ready before they are started, as the
+# browser has to compile each first: a nitro service, kwprogs, at boot and
+# whenever a package is added, while nothing else wants a processor.  If
+# that takes longer than a moment, it says how far it is by the page's
+# host command programs, a link to kwbox like the two above, but in
+# libexec: no command of the user's.
+#
 # A cheat sheet at every login on the console (the user, 2026-12-23: "Can
 # we add a cheat sheet motd to fluffy unkernel"), for whoever opens the
 # page knowing nothing of Fluffy.  Printed by the profile, not login's
@@ -109,6 +113,13 @@ Things to know:
 * In-browser networking only supports `swctl`
 EOF
     install -vDm0755 unkernel-system.nitro-kwnet $d/nitro/kwnet/setup
+    install -vdm0755 $d/nitro/kwprogs $DESTDIR/sw/unkernel-system/libexec
+    cat > $d/nitro/kwprogs/run << "EOF"
+#!/sw/bash/bin/bash
+exec /sw/unkernel-tools/bin/kwprogs -c /sw/unkernel-system/libexec/programs /sw
+EOF
+    chmod 0755 $d/nitro/kwprogs/run
+    ln -sv /sw/unkernel-tools/bin/kwbox $DESTDIR/sw/unkernel-system/libexec/programs
     echo 'nameserver 10.0.2.3' > $d/resolv.conf
     install -vdm0755 $DESTDIR/sw/unkernel-system/bin
     ln -sv /sw/unkernel-tools/bin/kwbox $DESTDIR/sw/unkernel-system/bin/download
