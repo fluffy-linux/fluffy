@@ -51,7 +51,11 @@ each <pkg>-lang, which only builds mount.  They stay packages of the
 plan, vetted above, and the cache keeps them by their recipe's row
 (ci/gc.py); the next native build, not finding them in its native-1,
 takes them from their recipes' builds (rule A's (2), cache hits when
-nothing changed).  A cross build makes no parts.
+nothing changed).  A cross build makes no parts.  And it leaves out a
+-passN build, in whose place its final is: the WebAssembly world, built
+once, breaks its one cycle so, as the cross build does its many (udev
+builds with util-linux-pass1).  No row names that recipe, so the cache
+keeps its image only while it is young; then it is built again.
 
   # fluffy-world 3
   # commit <the commit built, in full>
@@ -188,6 +192,8 @@ from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import fstab, plan, registry, world  # noqa: E402
 
 REPO = fluffyci.REPO
+# The end of a -passN build's name (libfluffy's fl_pass_suffix).
+PASS = re.compile(r"-pass[0-9]+$")
 
 
 def git(*args, env=None):
@@ -290,23 +296,24 @@ def publish(reg, packages, the_plan, native, hold, out):
                {"publish": True, "name": name, "btag": btag, "commit": commit, "created": created,
                 "mode": mode, "branch": branch, "targets": targets, "native": native or {},
                 "hold": hold, "images": len(rows)})
-    log(f"world: {name} of {created}, {mode}, {len(rows)} rows ({len(packages) - len(rows)} build-only parts "
+    log(f"world: {name} of {created}, {mode}, {len(rows)} rows ({len(packages) - len(rows)} build-only ones "
         f"left out), written for the sign step ({out})")
 
 
 def world_rows(packages, targets):
-    """A native world's rows: packages (plan_rows), in order, but a part
-    that neither targets nor any package kept NEEDS (the rows'
-    X-fluffy.needs), a build-only part.  Every recipe's own package stays,
-    NEEDed or not, and with it what it NEEDS: so the manifest is closed
-    under NEEDS, as a system installs it (llvm, in Unkernel's light world
-    only to build the kernel, brings its part llvm-lib).  A mirror of
-    common.sh's needs_closure (NOTES, "One closure, in common.sh"), for a
-    native plan alone, which has no -passN build."""
+    """A native world's rows: packages (plan_rows), in order, but what is
+    only built with: a -passN build, and a part that neither targets nor
+    any package kept NEEDS (the rows' X-fluffy.needs).  Every recipe's own
+    package stays, NEEDed or not, and with it what it NEEDS, a -passN as
+    its final: so the manifest is closed under NEEDS, as a system installs
+    it (llvm, in Unkernel's light world only to build the kernel, brings
+    its part llvm-lib).  A mirror of common.sh's needs_closure -f (NOTES,
+    "One closure, in common.sh")."""
+    packages = [p for p in packages if not PASS.search(p["name"])]
     by = {p["name"]: p for p in packages}
     closure, todo = set(), [*targets, *(p["name"] for p in packages if p["part"] is None)]
     while todo:
-        n = todo.pop()
+        n = PASS.sub("", todo.pop())
         if n in closure:
             continue
         if n not in by:
