@@ -75,7 +75,17 @@ self.addEventListener("message", (e) => {
 	if (e.data === "claim") e.waitUntil(self.clients.claim());
 });
 
+// Compiled programs that the machine keeps from visit to visit (the SDK's
+// js/web/prog-store.ts, which says why they pass through here): a POST is
+// answered with its own bytes, a GET with what the cache "programs" has.
+const PROGRAMS = new URL("programs/", self.registration.scope).href;
+async function program(request) {
+	if (request.method === "POST") return new Response(await request.arrayBuffer(), { headers: { "content-type": "application/wasm" } });
+	return await (await caches.open("programs")).match(request) ?? new Response(null, { status: 404 });
+}
+
 self.addEventListener("fetch", (e) => {
+	if (e.request.url.startsWith(PROGRAMS)) return e.respondWith(program(e.request));
 	if (e.request.method !== "GET") return;
 	const url = e.request.url;
 	if (url.startsWith(SDK)) e.respondWith(sdk(new URL(url).pathname.slice(new URL(SDK).pathname.length)));
