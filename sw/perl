@@ -78,6 +78,19 @@ source config_shell.common
 source drop.common
 source perl.common
 
+# perl_host (wasm64): in ../host, a miniperl and a generate_uudmap of the same
+# source for the machine that builds.  Perl's build is miniperl's work, which
+# runs make and the compiler for each module.
+perl_host() {
+    cp -a . ../host
+    (
+        cd ../host
+        rm config.over
+        sh Configure -des -D cc=$HOST_CC
+        make -j$(nproc) miniperl generate_uudmap
+    )
+}
+
 MAKE() {
     config_shell
     export BUILD_ZLIB=False
@@ -85,7 +98,23 @@ MAKE() {
 
     perl_config_over
 
+    local wasm=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        perl_host
+        # (uname names the machine that builds.)
+        echo "myarchname='wasm64-linux'" >> config.over
+        wasm=(
+            -D hostperl=$PWD/../host/miniperl
+            -D hostgenerate=$PWD/../host/generate_uudmap
+            -D archname=wasm64-linux
+            # A thread has 1 MB of stack there, if it asks for no more, and a
+            # pattern of a hundred groups, one in the other, takes more.
+            -A ccflags=-DTHREAD_CREATE_NEEDS_STACK=4194304
+        )
+    fi
     sh Configure -des \
+        "${wasm[@]}" \
         -D prefix=/sw/perl \
         -D vendorprefix=/sw/perl \
         -D privlib=/sw/perl/lib/perl5/5.44/core_perl \
@@ -115,6 +144,19 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    if test "$HOSTTYPE" = wasm64
+    then
+        # What Config says is for who builds modules there: that machine's
+        # directories and tools, not this build's.
+        local config=($DESTDIR/sw/perl/lib/perl5/5.44/core_perl/Config{.pm,_heavy.pl})
+        chmod u+w "${config[@]}"
+        sed -i -E \
+            -e "s,/sysroot/sw/,/sw/,g" \
+            -e "s,^full_ar=.*,full_ar='ar'," \
+            -e "s,^(hostperl|hostgenerate)=.*,\\1=''," \
+            "${config[@]}"
+        chmod u-w "${config[@]}"
+    fi
     drop_docs $DESTDIR/sw/perl
     drop_debug $DESTDIR/sw/perl
 }
