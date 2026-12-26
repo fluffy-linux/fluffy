@@ -105,32 +105,14 @@ MAKE() {
     make -j$(nproc) -C libelf
 }
 
-# wasm64: tests that read what the build has made, their own programs,
-# objects and processes, or that compile and run x86 code: ELF files on
-# another machine, WebAssembly modules here.
-wasm_fail=(
-    asm-tst4 asm-tst5 asm-tst6 dwfl-bug-fd-leak dwfl-proc-attach
-    run-ar.sh run-arsymtest.sh run-backtrace-dwarf.sh
-    run-backtrace-native.sh run-deleted.sh run-disasm-x86-64.sh
-    run-disasm-x86.sh run-dwarf-die-addr-die.sh run-dwfllines.sh
-    run-elfclassify-self.sh run-elflint-self.sh run-exprlocs-self.sh
-    run-funcretval++11.sh run-funcretval-struct-native.sh
-    run-get-units-invalid.sh run-get-units-split.sh run-low_high_pc.sh
-    run-native-test.sh run-next-cfi-self.sh run-nm-self.sh
-    run-readelf-r-manyfuncs.sh run-readelf-self.sh
-    run-reverse-sections-self.sh run-strip-g.sh run-strip-nothing.sh
-    run-strip-reloc-self.sh run-strip-strmerge.sh run-test-manyfuncs.sh
-    run-unit-info.sh run-varlocs-self.sh test-nlist vdsosyms
-)
 CHECK() {
-    local -a fail=()
     config_shell
-    if test "$HOSTTYPE" = wasm64
-    then
-        fail=(XFAIL_TESTS="${wasm_fail[*]}")
-    fi
-    make -j$(nproc) -k check "${fail[@]}"
+    make -j$(nproc) -k check
 }
+if test "$HOSTTYPE" = wasm64
+then
+    source libelf-wasm64.common
+fi
 
 INSTALL() {
     config_shell
