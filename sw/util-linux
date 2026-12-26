@@ -157,6 +157,12 @@ MAKE() {
 # The whole suite as the build user: tests that need root skip
 # themselves, as under LFS's tester.  tests/run.sh by bash: it starts
 # #!/bin/bash (its scripts it runs with the bash in PATH).
+if test "$HOSTTYPE" = wasm64
+then
+    # (script, setpriv, unshare and others start a shell, or cat.)
+    in_machine bash coreutils
+fi
+
 CHECK() {
     config_shell
     make -j$(nproc) check-programs
