@@ -15,6 +15,7 @@
 // (web/src/wayland.ts and wayland/buffers.ts, MIT, Pooya Parsa), with
 // wland's own window manager instead of a desktop's.
 import { bubbles } from "./bubbles.js";
+import { finger } from "./finger.js";
 import { desktop, frames, nameOf } from "./frames.js";
 import { ICONS } from "./handle.js";
 import { keyboard } from "./keyboard.js";
@@ -179,6 +180,7 @@ export function windows(vm, { layer, console: toConsole }) {
 				if (e.type === "commit") frame.commit(e);
 			},
 		});
+		finger(wl.engine, (conn, surface) => !!wl.view.window(conn, surface)?.fullscreen);
 		room();
 		changed();
 	};
