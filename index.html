@@ -1616,7 +1616,16 @@ async function factoryReset() {
 	await del(PIN);
 	await del(SESSION);
 	const root = await navigator.storage.getDirectory();
-	await root.removeEntry("kwdisk", { recursive: true }).catch((e) => { if (e.name !== "NotFoundError") throw e; });
+	// The files of a worker that was ended (a machine that hung) are let go
+	// a little after it, and until then the browser refuses to delete them.
+	for (const end = performance.now() + 10000; ;) try {
+		await root.removeEntry("kwdisk", { recursive: true });
+		break;
+	} catch (e) {
+		if (e.name === "NotFoundError") break;
+		if (e.name !== "NoModificationAllowedError" || performance.now() > end) throw e;
+		await new Promise((r) => setTimeout(r, 50));
+	}
 }
 boot().catch((e) => { console.error(e); loading?.stop(); if (!why) say(`Failed: ${e.message}`, "red"); item("start").disabled = false; });
 </script>
