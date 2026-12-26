@@ -1,0 +1,32 @@
+# The tests of sw/coreutils on wasm64.  They run on this PC, and coreutils'
+# programs on the machine beside it (sw/wasm-machine).  What fails there is
+# expected to:
+wasm_fail=(
+    # The kernel's own files are two: the shell, or this PC's diff, reads
+    # this one's, and the program the machine's
+    tests/split/b-chunk.sh tests/tail/tail-sysfs.sh tests/wc/wc-proc.sh
+    # What the shell's ulimit says, the machine doesn't hear
+    tests/dd/no-allocate.sh tests/sort/sort-merge-fdlimit.sh
+    # A program is started in a directory by its name: not in one that is
+    # gone, that can't be entered any more, or whose name has more than 4096
+    # bytes.  (One part each of these tests; the others pass.)
+    tests/install/basic-1.sh tests/ls/removed-directory.sh
+    tests/mkdir/p-3.sh tests/pwd/pwd-long.sh
+    tests/readlink/can-{e,f,m}.sh
+)
+
+CHECK() {
+    config_shell
+    # Of the kernel's files, one is only this PC's, and one is not the same
+    # there: these tests go on without them.
+    sed -i 's, /sys/kernel/profiling,,' \
+        tests/{head/head-c,od/od-j,tac/tac-2-nonseekable,tail/tail-c}.sh
+    sed -i "/'j-proc'/,+1d" tests/od/od.pl
+    # One of gnulib's tests doesn't compile: clang's float.h has no
+    # FLT_IS_IEC_60559 (C23).
+    sed -i 's/\ttest-float-h$(EXEEXT) /\t/' gnulib-tests/Makefile
+    # (All file systems of the sandbox are one there, so those tests that
+    # want a second one must not take /dev/shm, which is not the same.)
+    make -j$(nproc) RUN_EXPENSIVE_TESTS=yes CANDIDATE_TMP_DIRS=/tmp \
+        XFAIL_TESTS="${wasm_fail[*]}" DISABLE_HARD_ERRORS=yes check < /dev/null
+}
