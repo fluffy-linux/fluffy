@@ -16,8 +16,10 @@ VERSION=24.24.0
 # loader (it reads /proc/self/exe), so a program that starts node again by
 # execPath (a worker forked as a process, npm's scripts) fails; Unkernel's
 # build tools don't.  npm, npx and corepack (#!/usr/bin/env node scripts;
-# Fluffy has no /usr/bin/env) and the headers for native modules are not
-# installed.
+# Fluffy has no /usr/bin/env) are not installed.  Of the headers for native
+# modules, those of Node-API and libuv are, whose functions stay the same
+# from version to version (sw/wasm-toolchain's machine is such a module);
+# V8's are not.
 ARCHIVES=(
     e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 https://nodejs.org/dist/v$VERSION/node-v$VERSION-linux-x64.tar.xz
 )
@@ -58,6 +60,8 @@ INSTALL() {
     mkdir -p "$DESTDIR/sw/node/bin"
     printf '%s\n' '#!/sw/bash/bin/bash' "exec /sw/glibc/lib/$loader /sw/node/libexec/node \"\$@\"" > "$DESTDIR/sw/node/bin/node"
     chmod 755 "$DESTDIR/sw/node/bin/node"
+    mkdir -p "$DESTDIR/sw/node/include/node"
+    cp -Rv include/node/{js_native_api,js_native_api_types,node_api,node_api_types,uv}.h include/node/uv "$DESTDIR/sw/node/include/node/"
     install -vDm644 LICENSE "$DESTDIR/sw/node/share/licenses/node/LICENSE"
     drop_docs $DESTDIR/sw/node
     drop_debug $DESTDIR/sw/node

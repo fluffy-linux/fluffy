@@ -1,7 +1,17 @@
-/* wasm-machine.start.c: hands a program of the world, which this PC can't run, to the machine that runs beside (wasm-machine.mjs), and ends as it ends.  Two names:
-     wasm-binfmt PATH ARGV0 [ARG...]	so the kernel calls it for each such program (binfmt_misc, flag P)
-     wasm-wait COMMAND [ARG...]	waits until the first one is started, and then becomes COMMAND, the machine: most builds start none.  An empty line on its standard output says that it waits.  The socket is COMMAND's file 3.
-   A static program: what a test sets for the world's libraries (LD_LIBRARY_PATH) is not for this one.  But this PC's programs that the test runs, its shell first, look at it as well.  Where they find what they can't load, the test gives the world's programs something else, as WASM_LD_LIBRARY_PATH or WASM_LD_PRELOAD.  */
+/* wasm-machine.start.c: hands a program of the world, which this PC can't run,
+   to the machine that runs beside (wasm-machine.mjs), and ends as it ends.  Two
+   names:
+     wasm-binfmt PATH ARGV0 [ARG...]
+	So the kernel calls it for each such program (binfmt_misc, flag P).
+     wasm-wait COMMAND [ARG...]
+	Waits until the first one is started, and then becomes COMMAND, the
+	machine: most builds start none.  An empty line on its standard output
+	says that it waits.  The socket is COMMAND's file 3.
+   A static program: what a test sets for the world's libraries
+   (LD_LIBRARY_PATH) is not for this one.  But this PC's programs that the test
+   runs, its shell first, look at it as well.  Where they find what they can't
+   load, the test gives the world's programs something else, as
+   WASM_LD_LIBRARY_PATH or WASM_LD_PRELOAD.  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -23,7 +33,8 @@
 #include <linux/kcmp.h>
 #include "wasm-machine.h"
 
-/* (An abstract name: it belongs to the sandbox's network namespace, and there is no file to clean up.)  */
+/* (An abstract name: it belongs to the sandbox's network namespace, and there
+   is no file to clean up.)  */
 static const struct sockaddr_un place = { AF_UNIX, "\0fluffy-machine" };
 
 static void die (const char *what)
@@ -54,11 +65,17 @@ static int wait_and_become (char **command)
 /* All of BUF through S, the first byte with the open files.  */
 static void send_all (int s, const char *buf, size_t size, const int *files, int n)
 {
-	union { struct cmsghdr h; char room[CMSG_SPACE (FILES * sizeof (int))]; } c = { .h = { CMSG_LEN (n * sizeof (int)), SOL_SOCKET, SCM_RIGHTS } };
+	size_t length = n * sizeof (int);
+	union {
+		struct cmsghdr h;
+		char room[CMSG_SPACE (FILES * sizeof (int))];
+	} c = { .h = { CMSG_LEN (length), SOL_SOCKET, SCM_RIGHTS } };
 	struct iovec v = { (char *) buf, size };
-	struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = n ? &c : NULL, .msg_controllen = n ? CMSG_SPACE (n * sizeof (int)) : 0 };
+	struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1,
+			    .msg_control = n ? &c : NULL,
+			    .msg_controllen = n ? CMSG_SPACE (length) : 0 };
 
-	memcpy (CMSG_DATA (&c.h), files, n * sizeof (int));
+	memcpy (CMSG_DATA (&c.h), files, length);
 	while (v.iov_len) {
 		ssize_t k = sendmsg (s, &m, MSG_NOSIGNAL);
 		if (k < 0)
@@ -70,7 +87,7 @@ static void send_all (int s, const char *buf, size_t size, const int *files, int
 	}
 }
 
-int main (int argc, char **argv, char **env)
+int main (int argc, char **argv)
 {
 	if (strstr (argv[0], "wasm-wait"))
 		return wait_and_become (argv + 1);
@@ -114,7 +131,7 @@ int main (int argc, char **argv, char **env)
 		r->files++;
 	}
 
-	/* Its strings.  */
+	/* Its strings.  (WASM_LD_NAME takes the place of LD_NAME.)  */
 	for (char **e = environ; *e;) {
 		char name[100], *value = strchr (*e, '=');
 		if (strncmp (*e, "WASM_LD_", 8) || !value || value - *e >= 100) {
@@ -126,27 +143,27 @@ int main (int argc, char **argv, char **env)
 		unsetenv (name);
 		e = environ;
 	}
-	env = environ;
 	r->arguments = argc - 2;
-	while (env[r->variables])
+	while (environ[r->variables])
 		r->variables++;
 	size += strlen (cwd) + 1 + strlen (argv[1]) + 1;
 	for (int i = 2; i < argc; i++)
 		size += strlen (argv[i]) + 1;
-	for (char **e = env; *e; e++)
+	for (char **e = environ; *e; e++)
 		size += strlen (*e) + 1;
 	r = realloc (r, size);
 	r->size = size;
 	end = stpcpy (stpcpy (r->strings, cwd) + 1, argv[1]) + 1;
 	for (int i = 2; i < argc; i++)
 		end = stpcpy (end, argv[i]) + 1;
-	for (char **e = env; *e; e++)
+	for (char **e = environ; *e; e++)
 		end = stpcpy (end, *e) + 1;
 
 	if (connect (s, (struct sockaddr *) &place, sizeof place))
 		die ("no machine");
 	send_all (s, (char *) r, size, files, r->files);
-	/* The files are the program's now: a pipe ends when it closes it, not when we end.  */
+	/* The files are the program's now: a pipe ends when it closes it, not
+	   when we end.  */
 	for (unsigned i = 0; i < r->files; i++)
 		close (files[i]);
 
@@ -155,14 +172,14 @@ int main (int argc, char **argv, char **env)
 	struct pollfd p[] = { { s, POLLIN }, { signals, POLLIN } };
 	for (;;) {
 		struct signalfd_siginfo i;
-		uint32_t number;
 		poll (p, 2, -1);
 		if (p[0].revents) {
 			if (read (s, &status, sizeof status) != sizeof status)
 				return 126;	/* the machine is gone: it has said why */
 			break;
 		}
-		if (read (signals, &i, sizeof i) == sizeof i && (number = i.ssi_signo, write (s, &number, sizeof number)) < 0)
+		if (read (signals, &i, sizeof i) == sizeof i
+		    && write (s, &i.ssi_signo, sizeof (uint32_t)) < 0)
 			return 126;
 	}
 	if (WIFSIGNALED (status)) {

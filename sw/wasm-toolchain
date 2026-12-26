@@ -6,8 +6,8 @@ VERSION=1.0
 # on x86_64, as one name: sw/wasm-build's TOOLCHAIN, which swbuild mounts in
 # each of their builds.  The compiler is sw/llvm's, the linker sw/wasm64-ld.
 # Here are the names by which makefiles call them, the settings of configure,
-# Meson, CMake and pkg-config, and run/, what starts a program of that world
-# while another is built.
+# Meson, CMake and pkg-config, and run/, the machine that runs a program of
+# that world while another is built or tested.
 ARCHIVES=(
     00c6e3d6ed2d894672f9d1511d5d5a3415f9e66c2210a86cedbfd037e98ea6ae file://wasm-toolchain.cc
     8f5fc526129f5347a5c33748ff716e1ce9b1e94169236bc317f3cc4cb5d09f6e file://wasm-toolchain.ldd
@@ -17,10 +17,11 @@ ARCHIVES=(
     2f2176a47b054447ffca481a178844d31f2e8677118f20e7ecb2d1b7dec99a79 file://wasm-toolchain.config.site
     8c6fe3e8a8e30b75196777cae1d96af1c48d1ea10416e66e2327ce553e739797 file://wasm-toolchain.meson.cross
     14914aa73b6cc34d45de0258c073cfb3b008795e459c885f72029fbdb4b9b19e file://wasm-toolchain.toolchain.cmake
-    8eccef80c6c2cc73baf54a6922a028ff6afe7fe419de323f30abff6e7ac4e443 file://wasm-toolchain.start.c
-    3061769af03698c02593ab904e57e7b131aba973e499ad270405063ff0baf749 file://wasm-toolchain.run.mjs
-    dcc0fd67c9acf66b4a5deb2e58214e91051d6ee7672d6e08e4b93e10c892f942 file://wasm-toolchain.machine.mjs
-    a6cf2cf388770f73c29a7e4ee600794599029dfc780fbdf024ee84a1758e35be file://wasm-toolchain.files.mjs
+    262e38a4d003d3fa555dfcd2e13b613d8543dc00b38efc85a8cbfac0d58b492b file://wasm-machine.h
+    6e631e3139cf8c489f4ae182c37943134d60368b2f2ae407a23d54182cfde417 file://wasm-machine.start.c
+    57f00d6ae6efa71e38398d1ce32474c6a5997d6992fdfd1cb3dfd82e0d901932 file://wasm-machine.host.c
+    403da311973b4ba62b1af877c5072cc85344a217c925911b4d5a16974a2f5295 file://wasm-machine.init.c
+    59ba12ee84085485651b166c70acd832e7a95d9789f834c4de58c2394fe57763 file://wasm-machine.mjs
 )
 
 NEEDS=(
@@ -28,8 +29,11 @@ NEEDS=(
     bash
     # the compiler, ar and ranlib
     llvm
-    # run/ runs on it
+    # the machine runs on it (run/)
     node
+    # the machine: its kernel, and what boots it
+    unkernel
+    unkernel-sdk
     # the linker, nm, strip and the like
     wasm64-ld
 )
@@ -44,22 +48,31 @@ BUILD_NEEDS=(
     linux-headers
 )
 
-# run/: a stand-in for the world's kernel, a small imitation of Linux in
-# JavaScript (run.mjs, machine.mjs, files.mjs), until the kernel itself,
-# Unkernel's, takes its place there; and its starter, which the kernel that
-# builds calls for each program of the world (swbuild's sandbox_binfmt).
-# Static: LD_LIBRARY_PATH may name the world's libraries.
+# run/: what runs the world's programs while a package is built or tested on
+# x86_64: one machine that they are for, Unkernel under Node, beside the
+# phase and in its sandbox (sw/wasm-build starts it).  wasm-binfmt, which
+# this PC's kernel calls for each program of the world (swbuild's
+# sandbox_binfmt), hands it to the machine and ends as it ends; as
+# wasm-wait it waits for the first one, and becomes the machine.  Static:
+# LD_LIBRARY_PATH may name the world's libraries.  host.node is this PC's
+# half of the machine, loaded into Node by wasm-machine.mjs: it serves the
+# sandbox's files.  init is the machine's first program, one of the world
+# without a C library, which is built later, and by this package.
 MAKE() {
+    local warn=(-O2 -Wall -Wextra -Werror -Wno-parentheses -Wno-sign-compare -Wno-missing-field-initializers)
     mkdir run
-    gcc -static -O2 -Wall -Wno-unused-result -o run/wasm-binfmt wasm-toolchain.start.c
-    install -m 0644 wasm-toolchain.run.mjs run/run.mjs
-    install -m 0644 wasm-toolchain.machine.mjs run/machine.mjs
-    install -m 0644 wasm-toolchain.files.mjs run/files.mjs
+    gcc -static "${warn[@]}" -o run/wasm-binfmt wasm-machine.start.c
+    ln run/wasm-binfmt run/wasm-wait
+    gcc -shared -fPIC "${warn[@]}" -I/sw/node/include/node -o run/host.node wasm-machine.host.c
+    install -m 0755 wasm-toolchain.cc run/cc
+    run/cc -static -nostdlib -ffreestanding -fno-builtin "${warn[@]}" -o run/init wasm-machine.init.c
+    rm run/cc
+    install -m 0644 wasm-machine.mjs run/wasm-machine.mjs
 }
 
 # A program of the world without a C library, compiled and linked by the
-# plain name, and started: it says a word by Linux's write, and ends by
-# exit_group.
+# plain name, and started in the machine: it says a word by Linux's write,
+# and ends by exit_group.
 CHECK() {
     local status=0
     mkdir check
@@ -75,6 +88,10 @@ void _start(void)
 }
 END
     check/cc -O2 -nostdlib -static -o check/hello check/hello.c
+    # (As sw/wasm-build's machine_wait.)
+    exec 5< <(exec run/wasm-wait /sw/node/bin/node run/wasm-machine.mjs \
+        /sw/unkernel/share/unkernel/vmlinux32.wasm /sw/unkernel-sdk/share/unkernel-sdk < /dev/null)
+    read -r _ <&5
     run/wasm-binfmt check/hello hello > check/out || status=$?
     test $status = 7
     test "$(cat check/out)" == hello

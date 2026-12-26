@@ -32,7 +32,7 @@ const initrd = Buffer.concat([
 
 const vm = await createKernel({
 	kernel, initrd, memoryMiB: 1024, log: say, onOutput: (bytes) => writeSync(2, bytes),
-	cmdline: `console=hvc0 rdinit=/init norandmaps panic=-1 loglevel=${process.env.MACHINE_LOG ?? 4} -- ${options}`,
+	cmdline: `console=hvc0 rdinit=/init norandmaps panic=-1 loglevel=4 -- ${options}`,
 });
 vm.exited.then((how) => {
 	say(`the kernel has ended: ${JSON.stringify(how)}`);

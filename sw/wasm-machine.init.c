@@ -1,18 +1,54 @@
-/* wasm-machine.init.c: the first program of the machine that runs programs of the world beside a build or a test (wasm-machine.host.c is its other half, on the PC).
-     1. It makes the machine see what the sandbox sees: the sandbox's own files as the root, over 9P; but at /sw the packages of the world that the phase links with, from their images, and /proc, /sys, /dev and /dev/shm of its own.
-     2. It starts each program that the host sends (struct run), and says how it ended.
-   No C library: the toolchain, which this is a part of, is there before the world's glibc.  Numbers and structures are Linux's (its generic ones), also where only a name stands here.  */
-#include <asm-generic/unistd.h>
-#include <linux/mount.h>
+/* wasm-machine.init.c: the first program of the machine that runs programs of
+   the world beside a build or a test (wasm-machine.host.c is its other half, on
+   the PC).
+     1. It makes the machine see what the sandbox sees: the sandbox's own files
+        as the root, over 9P; but at /sw the packages of the world that the
+        phase links with, from their images, and /proc, /sys, /dev and /dev/shm
+        of its own.
+     2. It starts each program that the host sends (struct run), and says how it
+        ended.
+   No C library, and no header of Linux's: the toolchain, which this is a part
+   of, is there before the world's glibc and linux-headers.  So the kernel's
+   numbers stand here, those that it has for every new architecture.  */
 #include "wasm-machine.h"
 
-extern long call6 (long nr, long a, long b, long c, long d, long e, long f) __attribute__ ((import_module ("linux"), import_name ("syscall")));
-#define CALL(nr, a, b, c, d, e, f, ...) call6 (__NR_##nr, (long) (a), (long) (b), (long) (c), (long) (d), (long) (e), (long) (f))
-#define call(nr, ...) CALL (nr, __VA_ARGS__ __VA_OPT__ (,) 0, 0, 0, 0, 0, 0, 0)
+/* A system call: the kernel's function, and call (NAME, up to six numbers or
+   pointers).  */
+extern long linux_syscall (long nr, long a, long b, long c, long d, long e, long f)
+	__attribute__ ((import_module ("linux"), import_name ("syscall")));
+#define L(x) (long) (x)
+#define CALL(name, a, b, c, d, e, f, ...) \
+	linux_syscall (SYS_##name, L (a), L (b), L (c), L (d), L (e), L (f))
+#define call(name, ...) \
+	CALL (name, __VA_ARGS__ __VA_OPT__ (,) 0, 0, 0, 0, 0, 0, 0)
 
-enum { SIGKILL = 9, SIGCHLD = 17, SIG_BLOCK = 0, SIG_SETMASK = 2, WNOHANG = 1, SEEK_SET = 0, SEEK_CUR = 1, O_WRONLY = 1, O_ACCMODE = 3, O_APPEND = 02000, O_CLOEXEC = 02000000, F_SETFD = 2, FD_CLOEXEC = 1, F_DUPFD_CLOEXEC = 1030, POLLIN = 1,
-	AF_INET = 2, AF_VSOCK = 40, SOCK_STREAM = 1, SOCK_DGRAM = 2, SOCK_CLOEXEC = O_CLOEXEC, SIOCSIFFLAGS = 0x8914, IFF_UP = 1, HOST = 2, PROT_READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x22, AT_FDCWD = -100,
-	POWER_OFF = 0x4321fedc, PROGRAMS = 1024 };
+enum {
+	SYS_dup3 = 24, SYS_fcntl = 25, SYS_ioctl = 29, SYS_mkdirat = 34,
+	SYS_mount = 40, SYS_chdir = 49, SYS_chroot = 51, SYS_openat = 56,
+	SYS_close = 57, SYS_lseek = 62, SYS_read = 63, SYS_write = 64,
+	SYS_ppoll = 73, SYS_signalfd4 = 74, SYS_exit_group = 94,
+	SYS_kill = 129, SYS_rt_sigaction = 134, SYS_rt_sigprocmask = 135,
+	SYS_reboot = 142, SYS_setresuid = 147, SYS_setresgid = 149,
+	SYS_setgroups = 159, SYS_sethostname = 161, SYS_umask = 166,
+	SYS_socket = 198, SYS_connect = 203, SYS_munmap = 215,
+	SYS_clone = 220, SYS_execve = 221, SYS_mmap = 222, SYS_wait4 = 260,
+	SYS_open_tree = 428, SYS_move_mount = 429
+};
+
+enum {
+	SIGCHLD = 17, SIG_BLOCK = 0, SIG_SETMASK = 2, WNOHANG = 1, POLLIN = 1,
+	SEEK_SET = 0, SEEK_CUR = 1, O_ACCMODE = 3, O_APPEND = 02000,
+	O_CLOEXEC = 02000000, F_SETFD = 2, FD_CLOEXEC = 1,
+	F_DUPFD_CLOEXEC = 1030, AT_FDCWD = -100, OPEN_TREE_CLONE = 1,
+	MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1, MS_NOSUID = 2,
+	MS_NODEV = 4, MS_REMOUNT = 32, MS_BIND = 4096, MS_MOVE = 8192,
+	PROT_READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x22, AF_INET = 2,
+	AF_VSOCK = 40, VMADDR_CID_HOST = 2, SOCK_STREAM = 1, SOCK_DGRAM = 2,
+	SOCK_CLOEXEC = O_CLOEXEC, SIOCSIFFLAGS = 0x8914, IFF_UP = 1,
+	LINUX_REBOOT_CMD_POWER_OFF = 0x4321fedc
+};
+
+#define PROGRAMS 1024		/* so many run at once, at most */
 
 /* ---- What a C library would have ---- */
 
@@ -73,9 +109,15 @@ static long must (long result, const char *what)
 {
 	if (result < 0) {
 		say ("machine: $: error %\n", (long) what, -result);
-		call (reboot, 0xfee1dead, 672274793, POWER_OFF);
+		call (reboot, 0xfee1dead, 672274793, LINUX_REBOOT_CMD_POWER_OFF);
 	}
 	return result;
+}
+
+static void *room (unsigned long size)
+{
+	return (void *) must (call (mmap, 0, size, PROT_READ_WRITE,
+				    MAP_PRIVATE_ANONYMOUS, -1, 0), "memory");
 }
 
 static void read_all (int fd, void *to, unsigned long n)
@@ -91,19 +133,22 @@ static void read_all (int fd, void *to, unsigned long n)
 
 static int call_host (int port)
 {
-	struct { unsigned short family, zero; unsigned port, cid, more; } a = { AF_VSOCK, 0, port, HOST, 0 };
+	struct { unsigned short family, zero; unsigned port, cid, more; }
+		a = { AF_VSOCK, 0, port, VMADDR_CID_HOST, 0 };
 	int s = must (call (socket, AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0), "vsock");
 	must (call (connect, s, &a, sizeof a), "no host");
 	return s;
 }
 
-static void mount_at (const char *what, const char *where, const char *type, long flags, const char *options)
+static void mount_at (const char *what, const char *where, const char *type,
+		      long flags, const char *options)
 {
 	call (mkdirat, AT_FDCWD, where, 0755);
 	must (call (mount, what, where, type, flags, options), where);
 }
 
-/* The packages: each line of TABLE names an image, and where it belongs (swmount does the same on a system).  */
+/* The packages: each line of TABLE names an image, and where it belongs
+   (swmount does the same on a system).  */
 static void mount_packages (const char *table)
 {
 	static char lines[1 << 20];
@@ -124,7 +169,9 @@ static void mount_packages (const char *table)
 		while (*s && *s != '\n')
 			s++;
 		if (*field[0] == '/')
-			mount_at (TEXT (from, "/root$", (long) field[0]), TEXT (to, "/root$", (long) field[1]), "erofs", MS_RDONLY, "directio");
+			mount_at (TEXT (from, "/root$", L (field[0])),
+				  TEXT (to, "/root$", L (field[1])),
+				  "erofs", MS_RDONLY, "directio");
 		if (!*s)
 			break;
 	}
@@ -136,14 +183,18 @@ static void make_machine (const char *more)
 	char options[200];
 	int files = call_host (PORT_FILES), s;
 
-	mount_at ("host", "/root", "9p", 0, TEXT (options, "trans=fd,rfdno=%,wfdno=%,version=9p2000.L,cache=none,msize=131072,remotefifo,$", files, files, (long) more));
-	/* A build installs into /sw/.build (DESTDIR), and runs programs from there.  */
-	long build = call (open_tree, AT_FDCWD, "/root/sw/.build", 1 /* a copy of the mount */);
+	TEXT (options, "trans=fd,rfdno=%,wfdno=%,version=9p2000.L,cache=none,"
+	      "msize=131072,remotefifo,$", files, files, L (more));
+	mount_at ("host", "/root", "9p", 0, options);
+	/* A build installs into /sw/.build (DESTDIR), and runs programs from
+	   there.  */
+	long build = call (open_tree, AT_FDCWD, "/root/sw/.build", OPEN_TREE_CLONE);
 	mount_at ("tmpfs", "/root/sw", "tmpfs", quiet, "mode=0755");
 	mount_packages ("/root/var/sw/sysroot");
 	if (build >= 0) {
 		call (mkdirat, AT_FDCWD, "/root/sw/.build", 0755);
-		must (call (move_mount, build, "", AT_FDCWD, "/root/sw/.build", 4 /* the first path is empty */), "/sw/.build");
+		must (call (move_mount, build, "", AT_FDCWD, "/root/sw/.build",
+			    MOVE_MOUNT_F_EMPTY_PATH), "/sw/.build");
 	}
 	mount_at (0, "/root/sw", 0, MS_REMOUNT | MS_BIND | MS_RDONLY | quiet, 0);
 	mount_at ("proc", "/root/proc", "proc", quiet, 0);
@@ -165,15 +216,18 @@ static void make_machine (const char *more)
 
 /* ---- Programs ---- */
 
-/* Those that run: the host's number, ours, and the open files whose position it wants to know at the end.  */
+/* Those that run: the host's number, ours, and the open files whose position it
+   wants to know at the end.  */
 static struct program { uint32_t id; int pid, file[FILES]; } program[PROGRAMS];
 
 /* In the child: the program instead of us.  */
 static void become (struct run *r, int *file)
 {
-	const char *cwd = r->strings, *path = cwd + length (cwd) + 1, *s = path + length (path) + 1;
-	const char **words = (const char **) call (mmap, 0, (r->arguments + r->variables + 2) * sizeof *words, PROT_READ_WRITE, MAP_PRIVATE_ANONYMOUS, -1, 0), **environment = words + r->arguments + 1;
-	struct { void *handler; unsigned long flags; void *restorer; uint64_t mask; } ignore = { (void *) 1, 0, 0, 0 };
+	const char *cwd = r->strings, *path = cwd + length (cwd) + 1;
+	const char *s = path + length (path) + 1;
+	const char **words = room ((r->arguments + r->variables + 2) * sizeof *words);
+	const char **environment = words + r->arguments + 1;
+	struct { long handler, flags, restorer, mask; } ignore = { 1, 0, 0, 0 };
 	long e;
 
 	for (uint32_t i = 0; i < r->arguments; i++, s += length (s) + 1)
@@ -234,7 +288,10 @@ static void start (int control, struct run *r)
 			file[i] = file[r->file[i].same];
 			continue;
 		}
-		file[i] = call (openat, AT_FDCWD, TEXT (name, "/fd:%:%", r->id, i), r->file[i].flags & (O_ACCMODE | O_APPEND) | O_CLOEXEC);
+		file[i] = call (openat, AT_FDCWD, TEXT (name, "/fd:%:%", r->id, i),
+				r->file[i].flags & (O_ACCMODE | O_APPEND) | O_CLOEXEC);
+		if (file[i] < 0)
+			say ("machine: no open file % (error %)\n", r->file[i].number, -file[i]);
 		if (r->file[i].position > 0)
 			call (lseek, file[i], r->file[i].position, SEEK_SET);
 	}
@@ -249,7 +306,8 @@ static void start (int control, struct run *r)
 		p->file[i] = -1;
 		if (i >= r->files || r->file[i].same >= 0)
 			continue;
-		/* A file that has a position we keep until the end.  Of a pipe nothing may be left with us.  */
+		/* A file that has a position we keep until the end.  Of a pipe
+		   nothing may be left with us.  */
 		if (r->file[i].position >= 0 && pid > 0)
 			p->file[i] = file[i];
 		else
@@ -261,7 +319,8 @@ static void start (int control, struct run *r)
 	}
 }
 
-/* On the stack: how many arguments there are, and the arguments.  The first is more options for mounting the sandbox's files.  */
+/* On the stack: how many arguments there are, and the arguments.  The first is
+   more options for mounting the sandbox's files.  */
 void _start (long *stack)
 {
 	uint64_t child = 1 << (SIGCHLD - 1);
@@ -301,7 +360,7 @@ void _start (long *stack)
 					call (kill, p->pid, t.signal);
 			continue;
 		}
-		struct run *r = (void *) must (call (mmap, 0, t.size, PROT_READ_WRITE, MAP_PRIVATE_ANONYMOUS, -1, 0), "memory");
+		struct run *r = room (t.size);
 		memcpy (r, &t, sizeof t);
 		read_all (control, (char *) r + sizeof t, t.size - sizeof t);
 		start (control, r);

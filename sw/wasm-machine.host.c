@@ -1,8 +1,21 @@
-/* wasm-machine.host.c: this PC's half of the machine that runs programs of the world beside a build or a test (wasm-machine.mjs loads it into Node; a program's start is wasm-machine.start.c's, the machine's half wasm-machine.init.c).
-     1. It serves the files that this process sees, the sandbox's, to the machine: 9P2000.L, as Linux's client speaks it (Linux, net/9p and fs/9p).  Each request is a system call or two on the real file: no cache, no rules of its own.
-     2. It takes programs from their starters, and their open files with them.  The machine finds those as /fd:ID:I.  A pipe, a terminal or a socket is a FIFO there, of which each read () and write () comes here (the option remotefifo): so nobody reads more than the program does, and what is written stands in the right order.
-        What can't be done at once waits in a list, never the thread, on which the machine itself runs.
-   All of it on Node's one thread.  wasm-machine.mjs only carries bytes: files () and control () take what the machine sends, and answer through the two functions that attach () was given.  */
+/* wasm-machine.host.c: this PC's half of the machine that runs programs of the
+   world beside a build or a test (wasm-machine.mjs loads it into Node; a
+   program's start is wasm-machine.start.c's, the machine's half
+   wasm-machine.init.c).
+     1. It serves the files that this process sees, the sandbox's, to the
+        machine: 9P2000.L, as Linux's client speaks it (Linux, net/9p and
+        fs/9p).  Each request is a system call or two on the real file: no
+        cache, no rules of its own.
+     2. It takes programs from their starters, and their open files with them.
+        The machine finds those as /fd:ID:I.  A pipe, a terminal or a socket is
+        a FIFO there, of which each read () and write () comes here (the option
+        remotefifo): so nobody reads more than the program does, and what is
+        written stands in the right order.
+        What can't be done at once waits in a list, never the thread, on which
+        the machine itself runs.
+   All of it on Node's one thread.  wasm-machine.mjs only carries bytes: its
+   functions "files" and "control" take what the machine sends, and answer
+   through the two that "attach" was given.  */
 #define _GNU_SOURCE
 #define NAPI_VERSION 8
 #include <dirent.h>
@@ -33,8 +46,15 @@
 #define MSIZE (128 * 1024)	/* the largest message */
 #define LATER -1000		/* no answer yet */
 
-enum { Rlerror = 7, Tstatfs = 8, Tlopen = 12, Tlcreate = 14, Tsymlink = 16, Tmknod = 18, Treadlink = 22, Tgetattr = 24, Tsetattr = 26, Txattrwalk = 30, Txattrcreate = 32, Treaddir = 40, Tfsync = 50, Tlock = 52, Tgetlock = 54,
-	Tlink = 70, Tmkdir = 72, Trenameat = 74, Tunlinkat = 76, Tversion = 100, Tattach = 104, Tflush = 108, Twalk = 110, Tread = 116, Twrite = 118, Tclunk = 120 };
+/* The requests' types; an answer's is one more.  */
+enum {
+	Rlerror = 7, Tstatfs = 8, Tlopen = 12, Tlcreate = 14, Tsymlink = 16,
+	Tmknod = 18, Treadlink = 22, Tgetattr = 24, Tsetattr = 26,
+	Txattrwalk = 30, Txattrcreate = 32, Treaddir = 40, Tfsync = 50,
+	Tlock = 52, Tgetlock = 54, Tlink = 70, Tmkdir = 72, Trenameat = 74,
+	Tunlinkat = 76, Tversion = 100, Tattach = 104, Tflush = 108,
+	Twalk = 110, Tread = 116, Twrite = 118, Tclunk = 120
+};
 
 /* ---- What there is ---- */
 
@@ -46,25 +66,29 @@ struct start {
 	size_t have;
 	bool told;			/* the machine knows it */
 	int fds, fd[FILES];		/* its open files, -1: given away */
-	int64_t next_byte[FILES];	/* where one stands by what was written here, one write after the other */
+	/* Where one stands, by what was written there without a jump.  */
+	int64_t next_byte[FILES];
 };
 static struct start *starts;
 static uint32_t last_id;
 
-/* What the machine's kernel has a number for (a fid): a file, by its place and, once opened, by its open file.  */
+/* What the machine's kernel has a number for (a fid): a file, by its place and,
+   once opened, by its open file.  */
 struct file {
 	int path, io;			/* O_PATH; -1 */
 	bool fifo;			/* others are at its other end */
 	uint32_t start, index;		/* START's file INDEX (0: none) */
-	char *attribute;		/* an extended attribute's value of SIZE bytes, read or to be written under NAME */
+	/* Or an extended attribute's value, SIZE bytes: read, or to be written
+	   as NAME with FLAGS.  */
+	char *attribute, *name;
 	size_t size;
-	char *name;
 	int flags;
 };
 static struct file **files;
 static uint32_t files_room;
 
-/* A request that waits: for a pipe to have something, or room, or somebody at its other end.  */
+/* A request that waits: for a pipe to have something, or room, or somebody at
+   its other end.  */
 struct later {
 	struct later *next;
 	int fd;				/* a number of its own for the open file; -1: a FIFO that has no reader yet */
@@ -135,7 +159,8 @@ static void put_string (const char *s, size_t n)
 	out += n;
 }
 
-/* A file's number for the machine, which sees one file system where here are several.  */
+/* A file's number for the machine, which sees one file system where here are
+   several.  */
 static uint64_t number (dev_t dev, ino_t ino)
 {
 	static dev_t seen[1000];
@@ -158,7 +183,8 @@ static void put_qid (const struct stat *s)
 
 /* ---- Files ---- */
 
-/* The name by which the kernel lets us open FD's file once more, or change it by what takes only names.  */
+/* The name by which the kernel lets us open FD's file once more, or change it
+   by what takes only names.  */
 static const char *by_number (int fd)
 {
 	static char name[2][40];
@@ -211,18 +237,27 @@ static struct start *start_of (uint32_t id)
 	return s;
 }
 
-/* At the other end of F, with the attributes S, is somebody else, who may keep us waiting: a FIFO; or, of the files that a program was given, also a socket or a terminal.  (/dev/null and its like the machine has itself.)  */
+/* At the other end of F, with the attributes S, is somebody else, who may keep
+   us waiting: a FIFO; or, of the files that a program was given, also a socket
+   or a terminal.  (/dev/null and its like the machine has itself.)  */
 static bool is_fifo (const struct file *f, const struct stat *s)
 {
-	return S_ISFIFO (s->st_mode) || (f->start && (S_ISSOCK (s->st_mode) || (S_ISCHR (s->st_mode) && major (s->st_rdev) != 1)));
+	if (f->start && S_ISCHR (s->st_mode))
+		return major (s->st_rdev) != 1;
+	return S_ISFIFO (s->st_mode) || (f->start && S_ISSOCK (s->st_mode));
 }
 
-/* Reading and writing a FIFO: what is possible now, or -EAGAIN.  (Its open file is also others': so no O_NONBLOCK for it.)  */
+/* Reading and writing a FIFO: what is possible now, or -EAGAIN.  (Its open file
+   is also others': so no O_NONBLOCK for it.)  */
 static ssize_t move (int fd, void *data, size_t count, bool writing)
 {
 	struct iovec v = { data, count };
-	ssize_t n = writing ? pwritev2 (fd, &v, 1, -1, RWF_NOWAIT) : preadv2 (fd, &v, 1, -1, RWF_NOWAIT);
+	ssize_t n;
 
+	if (writing)
+		n = pwritev2 (fd, &v, 1, -1, RWF_NOWAIT);
+	else
+		n = preadv2 (fd, &v, 1, -1, RWF_NOWAIT);
 	if (n < 0 && errno == EOPNOTSUPP) {
 		struct pollfd p = { fd, writing ? POLLOUT : POLLIN };
 		if (poll (&p, 1, 0) < 1)
@@ -234,7 +269,15 @@ static ssize_t move (int fd, void *data, size_t count, bool writing)
 
 /* ---- Requests that wait ---- */
 
-/* Does what L asks for, if that is possible by now: its answer at OUT, and 0 or the error; else LATER.  */
+/* event () hears of EVENTS at FD, as WHOSE.  */
+static void watch (int fd, uint32_t events, void *whose)
+{
+	struct epoll_event e = { events, { .ptr = whose } };
+	epoll_ctl (epoll, EPOLL_CTL_ADD, fd, &e);
+}
+
+/* Does what L asks for, if that is possible by now: its answer at OUT, and 0 or
+   the error; else LATER.  */
 static int attempt (struct later *l)
 {
 	ssize_t n;
@@ -274,7 +317,8 @@ static int attempt (struct later *l)
 	return 0;
 }
 
-/* The answer to a request, which begins at FROM: what stands from there + 7 to OUT, or the error.  */
+/* The answer to a request, which begins at FROM: what stands from there + 7 to
+   OUT, or the error.  */
 static void finish (uint8_t *from, uint8_t type, uint16_t tag, int error)
 {
 	if (error) {
@@ -302,7 +346,8 @@ static void leave (struct later *l)
 	free (l);
 }
 
-/* A look at a request that waits: its file is ready, or some time has passed.  */
+/* A look at a request that waits: its file is ready, or some time has passed.
+   */
 static void look (struct later *l)
 {
 	static uint8_t reply[MSIZE];
@@ -317,13 +362,16 @@ static void look (struct later *l)
 	send_to (send_files, reply, out - reply);
 }
 
-/* A request for the FIFO that is number N, open as FD or to be opened with FLAGS: done at once, or it waits.  */
-static int fifo (uint8_t type, uint16_t tag, uint32_t n, int fd, int flags, const uint8_t *data, uint32_t count)
+/* A request for the FIFO that is number N, open as FD or to be opened with
+   FLAGS: done at once, or it waits.  */
+static int fifo (uint8_t type, uint16_t tag, uint32_t n, int fd, int flags,
+		 const uint8_t *data, uint32_t count)
 {
 	struct later *l = calloc (1, sizeof *l + (data ? count : 0));
 	int e;
 
-	*l = (struct later) { .fd = fd, .tag = tag, .type = type, .file = n, .count = count, .flags = flags };
+	*l = (struct later) { .fd = fd, .tag = tag, .type = type, .file = n,
+			      .count = count, .flags = flags };
 	if (data)
 		memcpy (l->data, data, count);
 	e = attempt (l);
@@ -333,12 +381,14 @@ static int fifo (uint8_t type, uint16_t tag, uint32_t n, int fd, int flags, cons
 	}
 	l->next = laters;
 	laters = l;
-	if (fd < 0)
-		/* Nothing tells when a FIFO gets its reader: we ask every 10 ms.  */
-		timerfd_settime (timer, 0, &(struct itimerspec) { { 0, 10000000 }, { 0, 10000000 } }, NULL);
-	else {
+	if (fd < 0) {
+		/* Nothing tells when a FIFO gets its reader: we ask again after
+		   10 ms each time.  */
+		struct itimerspec t = { { 0, 10000000 }, { 0, 10000000 } };
+		timerfd_settime (timer, 0, &t, NULL);
+	} else {
 		l->fd = dup (fd);
-		epoll_ctl (epoll, EPOLL_CTL_ADD, l->fd, &(struct epoll_event) { type == Tread ? EPOLLIN : EPOLLOUT, { .ptr = l } });
+		watch (l->fd, type == Tread ? EPOLLIN : EPOLLOUT, l);
 	}
 	return LATER;
 }
@@ -357,15 +407,17 @@ static int found (uint32_t n, int fd)
 	return 0;
 }
 
-/* The place of NAME in the directory AT, O_PATH; or, in the root, a program's open file by its name there.  */
+/* The place of NAME in the directory AT, O_PATH; or, in the root, a program's
+   open file by its name there.  */
 static int walk_one (int at, const char *name, uint32_t *id, uint32_t *index)
 {
-	struct start *s;
 	int end = 0;
 
-	*id = 0;
-	if (sscanf (name, FILE_NAME "%n", id, index, &end) == 2 && !name[end] && (s = start_of (*id)) && *index < s->run->files && s->fd[*index] >= 0)
-		return open (by_number (s->fd[*index]), O_PATH | O_CLOEXEC);
+	if (sscanf (name, FILE_NAME "%n", id, index, &end) == 2 && !name[end]) {
+		struct start *s = start_of (*id);
+		if (s && *index < s->run->files && s->fd[*index] >= 0)
+			return open (by_number (s->fd[*index]), O_PATH | O_CLOEXEC);
+	}
 	*id = 0;
 	return openat (at, name, O_PATH | O_NOFOLLOW | O_CLOEXEC);
 }
@@ -416,11 +468,13 @@ static int open_file (uint32_t n, uint16_t tag)
 	f->fifo = is_fifo (f, &s);
 	given = f->start ? start_of (f->start) : NULL;
 	if (given && given->fd[f->index] >= 0) {
-		/* The very open file that the starter had: with its position, and a pipe's end that nobody else holds from now on.  (An ordinary file's we keep, for the position at the end.)  */
+		/* The very open file that the starter had: with its position,
+		   and a pipe's end that nobody else holds from now on.  (An
+		   ordinary file's we keep, for the position at the end.)  */
 		f->io = f->fifo ? given->fd[f->index] : fcntl (given->fd[f->index], F_DUPFD_CLOEXEC, 0);
 		if (f->fifo)
 			given->fd[f->index] = -1;
-	} else if (f->fifo)
+	} else if (S_ISFIFO (s.st_mode))
 		return fifo (Tlopen, tag, n, -1, flags | O_NONBLOCK, NULL, 0);
 	else
 		f->io = open (by_number (f->path), flags);
@@ -441,7 +495,8 @@ static int create (uint32_t n)
 	if (!f)
 		return -EBADF;
 	get_string (name);
-	int flags = get (4) & ~O_DIRECT | O_CREAT | O_NOFOLLOW | O_CLOEXEC, io = openat (f->path, name, flags, get (4) & 07777);
+	int flags = get (4) & ~O_DIRECT | O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+	int io = openat (f->path, name, flags, get (4) & 07777);
 	if (io < 0)
 		return -errno;
 	f = remember (n, open (by_number (io), O_PATH | O_CLOEXEC));
@@ -492,9 +547,14 @@ static int set_attributes (struct file *f)
 		else if (!(valid & 128 << i))
 			t[i].tv_nsec = UTIME_NOW;
 	}
-	if (valid & 8 && (f->io < 0 || ftruncate (f->io, size)) && truncate (by_number (f->path), size))
+	if (valid & 8 && (f->io < 0 || ftruncate (f->io, size))
+	    && truncate (by_number (f->path), size))
 		return -errno;
-	if (valid & 6 && fchownat (f->path, "", valid & 2 ? uid : -1, valid & 4 ? gid : -1, AT_EMPTY_PATH))
+	if (!(valid & 2))
+		uid = -1;
+	if (!(valid & 4))
+		gid = -1;
+	if (valid & 6 && fchownat (f->path, "", uid, gid, AT_EMPTY_PATH))
 		return -errno;
 	if (valid & 1 && chmod (by_number (f->path), mode & 07777))
 		return -errno;
@@ -534,7 +594,8 @@ static int read_directory (struct file *f)
 	return 0;
 }
 
-/* NAME's value, or without a name the list of all names, becomes the file number N, to be read.  */
+/* NAME's value, or without a name the list of all names, becomes the file
+   number N, to be read.  */
 static int read_attribute (struct file *f)
 {
 	uint32_t n = get (4);
@@ -578,7 +639,8 @@ static int write_file (uint8_t type, uint16_t tag, uint32_t n, struct file *f)
 		return fifo (type, tag, n, f->io, 0, in, count);
 	s = f->start ? start_of (f->start) : NULL;
 	if (s && (s->next_byte[f->index] == offset || s->run->file[f->index].flags & O_APPEND)) {
-		/* It writes on where it stands: so where the open file stands, which other programs may have, too (make -j's output).  */
+		/* It writes on where it stands: so where the open file stands,
+		   which other programs may have, too (make -j's output).  */
 		k = write (f->io, in, count);
 		if (k > 0)
 			s->next_byte[f->index] = offset + k;
@@ -636,7 +698,8 @@ static int serve (uint8_t type, uint16_t tag)
 		while (l && l->tag != old)
 			l = l->next;
 		if (l && l->type == Twrite && l->done) {
-			/* What was written is written: its own answer first.  */
+			/* What was written is written: its own answer first.
+			   */
 			uint8_t part[11], *here = out;
 			out = part + 7;
 			put (l->done, 4);
@@ -674,8 +737,11 @@ static int serve (uint8_t type, uint16_t tag)
 	case Tclunk:
 		/* (Linux's client says so that an attribute shall go.)  */
 		if (f->name && !f->size && f->flags == XATTR_REPLACE)
-			e = removexattr (by_number (f->path), f->name) ? -errno : 0;
-		else if (f->name && setxattr (by_number (f->path), f->name, f->attribute, f->size, f->flags))
+			e = removexattr (by_number (f->path), f->name);
+		else if (f->name)
+			e = setxattr (by_number (f->path), f->name, f->attribute,
+				      f->size, f->flags);
+		if (e)
 			e = -errno;
 		forget (n);
 		return e;
@@ -706,7 +772,9 @@ static int serve (uint8_t type, uint16_t tag)
 		g = file (get (4));
 		if (!g)
 			return -EBADF;
-		return linkat (AT_FDCWD, by_number (g->path), f->path, get_string (name), AT_SYMLINK_FOLLOW) ? -errno : 0;
+		get_string (name);
+		return linkat (AT_FDCWD, by_number (g->path), f->path, name,
+			       AT_SYMLINK_FOLLOW) ? -errno : 0;
 	case Trenameat:
 		get_string (name);
 		g = file (get (4));
@@ -733,7 +801,8 @@ static int serve (uint8_t type, uint16_t tag)
 		/* It is written: the kernel here has it.  */
 		return 0;
 	case Tlock:
-		/* The machine's own kernel has said yes; what a program here has locked it doesn't see.  */
+		/* The machine's own kernel has said yes; what a program here
+		   has locked it doesn't see.  */
 		put (0, 1);
 		return 0;
 	case Tgetlock:
@@ -812,7 +881,8 @@ static void tell (struct start *s)
 	s->run->id = ++last_id;
 	for (int i = 0; i < s->fds; i++) {
 		s->next_byte[i] = s->run->file[i].position;
-		/* (The same open file as an earlier one: once is enough, and twice would keep a pipe open.)  */
+		/* (The same open file as an earlier one: once is enough, and
+		   twice would keep a pipe open.)  */
 		if (s->run->file[i].same >= 0) {
 			close (s->fd[i]);
 			s->fd[i] = -1;
@@ -844,7 +914,8 @@ static void hear (struct start *s)
 
 	if (s->told) {
 		n = read (s->socket, &signal, sizeof signal);
-		/* It was killed: so is the program.  (What that has started goes on, as anywhere.)  */
+		/* It was killed: so is the program.  (What that has started
+		   goes on, as anywhere.)  */
 		struct tell t = { sizeof t, s->run->id, n == sizeof signal ? signal : SIGKILL };
 		send_to (send_control, &t, sizeof t);
 		if (n != sizeof signal)
@@ -853,7 +924,8 @@ static void hear (struct start *s)
 	}
 	size_t want = s->have < sizeof *s->run ? sizeof *s->run : s->run->size;
 	struct iovec v = { (char *) s->run + s->have, want - s->have };
-	struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = &c, .msg_controllen = sizeof c };
+	struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1,
+			    .msg_control = &c, .msg_controllen = sizeof c };
 	n = recvmsg (s->socket, &m, MSG_CMSG_CLOEXEC);
 	if (n <= 0) {
 		end_start (s);
@@ -881,10 +953,11 @@ static void greet (void)
 	s->run = calloc (1, sizeof *s->run);
 	s->next = starts;
 	starts = s;
-	epoll_ctl (epoll, EPOLL_CTL_ADD, fd, &(struct epoll_event) { EPOLLIN, { .ptr = s } });
+	watch (fd, EPOLLIN, s);
 }
 
-/* What the machine's first program sends: who has ended; first of all, that it is there, as number 0.  */
+/* What the machine's first program sends: who has ended; first of all, that it
+   is there, as number 0.  */
 static void take_control (const uint8_t *data, size_t size)
 {
 	static union { struct ended e; uint8_t bytes[sizeof (struct ended)]; } held;
@@ -905,7 +978,8 @@ static void take_control (const uint8_t *data, size_t size)
 			}
 		} else if (s) {
 			for (int i = 0; i < s->fds; i++)
-				/* Where the program has left a file that it read, or in which it went to and fro.  */
+				/* Where the program has left a file that it
+				   read, or in which it went to and fro.  */
 				if (s->fd[i] >= 0 && held.e.position[i] >= 0 && held.e.position[i] != s->next_byte[i])
 					lseek (s->fd[i], held.e.position[i], SEEK_SET);
 			if (write (s->socket, &held.e.status, sizeof held.e.status)) {}
@@ -916,7 +990,8 @@ static void take_control (const uint8_t *data, size_t size)
 
 /* ---- Node ---- */
 
-/* Something has happened at one of our files.  (One a turn: what is done about it may take others from the list.)  */
+/* Something has happened at one of our files.  (One a turn: what is done about
+   it may take others from the list.)  */
 static void event (uv_poll_t *p, int status, int events)
 {
 	struct epoll_event e;
@@ -951,7 +1026,8 @@ static void event (uv_poll_t *p, int status, int events)
 	}
 }
 
-/* files (bytes), control (bytes): what the machine sent on either connection.  */
+/* files (bytes), control (bytes): what the machine sent on either connection.
+   */
 static napi_value take (napi_env env, napi_callback_info info)
 {
 	napi_value v;
@@ -964,7 +1040,8 @@ static napi_value take (napi_env env, napi_callback_info info)
 	return NULL;
 }
 
-/* attach (SOCKET, FILES, CONTROL): the socket on which starters call; the functions that send to the machine on either connection.  */
+/* attach (SOCKET, FILES, CONTROL): the socket on which starters call; the
+   functions that send to the machine on either connection.  */
 static napi_value attach (napi_env e, napi_callback_info info)
 {
 	static uv_poll_t p;
@@ -983,8 +1060,8 @@ static napi_value attach (napi_env e, napi_callback_info info)
 	fcntl (listener, F_SETFL, O_NONBLOCK);
 	epoll = epoll_create1 (EPOLL_CLOEXEC);
 	timer = timerfd_create (CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-	epoll_ctl (epoll, EPOLL_CTL_ADD, listener, &(struct epoll_event) { EPOLLIN, { .ptr = &listener } });
-	epoll_ctl (epoll, EPOLL_CTL_ADD, timer, &(struct epoll_event) { EPOLLIN, { .ptr = &timer } });
+	watch (listener, EPOLLIN, &listener);
+	watch (timer, EPOLLIN, &timer);
 	napi_get_uv_event_loop (env, &loop);
 	uv_poll_init (loop, &p, epoll);
 	uv_poll_start (&p, UV_READABLE, event);
