@@ -286,6 +286,11 @@ static ssize_t move (int fd, void *data, size_t count, bool writing)
 		struct pollfd p = { fd, writing ? POLLOUT : POLLIN };
 		if (poll (&p, 1, 0) < 1)
 			return -EAGAIN;
+		/* (A pipe that has room has it for 4096 bytes.  A write of more
+		   would wait, and the whole machine with it, and whoever is to
+		   read there.)  */
+		if (writing && count > 4096)
+			count = 4096;
 		n = writing ? write (fd, data, count) : read (fd, data, count);
 	}
 	return n < 0 ? -errno : n;
