@@ -846,15 +846,11 @@ root_mounts() {
     call mount string:/var/sw "string:$FLUFFY/var/sw" "$NULL" "ulong:$(( MS_BIND | MS_REC ))" "$NULL"
 }
 # (By pivot_root, not chroot: the kernel makes no user namespace, which
-# sandbox_binfmt needs, for a process in a chroot.  It has no libc wrapper.)
+# sandbox_binfmt needs, for a process in a chroot.  It has no libc
+# wrapper: 155 is its number on x86_64.)
 root_enter() {
-    local pivot_root=155
-    if test "$MACHTYPE" != "${MACHTYPE#aarch64}"
-    then
-        pivot_root=41
-    fi
     call chdir "string:$FLUFFY"
-    call syscall "long:$pivot_root" string:. string:.
+    call syscall long:155 string:. string:.
     call umount2 string:. "int:$MNT_DETACH" # the machine's own tree
     call chdir string:/
 }
@@ -3038,18 +3034,10 @@ cmd_build_one() {
 # lower_priority: this process and its children at nice 9 and the idle I/O
 # class, so the host stays responsive.  Not 19: glibc's posix/tst-nice
 # needs nice(10) to raise the value by 10.  ioprio_set has no libc
-# wrapper: its number is the architecture's (left alone on others).
+# wrapper: 251 is its number on x86_64.
 lower_priority() {
-    local ioprio_set=""
     dlcall setpriority int:0 int:0 int:9
-    case "$HOSTTYPE" in
-        x86_64) ioprio_set=251 ;;
-        aarch64) ioprio_set=30 ;;
-    esac
-    if test -n "$ioprio_set"
-    then
-        dlcall syscall "long:$ioprio_set" int:1 int:0 "int:$(( 3 << 13 ))"
-    fi
+    dlcall syscall long:251 int:1 int:0 "int:$(( 3 << 13 ))"
 }
 
 # build_swmount: the checkout's sw/swmount.c compiled with the host's cc

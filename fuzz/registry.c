@@ -12,9 +12,9 @@
  *   refused, 28 a timeout...), a newline, and the body.  Answers run out
  *   as connections refused ("0 7").
  *
- *   SETUP is "MODE MACHINE RELEASE ARG...", the kernel uname() gives:
+ *   SETUP is "MODE MACHINE ARG...", MACHINE the one uname() names:
  *     manifest TAG      fl_reg_manifest (an index: the platform's world
- *                       by the kernel), then fl_reg_layer of both layers
+ *                       by the machine), then fl_reg_layer of both layers
  *     digests TAG...    fl_reg_image_digests
  *     get SUM,SIZE...   fl_reg_get of images img0, img1... here, each
  *                       of its sha256 and its size (X-fluffy.size's)
@@ -38,7 +38,7 @@
 
 static struct parts P;
 static int next_part;
-static char machine[65], release[65];
+static char machine[65];
 
 /* stub_answer: each request answered by the input's next part, "STATUS
  * CODE", a newline, the body; once they run out, a connection refused. */
@@ -54,14 +54,13 @@ static void stub_answer(const struct easy *e, long *status, int *rc, const char 
     sscanf(a, "%ld %d", status, rc);
 }
 
-/* ---- the kernel, the temporary files ---- */
+/* ---- the machine, the temporary files ---- */
 
 int uname(struct utsname *u)
 {
     memset(u, 0, sizeof(*u));
     snprintf(u->sysname, sizeof(u->sysname), "Linux");
     snprintf(u->machine, sizeof(u->machine), "%s", machine);
-    snprintf(u->release, sizeof(u->release), "%s", release);
     return 0;
 }
 
@@ -95,27 +94,26 @@ int main(void)
         next_part = 1;
         struct fl_strv setup = { 0 };
         fl_strv_split(&setup, P.p[0], ' ');
-        if (setup.n < 3) {
+        if (setup.n < 2) {
             fl_strv_free(&setup);
             continue;
         }
         snprintf(machine, sizeof(machine), "%s", setup.v[1]);
-        snprintf(release, sizeof(release), "%s", setup.v[2]);
         fl_registry_use("ghcr.io/fluffy-linux/sw", "");
         const char *mode = setup.v[0];
-        if (!strcmp(mode, "manifest") && setup.n == 4 &&
-            (plain(setup.v[3], TAG_CHARS) ||
-             (!strncmp(setup.v[3], "sha256:", 7) && plain(setup.v[3] + 7, "0123456789abcdef")))) {
+        if (!strcmp(mode, "manifest") && setup.n == 3 &&
+            (plain(setup.v[2], TAG_CHARS) ||
+             (!strncmp(setup.v[2], "sha256:", 7) && plain(setup.v[2] + 7, "0123456789abcdef")))) {
             char *m = NULL, sum[65];
             long long size;
-            if (fl_reg_manifest(setup.v[3], &m) == 0) {
+            if (fl_reg_manifest(setup.v[2], &m) == 0) {
                 fl_reg_layer(m, "application/vnd.fluffy.fstab", sum, &size);
                 fl_reg_layer(m, "application/vnd.fluffy.signify", sum, &size);
             }
             free(m);
         } else if (!strcmp(mode, "digests")) {
             struct fl_strv tags = { 0 };
-            for (size_t i = 3; i < setup.n && tags.n < MANY; i++)
+            for (size_t i = 2; i < setup.n && tags.n < MANY; i++)
                 if (plain(setup.v[i], TAG_CHARS))
                     fl_strv_add(&tags, setup.v[i]);
             char *t = fl_strv_join(&tags, "\n");
@@ -123,10 +121,10 @@ int main(void)
             free(t);
             fl_strv_free(&tags);
         } else if (!strcmp(mode, "get")) {
-            size_t n = setup.n - 3 < MANY ? setup.n - 3 : MANY;
+            size_t n = setup.n - 2 < MANY ? setup.n - 2 : MANY;
             struct fl_strv sums = { 0 };
             long long *sizes = calloc(n + 1, sizeof(*sizes));
-            for (size_t i = 3; i < 3 + n; i++) {
+            for (size_t i = 2; i < 2 + n; i++) {
                 char *comma = strchr(setup.v[i], ',');
                 if (comma)
                     *comma = '\0';
