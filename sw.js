@@ -80,8 +80,7 @@ self.addEventListener("fetch", (e) => {
 	const url = e.request.url;
 	if (url.startsWith(SDK)) e.respondWith(sdk(new URL(url).pathname.slice(new URL(SDK).pathname.length)));
 	else if (url.startsWith(LOAD)) e.respondWith(load(Number(new URL(url).searchParams.get("piece"))));
-	// The page on several processors itself (?cpus=N), isolated.
-	else if (e.request.mode === "navigate" && several(url)) e.respondWith(isolated(e.request));
+	else if (e.request.mode === "navigate") e.respondWith(isolated(e.request));
 	// A file of a Hugging Face dataset (or of a copy laid out alike: the
 	// page's ?seed=): the pinned directory's, kept here; any other (the
 	// newest seed.json, which a first visit reads) the network's.
@@ -90,11 +89,9 @@ self.addEventListener("fetch", (e) => {
 
 // The headers that isolate a page from other origins, without which a
 // browser gives it no memory that threads share: the machine's, on
-// several processors (?cpus=N: index.html).  For the page and for the
-// scripts of its workers, which must say so too, and only while a page
-// with ?cpus= is open: every other gets the answers it always got.
+// several processors (index.html).  For the page, and for the scripts of
+// its workers, which must say so too.
 const ISOLATED = { "cross-origin-opener-policy": "same-origin", "cross-origin-embedder-policy": "require-corp" };
-const several = (url) => new URL(url).searchParams.has("cpus");
 async function isolated(request) {
 	const r = await fetch(request);
 	if (!r.ok) return r;
@@ -183,8 +180,7 @@ async function sdk(path) {
 	if (!r.ok) return new Response(`sw.js: ${url}: HTTP ${r.status}`, { status: r.status === 404 ? 404 : 502 });
 	const types = { js: "text/javascript", mjs: "text/javascript", json: "application/json", wasm: "application/wasm" };
 	const type = types[path.slice(path.lastIndexOf(".") + 1)] ?? r.headers.get("content-type") ?? "application/octet-stream";
-	const isolate = (await self.clients.matchAll({ type: "window" })).some((c) => several(c.url));
-	return new Response(r.body, { headers: { "content-type": type, ...(isolate && ISOLATED) } });
+	return new Response(r.body, { headers: { "content-type": type, ...ISOLATED } });
 }
 
 // The pinned file at url, whole: CACHE's copy, else fetched, held to its

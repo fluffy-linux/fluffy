@@ -301,13 +301,16 @@ const PIN = "fluffy";
 const WISP = "wss://relay.libfluffy.so/";
 const wisp = new URL(new URLSearchParams(location.search).get("wisp") ?? WISP, location.href).href;
 
-// The machine's processors: one, or with ?cpus=N that many (up to 16), each
-// a thread of this browser's, on the pin's kernel for several.  They
-// share the machine's memory, which a browser allows only on a page
-// isolated from other origins, by two headers GitHub Pages doesn't send:
-// sw.js answers for such a page, with them.
-const cpus = Math.min(16, Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("cpus"))) || 1));
-const KERNEL = cpus > 1 ? "kernel-smp" : "kernel";
+// The machine's processors: this device's but two (the user, 2026-12-25:
+// "all of them minus two would be reasonable"), or ?cpus=N; the kernel
+// takes up to 16.  Each is a thread of this browser's, on the pin's kernel
+// for several.  They share the machine's memory, which a browser allows
+// only on a page isolated from other origins, by two headers GitHub Pages
+// doesn't send: sw.js answers with them.  One processor, on the kernel for
+// one, where the browser doesn't isolate the page, and with a pin of
+// before 2026-12-25, which has no other kernel (cpus, KERNEL: boot's).
+const wanted = Math.min(16, Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("cpus") ?? navigator.hardwareConcurrency - 2)) || 1));
+let cpus = 1, KERNEL = "kernel";
 
 const status = document.getElementById("status");
 const light = document.getElementById("light");
@@ -673,7 +676,8 @@ async function controlled() {
 
 // The newest sw.js in charge: a browser looks for one by itself only once
 // a page has loaded, and seldom.  (Not waited for longer than 5 s: another
-// tab's requests can hold the old one.)
+// tab's requests can hold the old one.  And not for one just installed:
+// Chrome lets that wait 1.5 s.)
 async function renewed() {
 	const reg = await navigator.serviceWorker.ready;
 	await reg.update().catch(() => {});
@@ -1254,22 +1258,24 @@ async function upload(vm, c) {
 
 // --- The boot -------------------------------------------------------------
 async function boot() {
-	const [pin] = await Promise.all([pinned(), controlled(), vtLoaded]);
+	// Not isolated: a load that sw.js didn't answer (a first visit, or a
+	// Shift+Reload): once more, through it.  Or one that an older sw.js
+	// did: once more, through the newest.  Neither twice.
+	const answered = !!navigator.serviceWorker?.controller; // (before a new one takes charge)
+	await controlled();
+	const step = answered ? "newest" : "once", tried = sessionStorage.getItem("again");
+	if (crossOriginIsolated) sessionStorage.removeItem("again");
+	else if (wanted > 1 && tried !== step && tried !== "newest") {
+		sessionStorage.setItem("again", step);
+		if (answered) await renewed();
+		return location.reload();
+	}
+	const [pin] = await Promise.all([pinned(), vtLoaded]);
 	if (!pin.directory)
 		return cannot("This browser's Fluffy was pinned by an older version of this page, which can't boot it. Factory reset deletes it, with its data disk, and boots the newest.");
-	if (cpus > 1) {
-		if (!pin.manifest[KERNEL])
-			return cannot("This browser's Fluffy was pinned before there was a kernel for several processors: without ?cpus= it boots as before. Factory reset deletes it, with its data disk, and boots the newest.");
-		// Not isolated: a load sw.js didn't answer (a first visit, or a
-		// Shift+Reload), or one that this browser's older sw.js did.  Once
-		// more, then, through the newest.
-		if (!crossOriginIsolated) {
-			if (sessionStorage.getItem("again")) throw new Error("this browser gives the page no memory that threads can share, so no ?cpus=");
-			sessionStorage.setItem("again", "1");
-			await renewed();
-			return location.reload();
-		}
-		sessionStorage.removeItem("again");
+	if (crossOriginIsolated && wanted > 1 && pin.manifest["kernel-smp"]) {
+		cpus = wanted;
+		KERNEL = "kernel-smp";
 	}
 	void unpinnedDropped(pin);
 	void storageWatched();
@@ -1387,8 +1393,10 @@ async function boot() {
 	// itself; Firefox asks).
 	if (kept) navigator.storage?.persist?.().catch(() => {});
 	const was = resumed ? `resumed the session saved ${resumed.toLocaleString()}; ` : "";
+	// How many processors, and whether it is the pin that keeps it to one.
+	const on = `${cpus} processor${cpus > 1 ? "s" : ""}${pin.manifest["kernel-smp"] || wanted === 1 ? "" : ` (${wanted} after a Factory reset)`}; `;
 	let state = "Running";
-	const show = () => say(`${state}: ${was}${disk}.`, state === "Running" ? "green" : "yellow");
+	const show = () => say(`${state}: ${on}${was}${disk}.`, state === "Running" ? "green" : "yellow");
 	show();
 	let running = true;
 	const unwindow = windows(vm, { layer: item("apps"), console: () => kbd.focus() });
