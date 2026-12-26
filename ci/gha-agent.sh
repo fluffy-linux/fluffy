@@ -75,7 +75,19 @@ echo "--- provision (infra $INFRA_REF)"
 infra=/tmp/fluffy-infra
 rm -rf "$infra"
 git init -q "$infra"
-git -C "$infra" fetch -q --depth 1 https://github.com/fluffy-linux/infra.git "$INFRA_REF"
+# (GitHub answers one of its own runners with an error 403 or 503 now and
+# then: asked again, up to four times.)
+for wait in 5 15 45 90 ""
+do
+    if git -C "$infra" fetch -q --depth 1 https://github.com/fluffy-linux/infra.git "$INFRA_REF"
+    then
+        break
+    elif test -z "$wait"
+    then
+        exit 1
+    fi
+    sleep "$wait"
+done
 git -C "$infra" checkout -q FETCH_HEAD
 if ! sudo bash "$infra/provision/provision.sh" > /tmp/provision.log 2>&1
 then
