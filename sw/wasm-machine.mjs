@@ -7,6 +7,7 @@
 //   File 3 is the socket on which the starters call.
 import { readFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 
 const [kernel, sdk] = process.argv.slice(2);
 const { createKernel } = await import(`${sdk}/js/node.js`);
@@ -27,8 +28,13 @@ const initrd = Buffer.concat([
 	entry("root", 0o40755), entry("init", 0o100755, init), entry("TRAILER!!!", 0),
 ]);
 
+// (As many processors as the phase has, but four at most: beside the programs
+// there is what starts them.  Memory, at most: a gigabyte for the kernel, files
+// among it, and the library's four for all programs, as many as one can
+// address.)
 const vm = await createKernel({
-	kernel, initrd, memoryMiB: 1024, log: say, onOutput: (bytes) => writeSync(2, bytes),
+	kernel, initrd, cpus: Math.min(4, availableParallelism()), memoryMiB: 1024,
+	log: say, onOutput: (bytes) => writeSync(2, bytes),
 	cmdline: `console=hvc0 rdinit=/init norandmaps panic=-1 loglevel=4`,
 });
 vm.exited.then((how) => {
