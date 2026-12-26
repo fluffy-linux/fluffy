@@ -20,18 +20,9 @@ VERSION=0.17.1
 # NOTES).  Bootstrapping Zig from source is its own project (its
 # compiler is written in Zig: zig-bootstrap, by way of a wasm build of
 # an older Zig and LLVM).  The binary is static: it NEEDS nothing.
-case "$HOSTTYPE" in
-x86_64)
-    ARCHIVES=(
-        3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a https://ziglang.org/download/$VERSION/zig-x86_64-linux-$VERSION.tar.xz
-    )
-    ;;
-aarch64)
-    ARCHIVES=(
-        a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 https://ziglang.org/download/$VERSION/zig-aarch64-linux-$VERSION.tar.xz
-    )
-    ;;
-esac
+ARCHIVES=(
+    3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a https://ziglang.org/download/$VERSION/zig-x86_64-linux-$VERSION.tar.xz
+)
 
 NEEDS=()
 
@@ -54,7 +45,7 @@ CHECK() {
     export ZIG_GLOBAL_CACHE_DIR="$PWD/check-cache" ZIG_LOCAL_CACHE_DIR="$PWD/check-cache"
     test "$(./zig version)" == "$VERSION"
     printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("zig cc"); return 0; }' > check.c
-    ./zig cc -target $HOSTTYPE-linux-musl -o check check.c
+    ./zig cc -target x86_64-linux-musl -o check check.c
     test "$(./check)" == "zig cc"
 }
 

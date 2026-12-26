@@ -94,14 +94,13 @@ MAKE() {
 # gcc"): the fork's -Dtest-piece=K/4 (fluffy/vt-1.1.0) runs the K-th
 # block of four of the tests' sixteen shards (upstream's test runner:
 # test I to shard I % 16), each a process of its own; between them, every
-# test once.  Its two test binaries' runs took 28 of check-ghostty-vt's
-# 31 minutes on an arm64 runner (build 361: four shards each on its four
-# CPUs); a piece builds them again (about two minutes) and runs a
-# quarter.  Four shards a piece, said: not -Dtest-shards' default, the
-# CPU count, as the pieces' runners needn't have the same, and the
-# pieces cut the same sixteen only with the same four.  The version
-# test, the headers' compile checks and the smoke test, seconds, in
-# every piece.
+# test once.  Nearly all of the whole check is its two test binaries'
+# runs (28 of 31 minutes, four shards each on four CPUs: build 361); a
+# piece builds them again (about two minutes) and runs a quarter.  Four
+# shards a piece, said: not -Dtest-shards' default, the CPU count, as the
+# pieces' runners needn't have the same, and the pieces cut the same
+# sixteen only with the same four.  The version test, the headers' compile
+# checks and the smoke test, seconds, in every piece.
 # The tests natively against Fluffy's glibc, named: Zig learns the
 # host's C library and loader from /usr/bin/env's ELF header (or
 # Android's /system/bin/env), which Fluffy has neither of, and then
@@ -113,15 +112,10 @@ MAKE() {
 CHECKS=(1 2 3 4)
 
 CHECK() {
-    local ld
-    case "$HOSTTYPE" in
-        x86_64) ld=/sw/glibc/lib/ld-linux-x86-64.so.2 ;;
-        aarch64) ld=/sw/glibc/lib/ld-linux-aarch64.so.1 ;;
-        *) fatal "ghostty-vt: no loader known for $HOSTTYPE" ;;
-    esac
     zig_env
     /sw/zig-0.17/bin/zig build test-lib-vt --system ../zig-packages -Demit-lib-vt \
-        -Dtarget="$HOSTTYPE"-linux-gnu -Ddynamic-linker="$ld" -Dlib-version-string="$VERSION" \
+        -Dtarget=x86_64-linux-gnu -Ddynamic-linker=/sw/glibc/lib/ld-linux-x86-64.so.2 \
+        -Dlib-version-string="$VERSION" \
         -Dtest-shards=4 -Dtest-piece="$1/${#CHECKS[@]}"
     node ../ghostty-vt.smoke.mjs zig-out/bin/ghostty-vt.wasm
 }

@@ -1,17 +1,15 @@
 # The boot test's grub.cfg top (boot-test.sh makes it its image's
 # /etc/sw/grub.head, and ci.cmdline its /etc/sw/cmdline): a serial
-# console, where the test watches for login:.  boot-test.sh adds the
-# platform's serial port (x86_64's ttyS0, aarch64's ttyAMA0) to
-# ci.cmdline as the kernel's last console, which has core-services'
-# SYS/setup start a getty there.
+# console, where the test watches for login:.  The serial port, ttyS0,
+# is ci.cmdline's last console= and so the kernel's /dev/console, where
+# swmount and nitro write (build 313: a console= after it that the
+# machine had no port for made it the screen); core-services' SYS/setup
+# starts a getty there.
 set default=0
 set timeout=1
 
 # BIOS's console is the screen, so grub's terminal is the serial port as
-# well; UEFI's on QEMU (aarch64's) is already the serial port.
-if [ "$grub_platform" = pc ]
-then
-    serial --unit=0 --speed=115200
-    terminal_input serial console
-    terminal_output serial console
-fi
+# well.
+serial --unit=0 --speed=115200
+terminal_input serial console
+terminal_output serial console
