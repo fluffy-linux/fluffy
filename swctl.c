@@ -1058,11 +1058,13 @@ static int same_text(const char *a, const char *b)
  * restart), one line counting them and naming the fix (the user,
  * 2026-12-18):
  *     3 services pending restart: 'nitroctl list' to list, 'nitroctl restart-pending' to restart
- * Before it, when an added package has an etc/profile, which only a login
- * shell reads, as it starts, one line naming the package and what to do
- * (the user, 2026-12-23: "Better to tell users there's an environment
- * variable change after software installation and what to do"):
- *     foo sets environment variables: 'logout' to apply
+ * Before it, for each added package with an etc/profile, which only a login
+ * shell reads, as it starts, one line naming it and the command that has
+ * the open shell read it (the user, 2026-12-23: "Better to tell users
+ * there's an environment variable change after software installation and
+ * what to do"; 2026-12-26: a command "to refresh the environment ...
+ * rather than just recommending a logout"):
+ *     foo sets environment variables: 'source /sw/foo/etc/profile' to apply
  * Last, the outcome of a change committed but not live, as before.  Errors
  * and refusals are as they were.
  *
@@ -1171,15 +1173,12 @@ static int said_changes(void)
  * the outcome a change's go_live left (not live). */
 static void said_after(void)
 {
-    struct fl_strv sets = { 0 };
     for (size_t i = 0; change_live && i < added.n; i++) {
         char *profile = xasprintf("/proc/1/root/sw/%s/etc/profile", added.v[i]);
         if (is_file(profile))
-            fl_strv_add(&sets, added.v[i]);
+            say("%s sets environment variables: 'source /sw/%s/etc/profile' to apply", added.v[i], added.v[i]);
         free(profile);
     }
-    if (sets.n)
-        say("%s %s environment variables: 'logout' to apply", fl_strv_join(&sets, ", "), sets.n == 1 ? "sets" : "set");
     if (change_live && change_removed) {
         static const char mark[] = " (pending restart)";
         char *out = NULL, *argvl[] = { "nitroctl", "list", NULL };
