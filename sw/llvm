@@ -1,5 +1,7 @@
-# LLVM: Mesa's and Rust's code generator (its shared library), and
-# Unkernel's clang (it compiles Unkernel's kernel to wasm64).
+# LLVM: Mesa's and Rust's code generator (its shared library), Unkernel's
+# clang (it compiles Unkernel's kernel to wasm64), and the compiler of
+# Fluffy's WebAssembly world, wasm64-unknown-linux-gnu, with lld, which its
+# linker runs (sw/wasm64-ld), and the tools for its object files.
 source fluffy-build
 
 VERSION=22.1.8
@@ -9,12 +11,14 @@ VERSION=22.1.8
 # its two edits, the Python scripts' #! lines and FileCheck installed;
 # upstream's two fixes for lli's compile threads;
 # wildcard PATH entries, /sw/*/bin, searched by lit and by LLVM's
-# findProgramByName (clang's driver, not); and #! lines on /sw: the
-# tests' sh and bash scripts, scan-build's perl):
-# swbuild fetches the pinned commit with git.  Unkernel's pin too
-# (kernel/build.sh: LLVM_TAG).
+# findProgramByName (clang's driver, not); #! lines on /sw: the tests' sh
+# and bash scripts, scan-build's perl; and WebAssembly as one more machine
+# of Linux, wasm64-unknown-linux-gnu, which touches no other target:
+# clang's driver and the ABI, what lld -r leaves to the next link,
+# compiler-rt and the C++ library, sw/libcxx, which has the same pin):
+# swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    ffbf53bafe93552fe0651b6d8b1cd8104ec8901e https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-$VERSION
+    81e493cad3d54144ffb317333edfe50ccb8ad942 https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-$VERSION-wasm64
 )
 
 # llvm-lib: libLLVM.so, all that Mesa and rustc load, a sixth of the whole
@@ -57,24 +61,32 @@ BUILD_NEEDS=(
     perl
     python
     sed
+    tar
     zlib
 )
 
 source drop.common
 
-# BLFS's build, with four differences:
+# BLFS's build, with five differences:
 # - the prefix, /sw/llvm;
 # - WebAssembly beside BLFS's targets (the host's, and AMDGPU for Mesa's
-#   radeonsi): Unkernel's kernel is wasm64;
+#   radeonsi): Unkernel's kernel is wasm64, and so is its world.  Where
+#   that has its headers and libraries (WASM_LINUX_*): the sysroot of its
+#   builds, sw/wasm-build's;
+# - lld;
 # - no compiler-rt (LLVM_ENABLE_RUNTIMES), and no /etc/clang/clang.cfg
 #   making -fstack-protector-strong clang's default: compiler-rt is built
 #   by the clang just built, for this machine, and clang's driver doesn't
 #   know Fluffy's layout yet (its headers and libraries in /sw/*/include
 #   and /sw/*/lib; gcc's does, by Fluffy's fork): a clang that compiles
-#   for this machine is its own work.  Unkernel's kernel is freestanding
-#   wasm64, with no libc;
+#   for this machine is its own work;
 # - zlib explicitly (LLVM_ENABLE_ZLIB=FORCE_ON), and zstd and libxml2
 #   off: LLVM takes each if it finds it, so the build says which.
+# Then, by the clang just built, what it links into each program of the
+# WebAssembly world: compiler-rt's builtins, the functions that compiled
+# code calls, and the start files crtbegin and crtend.  That comes before
+# any C library: of its headers the builtins want assert.h, which is an
+# empty one here.
 MAKE() {
     cmake -S llvm -B llvm/build -G Ninja \
         -D CMAKE_INSTALL_PREFIX=/sw/llvm \
@@ -85,22 +97,48 @@ MAKE() {
         -D LLVM_LINK_LLVM_DYLIB=ON \
         -D LLVM_ENABLE_RTTI=ON \
         -D LLVM_TARGETS_TO_BUILD="host;AMDGPU;WebAssembly" \
-        -D LLVM_ENABLE_PROJECTS=clang \
+        -D LLVM_ENABLE_PROJECTS="clang;lld" \
         -D LLVM_BINUTILS_INCDIR=/sw/binutils/include \
         -D LLVM_INCLUDE_BENCHMARKS=OFF \
         -D CLANG_DEFAULT_PIE_ON_LINUX=ON \
         -D CLANG_CONFIG_FILE_SYSTEM_DIR=/etc/clang \
+        -D WASM_LINUX_INCLUDE_DIRS='/sysroot/sw/*/include' \
+        -D WASM_LINUX_LIBRARY_DIRS='/sysroot/sw/*/lib' \
+        -D WASM_LINUX_DYNAMIC_LINKER=/sw/glibc/lib/ld-linux-wasm64.so.1 \
         -D LLVM_ENABLE_ZLIB=FORCE_ON \
         -D LLVM_ENABLE_ZSTD=OFF \
         -D LLVM_ENABLE_LIBXML2=OFF \
         -W no-author
     ninja -C llvm/build
+
+    local bin=$PWD/llvm/build/bin t=wasm64-unknown-linux-gnu
+    mkdir -p wasm64/include
+    echo '#define assert(e) ((void) 0)' > wasm64/include/assert.h
+    cmake -S compiler-rt/lib/builtins -B wasm64/build -G Ninja \
+        -D CMAKE_INSTALL_PREFIX=/sw/llvm/lib/clang/${VERSION%%.*} \
+        -D CMAKE_SYSTEM_NAME=Linux \
+        -D CMAKE_SYSTEM_PROCESSOR=wasm64 \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+        -DCMAKE_{C,ASM}_COMPILER=$bin/clang \
+        -DCMAKE_{C,ASM}_COMPILER_TARGET=$t \
+        -D CMAKE_C_FLAGS="-isystem $PWD/wasm64/include" \
+        -D CMAKE_AR=$bin/llvm-ar \
+        -D CMAKE_RANLIB=$bin/llvm-ranlib \
+        -D LLVM_CMAKE_DIR=$PWD/llvm/cmake/modules \
+        -D LLVM_ENABLE_PER_TARGET_RUNTIME_DIR=ON \
+        -D COMPILER_RT_DEFAULT_TARGET_ONLY=ON \
+        -D COMPILER_RT_BAREMETAL_BUILD=ON \
+        -D COMPILER_RT_BUILTINS_ENABLE_PIC=ON \
+        -D COMPILER_RT_CRT_USE_EH_FRAME_REGISTRY=OFF
+    ninja -C wasm64/build
 }
 
-# BLFS runs check-all; here lit's own tests and LLVM's and clang's
+# BLFS runs check-all; here lit's own tests and LLVM's, clang's and lld's
 # suites, each a piece of its own.  Their tests run find, xargs and awk
-# (findutils, gawk) and scan-build's perl.
-CHECKS=(lit llvm clang)
+# (findutils, gawk), tar and scan-build's perl.  (compiler-rt's own are
+# programs of the WebAssembly world, which no build here can start yet.)
+CHECKS=(lit llvm clang lld)
 
 CHECK() {
     ninja -C llvm/build check-$1
@@ -119,4 +157,15 @@ INSTALL() {
     drop_docs $DESTDIR/sw/llvm
     drop_debug $DESTDIR/sw/llvm
     drop_debug $LIB_DESTDIR/sw/llvm-lib
+    # The WebAssembly world's builtins and start files (after drop_debug:
+    # binutils' strip doesn't know such objects), and gcc's names of them,
+    # by which glibc's makefile and others ask a compiler for its own.
+    DESTDIR=$DESTDIR ninja -C wasm64/build install
+    local d=$DESTDIR/sw/llvm/lib/clang/${VERSION%%.*}/lib/wasm64-unknown-linux-gnu
+    ln -s libclang_rt.builtins.a $d/libgcc.a
+    ln -s clang_rt.crtbegin.o $d/crtbegin.o
+    ln -s clang_rt.crtbegin.o $d/crtbeginS.o
+    ln -s clang_rt.crtbegin.o $d/crtbeginT.o
+    ln -s clang_rt.crtend.o $d/crtend.o
+    ln -s clang_rt.crtend.o $d/crtendS.o
 }
