@@ -161,13 +161,18 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #menu button:disabled { color: var(--dim); opacity: 0.6; }
 #menu button + button { border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
 /* The disk's load, while it runs (the user, 2026-12-18: "a little loading circle around the power button apple style blue from 0 to 100"): a thin ring around the power button, filling clockwise from the top in Apple's system blue; in the menu, above its items, a bar with the size, the rate and the time left.  Neither once the disk is whole: the UI as it was. */
-:root { --load: #007aff; --kload: #5ac8fa; }
-@media (prefers-color-scheme: dark) { :root { --load: #0a84ff; --kload: #64d2ff; } }
+:root { --load: #007aff; --kload: #5ac8fa; --pload: #34c759; }
+@media (prefers-color-scheme: dark) { :root { --load: #0a84ff; --kload: #64d2ff; --pload: #30d158; } }
 #power #ring { position: absolute; left: -4px; top: -4px; width: calc(100% + 8px); height: calc(100% + 8px); overflow: visible; pointer-events: none; }
 #ring path { fill: none; stroke: var(--load); stroke-width: 2.5px; }
 #ring .track { opacity: 0.2; }
 #ring .kfill { stroke: var(--kload); }
 #ring .fill, #ring .kfill { transition: stroke-dasharray 0.6s linear; }
+/* Programs made ready (programsReady, below), in green (the user, 2026-12-25: "It could sit on the progress ring, like loads.  But maybe green ring."): seconds, not minutes, so drawn faster. */
+#ring.programs path { stroke: var(--pload); }
+#ring.programs .fill, #load.programs #load-bar div { transition-duration: 0.15s; }
+#load.programs #load-bar { background: color-mix(in srgb, var(--pload) 20%, transparent); }
+#load.programs #load-bar div { background: var(--pload); }
 #ring[hidden], #load[hidden] { display: none; }
 /* At 100%, the ring fades out (the user, 2026-12-20: "When it reaches 100%, just have it fade out instead of just disappearing"): the fill's last step drawn first (its 0.6 s), then 0.8 s to nothing. */
 #ring.done { opacity: 0; transition: opacity 0.8s ease 0.6s; }
@@ -895,6 +900,18 @@ new ResizeObserver(() => {
 const pieces = new Set();
 const kernelBytes = new Set();
 let loading = null; // the boot's diskLoad
+const ringShown = (on) => {
+	ring.classList.remove("done");
+	ring.toggleAttribute("hidden", !on);
+	loadBox.hidden = !on;
+};
+// All there: the ring, drawn full, is faded out (#ring.done), and only
+// then hidden; the menu's bar goes at once.
+const ringDone = () => {
+	loadBox.hidden = true;
+	ring.classList.add("done");
+	setTimeout(() => ringShown(false), 1500);
+};
 const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
 // The load of the pinned seed: start() it (once); started.
 function diskLoad(pin) {
@@ -939,19 +956,6 @@ function diskLoad(pin) {
 		document.getElementById("load-pct").textContent = `${Math.floor(pct)}%`;
 		document.getElementById("load-detail").textContent = [`${mb(all)}\u00a0/\u00a0${mb(total)}\u00a0MB`, rate >= 1000 && `${mb(rate)}\u00a0MB/s`, left].filter(Boolean).join(" · ");
 	};
-	const shown = (on) => {
-		ring.classList.remove("done");
-		ring.toggleAttribute("hidden", !on);
-		loadBox.hidden = !on;
-	};
-	// Whole: the ring drawn full, then faded out (#ring.done), and only
-	// then hidden; the menu's bar goes at once.
-	const finished = () => {
-		show();
-		loadBox.hidden = true;
-		ring.classList.add("done");
-		setTimeout(() => shown(false), 1500);
-	};
 	// What this browser has already: the kernel kept, and which pieces of
 	// the seed.
 	const held = (async () => {
@@ -969,12 +973,13 @@ function diskLoad(pin) {
 		await held;
 		if (whole()) return;
 		show();
-		shown(true);
+		ringShown(true);
 		tick = setInterval(() => {
 			show();
 			if (!whole()) return;
 			clearInterval(tick);
-			finished();
+			show();
+			ringDone();
 		}, 1000);
 	};
 	const run = async () => {
@@ -1008,11 +1013,52 @@ function diskLoad(pin) {
 		// no progress; the status says why.)
 		stop() {
 			clearInterval(tick);
-			shown(false);
+			ringShown(false);
 		},
 	};
 	void watch();
 	return load;
+}
+
+// --- Programs made ready --------------------------------------------------
+// In a world of WebAssembly programs, a program is compiled by the browser
+// when it is first started, and that takes a while.  So the guest has the
+// programs of a package compiled as soon as it is there (kwprogs, a
+// service of the guest's: the user, 2026-12-25: "We could write a small
+// precaching step running async as a one shot after a swctl add/upgrade,
+// probably."), and tells how far it is by this host command, in lines
+// "DONE TOTAL" (bytes) on its input, which ends when all is done.  Shown
+// as the disk's load is, in green, when that hasn't the ring.
+async function programsReady({ stdin }) {
+	const fill = ring.querySelector(".fill"), kfill = ring.querySelector(".kfill"), mb = (b) => (b / 1e6).toFixed(0);
+	const reader = stdin.pipeThrough(new TextDecoderStream()).getReader();
+	let text = "", mine = false;
+	for (;;) {
+		const { value, done: end } = await reader.read();
+		if (end) break;
+		const lines = (text += value).split("\n");
+		text = lines.pop();
+		const [ready, total] = (lines.at(-1) ?? "").split(" ").map(Number);
+		if (!(total > 0) || (!mine && !ring.hasAttribute("hidden"))) continue;
+		const pct = Math.min(100, 100 * ready / total);
+		kfill.setAttribute("stroke-dasharray", "0 100");
+		fill.setAttribute("stroke-dasharray", `${pct} 100`);
+		bar.children[0].style.width = "0";
+		bar.children[1].style.left = "0";
+		bar.children[1].style.width = `${pct}%`;
+		bar.setAttribute("aria-valuenow", String(Math.floor(pct)));
+		bar.setAttribute("aria-valuetext", `${mb(ready)} of ${mb(total)} MB`);
+		document.getElementById("load-what").textContent = "Making programs ready";
+		document.getElementById("load-pct").textContent = `${Math.floor(pct)}%`;
+		document.getElementById("load-detail").textContent = `${mb(ready)}\u00a0/\u00a0${mb(total)}\u00a0MB`;
+		if (mine) continue;
+		mine = true;
+		for (const e of [ring, loadBox]) e.classList.add("programs");
+		ringShown(true);
+	}
+	if (!mine) return;
+	ringDone();
+	setTimeout(() => { for (const e of [ring, loadBox]) e.classList.remove("programs"); }, 1600);
 }
 
 // --- Files in and out -----------------------------------------------------
@@ -1332,7 +1378,7 @@ async function boot() {
 		log: (m) => console.log(m),
 		// Files in and out (above); vm, once there is one: a guest runs
 		// neither before.
-		commands: { download: (c) => download(vm, c), upload: (c) => upload(vm, c) },
+		commands: { download: (c) => download(vm, c), upload: (c) => upload(vm, c), programs: programsReady },
 		// The Wayland apps' buffers, read where they are (windows.js).
 		shm: true,
 	});
