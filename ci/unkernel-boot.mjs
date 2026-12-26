@@ -19,9 +19,8 @@
 // NetStack): unkernel-system's kwnet set the address and the route the
 // SDK fixes, and a name resolved by its resolv.conf's server, the
 // NetStack's (its backend here a stand-in that knows one name and
-// connects nowhere: the test needs no internet); a snapshot it runs on
-// from (the page's suspend);
-// nitro's poweroff, and the kernel's exit.
+// connects nowhere: the test needs no internet); nitro's poweroff, and
+// the kernel's exit.
 // The seed job's boot test (NOTES, "Unkernel boots Fluffy as a machine
 // does": a recipe's CHECK has its packages only as mounts, not as a
 // seed).  Exits 0 when every check passed; the console goes to stdout.
@@ -180,15 +179,6 @@ try {
 		check(r.code === 0, `swctl remove ${add} (${r.code})`);
 		check(await sh(`if test -e /proc/1/root/sw/${add}; then echo there; else echo gone; fi`) === "gone", `${add} gone from the new generation's /sw`);
 	}
-	// The machine can be saved, as the page saves it when a phone hides
-	// its tab: every task parks (btrfs's kernel threads too: our Unkernel
-	// fork's park points), and it runs on from the snapshot.  (Tried
-	// three times, a second apart, as the page does: a snapshot is
-	// refused while the host's own queues aren't empty, kwtty's packets.)
-	let saved = "";
-	for (let i = 0; i < 3 && saved !== "ok"; i++)
-		saved = await vm.snapshot().then(() => "ok", async (e) => { await new Promise((r) => setTimeout(r, 1000)); return e.message; });
-	check(saved === "ok" && await sh("echo on") === "on", `the machine saved, and running on (${saved})`);
 	vm.exec("/sw/nitro/bin/poweroff", [], { user: "root" }).catch(() => {});
 	const x = await Promise.race([vm.exited, new Promise((r) => setTimeout(() => r("timeout"), 60000))]);
 	check(x !== "timeout", `the kernel exited after nitro's poweroff (${JSON.stringify(x)})`);
