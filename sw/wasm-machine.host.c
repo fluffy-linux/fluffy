@@ -175,18 +175,22 @@ static void put_string (const char *s, size_t n)
 }
 
 /* A file's number for the machine, which sees one file system where here are
-   several.  */
+   several.  In the one of our directory, the build's, it is there what it is
+   here.  (Linux's client adds 2.)  */
 static uint64_t number (dev_t dev, ino_t ino)
 {
 	static dev_t seen[1000];
 	static uint64_t n;
 	uint64_t i = 0;
+	struct stat s;
 
+	if (!n && !stat (".", &s))
+		seen[n++] = s.st_dev;
 	while (i < n && seen[i] != dev)
 		i++;
 	if (i == n && n < 999)
 		seen[n++] = dev;
-	return ino ^ i << 48;
+	return (ino ^ i << 48) - 2;
 }
 
 static void put_qid (const struct stat *s)
@@ -295,17 +299,19 @@ static void watch (int fd, uint32_t events, void *whose)
    the error; else LATER.  */
 static int attempt (struct later *l)
 {
+	struct file *f = file (l->file);
+	int wait = l->flags & O_NONBLOCK ? -EAGAIN : LATER;
+	struct pollfd p = { l->fd, POLLIN };
 	ssize_t n;
 
+	if (!f)
+		return -EBADF;
 	if (l->type == Tlopen) {
-		struct file *f = file (l->file);
 		struct stat s;
-		if (!f)
-			return -EBADF;
-		f->io = open (by_number (f->path), l->flags);
+		f->io = open (by_number (f->path), l->flags | O_NONBLOCK);
 		if (f->io < 0)
-			return errno == ENXIO ? LATER : -errno;
-		fcntl (f->io, F_SETFL, l->flags & ~O_NONBLOCK);
+			return errno == ENXIO && wait == LATER ? LATER : -errno;
+		fcntl (f->io, F_SETFL, l->flags);
 		fstat (f->io, &s);
 		put_qid (&s);
 		put (0, 4);
@@ -313,16 +319,20 @@ static int attempt (struct later *l)
 	}
 	if (l->type == Tread) {
 		n = move (l->fd, out + 4, l->count, false);
+		/* (At the end; or nobody has come yet to write in this FIFO of
+		   the tree, for whom its open () would have waited.)  */
+		if (n == 0 && wait == LATER && !f->start && !poll (&p, 1, 0))
+			return LATER;
 		if (n < 0)
-			return n == -EAGAIN ? LATER : n;
+			return n == -EAGAIN ? wait : n;
 		put (n, 4);
 		out += n;
 		return 0;
 	}
 	while (l->done < l->count) {
 		n = move (l->fd, l->data + l->done, l->count - l->done, true);
-		if (n == -EAGAIN)
-			return LATER;
+		if (n == -EAGAIN && (wait == LATER || !l->done))
+			return wait;
 		if (n < 0 && !l->done)
 			return n;
 		if (n <= 0)
@@ -401,7 +411,7 @@ static void look_again (void *whose)
 }
 
 /* A request for the FIFO that is number N, open as FD or to be opened with
-   FLAGS: done at once, or it waits.  */
+   FLAGS: done at once, or it waits, if the program does.  */
 static int fifo (uint8_t type, uint16_t tag, uint32_t n, int fd, int flags,
 		 const uint8_t *data, uint32_t count)
 {
@@ -409,7 +419,8 @@ static int fifo (uint8_t type, uint16_t tag, uint32_t n, int fd, int flags,
 	int e;
 
 	*l = (struct later) { .ready = look, .fd = fd, .tag = tag, .type = type,
-			      .file = n, .count = count, .flags = flags };
+			      .file = n, .count = count,
+			      .flags = fd < 0 ? flags : fcntl (fd, F_GETFL) };
 	if (data)
 		memcpy (l->data, data, count);
 	e = attempt (l);
@@ -513,7 +524,7 @@ static int open_file (uint32_t n, uint16_t tag)
 		if (f->fifo)
 			given->fd[f->index] = -1;
 	} else if (S_ISFIFO (s.st_mode))
-		return fifo (Tlopen, tag, n, -1, flags | O_NONBLOCK, NULL, 0);
+		return fifo (Tlopen, tag, n, -1, flags, NULL, 0);
 	else
 		f->io = open (by_number (f->path), flags);
 	if (f->io < 0)
