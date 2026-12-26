@@ -1,0 +1,12 @@
+# The tests of sw/libffi on wasm64.
+
+# Their C++ library, elsewhere gcc's.
+BUILD_NEEDS+=(libstdcpp)
+
+CHECK() {
+    config_shell
+    # Where a closure is called isn't where its data are: this test knows it
+    # of emscripten's WebAssembly, and it is so for all.
+    sed -i 's/__EMSCRIPTEN__/__wasm__/' testsuite/libffi.closures/closure_loc_fn0.c
+    make -j$(nproc) check
+}
