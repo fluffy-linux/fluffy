@@ -133,28 +133,30 @@ printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"me
 # (A manifest whose name ends .500 is answered 500.)
 : > reg/manifests/fluffy/test/w-err.500
 
-# An index, as CI's joined worlds are: an entry of another platform, one
-# of a variant, then this machine's (amd64 or arm64), each naming the good
-# world by its digest; one whose first entry nests too deep (no world
-# found), one of another platform only, and the index by its own digest.
-gd="$(sha256sum < reg/manifests/fluffy/test/w-good | cut -d' ' -f1)"
-cp reg/manifests/fluffy/test/w-good "reg/manifests/fluffy/test/sha256_$gd"
-entry() {
-    printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:%s","size":1,"platform":{"architecture":"%s","os":"linux"%s}}' \
-        "$gd" "$1" "${2:+,\"variant\":\"$2\"}"
+# by_digest TAG: the manifest TAG served by its digest too, which is
+# printed.
+by_digest() {
+    local s
+    s="$(sha256sum < "reg/manifests/fluffy/test/$1" | cut -d' ' -f1)"
+    cp "reg/manifests/fluffy/test/$1" "reg/manifests/fluffy/test/sha256_$s"
+    echo "$s"
 }
-case "$(uname -m)" in
-    x86_64) here=amd64 other=arm64 ;;
-    aarch64) here=arm64 other=amd64 ;;
-esac
-printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[%s, %s,%s]}' \
-    "$(entry "$other")" "$(entry "$here" unkernel)" "$(entry "$here")" > reg/manifests/fluffy/test/w-index
-id="$(sha256sum < reg/manifests/fluffy/test/w-index | cut -d' ' -f1)"
-cp reg/manifests/fluffy/test/w-index "reg/manifests/fluffy/test/sha256_$id"
-echo "$id" > index.sum
-printf '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"a":{"b":{"c":1}}},%s]}' "$(entry "$here")" \
+# entry ARCHITECTURE TAG: an index's entry of linux/ARCHITECTURE, the
+# world TAG.
+entry() {
+    printf '{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:%s","size":1,"platform":{"architecture":"%s","os":"linux"}}' \
+        "$(by_digest "$2")" "$1"
+}
+# An index, as CI's joined worlds are: wasm64's entry, the world with foo
+# 2.2, then this machine's, the good one, so that which was taken shows;
+# one whose first entry nests too deep (no world found), one of another
+# platform only, and the index by its own digest.
+printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[%s, %s]}' \
+    "$(entry wasm w-newfoo)" "$(entry amd64 w-good)" > reg/manifests/fluffy/test/w-index
+by_digest w-index > index.sum
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[{"a":{"b":{"c":1}}},%s]}' "$(entry amd64 w-good)" \
     > reg/manifests/fluffy/test/w-deep
-printf '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[%s]}' "$(entry s390x)" \
+printf '{"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[%s]}' "$(entry s390x w-good)" \
     > reg/manifests/fluffy/test/w-otherarch
 
 # The library's: a blob of each fault (70000 bytes, so a cut one is cut
