@@ -292,7 +292,8 @@ def ccache_tag(name, mode=None):
     branch = os.environ.get("BUILDKITE_BRANCH", "")
     if not world.BRANCH.fullmatch(branch):
         raise RuntimeError(f"{branch!r} is no branch CI builds")
-    return registry.cache_tag(branch, world.arch(), mode or ("cross" if "CROSS" in os.environ else "native"), name)
+    return registry.cache_tag(branch, world.built_for() or world.arch(),
+                              mode or ("cross" if "CROSS" in os.environ else "native"), name)
 
 
 def ccache_take(cache, name):

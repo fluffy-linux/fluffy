@@ -200,6 +200,13 @@ def pinned(the_plan, worlds):
     if the_plan["mode"] != "native":
         return None
     files = dict(zip(worlds[::2], worlds[1::2]))
+    if "--tools" in files:
+        # Built for a platform no machine runs: the world whose tools did.
+        f = files["--tools"]
+        head = world.verify(f, f + ".sig")
+        if head is None:
+            fatal(f"promote: {f} is not a world manifest signed by a trusted key")
+        return {"tools": head["commit"]}
     out = {}
     for name in ("native-1", "cross"):
         f = files.get("--" + name)
@@ -340,7 +347,7 @@ def publish_signed(reg, d):
                          "--annotation", f"vnd.fluffy.world.mode={w['mode']}",
                          "--annotation", f"vnd.fluffy.world.branch={w['branch']}",
                          "--annotation", f"vnd.fluffy.world.targets={' '.join(w['targets'])}",
-                         *(a for k in ("native-1", "cross") if native
+                         *(a for k in ("native-1", "cross", "tools") if k in native
                            for a in ("--annotation", f"vnd.fluffy.world.{k}={native[k]}")),
                          f"{reg.name}:{name}",
                          "world.fstab:application/vnd.fluffy.fstab",
@@ -383,7 +390,9 @@ def join(reg, light):
     commit-<commit>.<platform>, and the branch's tag moved to it; light,
     of its light worlds (.light), and the branch's light tags too, the
     index's and each platform's."""
-    platforms = list(world.LIGHT if light else world.PLATFORMS)
+    # (Those of world.FOR are built after the others, and aren't in the
+    # index yet.)
+    platforms = [p for p in (world.LIGHT if light else world.PLATFORMS) if p not in world.FOR]
     tmode = "light" if light else "native"
     built = branch_build()
     if not built:
@@ -496,7 +505,7 @@ def main(args):
     section("PREPARE")
     the_plan = plan.load(targets, worlds=worlds)
     native = pinned(the_plan, worlds)
-    if native and native["from-cross"] != "-":
+    if native and native.get("from-cross", "-") != "-":
         fatal(f"promote: a native world is built with nothing from the cross world, but this one took {native['from-cross']}")
     packages = plan_rows(rows, the_plan)
     todo, n_vetted = [], 0

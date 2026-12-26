@@ -13,6 +13,12 @@ ARCHIVES=(
     93e7f01fcda55a6c34727276ab18c8493f438b5f https://github.com/fluffy-linux/cpython.git#refs/heads/fluffy/v$VERSION
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # (Prototype: with our commits for wasm64; to be on the same branch.)
+    ARCHIVES[0]=19117c10455f8367546e194e708432b85a068f82 ARCHIVES[1]=https://github.com/fluffy-linux/cpython.git
+fi
+
 if test -v CROSS
 then
     NEEDS=(
@@ -125,10 +131,21 @@ source drop.common
 
 MAKE() {
     config_shell
+    local cross=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # It is built by a Python of the same version, x86_64's, without
+        # its site-packages, where ensurepip would find pip already.  No
+        # sys.remote_exec: it looks for a section of a plain ELF file.
+        printf '#!/sw/bash/bin/bash\nexec /sw/python/bin/python3 -S "$@"\n' > build-python
+        chmod 755 build-python
+        cross=(--with-build-python=$PWD/build-python --without-remote-debug)
+    fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/python \
         --enable-shared \
         --with-system-expat \
+        "${cross[@]}" \
         --without-static-libpython
     make -j$(nproc) SHELL=/sw/bash/bin/bash
 }

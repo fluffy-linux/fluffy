@@ -63,7 +63,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log  # noqa: E402
 from fluffyci import registry, world  # noqa: E402
 
-RECORD = re.compile(r"(native-1|cross) (?P<tag>" + world.TAG.pattern + r") (?P<digest>sha256:[0-9a-f]{64})")
+RECORD = re.compile(r"(native-1|cross|tools) (?P<tag>" + world.TAG.pattern + r") (?P<digest>sha256:[0-9a-f]{64})")
 
 
 def want(tag, platforms):
@@ -79,7 +79,7 @@ def want(tag, platforms):
 def mine():
     """The platforms this machine's worlds are: its own, and natively the
     other end states built on it (unkernel, on aarch64)."""
-    return [p for p, (_, m, _) in world.PLATFORMS.items() if m == world.arch()]
+    return [p for p, (_, m, _) in world.PLATFORMS.items() if m == world.arch() and p not in world.FOR]
 
 
 def pin(reg, d):
@@ -87,8 +87,21 @@ def pin(reg, d):
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not branch:
         fatal("worlds: pin needs BUILDKITE_COMMIT (a SHA-1 commit) and BUILDKITE_BRANCH")
     out, a = [], world.arch()
+    if world.built_for():
+        # The tools: this commit's own world of this machine, promoted by
+        # now (or FLUFFY_CI_TOOLS's, a commit: a phase tried alone).
+        tag = world.commit_tag(os.environ.get("FLUFFY_CI_TOOLS") or commit, "native", a)
+        digest, _ = world.fetch(reg, tag, os.path.join(d, "tools.fstab"), want(tag, [a]))
+        return [f"tools {tag} {digest}"]
     btag = world.branch_tag(branch, "native", a)
     status, _, _ = reg.get(f"manifests/{btag}", registry.MANIFEST_TYPES)
+    if status == 404 and branch != "main":
+        # A branch begins from main's world, or it would build everything
+        # once more from the cross world.
+        log(f"worlds: no native world of {branch} ({btag}) yet: main's")
+        branch = "main"
+        btag = world.branch_tag(branch, "native", a)
+        status, _, _ = reg.get(f"manifests/{btag}", registry.MANIFEST_TYPES)
     f = os.path.join(d, "native-1.fstab")
     # (A world of another format, an older one's, signed or not: as none,
     # bootstrap's; no world of an older format is read.)
@@ -149,8 +162,8 @@ def fetch(reg, d, record):
         if world.fetch(reg, digest, os.path.join(d, name + ".fstab"), want(tag, [world.arch()]))[0] != digest:
             fatal(f"worlds: {digest} is not the manifest fetched")
         out.append(name)
-    if "cross" not in out:
-        fatal("worlds: no cross world pinned")
+    if ("tools" if world.built_for() else "cross") not in out:
+        fatal("worlds: no cross world pinned, or no tools'")
 
 
 def branch():

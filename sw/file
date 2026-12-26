@@ -87,9 +87,15 @@ source drop.common
 
 MAKE() {
     config_shell
+    local with=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Its data base is made by a file of the same version: x86_64's.
+        with=(FILE_COMPILE=/sw/file/bin/file)
+    fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/file
-    make -j$(nproc)
+    make -j$(nproc) "${with[@]}"
 }
 
 CHECK() {

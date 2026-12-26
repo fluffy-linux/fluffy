@@ -73,6 +73,13 @@ source drop.common
 
 MAKE() {
     config_shell
+    local shared=
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Its write-ahead log has its index in shared memory, of which each
+        # process there has a copy: the data base would be damaged.
+        shared="-D SQLITE_OMIT_WAL=1"
+    fi
     ./configure
     make -j$(nproc) amalgamation-tarball
     mkdir autoconf-package
@@ -89,7 +96,7 @@ MAKE() {
         CPPFLAGS="-D SQLITE_ENABLE_COLUMN_METADATA=1 \
                   -D SQLITE_ENABLE_UNLOCK_NOTIFY=1   \
                   -D SQLITE_ENABLE_DBSTAT_VTAB=1     \
-                  -D SQLITE_SECURE_DELETE=1"
+                  -D SQLITE_SECURE_DELETE=1 $shared"
     make -j$(nproc) LDFLAGS.rpath=""
 }
 

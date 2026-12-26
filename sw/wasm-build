@@ -89,14 +89,19 @@ TOOLS=(
 )
 
 # SWBUILD_ENV: a phase's environment, beside the build tool's (/sw's tools
-# in PATH): the target's compiler by the plain names too, as makefiles say
-# them, and x86_64's own, for what a build runs, by its whole path.
+# in PATH): the target's compiler and its tools by the plain names, as
+# makefiles say them and as installed files keep them (python's, ncurses'
+# config scripts), and x86_64's own, for what a build runs, by its whole
+# path.
 SWBUILD_ENV() {
     local t=wasm64-unknown-linux-gnu
     export PATH="/sw/$TOOLCHAIN/bin:$PATH"
     export CHOST=$t
-    export CC=$t-clang CXX=$t-clang++ AR=$t-ar RANLIB=$t-ranlib NM=$t-nm
-    export STRIP=$t-strip OBJCOPY=$t-objcopy OBJDUMP=$t-objdump READELF=$t-readelf
+    export CC=gcc CXX=g++ AR=ar RANLIB=ranlib NM=nm
+    export STRIP=strip OBJCOPY=objcopy OBJDUMP=objdump READELF=readelf
+    # (Also for a recipe that names no answers for its configure, which
+    # would take the machine that builds for the target.)
+    export CONFIG_SITE=/sw/$TOOLCHAIN/share/config.site
     # (As elsewhere, only a build that names pkgconf has one.)
     if test -e /sw/pkgconf
     then
@@ -110,4 +115,17 @@ SWBUILD_ENV() {
     export CC_FOR_BUILD='/sw/gcc/bin/gcc -std=gnu17' CXX_FOR_BUILD=/sw/gcc/bin/g++
     export BUILD_CC=$CC_FOR_BUILD
     export BINARYEN_CORES=2
+    # The introspection scanner is a tool, which packages ask pkg-config
+    # for: here by its file without what one would link with.
+    local pc=gobject-introspection-1.0.pc line
+    if test -e /sw/gobject-introspection
+    then
+        while IFS= read -r line
+        do
+            case "$line" in
+                Cflags*|Libs*|Requires*) ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < /sw/gobject-introspection/lib/pkgconfig/$pc > /tmp/$pc
+    fi
 }

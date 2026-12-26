@@ -3466,6 +3466,9 @@ build_deferred() {
     if test -n "$plan_native"
     then
         native_inputs "$target"
+    elif test -n "$tools_world"
+    then
+        target_inputs "$target"
     fi
     build_single_pkg "${pkg_dir[$target]}/$target" "$(plan_label "$target")" "${pkg_recipe_chk[$target]}"
 }
@@ -3499,7 +3502,10 @@ cmd_check() {
     ci_mode=check check_piece="${2:-}"
     build_start "$1"
     root_recipes
-    native_targets check
+    if test -n "$plan_native"
+    then
+        native_targets check
+    fi
     local target="${targets[0]}"
     if test -n "$check_piece" && [[ " ${pkg_checks[$target]:-} " != *" $check_piece "* ]]
     then
@@ -3514,7 +3520,12 @@ cmd_check() {
     then
         fatal "check $target: no tree ($tree_file)"
     fi
-    native_inputs "$target"
+    if test -n "$plan_native"
+    then
+        native_inputs "$target"
+    else
+        target_inputs "$target"
+    fi
     build_single_pkg "$1" "" ""
     rm -f "$tree_file"
 }

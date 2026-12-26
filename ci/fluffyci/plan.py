@@ -59,10 +59,10 @@ def parse(text):
 
 def world_args(args):
     """args with its leading --native-1 FSTAB (or converge's --round-1
-    FSTAB) and --cross FSTAB taken off: (those, as swbuild takes them, the
-    rest)."""
+    FSTAB) and --cross FSTAB, or --tools FSTAB (a platform's that no
+    machine runs), taken off: (those, as swbuild takes them, the rest)."""
     worlds = []
-    while args[:1] in (["--native-1"], ["--round-1"], ["--cross"]):
+    while args[:1] in (["--native-1"], ["--round-1"], ["--cross"], ["--tools"]):
         if len(args) < 2:
             fatal(f"{args[0]} takes a file")
         worlds, args = worlds + args[:2], args[2:]

@@ -24,6 +24,9 @@ FORMAT_N = 3  # erofs images since 2026-12-17 (2: SquashFS); libfluffy's FL_WORL
 FORMAT = f"# fluffy-world {FORMAT_N}"
 KEYS = ("commit", "created", "branch", "mode", "targets")
 NATIVE_KEYS = ("native-1", "cross", "from-native-1", "from-here", "from-cross")
+# A world of FOR's (below) has these in their place: the commit of the world
+# whose tools built it.
+TOOLS_KEYS = ("tools",)
 # The machines CI builds on, as swbuild names them (bash's HOSTTYPE,
 # which its recipe checksums carry: X-Fluffy-Arch), each its own runners.
 ARCHES = ("x86_64", "aarch64")
@@ -45,7 +48,13 @@ PLATFORMS = {
     "x86_64": ("machine-world", "x86_64", {"architecture": "amd64", "os": "linux"}),
     "aarch64": ("machine-world", "aarch64", {"architecture": "arm64", "os": "linux"}),
     "unkernel": ("unkernel-world", "aarch64", {"architecture": "arm64", "os": "linux", "variant": "unkernel"}),
+    "wasm64": ("unkernel-world", "x86_64", {"architecture": "wasm", "os": "linux"}),
 }
+# The platforms that no machine runs, each built for by the finished world
+# of its machine (swbuild --tools; FLUFFY_CI_FOR): Unkernel's with programs
+# compiled to WebAssembly.  (Not in the index of a commit's worlds yet:
+# joined below.)
+FOR = ("wasm64",)
 # The light lane's world recipe of each platform (NOTES, "Light: a small
 # browser world first, the full world behind it"): the light world it
 # publishes before the full one, native as that is, none of it checked;
@@ -53,7 +62,8 @@ PLATFORMS = {
 # commit-<commit>.<platform>.light, <branch>.<platform>.light, and the
 # index joining them, commit-<commit>.light and <branch>.light), never
 # under a full world's.
-LIGHT = {"x86_64": "light-world", "aarch64": "light-world", "unkernel": "unkernel-light-world"}
+LIGHT = {"x86_64": "light-world", "aarch64": "light-world", "unkernel": "unkernel-light-world",
+         "wasm64": "unkernel-light-world"}
 # The recipe of each machine's cross world (NOTES, "Cross builds what
 # builds with itself"), which its native builds start from and no system
 # installs: no platform's, and in no index.
@@ -86,7 +96,7 @@ def write(path, rows, commit, created, branch, mode, targets, native=None):
     in mode, written to path; native, a native world's NATIVE_KEYS'
     values."""
     head = dict(zip(KEYS, (commit, created, branch, mode, " ".join(targets))))
-    more = [f"# {k} {native[k]}\n" for k in NATIVE_KEYS] if native else []
+    more = [f"# {k} {native[k]}\n" for k in (TOOLS_KEYS if "tools" in native else NATIVE_KEYS)] if native else []
     fstab.write(path, rows, "".join([FORMAT + "\n", *(f"# {k} {head[k]}\n" for k in KEYS), *more]))
 
 
@@ -100,11 +110,20 @@ def arch():
     return a
 
 
+def built_for():
+    """The platform of FOR that this phase builds for (FLUFFY_CI_FOR), or
+    None: this machine's own worlds."""
+    p = os.environ.get("FLUFFY_CI_FOR") or None
+    if p and (p not in FOR or PLATFORMS[p][1] != arch()):
+        fatal(f"world: FLUFFY_CI_FOR={p}: no platform that {arch()} builds for ({' '.join(FOR)})")
+    return p
+
+
 def platform(recipe):
     """The platform whose world the world recipe recipe's plan is, built
     on this machine: machine-world and cross-world, this machine's;
-    unkernel-world, unkernel, on aarch64 alone; a light world recipe
-    likewise (LIGHT)."""
+    unkernel-world, unkernel on aarch64, wasm64 on x86_64; a light world
+    recipe likewise (LIGHT)."""
     a = arch()
     if recipe == CROSS:
         return a
@@ -186,7 +205,7 @@ def verify(path, sig):
     for line in lines[1:]:
         if not line.startswith("#"):
             break
-        m = re.fullmatch(r"# (" + "|".join(KEYS + NATIVE_KEYS) + r") (.*)", line)
+        m = re.fullmatch(r"# (" + "|".join(KEYS + NATIVE_KEYS + TOOLS_KEYS) + r") (.*)", line)
         if m:
             head[m.group(1)] = m.group(2)
     if not (re.fullmatch(r"[0-9a-f]{40}", head.get("commit", "")) and head.get("mode") in ("cross", "native")

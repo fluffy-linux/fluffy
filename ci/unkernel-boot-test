@@ -33,7 +33,8 @@
 # which never moves: TAG, a branch's, may move between the two.
 #
 # A light world's TAG (.light: ci/promote.py's light worlds), OUT/root
-# from its commit's light world (commit-<commit>.unkernel.light).
+# from its commit's light world (commit-<commit>.unkernel.light); one of
+# wasm64, whose node no machine runs, from x86_64's world.
 # --source, ci/unkernel-seed's: where the seed's source points.  --add
 # PKG (the light lane's test, its seed's source the world tested), the
 # first boot's network the real one and PKG added and removed by the
@@ -149,18 +150,27 @@ else
     # ci/unkernel-seed installs one: bootstrap.sh, the groups, the source
     # pointed at the world, swctl upgrade.
     commit="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["world"]["commit"])' "$OUT/seed/seed.json")"
+    declare -A groups=([system]=unkernel-system [default]=node) lines=()
     light=()
     if [[ "$TAG" == *.light ]]
     then
         light=(light)
     fi
-    tag="$(python3 -I ci/worlds.py tag commit "$commit" unkernel "${light[@]}")"
+    if [[ "$TAG" == *.wasm64* ]]
+    then
+        # A seed of WebAssembly programs: node is this machine's, of the
+        # world whose tools built it (ci/step: FLUFFY_CI_TOOLS, or its own
+        # commit's).
+        groups[system]=base
+        tag="$(python3 -I ci/worlds.py tag commit "${FLUFFY_CI_TOOLS:-$commit}" x86_64)"
+    else
+        tag="$(python3 -I ci/worlds.py tag commit "$commit" unkernel "${light[@]}")"
+    fi
     if ! FLUFFY="$root" ./bootstrap.sh > "$OUT/bootstrap.log" 2>&1
     then
         cat "$OUT/bootstrap.log" >&2
         die "bootstrap.sh failed on the root"
     fi
-    declare -A groups=([system]=unkernel-system [default]=node) lines=()
     system_fstab "$root/etc/sw/fstab" groups lines
     source_point "$root" "$tag"
     build_swctl "$OUT/swctl"

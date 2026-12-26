@@ -153,7 +153,10 @@ build-gcc, boot-test.  A phase runs on its architecture's runners (swbuild's
 recipe checksums are the machine's architecture's: X-Fluffy-Arch).
 
 Environment: FLUFFY, FLUFFY_CI_ARCH, CROSS and FLUFFY_CI_LIGHT, passed
-on to every step;
+on to every step; FLUFFY_CI_FOR, a platform no machine runs, which the
+phase builds for by its machine's finished world (fluffyci.world.FOR), and
+FLUFFY_CI_TOOLS, that world's commit when it isn't this build's (a phase
+tried alone), passed on too;
 FLUFFY_CI_SEED and FLUFFY_CI_SEEDED (see Steps); FLUFFY_CI_ROUND, 3 in
 the converge build's round 3, passed on to every step uploaded then;
 FLUFFY_CI_STEP, the
@@ -237,6 +240,13 @@ class Steps:
         if os.environ.get("FLUFFY"):
             env += "FLUFFY=" + shlex.quote(os.environ["FLUFFY"]) + " "
         env += "FLUFFY_CI_ARCH=" + self.arch + " "
+        # Built for a platform no machine runs (fluffyci.world.FOR), by its
+        # machine's finished world (this commit's, or FLUFFY_CI_TOOLS's).
+        self.built_for = world.built_for()
+        if self.built_for:
+            env += "FLUFFY_CI_FOR=" + self.built_for + " "
+            if os.environ.get("FLUFFY_CI_TOOLS"):
+                env += "FLUFFY_CI_TOOLS=" + shlex.quote(os.environ["FLUFFY_CI_TOOLS"]) + " "
         # The light lane's (see the module's doc).
         self.light = os.environ.get("FLUFFY_CI_LIGHT") == "1"
         if self.light:
@@ -469,6 +479,15 @@ class Steps:
         if self.plan["mode"] == "cross":
             for end in ends:
                 out += self.publishing("", end)
+            return out
+        if self.built_for:
+            # Built once, by a finished world, so there is nothing to
+            # converge: its boot tests, then its worlds held, and vetted.
+            out += self.boot_tests() + [{"wait": None}]
+            for end in ends:
+                out += self.publishing("--hold", end)
+            out += [self.step(self.end_key(end, "advance"), self.cmd + " promote " + self.recipe(end),
+                              [self.end_key(e, "publish") for e in ends]) for end in ends]
             return out
         return out + self.boot_tests() + [{"wait": None}, self.converge_trigger()]
 
