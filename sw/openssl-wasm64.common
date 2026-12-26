@@ -1,10 +1,8 @@
 # The tests of sw/openssl on wasm64, whose programs run in a machine beside the
-# check (sw/wasm-build): all but these.
+# check (sw/wasm-build): all but these, in which perl stands between openssl's
+# client and server, and changes what they say.  It is this PC's, and the
+# machine has a network of its own.
 wasm_fail=(
-    # wants IPv6, which the machine's kernel (sw/unkernel) doesn't have
-    test_bio_dgram
-    # perl stands between openssl's client and server, and changes what they
-    # say: it is this PC's, and the machine has a network of its own
     test_certtypeext test_comp test_expected_rpk test_key_share
     test_npn test_renegotiation test_sslcbcpadding test_sslcertstatus
     test_sslextension test_sslmessages test_sslrecords
@@ -17,7 +15,8 @@ wasm_fail=(
 
 CHECK() {
     config_shell
-    # (The others that want IPv6 let perl look for it, and find this PC's.)
-    sed -i 's/^my $have_IPv6 = -1;/my $have_IPv6 = 0;/' util/perl/OpenSSL/Test/Utils.pm
+    # A minute for what one test of QUIC gives three seconds: the others run
+    # beside it on the machine's few processors.
+    sed -i 's/(ossl_ms2time(3000))/(ossl_ms2time(60000))/' test/radix/terp.c
     HARNESS_JOBS=$(nproc) make -j$(nproc) test TESTS="alltests ${wasm_fail[*]/#/-}"
 }
