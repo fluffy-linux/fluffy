@@ -87,6 +87,22 @@ TOOLS=(
     zig
 )
 
+# in_machine PACKAGE...: no TOOLS alone, but needed in the machine
+# (machine_wait) too, where a recipe's programs start them or read their
+# files: its tests mostly, a shell, gzip.  A recipe says so with the reason.
+in_machine() {
+    local n
+    local -a rest=()
+    for n in "${TOOLS[@]}"
+    do
+        if [[ " $* " != *" $n "* ]]
+        then
+            rest+=("$n")
+        fi
+    done
+    TOOLS=("${rest[@]}")
+}
+
 # machine_wait: what runs the world's programs in a phase's sandbox:
 # Unkernel, the machine they are for, under Node, beside the phase and as
 # its user (sw/wasm-toolchain's run/wasm-machine.mjs).  This PC's kernel starts
