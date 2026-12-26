@@ -39,19 +39,29 @@ vm.exited.then((how) => {
 	process.exit(1);
 });
 
-// The machine connects to PORT once: what it sends goes to TAKE, and the
-// function returned sends to it.
-const connection = (port, take) => {
-	let writer;
-	vm.vsock.listen(port, async (c) => {
-		writer = c.writable.getWriter();
-		for await (const bytes of c.readable) take(bytes);
+// Its connections, by the numbers that host.node has for them (TO_FILES,
+// TO_CONTROL, and one for each program of this PC's that it starts): what it
+// sends on one, or nothing when that ends, goes to host.take; what the host has
+// for it, to the writer.
+const writers = [];
+const listen = (port, number) => vm.vsock.listen(port, async (c) => {
+	const n = number ?? Math.max(2, writers.length);
+	const writer = writers[n] = c.writable.getWriter();
+	for await (const bytes of c.readable) host.take(n, bytes);
+	if (n < 2) {
 		say(`it has left port ${port}`);
 		process.exit(1);
-	});
-	return (bytes) => writer.write(bytes).catch((e) => {
-		say(`port ${port}: ${e.message}`);
+	}
+	host.take(n, new Uint8Array());
+	delete writers[n];
+	await writer.close();
+});
+host.attach(3, (to, bytes) => writers[to]?.write(bytes).catch((e) => {
+	if (to < 2) {
+		say(`connection ${to}: ${e.message}`);
 		process.exit(1);
-	});
-};
-host.attach(3, connection(564, host.files), connection(1023, host.control));
+	}
+}));
+listen(564, 0);
+listen(1023, 1);
+listen(1024);

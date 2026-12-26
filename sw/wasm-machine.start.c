@@ -10,7 +10,7 @@
    A static program: what a test sets for the world's libraries
    (LD_LIBRARY_PATH) is not for this one.  But this PC's programs that the test
    runs, its shell first, look at it as well.  Where they find what they can't
-   load, the test gives the world's programs something else, as
+   load, the test says it to the world's programs alone, as
    WASM_LD_LIBRARY_PATH or WASM_LD_PRELOAD.  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -131,17 +131,15 @@ int main (int argc, char **argv)
 		r->files++;
 	}
 
-	/* Its strings.  (WASM_LD_NAME takes the place of LD_NAME.)  */
-	for (char **e = environ; *e;) {
-		char name[100], *value = strchr (*e, '=');
-		if (strncmp (*e, "WASM_LD_", 8) || !value || value - *e >= 100) {
-			e++;
+	/* Its strings.  (LD_NAME is what WASM_LD_NAME says.  That stays beside
+	   it: so wasm-machine.host.c knows that LD_NAME is not for a program of
+	   this PC's which this one starts.)  */
+	for (int i = 0; environ[i]; i++) {
+		char name[100], *value = strchr (environ[i], '=');
+		if (strncmp (environ[i], "WASM_LD_", 8) || !value || value - environ[i] >= 100)
 			continue;
-		}
-		snprintf (name, value - *e + 1, "%s", *e);
-		setenv (name + 5, value + 1, 1);
-		unsetenv (name);
-		e = environ;
+		snprintf (name, value - environ[i] - 4, "%s", environ[i] + 5);
+		setenv (name, value + 1, 1);
 	}
 	r->arguments = argc - 2;
 	while (environ[r->variables])
