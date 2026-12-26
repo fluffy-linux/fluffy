@@ -312,9 +312,10 @@ const wisp = new URL(new URLSearchParams(location.search).get("wisp") ?? WISP, l
 // takes up to 16.  Each is a thread of this browser's, on the pin's kernel
 // for several.  They share the machine's memory, which a browser allows
 // only on a page isolated from other origins, by two headers GitHub Pages
-// doesn't send: sw.js answers with them.  One processor, on the kernel for
-// one, where the browser doesn't isolate the page, and with a pin of
-// before 2026-12-25, which has no other kernel (cpus, KERNEL: boot's).
+// doesn't send: sw.js answers with them.  (With one, too: programs in
+// WebAssembly share their memories with a clock's thread.)  One processor,
+// on the kernel for one, where the browser doesn't isolate the page, and with
+// a pin of before 2026-12-25, which has no other kernel (cpus, KERNEL: boot's).
 const wanted = Math.min(16, Math.max(1, Math.floor(Number(new URLSearchParams(location.search).get("cpus") ?? navigator.hardwareConcurrency - 2)) || 1));
 let cpus = 1, KERNEL = "kernel";
 
@@ -1312,7 +1313,7 @@ async function boot() {
 	await controlled();
 	const step = answered ? "newest" : "once", tried = sessionStorage.getItem("again");
 	if (crossOriginIsolated) sessionStorage.removeItem("again");
-	else if (wanted > 1 && tried !== step && tried !== "newest") {
+	else if (tried !== step && tried !== "newest") {
 		sessionStorage.setItem("again", step);
 		if (answered) await renewed();
 		return location.reload();
