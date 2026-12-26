@@ -103,7 +103,25 @@ machine_wait() {
     local fd run="/sw/$TOOLCHAIN/run"
     exec {fd}< <(exec "$run/wasm-wait" /sw/node/bin/node "$run/wasm-machine.mjs" \
         /sw/unkernel/share/unkernel/vmlinux32.wasm /sw/unkernel-sdk/share/unkernel-sdk "${MACHINE[@]}" < /dev/null)
+    machine_pid=$!
     read -r _ <&"$fd"
+    if test "$phase_now" = CHECK
+    then
+        trap machine_used EXIT
+    fi
+}
+
+# machine_used: a CHECK that ended well, and for which the machine still
+# waits, has tested nothing: curl's make file only says that it can't run
+# tests in a cross build.  (CHECK_STARTS_NONE=1: a recipe whose tests are
+# not of programs.)
+machine_used() {
+    if test $? = 0 && ! test -v CHECK_STARTS_NONE &&
+        test "$(cat "/proc/$machine_pid/comm" 2> /dev/null)" = wasm-wait
+    then
+        echo "CHECK has started no program of the world" >&2
+        exit 1
+    fi
 }
 
 # SWBUILD_ENV: a phase's environment, beside the build tool's (/sw's tools
