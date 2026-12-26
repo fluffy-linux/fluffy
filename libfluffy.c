@@ -1965,7 +1965,9 @@ static const char *index_entry(const char *p, const char **start)
  * its digest.  The kernel decides (the user, 2026-12-15: "Kernel deciding
  * sounds nice"): on Unkernel's kernel (its release ends -unkernel, or
  * -unkernel+), linux/arm64 with the variant unkernel; else the machine's,
- * linux/amd64 for x86_64, linux/arm64 with no variant for aarch64. */
+ * linux/amd64 for x86_64, linux/arm64 with no variant for aarch64.  A
+ * program compiled to WebAssembly, which that kernel tells that the
+ * machine is wasm64, takes linux/wasm. */
 int fl_reg_manifest(const char *tag, char **out)
 {
     char tmpl[] = "/tmp/tmp.XXXXXXXXXX", code[1][4] = { "000" };
@@ -2002,12 +2004,13 @@ int fl_reg_manifest(const char *tag, char **out)
     }
     struct utsname u;
     uname(&u);
-    const char *platform = !strcmp(u.machine, "x86_64") ? "amd64" : !strcmp(u.machine, "aarch64") ? "arm64" : NULL;
+    const char *platform = !strcmp(u.machine, "x86_64") ? "amd64" : !strcmp(u.machine, "aarch64") ? "arm64" :
+        !strcmp(u.machine, "wasm64") ? "wasm" : NULL;
     if (!platform) {
         fl_log("registry: no world is built for %s", u.machine);
         return free(m), 1;
     }
-    const char *variant = on_unkernel() ? "unkernel" : "";
+    const char *variant = on_unkernel() && !strcmp(platform, "arm64") ? "unkernel" : "";
     char *digest = NULL;
     const char *rest = strstr(m, "\"manifests\"");
     rest = rest ? strchr(rest, '[') : NULL;
