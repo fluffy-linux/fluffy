@@ -21,9 +21,24 @@ ARCHIVES=(
     81e493cad3d54144ffb317333edfe50ccb8ad942 https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-$VERSION-wasm64
 )
 
-# llvm-lib: libLLVM.so, all that Mesa and rustc load, a sixth of the whole
-# (the rest is clang, the tools, and the static libraries).
-PARTS=(lib)
+# llvm-clang: what compiles and links, an eighth of the whole: clang with
+# its headers and the WebAssembly world's runtime, lld, and the tools for
+# object files.  All that the world's toolchain runs (sw/wasm-toolchain,
+# sw/wasm64-ld).
+# llvm-lib: libLLVM.so, all that Mesa and rustc load, and what llvm-clang
+# stands on, a sixth.
+# (The rest is what builds with LLVM: the static libraries, the headers, the
+# other tools.)
+PARTS=(clang lib)
+
+# zlib: lld's.
+CLANG_NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    llvm-lib
+    zlib
+)
 
 LIB_NEEDS=(
     glibc
@@ -38,6 +53,7 @@ NEEDS=(
     libffi
     libgcc
     libstdcpp
+    llvm-clang
     llvm-lib
     zlib
 )
@@ -146,26 +162,39 @@ CHECK() {
 
 # FileCheck installed: the fork's BLFS commit makes it a tool.
 INSTALL() {
+    local d=$DESTDIR/sw/llvm f rt
     DESTDIR=$DESTDIR ninja -C llvm/build install
-    test -x $DESTDIR/sw/llvm/bin/FileCheck
-    # libLLVM.so.22.1 is the part's.  LLVM's CMake files and llvm-config
-    # name it in LLVM's own lib: a link there.
-    install -d $LIB_DESTDIR/sw/llvm-lib/lib
-    mv $DESTDIR/sw/llvm/lib/libLLVM.so.*.* $LIB_DESTDIR/sw/llvm-lib/lib
-    local lib=$(cd $LIB_DESTDIR/sw/llvm-lib/lib && echo libLLVM.so.*)
-    ln -s ../../llvm-lib/lib/$lib $DESTDIR/sw/llvm/lib/$lib
-    drop_docs $DESTDIR/sw/llvm
-    drop_debug $DESTDIR/sw/llvm
-    drop_debug $LIB_DESTDIR/sw/llvm-lib
+    test -x $d/bin/FileCheck
+    drop_docs $d
+    drop_debug $d
     # The WebAssembly world's builtins and start files (after drop_debug:
     # binutils' strip doesn't know such objects), and gcc's names of them,
     # by which glibc's makefile and others ask a compiler for its own.
     DESTDIR=$DESTDIR ninja -C wasm64/build install
-    local d=$DESTDIR/sw/llvm/lib/clang/${VERSION%%.*}/lib/wasm64-unknown-linux-gnu
-    ln -s libclang_rt.builtins.a $d/libgcc.a
-    ln -s clang_rt.crtbegin.o $d/crtbegin.o
-    ln -s clang_rt.crtbegin.o $d/crtbeginS.o
-    ln -s clang_rt.crtbegin.o $d/crtbeginT.o
-    ln -s clang_rt.crtend.o $d/crtend.o
-    ln -s clang_rt.crtend.o $d/crtendS.o
+    rt=$d/lib/clang/${VERSION%%.*}/lib/wasm64-unknown-linux-gnu
+    ln -s libclang_rt.builtins.a $rt/libgcc.a
+    ln -s clang_rt.crtbegin.o $rt/crtbegin.o
+    ln -s clang_rt.crtbegin.o $rt/crtbeginS.o
+    ln -s clang_rt.crtbegin.o $rt/crtbeginT.o
+    ln -s clang_rt.crtend.o $rt/crtend.o
+    ln -s clang_rt.crtend.o $rt/crtendS.o
+    # The parts', each with a link in its place: LLVM's CMake files and
+    # llvm-config name them there, and libclang.so looks for clang's headers
+    # beside itself.
+    part() {
+        mkdir -p $2/sw/llvm-$1/${3%/*}
+        mv $d/$3 $2/sw/llvm-$1/$3
+        ln -s ../../llvm-$1/$3 $d/$3
+    }
+    part lib $LIB_DESTDIR $(cd $d && echo lib/libLLVM.so.*.*)
+    for f in bin/{clang-${VERSION%%.*},lld,llvm-ar,llvm-nm,llvm-objcopy,llvm-objdump,llvm-readobj} \
+        lib/clang $(cd $d && echo lib/libclang-cpp.so.*.*)
+    do
+        part clang $CLANG_DESTDIR $f
+    done
+    # Its programs' other names.
+    for f in clang clang++ clang-cpp ld.lld llvm-ranlib llvm-readelf llvm-strip wasm-ld
+    do
+        cp -P $d/bin/$f $CLANG_DESTDIR/sw/llvm-clang/bin/$f
+    done
 }
