@@ -61,22 +61,13 @@ itself"):
                 the whole plan vetted at once, and the world's manifest
                 published (commit-<commit>.<arch>.cross, which the native
                 builds pin)
-The native build's end states are machine-world, a machine's; and on aarch64
-unkernel-world too, Unkernel's (the user, 2026-12-15: "arm64 has two
-'end' states - world and unkernel-world. They are smooshed in the same
-workflow and share step dependencies but end up in different end
-states"), its gates' keys unkernel- before them.  Targets that aren't
-all world recipes have no gates.  Its gates are each end state's boot tests:
+The native build's end state is machine-world, a machine's.  Targets that
+aren't all world recipes have no gates.  Its gates are its boot tests:
   boot-test     world's images booted (boot-test.sh: under QEMU, with
                 KVM where the runner has it)
   boot-test-system
                 the same, for the package system alone (sw/system:
                 the base a system boots)
-  unkernel-boot-test
-                unkernel-world's: the seed of unkernel-system made from
-                the world's rows (ci/unkernel-seed --deploy) and booted
-                under Node, on Unkernel's kernel, through its SDK, as
-                the page boots it (ci/unkernel-boot.mjs)
   (a wait)
   converge      the converge build, triggered, and waited for (async:
                 false): round 2, every package resolved again with round
@@ -107,6 +98,20 @@ step's, or a converged step's), after its steps:
 A seed build has no gate (see Steps).  No pipeline is written when there
 is no step.
 
+The build for a platform that no machine runs (FLUFFY_CI_FOR:
+fluffyci.world.FOR), unkernel-world's, whose programs are WebAssembly's:
+each package built once, by its machine's finished world, so there is
+nothing to seed and nothing to converge.  Its gates, their keys unkernel-
+before the names above:
+  unkernel-boot-test
+                the seed of unkernel-system made from the world's rows
+                (ci/unkernel-seed --deploy) and booted under Node, on
+                Unkernel's kernel, through its SDK, as the page boots it
+                (ci/unkernel-boot.mjs)
+  (a wait)
+  unkernel-promote, unkernel-sign, unkernel-publish, unkernel-advance
+                as the converge build's
+
 The light lane's builds (FLUFFY_CI_LIGHT=1; NOTES, "Light: a small
 browser world first, the full world behind it"), native as the full ones
 behind them: their build steps alone, no check (the full build runs
@@ -119,10 +124,10 @@ test, on the world as published:
                 removes it, each booted (install-test.sh --light)
   unkernel-light-promote, unkernel-light-sign, unkernel-light-publish,
   unkernel-light-test
-                unkernel-light-world's, aarch64's build's second: its seed
-                booted under Node, as the page boots it, vim added and
-                removed by its swctl, over the network
-                (ci/unkernel-boot-test --add vim)
+                unkernel-light-world's, built for wasm64: its seed booted
+                under Node, as the page boots it, vim added and removed by
+                its swctl, over the network (ci/unkernel-boot-test --add
+                vim)
 The lane's join (ci/promote.py --join --light) moves the light tags once
 every platform's light test has passed: .buildkite/pipeline.yml.
 
@@ -142,9 +147,10 @@ vetted: ci/cache.py), keeping the image that differs as an artifact (verify/);
 no check, boot test or promote.
 
 Phases.  A commit's build (.buildkite/pipeline.yml) is, for each
-architecture (fluffyci.world.ARCHES: x86_64, aarch64), in parallel, its
-cross build, then its light native build, then its native build, which
-triggers its converge build,
+architecture (fluffyci.world.ARCHES: x86_64), its cross build, then its
+light native build and, by that, the light build for each platform that
+no machine runs (wasm64), then its native build, which triggers its
+converge build, and by its world wasm64's full one,
 each a build of its own (the fluffy-phase pipeline: .buildkite/phase.yml),
 with Buildkite's QUOTA jobs a build to itself (the user, 2026-12-11: "we
 split the jobs up to give us plenty of room not to hit buildkite limits as
@@ -481,8 +487,7 @@ class Steps:
                 out += self.publishing("", end)
             return out
         if self.built_for:
-            # Built once, by a finished world, so there is nothing to
-            # converge: its boot tests, then its worlds held, and vetted.
+            # (See the module's doc.)
             out += self.boot_tests() + [{"wait": None}]
             for end in ends:
                 out += self.publishing("--hold", end)

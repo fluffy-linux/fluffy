@@ -14,9 +14,8 @@
 // core-services' SYS/setup is its one place): Fluffy's own
 // PID 1 (/swmount's exec of nitro) on the two-device root, the group
 // system holding unkernel-system alone, kwtty up (the SDK's vm.exec
-// works: these checks are its), and the kernel's release naming it
-// Unkernel's (-unkernel: what swctl picks Unkernel's world by, libfluffy's
-// fl_reg_manifest); the network as the page gives it one (the SDK's
+// works: these checks are its), and the kernel's machine wasm64 (what
+// swctl picks Unkernel's world by, libfluffy's fl_reg_manifest); the network as the page gives it one (the SDK's
 // NetStack): unkernel-system's kwnet set the address and the route the
 // SDK fixes, and a name resolved by its resolv.conf's server, the
 // NetStack's (its backend here a stand-in that knows one name and
@@ -88,7 +87,7 @@ const backend = add ? directBackend() : {
 	},
 };
 const vm = await createKernel({
-	kernel, cpus, initrd: null, cmdline: CMDLINE, memoryMiB: 1024,
+	kernel, cpus, initrd: null, cmdline: CMDLINE, memoryMiB: man.memoryMiB, programsMiB: man.programsMiB,
 	disks: [await openDisk(path.join(dir, man.seed.file), { readOnly: true }), await openDisk(data)],
 	net: new NetStack({ backend }),
 	log: (m) => console.error(`[host] ${m}`),
@@ -145,8 +144,8 @@ try {
 	// the C swctl, which needs no gawk, and base has no grep.)
 	const groups = (await sh("cat /etc/sw/fstab")).split("\n").filter((l) => l.split(" ")[0] === "none");
 	check(groups.join("\n") === 'none system none X-fluffy.needs="unkernel-system" 0 0', "the group system holds unkernel-system alone");
-	const release = await sh("uname -r");
-	check(/-unkernel\+?$/.test(release), `the kernel's release names it Unkernel's, swctl's pick (${release})`);
+	const machine = await sh("uname -m");
+	check(machine === "wasm64", `the kernel's machine, swctl's pick (${machine})`);
 	// (nitro starts it with the rest; up within seconds.  Read here:
 	// base has no grep.)
 	let list = "";

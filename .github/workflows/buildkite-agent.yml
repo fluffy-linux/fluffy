@@ -1,5 +1,5 @@
 # Buildkite agents on GitHub-hosted runners, for Fluffy's own CI (the gha
-# queue, and gha-arm64 for aarch64's builds).  GitHub's terms allow GitHub-hosted runners for "the production,
+# queue).  GitHub's terms allow GitHub-hosted runners for "the production,
 # testing, deployment, or publication of the software project" of the
 # repository: this builds, tests and publishes Fluffy, and nothing else.
 #
@@ -13,9 +13,7 @@
 # a day).  Two jobs:
 # - agent, on workflow_dispatch (what the scaler starts): a runner set up
 #   from the infra repository's provision/, taking its queue's jobs back
-#   to back until 15 idle minutes (ci/gha-agent.sh): gha's on an x86_64
-#   runner, gha-arm64's on an aarch64 one (ubuntu-24.04-arm), each
-#   architecture's half of a build on its own.
+#   to back until 15 idle minutes (ci/gha-agent.sh).
 #   No runner holds the world manifests' signing key: CI's sign step runs
 #   on a Buildkite hosted agent (ci/pipeline.py).
 # - mirror-agent, on workflow_dispatch for the mirror queue: the mirror
@@ -34,15 +32,15 @@ on:
       queue:
         description: "The Buildkite queue the agent serves"
         type: choice
-        options: [gha, gha-arm64, mirror]
+        options: [gha, mirror]
         default: gha
 
 permissions: {}
 
 jobs:
   agent:
-    if: github.event_name == 'workflow_dispatch' && (inputs.queue == 'gha' || inputs.queue == 'gha-arm64')
-    runs-on: ${{ inputs.queue == 'gha-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    if: github.event_name == 'workflow_dispatch' && inputs.queue == 'gha'
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
     permissions:
       contents: read

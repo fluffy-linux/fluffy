@@ -4,14 +4,14 @@
 # "Unkernel in the browser: the seed"): what a browser pins on its first
 # visit, for good.
 #
-# Usage: sudo ci/unkernel-seed [--world TAG [--source TAG] | --deploy] [--size SIZE] OUT
+# Usage: sudo ci/unkernel-seed [--world TAG [--source TAG] | --deploy TOOLS] [--size SIZE] OUT
 #
 # The seed is what an installed system starts as (boot-test.sh's
 # --install): a root made by bootstrap.sh, its group system holding
 # unkernel-system alone (the user, 2026-12-14: "the only packages present
 # on an unkernel system on initial boot"), and swctl upgrade run on it from
 # the world TAG of the root's source's registry (default: the Unkernel
-# world of the branch the source follows, main.unkernel for main: ci/worlds.py
+# world of the branch the source follows, main.wasm64 for main: ci/worlds.py
 # tag), which puts in what unkernel-system needs, its images,
 # /var/sw/fstab and /swmount, as on any root.  TAG is a platform's own,
 # not the index: here, on a machine, swctl would take the machine's
@@ -25,14 +25,15 @@
 # size, every file root's, with the seeding flag (btrfstune -S 1): the
 # read-only first disk Unkernel's kernel is given, /dev/wda.
 #
-# --deploy, instead of a world (CI's boot test: ci/unkernel-boot-test, on
-# a build's own unkernel-world before it is promoted, as the boot tests
+# --deploy TOOLS, instead of a world (CI's boot test: ci/unkernel-boot-test,
+# on a build's own unkernel-world before it is promoted, as the boot tests
 # take a world's rows): the root made by swbuild deploy --system
 # unkernel-system from the store's lines (the checkout's work/sw: the
 # world's rows, as boot-test.sh deploys them; each image fetched by its
 # sha256 from the cache, FLUFFY_CACHE_REGISTRY), the group system holding
 # unkernel-system, then bootstrap.sh.  No world installed (/var/sw/fstab):
-# the guest's swctl add wants its swctl upgrade first.
+# the guest's swctl add wants its swctl upgrade first.  TOOLS, the manifest
+# of the machine's world that built it.
 #
 # The data disk's template: a sparse disk of SIZE (default 4G; a sprout's
 # size is fixed when it is made) made the seed's sprout, as the kernel's
@@ -45,11 +46,12 @@
 # data disk is its seed's alone: the sprout names the seed's file system.
 #
 # The kernels and the SDK: unkernel's vmlinux32.wasm, for one processor,
-# its vmlinux32-smp.wasm, for several, and unkernel-sdk's tree, of the
-# same lines the seed's packages come by (the world's manifest, which
-# swctl upgrade put in the root and checked, or the store's), their
-# images fetched by sha256 (the source's registry, or the cache) and
-# unpacked (ci/fluffyci/pinned.py): the page boots the seed with them,
+# its vmlinux32-smp.wasm, for several, and unkernel-sdk's tree, packages
+# of the machine's world that built the seed's (its manifest TOOLS, or the
+# one the header of the seed's world names, in the light lane a light
+# one: ci/worlds.py tools), their images fetched by sha256 (the source's
+# registry, or the cache) and unpacked (ci/fluffyci/pinned.py): the page
+# boots the seed with them,
 # read from the seed's directory too, so that a browser's seed, kernel
 # and SDK are always of one world (the user, 2026-12-15: a visitor is
 # locked to exactly what booted on the first visit).
@@ -61,8 +63,9 @@
 # template.kwsparse.gz (the data disk's template), vmlinux32.wasm and
 # vmlinux32-smp.wasm, the directory sdk/, and seed.json, which names
 # them all, with their sizes and sha256s, the SDK's file count and tree
-# (pinned.py's), the disk's size, the world and its commit (null from
-# --deploy), and the package count.
+# (pinned.py's), the disk's size, the memory of the machine (below), the
+# world and its commit (null from --deploy), the world that built it, its
+# tag, and the package count.
 #
 # As root (sudo): bootstrap.sh and swctl's /swmount mount erofs
 # images, every file of the seed is root's, and the sprout needs loop
@@ -85,7 +88,7 @@ do
     case "$1" in
         --world) TAG="${2:?}"; shift 2 ;;
         --source) SOURCE="${2:?}"; shift 2 ;;
-        --deploy) DEPLOY=1; shift ;;
+        --deploy) DEPLOY="$(realpath "${2:?}")"; shift 2 ;;
         --size) SIZE="${2:?}"; shift 2 ;;
         -h|--help) usage ;;
         -*) usage ;;
@@ -173,7 +176,7 @@ then
     ref="$(< "$f")"
     if test -z "$TAG"
     then
-        TAG="$(python3 -I "$REPO/ci/worlds.py" tag branch "${ref##*:}" unkernel)"
+        TAG="$(python3 -I "$REPO/ci/worlds.py" tag branch "${ref##*:}" wasm64)"
     fi
     source_point "$tree" "$TAG"
     say "swctl upgrade from ${ref%:*}:$TAG"
@@ -188,12 +191,11 @@ then
     dlcall mnt_free_table "$t"
     from="${ref%:*}:$TAG, ${head[commit]}"
     world_json="{ \"tag\": \"$TAG\", \"commit\": \"${head[commit]}\" }"
-    # The kernels and the SDK: by the world's own lines, as swctl checked
-    # them, from the source's registry.
-    pin_lines="$tree/var/sw/fstab" pin_registry="${ref%:*}"
+    pin_lines="$work/tools.fstab" pin_registry="${ref%:*}"
+    tools="$(FLUFFY_CACHE_REGISTRY="$pin_registry" python3 -I "$REPO/ci/worlds.py" tools "$tree/var/sw/fstab" "$pin_lines")"
 else
     say "unkernel-system and all it NEEDS, deployed from the store's lines"
-    if ! (cd "$REPO" && bash ./swbuild deploy "$tree" --system unkernel-system) > "$work/deploy.log" 2>&1
+    if ! (cd "$REPO" && HOSTTYPE=wasm64 bash ./swbuild deploy "$tree" --system unkernel-system) > "$work/deploy.log" 2>&1
     then
         cat "$work/deploy.log" >&2
         die "swbuild deploy failed"
@@ -201,13 +203,19 @@ else
     bootstrap
     from="the store's lines"
     world_json=null
-    # The kernels and the SDK: by the store's lines (as swbuild has them,
-    # its store the checkout's work/sw), from the cache.
     if test -z "${FLUFFY_CACHE_REGISTRY:-}"
     then
         die "--deploy: no FLUFFY_CACHE_REGISTRY, the cache the kernels and the SDK are fetched from"
     fi
-    pin_lines="$REPO/work/sw/fstab" pin_registry="$FLUFFY_CACHE_REGISTRY"
+    pin_lines="$DEPLOY" pin_registry="$FLUFFY_CACHE_REGISTRY"
+    declare -A head=()
+    table_load t "$DEPLOY"
+    if ! world_header "$t" head
+    then
+        die "$DEPLOY is no world manifest"
+    fi
+    dlcall mnt_free_table "$t"
+    tools="$(python3 -I "$REPO/ci/worlds.py" tag commit "${head[commit]}" "$HOSTTYPE")"
 fi
 # (Its packages, the fstab's lines that aren't groups', by libmount.)
 t=""
@@ -298,7 +306,11 @@ for k, v in pinned.stage(*sys.argv[2:]).items():
 pinned.page(sys.argv[2], sys.argv[3], sys.argv[5])
 PY
 
-# The seed and the template, and seed.json, which names them all.
+# The seed and the template, and seed.json, which names them all.  The
+# machine's memory, in MiB, as the page gives it: the kernel's own, where
+# files' pages are, and what all programs together may take, each program
+# having a memory of its own (a phone gives a page about 4 GB of
+# addresses).
 mv "$seed" "$OUT/seed.btrfs"
 mv "$work/data.kwsparse.gz" "$OUT/template.kwsparse.gz"
 s="$(sha256sum < "$OUT/seed.btrfs" | cut -d' ' -f1)"
@@ -308,7 +320,10 @@ cat > "$OUT/seed.json" << JSON
 	"seed": { "file": "seed.btrfs", "size": $(stat -c %s "$OUT/seed.btrfs"), "sha256": "$s" },
 	"template": { "file": "template.kwsparse.gz", "size": $(stat -c %s "$OUT/template.kwsparse.gz"), "sha256": "$d", "disk": $(stat -c %s "$data") },
 $(< "$work/pinned.json")
+	"memoryMiB": 320,
+	"programsMiB": 3072,
 	"world": $world_json,
+	"tools": "$tools",
 	"packages": $packages
 }
 JSON

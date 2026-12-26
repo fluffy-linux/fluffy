@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
 # ci/gha-agent.sh: make a GitHub-hosted runner a Fluffy CI agent for one
-# queue (AGENT_QUEUE: gha, gha-arm64 or mirror), and run its jobs until it
-# has been idle: 15 minutes on gha and gha-arm64, 2 on mirror.  The -arm64
-# queue is aarch64's (ubuntu-24.04-arm runners), the others x86_64's: a
-# build's architecture is its runner's (swbuild's recipe checksums name
-# it), so an agent refuses a queue of the other.  The scaler (the infra
+# queue (AGENT_QUEUE: gha or mirror), and run its jobs until it has been
+# idle: 15 minutes on gha, 2 on mirror.  The scaler (the infra
 # repository's terraform/scaler.tf) starts these runs.  Called by
 # .github/workflows/buildkite-agent.yml, as the runner's user, which has
 # passwordless sudo.
 #
 # The host is set up by the infra repository's provision/provision.sh (the
 # host tools, ctypes.sh, ORAS, the Buildkite agent package), at
-# the versions in provision/versions, for either architecture (ORAS's
-# build is the machine's).  Then the pipeline's root /mnt/ci (a
+# the versions in provision/versions.  Then the pipeline's root /mnt/ci (a
 # bind mount of itself, on the runner's larger /mnt disk) and the build
 # directory.
 #
@@ -21,9 +17,8 @@
 #   GHCR_TOKEN              build queues: the job's GITHUB_TOKEN
 #                           (packages: write), for the binary cache
 #   INFRA_REF               the infra commit to provision from (default main)
-#   AGENT_QUEUE             the queue to take jobs from: gha (the default)
-#                           or gha-arm64; or mirror, the mirror sync's
-#                           (mirror/)
+#   AGENT_QUEUE             the queue to take jobs from: gha (the
+#                           default), or mirror, the mirror sync's (mirror/)
 #   MIRROR_APP_ID, MIRROR_APP_PRIVATE_KEY, MIRROR_APP_INSTALLATION_ID
 #                           mirror only: the mirror's GitHub App (its id or
 #                           client id, its private key, and its installation
@@ -55,7 +50,7 @@ refuse() {
     fi
 }
 case "$AGENT_QUEUE" in
-    gha|gha-arm64)
+    gha)
         : "${GHCR_TOKEN:?a token that can write ghcr.io/fluffy-linux/sw}"
         refuse MIRROR_APP_PRIVATE_KEY
         ;;
@@ -66,19 +61,10 @@ case "$AGENT_QUEUE" in
         refuse GHCR_TOKEN
         ;;
     *)
-        echo "AGENT_QUEUE: gha, gha-arm64 or mirror, not $AGENT_QUEUE" >&2
+        echo "AGENT_QUEUE: gha or mirror, not $AGENT_QUEUE" >&2
         exit 1
         ;;
 esac
-case "$AGENT_QUEUE" in
-    gha-arm64*) arch=aarch64 ;;
-    *) arch=x86_64 ;;
-esac
-if test "$(uname -m)" != "$arch"
-then
-    echo "$AGENT_QUEUE's agents are $arch's, and this runner is $(uname -m)" >&2
-    exit 1
-fi
 
 echo "--- disk"
 # The runner image's preinstalled SDKs stay: removing them took 2.5
