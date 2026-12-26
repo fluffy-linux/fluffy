@@ -87,6 +87,41 @@ TOOLS=(
     zig
 )
 
+# machine_wait: what runs the world's programs in a phase's sandbox:
+# Unkernel, the machine they are for, under Node, beside the phase and as
+# its user (sw/wasm-toolchain's run/wasm-machine.mjs).  This PC's kernel starts
+# such a program by run/wasm-binfmt (swbuild's sandbox_binfmt), which hands
+# it to the machine, with its open files, and ends as it ends.  The machine
+# sees the sandbox's files, but at its /sw the packages that the phase
+# links with (/var/sw/sysroot), and of its tools only those that are not
+# among them: what such a program starts there runs here again, in the
+# phase's sandbox.  Here only waits what becomes the machine with the first
+# program, since most phases start none; it ends with this shell.
+machine_wait() {
+    local fd run="/sw/$TOOLCHAIN/run"
+    exec {fd}< <(exec "$run/wasm-wait" /sw/node/bin/node "$run/wasm-machine.mjs" \
+        /sw/unkernel/share/unkernel/vmlinux32.wasm /sw/unkernel-sdk/share/unkernel-sdk < /dev/null)
+    machine_pid=$!
+    read -r _ <&"$fd"
+    if test "$phase_now" = CHECK
+    then
+        trap machine_used EXIT
+    fi
+}
+
+# machine_used: a CHECK that ended well, and for which the machine still
+# waits, has tested nothing: curl's make file only says that it can't run
+# tests in a cross build.  (CHECK_STARTS_NONE=1: a recipe whose tests are
+# not of programs.)
+machine_used() {
+    if test $? = 0 && ! test -v CHECK_STARTS_NONE &&
+        test "$(cat "/proc/$machine_pid/comm" 2> /dev/null)" = wasm-wait
+    then
+        echo "CHECK has started no program of the world" >&2
+        exit 1
+    fi
+}
+
 # SWBUILD_ENV: a phase's environment, beside the build tool's (/sw's tools
 # in PATH): the target's compiler and its tools by the plain names, as
 # makefiles say them and as installed files keep them (python's, ncurses'
@@ -128,5 +163,10 @@ SWBUILD_ENV() {
                 *) printf '%s\n' "$line" ;;
             esac
         done < /sw/gobject-introspection/lib/pkgconfig/$pc > /tmp/$pc
+    fi
+    # (In a phase alone: where swbuild makes an image there is no toolchain.)
+    if test -x "/sw/$TOOLCHAIN/run/wasm-wait"
+    then
+        machine_wait
     fi
 }

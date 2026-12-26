@@ -75,9 +75,17 @@ MAKE() {
     make -j$(nproc)
 }
 
+# (wasm64: a WebAssembly program has no page that it may not touch, which
+# crypt-badargs and getrandom-interface want for a fault, and no second
+# stack by makecontext, explicit-bzero's.)
 CHECK() {
+    local -a fail=()
     config_shell
-    make -j$(nproc) check
+    if test "$HOSTTYPE" = wasm64
+    then
+        fail=(XFAIL_TESTS="test/crypt-badargs test/explicit-bzero test/getrandom-interface")
+    fi
+    make -j$(nproc) check "${fail[@]}"
 }
 
 INSTALL() {

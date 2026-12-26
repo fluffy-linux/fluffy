@@ -91,7 +91,14 @@ MAKE() {
 
 CHECK() {
     config_shell
-    HARNESS_JOBS=$(nproc) make -j$(nproc) test
+    local tests=alltests
+    if test "$HOSTTYPE" = wasm64
+    then
+        # The machine's kernel (sw/unkernel) has no IPv6, which this one
+        # wants: the others ask first.
+        tests+=" -test_bio_dgram"
+    fi
+    HARNESS_JOBS=$(nproc) make -j$(nproc) test TESTS="$tests"
 }
 
 # DESTDIR on make's command line: openssl's Makefile sets
