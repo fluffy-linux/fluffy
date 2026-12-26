@@ -135,11 +135,13 @@ MAKE() {
     if test "$HOSTTYPE" = wasm64
     then
         # It is built by a Python of the same version, x86_64's, without
-        # its site-packages, where ensurepip would find pip already.  No
-        # sys.remote_exec: it looks for a section of a plain ELF file.
-        printf '#!/sw/bash/bin/bash\nexec /sw/python/bin/python3 -S "$@"\n' > build-python
-        chmod 755 build-python
-        cross=(--with-build-python=$PWD/build-python --without-remote-debug)
+        # its site-packages, where ensurepip would find pip already: nor may
+        # the Pythons that it starts by its own name.  No sys.remote_exec: it
+        # looks for a section of a plain ELF file.
+        mkdir host
+        printf '#!/sw/bash/bin/bash\nexec -a "$0" /sw/python/bin/python3 -S "$@"\n' > host/python3
+        chmod 755 host/python3
+        cross=(--with-build-python=$PWD/host/python3 --without-remote-debug)
     fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/python \
