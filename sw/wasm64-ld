@@ -1,0 +1,129 @@
+source fluffy-build
+
+VERSION=0.1.0
+
+# The linker of Fluffy's WebAssembly world, wasm64-unknown-linux-gnu, and
+# nm, readelf, objdump, strip and objcopy for the files it makes: one
+# program, our own, in Rust.  Such a file is a WebAssembly module with an
+# ELF file in its first section, which has everything but the code; LLVM's
+# linkers and Binaryen's wasm-opt do the parts that they can.  From its
+# repository, with its crates vendored.
+ARCHIVES=(
+    24f7d61a0c97220abc473a87cebbae99057e07e4 https://github.com/fluffy-linux/wasm64-ld.git#refs/tags/v$VERSION
+)
+
+# binaryen, llvm: what it runs.
+NEEDS=(
+    binaryen
+    glibc
+    libgcc
+    llvm
+)
+
+# diffutils, grep: CHECK's.
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    linux-headers
+    rust
+    sccache
+)
+
+source drop.common
+
+MAKE() {
+    export CARGO_HOME="$PWD/cargo-home"
+    cargo build --frozen --release
+}
+
+# The linker alone: files without a C library, which clang compiles and
+# links by it, and what its tools say of them.  (Whether such files run is
+# for the packages' own tests to say, glibc's before all.)
+CHECK() {
+    local n cc=(clang --target=wasm64-unknown-linux-gnu -B"$PWD/target/release" -O2 -nostdlib)
+    ld_helpers target/libexec
+    for n in nm readelf objdump strip
+    do
+        ln -s ld target/release/$n
+    done
+    PATH="$PWD/target/release:$PATH"
+    mkdir check
+    cd check
+    cat > lib.c <<'END'
+int number = 1;
+__attribute__((visibility("hidden"), noinline)) int inside(int a) { return a + number; }
+int twice(int a) { return inside(a) + inside(a + 1); }
+int (*const table[])(int) = { twice, inside };
+END
+    cat > main.c <<'END'
+extern int number, twice(int);
+void _start(void) { number = twice(20); }
+END
+    echo 'V1 { global: twice; local: *; };' > lib.map
+
+    # A library gives its names, but the hidden one; with a version script,
+    # what that says.  The same objects give the same bytes.
+    "${cc[@]}" -shared -Wl,-soname,libtwice.so.1 -o libtwice.so lib.c
+    test "$(nm -D --defined-only libtwice.so | cut -d' ' -f2-)" == $'D number\nD table\nT twice'
+    "${cc[@]}" -shared -Wl,--version-script=lib.map -o versions.so lib.c
+    test "$(nm -D --defined-only versions.so | cut -d' ' -f2-)" == "T twice@@V1"
+    "${cc[@]}" -shared -Wl,-soname,libtwice.so.1 -o again.so lib.c
+    cmp libtwice.so again.so
+
+    # A program names its library and glibc's dynamic linker, and asks for
+    # what it takes from others.
+    "${cc[@]}" -o main main.c -L. -ltwice
+    readelf -d main | grep -q 'NEEDED.*\[libtwice\.so\.1\]'
+    readelf -l main | grep -q 'interpreter: /sw/glibc/lib/ld-linux-wasm64\.so\.1\]'
+    test "$(nm -D --undefined-only main | sed 's/^ *//')" == $'U number\nU twice'
+
+    # Its code is WebAssembly that a reader of it takes, and strip takes
+    # away only the names that nobody links with.
+    wasm-opt --all-features libtwice.so -o code.wasm
+    objdump -d libtwice.so | grep -q '<inside>:'
+    cp libtwice.so stripped.so
+    strip stripped.so
+    test $(stat -c %s stripped.so) -lt $(stat -c %s libtwice.so)
+    test "$(nm -D stripped.so)" == "$(nm -D libtwice.so)"
+
+    # What it can't do is an error: a layout of somebody else's, an option
+    # that nobody knows, a name that nobody has.
+    for n in -T,lib.map --no-such-option -z,defs
+    do
+        if "${cc[@]}" -shared "-Wl,$n" -o none.so main.c
+        then
+            echo "no error: $n"
+            return 1
+        fi
+    done
+    # (By this libtool and meson know a linker as good as GNU's.)
+    ld --version | grep -q 'compatible with GNU linkers'
+}
+
+# ld_helpers DIR: DIR, ../libexec from the linker's, where it looks for the
+# programs that it runs.
+ld_helpers() {
+    local n
+    mkdir -p $1
+    for n in ld.lld llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip wasm-ld
+    do
+        ln -s /sw/llvm/bin/$n $1/$n
+    done
+    ln -s /sw/binaryen/bin/wasm-opt $1/wasm-opt
+}
+
+INSTALL() {
+    local n d=$DESTDIR/sw/wasm64-ld t=wasm64-unknown-linux-gnu
+    install -Dm755 target/release/ld $d/bin/$t-ld
+    for n in nm objcopy objdump readelf strip
+    do
+        ln -s $t-ld $d/bin/$t-$n
+    done
+    ld_helpers $d/libexec
+    drop_debug $d
+}

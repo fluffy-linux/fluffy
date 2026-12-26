@@ -1,0 +1,26 @@
+#!/sw/bash/bin/bash
+# pkg-config for the packages that a build of the WebAssembly world links
+# with: the sysroot's, and nothing of x86_64's.  But for two tools that a
+# build asks for by this way, and links nothing of: vala, and
+# gobject-introspection by the file that sw/wasm-build makes of its own, in
+# /tmp.
+shopt -s nullglob
+dirs=(/sysroot/sw/*/{lib,share}/pkgconfig /tmp /sw/vala/{lib,share}/pkgconfig)
+# The compiler looks into every package's include and lib by itself: as
+# x86_64's pkg-config does, name them not (they would be written down in what
+# is installed).
+include=(/sysroot/sw/*/include) lib=(/sysroot/sw/*/lib)
+IFS=:
+export PKG_CONFIG_SYSROOT_DIR=/sysroot PKG_CONFIG_LIBDIR="${dirs[*]}" \
+    PKG_CONFIG_SYSTEM_INCLUDE_PATH="${include[*]}" PKG_CONFIG_SYSTEM_LIBRARY_PATH="${lib[*]}"
+IFS=' '
+unset PKG_CONFIG_PATH
+if [[ " $* " == *" --variable="* ]]
+then
+    # A variable says where a file is when the program runs, or a tool that
+    # this build runs: both are in /sw, where x86_64's are.
+    out=$(/sw/pkgconf/bin/pkgconf "$@") || exit
+    printf '%s\n' "${out//\/sysroot\///}"
+    exit
+fi
+exec /sw/pkgconf/bin/pkgconf "$@"
