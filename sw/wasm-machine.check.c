@@ -10,6 +10,8 @@
      AFD BFD	all writes go to its end from now on; no longer
      fFD	how large it is, to standard output
      rFD=COUNT	so many bytes of it, to standard output
+     |	a pipe, which 3 reads and 4 writes, if they are free
+     z =SECONDS	nothing, for so long
      x PROGRAM ARG... ;	another program does this, with our open files
    The world has no C library yet, so it is system calls alone.  */
 #ifdef __wasm__
@@ -20,8 +22,8 @@ extern long linux_syscall (long nr, long a, long b, long c, long d, long e, long
 /* (arm64's numbers.)  */
 enum {
 	SYS_dup3 = 24, SYS_fcntl = 25, SYS_ftruncate = 46, SYS_openat = 56,
-	SYS_close = 57, SYS_lseek = 62, SYS_read = 63, SYS_write = 64,
-	SYS_pwrite64 = 68, SYS_fstat = 80, SYS_exit_group = 94,
+	SYS_close = 57, SYS_pipe2 = 59, SYS_lseek = 62, SYS_read = 63, SYS_write = 64,
+	SYS_pwrite64 = 68, SYS_fstat = 80, SYS_exit_group = 94, SYS_nanosleep = 101,
 	SYS_clone = 220, SYS_execve = 221, SYS_wait4 = 260
 };
 enum { SIZE_AT = 48 };	/* st_size in struct stat */
@@ -70,6 +72,8 @@ static void act (const char *what)
 		}
 		break;
 	case 'd': r = syscall (SYS_dup3, number (&s), fd, 0, 0); break;
+	case '|': r = syscall (SYS_pipe2, bytes, 0, 0, 0); break;
+	case 'z': r = syscall (SYS_nanosleep, &(long[2]) { number (&s) }, 0, 0, 0); break;
 	case 'w': r = syscall (SYS_write, fd, s, length (s), 0); break;
 	case 'p': n = number (&s); r = syscall (SYS_pwrite64, fd, s + 1, length (s + 1), n); break;
 	case 's': r = syscall (SYS_lseek, fd, number (&s), 0, 0); break;

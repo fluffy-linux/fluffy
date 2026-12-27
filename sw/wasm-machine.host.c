@@ -1148,6 +1148,7 @@ struct carry {
 	uint32_t size, done;		/* of DATA, for the program to read */
 	ino_t pipe;			/* it reads from this one, and */
 	bool wanted;			/* somebody has: want () */
+	bool kept;			/* the program's starter has it, too */
 	bool waits;			/* for the machine to take what the program wrote */
 	bool drained;			/* of what it had written when it ended */
 	uint8_t data[WINDOW];
@@ -1339,13 +1340,16 @@ static bool waits_for (int pid, ino_t pipe)
 }
 
 /* (After a second it counts as asked for: there may be ways to wait that are not
-   among those above.)  */
+   among those above.  But not what the program's starter has kept, who may read
+   it himself: git starts several hooks at once, and each has the pipes of those
+   before it.)  */
 static void look_for_readers (void)
 {
 	for (struct back *b = backs; b; b = b->next)
 		for (int i = 0; i < 2 * FILES; i += 2) {
 			struct carry *c = b->carry[i];
-			if (c && !c->wanted && (time (NULL) > b->begun + 1 || waits_for (b->pid, c->pipe)))
+			if (c && !c->wanted
+			    && (!c->kept && time (NULL) > b->begun + 1 || waits_for (b->pid, c->pipe)))
 				want_pipe (c->pipe);
 		}
 }
@@ -1388,6 +1392,7 @@ static int new_carry (struct back *b, uint32_t i, int flags)
 		fcntl (c->fd, F_SETFL, O_NONBLOCK);
 		fstat (p[!ours], &s);
 		c->pipe = s.st_ino;
+		c->kept = b->run->file[i].kept;
 		unwanted += !writes;
 		b->carry[c->i] = c;
 		await (c, writes ? EPOLLIN : 0);

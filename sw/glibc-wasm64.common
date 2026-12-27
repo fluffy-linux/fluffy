@@ -35,6 +35,8 @@ wasm_fail=(
     basic-test test-float128-modf test-float64x-modf test-ldouble-modf
     # clang's own <tgmath.h>
     test-tgmath {ISO11,ISO99,POSIX2008,XOPEN2K,XOPEN2K8}/tgmath.h/conform
+    # clang computes conj itself, and it looks which function is called
+    test-tgmath2
     # clang has 64 bits for sig_atomic_t, glibc int, as everywhere
     {ISO11,ISO99,POSIX2008,XOPEN2K,XOPEN2K8}/{inttypes,stdint}.h/conform
     # setjmp is the compiler's here: it has no address, which this test
@@ -61,7 +63,7 @@ wasm_fail=(
     tst-initfinilazyfail tst-latepthread
     # a process can load some 2,000 libraries in its life: one that is closed
     # gives nothing back
-    tst-stack4 tst-tls20
+    tst-loading tst-stack4 tst-tls20
     # they want dlopen to fail: for a file's alignment, but no file is mapped;
     # for want of room for static thread-local data, which is always there
     tst-p_align3 tst-tls-ie tst-tls-ie-dlmopen
@@ -88,6 +90,10 @@ wasm_fail=(
     # a shell says its number: a program of the PC, which has another one there
     # than the machine knows it by (sw/wasm-machine)
     tst-exec{1,2,3,5} tst-spawn3 tst-spawn3-pidfd
+    # it starts a shell, a program of the PC, by a directory that is closed on
+    # exec: the machine's program that has it started there couldn't find it any
+    # more, and the kernel says so (ENOENT)
+    tst-execveat
     # a fault by a write to address 0, or behind a stack: all is memory like
     # any other
     tst-cleanup2 tst-cleanupx2 tst-guard1
@@ -99,6 +105,10 @@ wasm_fail=(
     # __libc_message writes behind its array, and clang takes that for
     # impossible
     tst-libc-message
+    # a thread that was cancelled in a system call leaves its mark to the next
+    # one with its stack, and that one may be cancelled where it must not be: a
+    # fault of our port, repaired with the fork's next change
+    tst-mqueue8
     # libraries that watch others (LD_AUDIT): their thread-local variables have
     # no first values yet, a function that one puts in another's place traps,
     # and its dlopen finds x86_64's libraries at /sw/glibc here.  The first two

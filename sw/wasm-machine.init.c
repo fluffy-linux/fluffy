@@ -48,6 +48,7 @@ enum {
 	O_APPEND = 02000, O_CLOEXEC = 02000000, F_SETFD = 2, F_GETFL = 3,
 	FD_CLOEXEC = 1, F_DUPFD_CLOEXEC = 1030, AT_FDCWD = -100,
 	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, RLIMIT_STACK = 3, RLIMIT_NOFILE = 7,
+	RLIMIT_AS = 9,
 	SHUT_RD = 0, SHUT_WR = 1, OPEN_TREE_CLONE = 1, MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1,
 	MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, MS_BIND = 4096,
 	MS_MOVE = 8192, PROT_READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x22,
@@ -288,7 +289,7 @@ static void become (struct run *r, int *file)
 	const char **words = room ((r->arguments + r->variables + 2) * sizeof *words);
 	const char **environment = words + r->arguments + 1;
 	const struct { long handler, flags, restorer, mask; } ignore = { 1, 0, 0, 0 };
-	const long stack[2] = { 8 << 20, -1 };
+	const long stack[2] = { 8 << 20, -1 }, memory[2] = { 3l << 30, -1 };
 	long e;
 
 	for (uint32_t i = 0; i < r->arguments; i++, s += length (s) + 1)
@@ -316,6 +317,10 @@ static void become (struct run *r, int *file)
 	/* Arguments may have a quarter of the stack's limit, two megabytes as on
 	   a PC: our own limit is a tenth of its.  */
 	call (prlimit64, 0, RLIMIT_STACK, stack, 0);
+	/* Of the four gigabytes that all have together a program gets three, if
+	   it doesn't raise its limit: some tests ask until there is no more, and
+	   when another program needs some just then, one of the two is killed.  */
+	call (prlimit64, 0, RLIMIT_AS, memory, 0);
 	e = call (execve, path, words, environment);
 	say ("machine: $ cannot be run (error %)\n", (long) path, -e);
 	call (exit_group, 126);
@@ -404,7 +409,7 @@ static struct run *inherited (const char *first, uint32_t count, const char **va
 	struct { long handler, flags, restorer, mask; } old;
 	const uint64_t all = -1;
 	const char *end = first;
-	long pid = call (getpid), flags;
+	long pid = call (getpid), parent = call (getppid), flags;
 
 	must (call (getcwd, cwd, sizeof cwd), "its directory");
 	r.uid = call (geteuid);
@@ -424,6 +429,7 @@ static struct run *inherited (const char *first, uint32_t count, const char **va
 		for (uint32_t i = 0; i < n && r.file[n].same < 0; i++)
 			if (!call (kcmp, pid, pid, KCMP_FILE, r.file[i].number, fd))
 				r.file[n].same = i;
+		r.file[n].kept = !call (kcmp, pid, parent, KCMP_FILE, fd, fd);
 		r.file[n].flags = flags;
 		r.file[n].position = call (lseek, fd, 0, SEEK_CUR);
 		must (call (statx, fd, "", AT_EMPTY_PATH, 0x7ff, &s), "its open file");
