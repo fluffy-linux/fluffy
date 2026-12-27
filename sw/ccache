@@ -17,11 +17,11 @@ DOCTEST_VERSION=2.5.3
 # ccache-pass1 is (ccache.common): a phase mounts it beside its
 # BUILD_NEEDS, and it must bring nothing else there.
 #
-# Built straight from Fluffy's branches (upstream's v4.14.4, v0.8.4,
+# Built straight from Fluffy's branches (on upstream's v4.14.4, v0.8.4,
 # v1.5.7 and v2.5.3 tags): swbuild fetches the pinned commits with git.
 # doctest, a header, is the unit tests' framework.
 ARCHIVES=(
-    e85c3432d7f3bed7a8da6646ca11bd7e3853c5ba https://github.com/fluffy-linux/ccache.git#refs/heads/fluffy/v$VERSION
+    3fe1ba0249b42ef835ede5a87b6e793a06d8423b https://github.com/fluffy-linux/ccache.git#refs/heads/fluffy/v$VERSION-wasm64
     c87183a77d67f7d37e3d2d1b7eaac5e7c695e4f0 https://github.com/fluffy-linux/xxhash.git#refs/heads/fluffy/v$XXHASH_VERSION xxhash
     47e70f96b26f7c5eba829ee3f111af5213231e79 https://github.com/fluffy-linux/zstd.git#refs/heads/fluffy/v$ZSTD_VERSION zstd
     45fbc469dd4cf4e99a7b3a287a8e57d3bbd253bfc25577dbcb0875929cd6a544 file://ccache-name.c
@@ -145,6 +145,18 @@ new_header() {
     if ! grep -q 'the new header' says.o
     then
         echo "ccache gives the old object, though a new header comes first now"
+        return 1
+    fi
+    # Nor the old one of a file that only the assembler reads.
+    echo '.include "says.inc"' > says.s
+    for i in old new
+    do
+        echo ".ascii \"the $i file\"" > says.inc
+        ../ccache gcc -c says.s
+    done
+    if ! grep -q 'the new file' says.o
+    then
+        echo "ccache gives the old object, though a file that it includes has changed"
         return 1
     fi
 }
