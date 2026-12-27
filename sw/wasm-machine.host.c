@@ -86,7 +86,7 @@ static uint32_t last_id;
 struct file {
 	int path, io;			/* O_PATH; -1 */
 	int64_t next_byte;		/* next_byte (), below; where a directory stands */
-	int64_t told;			/* how large it is, as the machine last heard */
+	int64_t told;			/* how large it is, if the machine has just asked; or -1 */
 	bool fifo;			/* others are at its other end */
 	uint32_t start, index;		/* START's file INDEX (0: none) */
 	/* Or an extended attribute's value, SIZE bytes: read, or to be written
@@ -282,7 +282,7 @@ static struct file *remember (uint32_t n, int path)
 	forget (n);
 	struct file *f = files[n] = calloc (1, sizeof *f);
 	f->path = path;
-	f->io = -1;
+	f->io = f->told = -1;
 	return f;
 }
 
@@ -759,6 +759,7 @@ static int write_file (uint8_t type, uint16_t tag, uint32_t n, struct file *f)
 			*next_byte (f) = offset + k;
 	} else
 		k = pwrite (f->io, in, count, offset);
+	f->told = -1;
 	if (k < 0)
 		return -errno;
 	put (k, 4);
