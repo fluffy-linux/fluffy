@@ -1902,9 +1902,9 @@ image_exec() (
 )
 
 # How a licence's or a notice's file is called, in any case: COPYING.LIB,
-# LICENSE-MIT, tcl's license.terms, libxml2's Copyright, perl's Artistic,
-# dboolhuff.LICENSE.
-notice_names='(copying|licen[cs]e|copyright|notice|patents|[al]?gpl|artistic|third.?party)[^/]*|([^/]*licen[cs]es?|legal|ofl)(\.[^/]*)?'
+# LICENSE-MIT, tcl's license.terms, libxcrypt's LICENSING, libxml2's
+# Copyright, perl's Artistic, dboolhuff.LICENSE.
+notice_names='(copying|licen[cs](e|ing)|copyright|notice|patents|[al]?gpl|artistic|third.?party)[^/]*|([^/]*licen[cs]es?|legal|ofl)(\.[^/]*)?'
 
 # gather_notices TOP: the licences and notices of the sources, into
 # $work_dir/notices, for install_notices:
@@ -1917,6 +1917,7 @@ notice_names='(copying|licen[cs]e|copyright|notice|patents|[al]?gpl|artistic|thi
 #   CMake's Utilities), and those that a project keeps further down (acl's
 #   doc/COPYING, util-linux's Documentation/licenses).  And what each
 #   vendored crate's Cargo.toml says of it: some have no other notice.
+#   Last, what C and assembler files say of themselves (head_notices).
 #   Not from the tests, which no package has, nor a program's or a manual's
 #   source (license.c, gpl.texi) or a picture;
 # - SOURCE, where the sources are (source_notice).
@@ -1967,10 +1968,6 @@ gather_notices() {
     then
         source_notice > "$work_dir/notices/SOURCE"
     fi
-    if (( ${#sums[@]} == 0 ))
-    then
-        return 0
-    fi
     for sum in "${sums[@]}"
     do
         path="${at[$sum]%%$'\n'*}"
@@ -1984,6 +1981,63 @@ gather_notices() {
             echo
         fi
     done > "$work_dir/notices/NOTICES"
+    (
+        cd "$work_dir/src"
+        find . -regextype posix-extended -type d -iregex '.*/(tests?|testsuite|t)' -prune -o \
+            -type f -iregex '.*\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inc|l|s|asm|y)' -printf '%P\n' |
+            LC_ALL=C sort | head_notices
+    ) >> "$work_dir/notices/NOTICES"
+    if ! test -s "$work_dir/notices/NOTICES"
+    then
+        rm "$work_dir/notices/NOTICES"
+    fi
+}
+
+# head_notices: of the files named on stdin, the comments in their first 300
+# lines that have the words of one of the short licences (MIT, BSD, ISC, X11,
+# zlib) with a copyright: from there to the comment's end, each text once,
+# after the first file that has it.  These licences want just that beside a
+# program, and many a file is under one that its project's COPYING doesn't
+# have; libdrm has nothing else.
+head_notices() {
+    LC_ALL=C awk '
+        function comment_ends(    k) {
+            if (text ~ /[Pp]ermission is hereby granted|[Rr]edistribution|[Pp]ermission to use, copy|[Ww]ithout any express or implied|SPDX-License-Identifier:[^\n]*(MIT|BSD|ISC|X11|Zlib)/) {
+                k = text
+                gsub(/[ \t\n*#\/;]+/, " ", k)
+                if (!(k in more)) {
+                    file[++texts] = name
+                    notice[texts] = text
+                    key[texts] = k
+                    more[k] = 0
+                } else
+                    more[k]++
+            }
+            kind = text = ""
+        }
+        {
+            name = $0
+            kind = text = ""
+            for (n = 0; n < 300 && (getline line < name) > 0; n++) {
+                sub(/\r$/, "", line)
+                if (kind == "" && match(line, /^[ \t]*(\/\*|\/\/|#|;|dnl )/))
+                    kind = line ~ /^[ \t]*\/\*/ ? "block" : "lines"
+                if (kind == "lines" && line !~ /^[ \t]*(\/\/|#|;|dnl )/)
+                    comment_ends()
+                if (kind == "")
+                    continue
+                if (text != "" || tolower(line) ~ /copyright/)
+                    text = text line "\n"
+                if (kind == "block" && line ~ /\*\//)
+                    comment_ends()
+            }
+            comment_ends()
+            close(name)
+        }
+        END {
+            for (n = 1; n <= texts; n++)
+                printf "==> %s%s\n\n%s\n", file[n], more[key[n]] ? " and " more[key[n]] " more" : "", notice[n]
+        }'
 }
 
 # source_notice: where the package's sources are, which the GPL and others

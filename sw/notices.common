@@ -38,30 +38,3 @@ zig_notices() {
     mkdir -p $1/licenses/zig
     cp /sw/$2/LICENSE $1/licenses/zig
 }
-
-# header_notices DIR FILE...: for the package in DIR, whose project has no
-# licence file: the notices at the heads of its C files, each text once, after
-# the names of the files that have it, as COPYRIGHT.
-header_notices() {
-    local -A at=()
-    local -a texts=()
-    local dir=$1 f text
-    shift
-    for f
-    do
-        # The comment with the first "copyright", from there to its end.
-        text=$(sed -n '/copyright/I,/\*\//{p;/\*\//q}' $f)
-        if test -n "$text"
-        then
-            if ! test -v 'at[$text]'
-            then
-                texts+=("$text")
-            fi
-            at[$text]+="==> $f"$'\n'
-        fi
-    done
-    for text in "${texts[@]}"
-    do
-        printf '%s\n%s\n\n' "${at[$text]}" "$text"
-    done > $dir/COPYRIGHT
-}
