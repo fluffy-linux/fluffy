@@ -25,6 +25,7 @@ BUILD_NEEDS=(
     binutils
     coreutils
     diffutils
+    gawk
     gcc
     grep
     libgcc
@@ -34,12 +35,12 @@ BUILD_NEEDS=(
     pkgconf
     python
     sed
+    util-linux
 )
 
 if test "$HOSTTYPE" = wasm64
 then
     # What the tests start in a sandbox has to be of the world, too.
-    BUILD_NEEDS+=(gawk util-linux)
     for n in bash coreutils gawk grep python sed
     do
         TOOLS=("${TOOLS[@]/%$n/}")
@@ -62,12 +63,12 @@ MAKE() {
 CHECK() {
     config_shell
     local -a there=()
+    # The tests look for programs in /usr and /bin.
+    sed -i 's,/usr,/sw,g; s,--ro-bind /\(etc\|bin\) ,--ro-bind-try /\1 ,' tests/libtest.sh
+    sed -i 's,/usr/bin/env,/sw/coreutils/bin/env,; s,/bin/sh,/sw/bash&,; s,"/usr",/sw,' \
+        tests/test-run.sh
     if test "$HOSTTYPE" = wasm64
     then
-        # They look for programs in /usr and /bin.
-        sed -i 's,/usr,/sw,g; s,--ro-bind /\(etc\|bin\) ,--ro-bind-try /\1 ,' tests/libtest.sh
-        sed -i 's,/usr/bin/env,/sw/coreutils/bin/env,; s,/bin/sh,/sw/bash&,; s,"/usr",/sw,' \
-            tests/test-run.sh
         # All of them in the machine beside, from the scripts' shell on.
         there=(--wrapper=/sysroot/sw/coreutils/bin/env -t 10)
     fi
