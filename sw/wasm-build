@@ -98,9 +98,15 @@ TOOLS=(
 # phase's sandbox.  Here only waits what becomes the machine with the first
 # program, since most phases start none; it ends with this shell.
 machine_wait() {
-    local fd run="/sw/$TOOLCHAIN/run"
+    local fd run="/sw/$TOOLCHAIN/run" name=localhost
+    # (A test may compare the machine's name with this one's.  What is built
+    # must not have it.)
+    if test "$phase_now" = CHECK
+    then
+        read -r name < /proc/sys/kernel/hostname
+    fi
     exec {fd}< <(exec "$run/wasm-wait" /sw/node/bin/node "$run/wasm-machine.mjs" \
-        /sw/unkernel/share/unkernel/vmlinux32-smp.wasm /sw/unkernel-sdk/share/unkernel-sdk < /dev/null)
+        /sw/unkernel/share/unkernel/vmlinux32-smp.wasm /sw/unkernel-sdk/share/unkernel-sdk "$name" < /dev/null)
     machine_pid=$!
     # (And closed: a test may count on what numbers its files get.)
     read -r _ <&"$fd"
