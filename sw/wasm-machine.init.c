@@ -47,8 +47,8 @@ enum {
 	O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_ACCMODE = 3,
 	O_APPEND = 02000, O_CLOEXEC = 02000000, F_SETFD = 2, F_GETFL = 3,
 	FD_CLOEXEC = 1, F_DUPFD_CLOEXEC = 1030, AT_FDCWD = -100,
-	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, RLIMIT_STACK = 3, SHUT_RD = 0,
-	SHUT_WR = 1, OPEN_TREE_CLONE = 1, MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1,
+	AT_EMPTY_PATH = 0x1000, KCMP_FILE = 0, RLIMIT_STACK = 3, RLIMIT_NOFILE = 7,
+	SHUT_RD = 0, SHUT_WR = 1, OPEN_TREE_CLONE = 1, MOVE_MOUNT_F_EMPTY_PATH = 4, MS_RDONLY = 1,
 	MS_NOSUID = 2, MS_NODEV = 4, MS_REMOUNT = 32, MS_BIND = 4096,
 	MS_MOVE = 8192, PROT_READ_WRITE = 3, MAP_PRIVATE_ANONYMOUS = 0x22,
 	AF_INET = 2, AF_VSOCK = 40, VMADDR_CID_HOST = 2, SOCK_STREAM = 1,
@@ -545,8 +545,13 @@ static void bring_back (const char *first, uint32_t count, const char **variable
 	struct { uint32_t signal, more[31]; } sent;
 	struct frame f;
 	struct ended e;
+	long limit[2];
 	bool ended = false;
 
+	/* (We need some open files, too, when the program has none left.)  */
+	call (prlimit64, 0, RLIMIT_NOFILE, 0, limit);
+	limit[0] = limit[1];
+	call (prlimit64, 0, RLIMIT_NOFILE, limit, 0);
 	/* (That nobody reads what we carry the program learns from its own pipe,
 	   not by a signal to us.)  */
 	call (rt_sigaction, SIGPIPE, &ignore, 0, 8);
@@ -574,7 +579,7 @@ static void bring_back (const char *first, uint32_t count, const char **variable
 		}
 		if (ended && !any)
 			call (exit_group, 0);
-		call (ppoll, wait, 2 * FILES + 2, 0, 0, 8);
+		must (call (ppoll, wait, 2 * FILES + 2, 0, 0, 8), "waiting");
 		for (uint32_t i = 0; i < 2 * FILES; i++)
 			if (wait[i].fd >= 0 && wait[i].revents)
 				carry (last[0].fd, r, streams, i);
