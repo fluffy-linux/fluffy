@@ -1,0 +1,15 @@
+# gnulib's own tests in a package, on wasm64.
+
+# gnulib_wasm DIR: DIR's makefile without what can't pass there.
+gnulib_wasm() {
+    # One doesn't compile: clang's float.h has no FLT_IS_IEC_60559 (C23).
+    sed -i 's/\([ \t]\)test-float-h$(EXEEXT) /\1/' "$1/Makefile"
+    # These catch a fault: a WebAssembly program has no page that it may not
+    # touch, and ends when it has used up its stack.
+    local t f=
+    for t in c-stack.sh sigsegv-catch-{segv,stackoverflow}{1,2}
+    do
+        f+=" test-$t"
+    done
+    sed -i "s/^XFAIL_TESTS =/&$f/" "$1/Makefile"
+}

@@ -86,6 +86,7 @@ LANG_NEEDS=(glibc)
 # gettext gives the build xgettext, msgmerge and msgfmt.
 source config_shell.common
 source drop.common
+source gnulib-wasm64.common
 source lang.common
 
 MAKE() {
@@ -99,6 +100,12 @@ MAKE() {
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # (A program that has used up its stack ends there, without a word.)
+        sed -i 's/^XFAIL_TESTS = triple-backref/& stack-overflow/' tests/Makefile
+        gnulib_wasm gnulib-tests
+    fi
     make -j$(nproc) check
 }
 
