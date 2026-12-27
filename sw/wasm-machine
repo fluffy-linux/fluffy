@@ -14,6 +14,7 @@ ARCHIVES=(
     80e76536fd1b5ee98e0550ecc49a92ee262e7f1efe2724df4f91a7d23c535361 file://wasm-machine.host.c
     bdbfbaa81930644a9c23754cde0f69fb802a140f4d80f4514b19d1d4d2cd38be file://wasm-machine.init.c
     78c013edcfe880bb4729a3cec14fd7b0d89731518fabe37eace234c0b932e96f file://wasm-machine.mjs
+    4a550311543affcb8a1d215720d2b7b150e00534a1d5888264a2358ca1452c00 file://wasm-machine.check.c
 )
 
 NEEDS=(
@@ -52,6 +53,79 @@ MAKE() {
     gcc -shared -fPIC "${warn[@]}" -I/sw/node/include/node -o run/host.node wasm-machine.host.c
     clang --target=wasm64-unknown-linux-gnu -static -nostdlib -ffreestanding -fno-builtin "${warn[@]}" -o run/init wasm-machine.init.c
     install -m 0644 wasm-machine.mjs run/wasm-machine.mjs
+}
+
+# write_files A B: files that the programs A and B write, in turn, and in all
+# the ways in which a file can come out wrong when two kernels have it: again
+# from its beginning, in the middle, at its end, through several open files,
+# cut off, and with an end that moves.  What they say goes to standard output.
+write_files() {
+    local -n a=$1 b=$2
+    local i lines=()
+    # A header that is written again, as the last thing or in between.
+    "${a[@]}" c3=header "w3=head body tail" s3=0 w3=HEAD f3 s3=0 w3=Head f3 \
+        s3=5 w3=BODY p3=10:TAIL e3=0 "w3= more" e3=-4 w3=MORE f3 s3=0 w3=h r3=6
+    "${b[@]}" o3=header f3 w3=H s3=5 w3=b t3=9 f3 e3=0 w3=! s3=0 w3=h f3
+    # Four numbers of three open files of one file, one of them to append.
+    "${a[@]}" c3=several o4=several a5=several d6=3 w3=aaaa w4=bb w5=cc w6=dd f3 \
+        w4=ee A4 w4=ff s3=1 w6=gg w3=hh B4 w4=ii f4 w5=jj t5=3 w5=kk w3=ll e6=0 w6=mm f6
+    "${b[@]}" a3=several w3=nn s3=0 w3=oo o4=several w4=PP
+    "${a[@]}" o3=several e3=0 w3=qq s3=0 w3=RR a4=several w4=ss
+    # One open file for all: what one side writes the other goes on after, also
+    # after a command of this PC's in the middle, and when all goes to the end.
+    {
+        "${a[@]}" w1=one, w1=two,
+        "${b[@]}" w1=three, x "${here[@]}" w1=four, \; w1=five,
+        "${a[@]}" s1=0 w1=ONE
+        "${b[@]}" w1=/ e1=0 w1=six,
+        "${a[@]}" A1 w1=seven, x "${here[@]}" w1=eight, \; x "${here[@]}" w1=nine, \; w1=ten, B1
+        "${b[@]}" w1=eleven, t1=20 w1=twelve,
+        "${a[@]}" w1=to, x "${here[@]}" w1=the, \; e1=0 w1=end, f1
+        "${b[@]}" w1=and, x "${here[@]}" w1=again, \; e1=-3 w1=IN,
+    } > output
+    { "${a[@]}" w1=a s1=0 w1=b x "${here[@]}" s1=0 w1=c \; w1=d; "${b[@]}" w1=e; echo f; } >> output
+    # Input in turn; and a file that is emptied under an open file's feet.
+    { "${a[@]}" r0=3; "${b[@]}" r0=4; read -r -n 2 i; echo "$i"; "${a[@]}" r0=5; } < output
+    { "${a[@]}" w7=before; : > emptied; "${b[@]}" w7=after s7=1 w7=x f7; } 7<> emptied
+    # Both at once at the end of one file, by names and by open files of their own.
+    : > at-once
+    for i in {1..50}
+    do
+        lines+=("w3=a line of one"$'\n')
+    done
+    "${a[@]}" o3=at-once A3 "${lines[@]}" &
+    "${b[@]}" a3=at-once "${lines[@]/one/the other}" &
+    "${a[@]}" a3=at-once "${lines[@]/one/a third}" &
+    wait $(jobs -p)
+    sort -o at-once at-once
+}
+
+# A machine that writes to the wrong place says nothing, and whatever is built
+# with it is broken.  So files that this PC's programs have written alone, those
+# of the machine, and both in turn, must be the same to the last byte.
+CHECK() {
+    local run=$PWD/run c=$PWD/wasm-machine.check.c sides fd
+    local -a here=("$PWD/check/here") there=("$run/wasm-binfmt" "$PWD/check/there" there)
+    mkdir check
+    cd check
+    gcc -O2 -o here $c
+    clang --target=wasm64-unknown-linux-gnu -static -nostdlib -ffreestanding -fno-builtin -O2 -o there $c
+    # (As sw/wasm-build's machine_wait.)
+    exec {fd}< <(exec $run/wasm-wait /sw/node/bin/node $run/wasm-machine.mjs \
+        /sw/unkernel/share/unkernel/vmlinux32-smp.wasm /sw/unkernel-sdk/share/unkernel-sdk < /dev/null)
+    read -r _ <&"$fd"
+    for sides in here-here there-there here-there there-here
+    do
+        mkdir $sides
+        (cd $sides; write_files ${sides/-/ } > said; sha256sum *) | sort > $sides.sums
+        if test "$(< $sides.sums)" != "$(< here-here.sums)"
+        then
+            echo "$sides: not what this PC's programs have written:"
+            comm -13 here-here.sums $sides.sums
+            head -n 99 {here-here,$sides}/{said,header,several,output,emptied}
+            return 1
+        fi
+    done
 }
 
 INSTALL() {
