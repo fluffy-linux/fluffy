@@ -1918,7 +1918,8 @@ notice_names='(copying|licen[cs]e|copyright|notice|patents|[al]?gpl|artistic|thi
 #   doc/COPYING, util-linux's Documentation/licenses).  And what each
 #   vendored crate's Cargo.toml says of it: some have no other notice.
 #   Not from the tests, which no package has, nor a program's or a manual's
-#   source (license.c, gpl.texi) or a picture.
+#   source (license.c, gpl.texi) or a picture;
+# - SOURCE, where the sources are (source_notice).
 # It is what the sources say: of what they bring along, a build may leave
 # something out.  In PREPARE, before MAKE adds its own files to them.
 gather_notices() {
@@ -1961,6 +1962,11 @@ gather_notices() {
                 ! -iregex '.*\.(c|h|t|py|pm|rs|sh|texi|png)' \) -printf '%P\0' |
             LC_ALL=C sort -z | xargs -0 -r sha256sum -z --
     )
+    # (Of the checkout's own files alone, LICENSE says enough.)
+    if [[ " ${arc_url[*]}" == *" http"* ]]
+    then
+        source_notice > "$work_dir/notices/SOURCE"
+    fi
     if (( ${#sums[@]} == 0 ))
     then
         return 0
@@ -1978,6 +1984,35 @@ gather_notices() {
             echo
         fi
     done > "$work_dir/notices/NOTICES"
+}
+
+# source_notice: where the package's sources are, which the GPL and others
+# want said beside a program.  By their branches, not by their commits: a new
+# commit that changes nothing in a package leaves its image as it is, and so
+# all that is built with it.
+source_notice() {
+    local url ref
+    printf 'The sources of %s:\n\n' "$pkg${VERSION:+ $VERSION}"
+    for url in "${arc_url[@]}"
+    do
+        ref=""
+        if [[ "$url" == *#* ]]
+        then
+            ref=", ${url#*#refs/*/}"
+        fi
+        url="${url%%#*}"
+        if [[ "$url" != file://* ]]
+        then
+            echo "  ${url%.git}$ref"
+        fi
+    done
+    cat <<'END'
+  https://github.com/fluffy-linux/fluffy, sw/: the recipe, which says how it is
+  built and names the commit of each source, and Fluffy's own files in it
+
+A branch fluffy/... is a release of its project with Fluffy's changes on top,
+each a commit of its own.
+END
 }
 
 # install_notices DEST: what gather_notices found, into the package's root,
