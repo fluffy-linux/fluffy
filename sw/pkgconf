@@ -83,7 +83,15 @@ MAKE() {
 
 CHECK() {
     config_shell
-    ninja -C build test
+    if test "$HOSTTYPE" = wasm64
+    then
+        # The tests that take the C library's malloc away want the linker's
+        # --wrap, and wasm64's knows none for the functions of a library.
+        sed -i 's/^build_oom_tests = /&false and /' meson.build
+    fi
+    # (Two tests start pkgconf some hundred times, which takes wasm64's more
+    # than the half minute that they have.)
+    python3 meson/meson.py test -C build --print-errorlogs -t 10
 }
 
 INSTALL() {
