@@ -191,8 +191,10 @@ import fluffyci.plan  # noqa: E402
 from fluffyci import fatal, world  # noqa: E402
 
 # A job that times out ends with exit status -1, as one whose agent was
-# lost does: both are retried.
-RETRY = {"automatic": [{"exit_status": -1, "limit": 2}]}
+# lost does; one whose runner gets no checkout, with git's 128 (GitHub
+# answers a runner's address with 403 now and then): all are retried, the
+# latter on another runner, as one that failed takes no more jobs.
+RETRY = {"automatic": [{"exit_status": [-1, 128], "limit": 2}]}
 # A step builds or checks one package.  The slowest is llvm's build with an
 # empty compile cache, about 140 minutes on an x86_64 runner (worked out: a
 # kernel takes 2.3 times as long there as on the PC where llvm's took 56),
