@@ -90,13 +90,32 @@ source lang.common
 
 MAKE() {
     config_shell
+    local -a options=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # What printf can do configure learns from programs, which run here.
+        export configure_runs=yes
+        # gawk turns a number into an integer to see whether it fits.  Clang
+        # takes that for a promise that it does.
+        export CFLAGS='-g -O2 -fno-strict-float-cast-overflow'
+        # (Variables that outlive gawk want a file mapped at a fixed address.)
+        options=(--disable-pma)
+    fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
+        "${options[@]}" \
         --prefix=/sw/gawk
     make -j$(nproc)
 }
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # A program of this PC has no terminal from the machine beside, is no
+        # parent that one there could see, and may write over what that writes
+        # to the same file at the same moment.
+        sed -i -E '/^\t[a-z0-9 ]+\\$/ s/\<(pty1|pty2|pid|clos1way6) //g' test/Makefile
+    fi
     make -j$(nproc) PAGER=cat check
 }
 
