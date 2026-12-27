@@ -1090,11 +1090,15 @@ static void take_control (const uint8_t *data, size_t size)
 					tell (s);
 			}
 		} else if (s) {
-			for (int i = 0; i < s->fds; i++)
+			for (int i = 0; i < s->fds; i++) {
 				/* Where the program has left a file that it
-				   read, or in which it went to and fro.  */
+				   read, or in which it went to and fro; and
+				   that all goes to its end no longer.  */
 				if (s->fd[i] >= 0 && held.e.position[i] >= 0 && held.e.position[i] != s->next_byte[i])
 					lseek (s->fd[i], held.e.position[i], SEEK_SET);
+				if (s->fd[i] >= 0 && (fcntl (s->fd[i], F_GETFL) ^ s->run->file[i].flags) & O_APPEND)
+					fcntl (s->fd[i], F_SETFL, s->run->file[i].flags);
+			}
 			if (write (s->socket, &held.e.status, sizeof held.e.status)) {}
 			end_start (s);
 		}
@@ -1406,6 +1410,11 @@ static int sandbox_file (uint64_t which, int flags, int64_t position, uint32_t *
 		return -1;
 	struct file *f = files[found];
 	has[n] = found;
+	/* (A program may have said since that all writes go to the end: make
+	   does, for all who have its output.)  */
+	int now = fcntl (f->io, F_GETFL);
+	if ((now ^ flags) & O_APPEND)
+		fcntl (f->io, F_SETFL, now ^ O_APPEND);
 	if (position >= 0 && position != *next_byte (f))
 		*next_byte (f) = lseek (f->io, position, SEEK_SET);
 	return fcntl (f->io, F_DUPFD_CLOEXEC, 0);
