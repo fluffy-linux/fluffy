@@ -105,23 +105,45 @@ machine_wait() {
     # (And closed: a test may count on what numbers its files get.)
     read -r _ <&"$fd"
     exec {fd}<&-
-    if test "$phase_now" = CHECK
+}
+
+# no_terminal: a phase's output goes through a pipe, and its input is
+# /dev/null, also where this shell has a terminal, as in a CI step: the
+# machine can't give one to a program, so a test would be told of one and its
+# program not (zstd's, where the program is to refuse to write to it).  What
+# copies the output is a child of this shell, not of the recipe's, whose plain
+# wait would wait for it.  (A world's phases have no cat, and say nothing.)
+no_terminal() {
+    local out in
+    if type -P cat > /dev/null
     then
-        trap machine_used EXIT
+        exec {out}>&2 < /dev/null
+        coproc copier { cat >&"$out"; }
+        in=${copier[1]}
+        exec >&"$in" 2>&1 {in}>&- {out}>&-
     fi
 }
 
-# machine_used: a CHECK that ended well, and for which the machine still
-# waits, has tested nothing: curl's make file only says that it can't run
-# tests in a cross build.  (CHECK_STARTS_NONE=1: a recipe whose tests are
-# not of programs.)
-machine_used() {
-    if test $? = 0 && ! test -v CHECK_STARTS_NONE &&
+# phase_ends: the end of a phase's shell.  A CHECK that ended well, and for
+# which the machine still waits, has tested nothing: curl's make file only says
+# that it can't run tests in a cross build.  (CHECK_STARTS_NONE=1: a recipe
+# whose tests are not of programs.)  And all that was said is to come before
+# what is said next: the copier ends when nobody can write to it any more, but
+# what a recipe has left behind may do so for ever, so for five seconds at most.
+phase_ends() {
+    local status=$?
+    if test $status = 0 && test "$phase_now" = CHECK && ! test -v CHECK_STARTS_NONE &&
         test "$(cat "/proc/$machine_pid/comm" 2> /dev/null)" = wasm-wait
     then
         echo "CHECK has started no program of the world" >&2
-        exit 1
+        status=1
     fi
+    if test -v copier
+    then
+        exec > /dev/null 2>&1
+        read -r -t 5 -u "${copier[0]}" _ || true
+    fi
+    exit $status
 }
 
 # SWBUILD_ENV: a phase's environment, beside the build tool's (/sw's tools
@@ -170,5 +192,7 @@ SWBUILD_ENV() {
     if test -x "/sw/$TOOLCHAIN/run/wasm-wait"
     then
         machine_wait
+        no_terminal
+        trap phase_ends EXIT
     fi
 }
