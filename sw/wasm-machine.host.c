@@ -85,7 +85,7 @@ static uint32_t last_id;
    once opened, by its open file.  */
 struct file {
 	int path, io;			/* O_PATH; -1 */
-	int64_t next_byte;		/* next_byte (), below */
+	int64_t next_byte;		/* next_byte (), below; where a directory stands */
 	int64_t told;			/* how large it is, as the machine last heard */
 	bool fifo;			/* others are at its other end */
 	uint32_t start, index;		/* START's file INDEX (0: none) */
@@ -671,11 +671,16 @@ static int read_directory (struct file *f)
 	struct stat s;
 
 	fstat (f->path, &s);
-	if (lseek (f->io, offset, SEEK_SET) < 0)
+	/* (Only if it isn't there: ext4 can't go to the end of a directory that
+	   has been removed, but says that there is no more.)  */
+	if (f->next_byte != offset && lseek (f->io, offset, SEEK_SET) < 0)
 		return -errno;
+	f->next_byte = offset;
 	long n = syscall (SYS_getdents64, f->io, buf, room < sizeof buf ? room : sizeof buf);
 	if (n < 0)
 		return -errno;
+	for (long at = 0; at < n; at += e->size)
+		f->next_byte = (e = (void *) (buf + at))->off;
 	for (long at = 0; at < n; at += e->size) {
 		e = (void *) (buf + at);
 		size_t length = strlen (e->name);
