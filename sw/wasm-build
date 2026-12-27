@@ -113,6 +113,19 @@ machine_wait() {
     exec {fd}<&-
 }
 
+# leave_terminal: this shell gives up its controlling terminal, and all that it
+# starts has none.  A CI step has one, which a test finds as /dev/tty and gives
+# to a program: the machine has none for it.  (call is swbuild's, whose shell
+# this is.  It leads no session: nobody else loses the terminal.)
+leave_terminal() {
+    local tty
+    if { exec {tty}<> /dev/tty; } 2> /dev/null
+    then
+        call ioctl "int:$tty" "ulong:$(( 0x5422 ))" # TIOCNOTTY
+        exec {tty}>&-
+    fi
+}
+
 # no_terminal: a phase's output goes through a pipe, and its input is
 # /dev/null, also where this shell has a terminal, as in a CI step: the
 # machine can't give one to a program, so a test would be told of one and its
@@ -197,6 +210,7 @@ SWBUILD_ENV() {
     # (In a phase alone: where swbuild makes an image there is no toolchain.)
     if test -x "/sw/$TOOLCHAIN/run/wasm-wait"
     then
+        leave_terminal
         machine_wait
         no_terminal
         trap phase_ends EXIT
