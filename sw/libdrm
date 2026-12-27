@@ -49,6 +49,13 @@ MAKE() {
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # A linked file has the dynamic symbols alone; and a program's stack
+        # has 4 MiB, where this test has an array of 8 MB.
+        sed -i "s/'-gP'/'-gDP', '--defined-only'/" symbols-check.py
+        sed -i 's/^ *unsigned long  keys\[/    static &/' tests/drmsl.c
+    fi
     meson test -C build --print-errorlogs
 }
 

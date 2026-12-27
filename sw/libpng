@@ -45,6 +45,17 @@ MAKE() {
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # pngvalid gives its list of some 10,000 images back by as many calls
+        # one inside another, for which an engine of WebAssembly has no room:
+        # one after another.
+        sed -i '/^store_freefile/,/^}/ {
+            s/if (\*ppf != NULL)/while (*ppf != NULL)/
+            s/store_freefile(&(\*ppf)->next)/png_store_file *next = (*ppf)->next/
+            s/\*ppf = NULL/*ppf = next/
+        }' contrib/libtests/pngvalid.c
+    fi
     make -j$(nproc) check
 }
 
