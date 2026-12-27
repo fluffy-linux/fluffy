@@ -58,6 +58,11 @@
 #                       beside it, of the world that built them; the seed,
 #                       the data disk's template, the kernel and the SDK
 #                       kept (unkernel-boot-test/)
+#   unkernel-compare    unkernel-world's packages, by the world's rows
+#                       (world_rows), beside the same ones of the world
+#                       that built them, file by file (ci/compare.py):
+#                       what differs must have its reason, in
+#                       ci/compare.tsv
 #   converge RECIPE...  natively, round 2, the converge build's first
 #                       step: every package of the native build's plan
 #                       resolved (swbuild resolve) with round 1's world,
@@ -237,7 +242,7 @@ refuse() {
     exit 2
 }
 
-kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|unkernel-boot-test|light-test|unkernel-light-test|install-test|promote|join ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|unkernel-boot-test|unkernel-compare|light-test|unkernel-light-test|install-test|promote|join ARG...}"
 shift
 # The phase's architecture: this machine's, for every step but the join,
 # which has none.
@@ -1254,6 +1259,15 @@ unkernel-boot-test)
     bootstrap
     as_fstab
     sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./ci/unkernel-boot-test --deploy "$tmp/worlds/tools.fstab" unkernel-boot-test
+    ;;
+unkernel-compare)
+    if test $# -ne 0
+    then
+        refuse "Usage: ci/step unkernel-compare"
+    fi
+    worlds
+    world_rows
+    sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY python3 -I ci/compare.py "$tmp/in" "$tmp/worlds/tools.fstab"
     ;;
 light-test)
     if test $# -ne 1 || test "${1##*/}" != light-world

@@ -5,6 +5,7 @@ client reads it.  A token is read from its file and only ever sent in a
 header, given to curl on its stdin: never on a command line (/proc) or
 in the environment."""
 import base64
+import contextlib
 import datetime
 import hashlib
 import json
@@ -228,28 +229,35 @@ class Registry:
             fatal(f"{self.what}: could not fetch the blob {digest} (HTTP {status}{', got ' + got if got else ''})")
         os.replace(part, path)
 
-    def unpack(self, line, dest):
-        """The package of the fstab line line (fluffyci.fstab's): its
-        image fetched by the sha256 the line names (blob), unpacked into
-        dest, which must not be there, and not kept: mounted read-only by
-        the kernel, whose erofs reads every image (the host's fsck.erofs,
-        the Ubuntu LTS's, has no zstd), its files copied as /sw/<package>
-        holds them, then unmounted.  As root (ci/unkernel-seed's).  The
-        kernel and SDK a browser pins beside Unkernel's seed
-        (fluffyci.pinned) are packages' files, read so."""
-        img = dest + ".erofs"
-        mnt = dest + ".mnt"
+    @contextlib.contextmanager
+    def mounted(self, line, at):
+        """The package of the fstab line line (fluffyci.fstab's), at the
+        directory at, which must not be there, for as long as a with
+        lasts: its image fetched by the sha256 the line names (blob) and
+        mounted read-only by the kernel, whose erofs reads every image
+        (the host's fsck.erofs, the Ubuntu LTS's, has no zstd), then
+        unmounted and not kept.  As root (ci/unkernel-seed's,
+        ci/compare.py's)."""
+        img = at + ".erofs"
         self.blob("sha256:" + line["image"], img)
-        os.mkdir(mnt)
-        if subprocess.run(["mount", "-o", "ro,loop", "-t", "erofs", img, mnt]).returncode != 0:
+        os.mkdir(at)
+        if subprocess.run(["mount", "-o", "ro,loop", "-t", "erofs", img, at]).returncode != 0:
             fatal(f"{self.what}: {line['package']}'s image did not mount")
         try:
-            shutil.copytree(mnt, dest, symlinks=True)
+            yield at
         finally:
-            if subprocess.run(["umount", mnt]).returncode != 0:
-                fatal(f"{self.what}: {mnt} did not unmount")
-        os.rmdir(mnt)
+            if subprocess.run(["umount", at]).returncode != 0:
+                fatal(f"{self.what}: {at} did not unmount")
+        os.rmdir(at)
         os.remove(img)
+
+    def unpack(self, line, dest):
+        """The files of the package of the fstab line line (mounted) copied
+        into dest, which must not be there, as /sw/<package> holds them.
+        The kernel and SDK a browser pins beside Unkernel's seed
+        (fluffyci.pinned) are packages' files, read so."""
+        with self.mounted(line, dest + ".mnt") as mnt:
+            shutil.copytree(mnt, dest, symlinks=True)
 
     def digest(self, tag):
         """The image a tag names, the digest of its manifest's first layer

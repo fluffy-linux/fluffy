@@ -108,6 +108,9 @@ before the names above:
                 (ci/unkernel-seed --deploy) and booted under Node, on
                 Unkernel's kernel, through its SDK, as the page boots it
                 (ci/unkernel-boot.mjs)
+  unkernel-compare
+                each package's files beside those of the same package of
+                the world that built it (ci/compare.py)
   (a wait)
   unkernel-promote, unkernel-sign, unkernel-publish, unkernel-advance
                 as the converge build's
@@ -374,7 +377,8 @@ class Steps:
         (ci/step unkernel-boot-test), the seed, its data disk's template
         and the kernels kept as artifacts, with seed.json (seed/*: the
         SDK's directory not; the images pipeline publishes its own, of the
-        signed world)."""
+        signed world).  And its files compared with those of the world that
+        built it (ci/step unkernel-compare), which take no boot."""
         out = []
         for end in self.ends():
             if end == "machine-world":
@@ -388,6 +392,8 @@ class Steps:
                 out.append(self.step(self.end_key(end, "boot-test"), self.cmd + " unkernel-boot-test",
                                      timeout_in_minutes=20,
                                      artifact_paths=["unkernel-boot-test/*.log", "unkernel-boot-test/seed/*"]))
+                out.append(self.step(self.end_key(end, "compare"), self.cmd + " unkernel-compare",
+                                     timeout_in_minutes=30))
         return out
 
     def converge_trigger(self):
