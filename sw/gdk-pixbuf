@@ -39,6 +39,13 @@ BUILD_NEEDS=(
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
+if test "$HOSTTYPE" = wasm64
+then
+    # The tests start glycin's loaders, and those a sandbox by the world's own.
+    BUILD_NEEDS+=(bubblewrap)
+    TOOLS=("${TOOLS[@]/bubblewrap/}")
+fi
+
 source config_shell.common
 source drop.common
 source lang.common
@@ -66,7 +73,15 @@ MAKE() {
 
 CHECK() {
     config_shell
-    meson test -C build --print-errorlogs
+    local -a longer=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # (Its build files leave the tests out of a build for another machine.)
+        sed -i 's/^if not meson.is_cross_build()$/if true/' meson.build gdk-pixbuf/meson.build
+        # (Each picture starts two sandboxes, which takes longer there.)
+        longer=(-t 10)
+    fi
+    meson test -C build --print-errorlogs "${longer[@]}"
 }
 
 INSTALL() {
