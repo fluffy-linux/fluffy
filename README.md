@@ -23,6 +23,16 @@ LFS is done; BLFS is under way, a desktop first.
 | Mirrors | [![Build status](https://badge.buildkite.com/8c9804a64988d3e7089aeafad48f5c2c5bee33e4861fb075cc.svg)](https://buildkite.com/fluffy-linux/mirror) |
 | GC | [![Build status](https://badge.buildkite.com/363aa12e70b51ce812418fc5f87ec9134c9e5e1cd30c9558b0.svg)](https://buildkite.com/fluffy-linux/gc) |
 
+## License and sources
+
+What is here, Fluffy's own programs, recipes and CI, is under the MIT License
+(`LICENSE`); `CREDITS.md` has the notices of the books that the recipes follow.
+
+Every package keeps the license of the project it comes from, and its image
+has the text.  Its source is public: the recipe in `sw/` names it, a repository
+of [github.com/fluffy-linux](https://github.com/fluffy-linux) and a commit
+there, with our changes as commits on top of the project's own release.
+
 ## Prior art
 
 TODO: write up how each compares with Fluffy. Known so far:
