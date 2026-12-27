@@ -23,7 +23,11 @@ ARCHIVES=(
 if test "$HOSTTYPE" = wasm64
 then
     # perl is no mere tool here: its headers, and what it knows of itself.
-    TOOLS=("${TOOLS[@]/perl/}")
+    # And these are what the tests of info start in the machine.
+    for n in perl bash coreutils diffutils grep sed
+    do
+        TOOLS=("${TOOLS[@]/%$n/}")
+    done
 fi
 
 NEEDS=(
@@ -121,6 +125,13 @@ NO_DOCS='man_MANS='
 # reason to do its work in Perl.
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # The terminal of info's tests is one of the machine beside: so they
+        # run there, from their shell on.
+        sed -i 's,^LOG_COMPILE = ,&/sysroot/sw/bash/bin/bash ,' info/Makefile
+        export TEXINFO_INFO_TESTS_TIMEOUT=100
+    fi
     TEXINFO_XS=required make -j$(nproc) $NO_DOCS check
 }
 
