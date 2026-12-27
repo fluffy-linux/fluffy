@@ -24,17 +24,12 @@ TRANSLATED=(
     e2fsprogs exo findutils flex fontconfig garcon gawk gcc gdbm
     gdk-pixbuf gettext git glib gnutls grep grub
     gsettings-desktop-schemas gstreamer gtk3 iso-codes kbd
-    libwnck libxfce4ui libxfce4util libxfce4windowing m4 make
+    libstdcpp libwnck libxfce4ui libxfce4util libxfce4windowing m4 make
     p11-kit procps-ng psmisc sed shadow shared-mime-info tar texinfo
     thunar thunar-volman tumbler util-linux vim vte xfce4-appfinder
     xfce4-notifyd xfce4-panel xfce4-session xfce4-settings
     xfce4-terminal xfconf xfdesktop xfwm4 xkeyboard-config xz
 )
-if test "$HOSTTYPE" != wasm64
-then
-    # (There it is libcxx, which speaks English alone.)
-    TRANSLATED+=(libstdcpp)
-fi
 PARTS=()
 NEEDS=()
 BUILD_NEEDS=(
@@ -48,8 +43,9 @@ done
 unset p
 if test "$HOSTTYPE" = wasm64
 then
-    # All of it x86_64's: what is compiled in it, too, is the same for both.
-    TOOLS+=("${BUILD_NEEDS[@]}")
+    # The packs of x86_64's world as they are: what is compiled in them, too,
+    # is the same for both.  (The parts they are made of are in no world.)
+    BUILD_NEEDS=(coreutils lang)
 fi
 for l in "${LANGUAGES[@]}"
 do
@@ -134,3 +130,16 @@ INSTALL() {
         done
     done
 }
+
+if test "$HOSTTYPE" = wasm64
+then
+    INSTALL() {
+        local language destdir
+        for language in "${LANGUAGES[@]}"
+        do
+            destdir=${language^^}_DESTDIR
+            mkdir -p ${!destdir}/sw
+            cp -R /sw/lang-$language ${!destdir}/sw
+        done
+    }
+fi
