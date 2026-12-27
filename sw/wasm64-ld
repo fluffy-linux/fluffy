@@ -20,16 +20,15 @@ NEEDS=(
     llvm
 )
 
-# diffutils, grep: CHECK's.
+# node: CHECK's, as bash is.
 BUILD_NEEDS=(
     "${NEEDS[@]}"
     bash
     binutils
     coreutils
-    diffutils
     gcc
-    grep
     linux-headers
+    node
     rust
     sccache
 )
@@ -42,84 +41,13 @@ MAKE() {
     cargo build --frozen --release
 }
 
-# The linker alone: files without a C library, which clang compiles and
-# links by it, and what its tools say of them.  (Whether such files run is
-# for the packages' own tests to say, glibc's before all.)
+# Its own tests, of the program that MAKE has built: they link small inputs,
+# look at what comes out, and run it in Node, on a small machine of theirs
+# (tests/all/run.mjs).  With Linux and a C library such files run in the
+# tests of the packages that come after it, glibc's before all.
 CHECK() {
-    local n cc=(clang --target=wasm64-unknown-linux-gnu -B"$PWD/target/release" -O2 -nostdlib)
-    ld_helpers target/libexec
-    for n in nm readelf objdump strip
-    do
-        ln -s ld target/release/$n
-    done
-    PATH="$PWD/target/release:$PATH"
-    mkdir check
-    cd check
-    cat > lib.c <<'END'
-int number = 1;
-__attribute__((visibility("hidden"), noinline)) int inside(int a) { return a + number; }
-int twice(int a) { return inside(a) + inside(a + 1); }
-int (*const table[])(int) = { twice, inside };
-END
-    cat > main.c <<'END'
-extern int number, twice(int);
-void _start(void) { number = twice(20); }
-END
-    echo 'V1 { global: twice; local: *; };' > lib.map
-
-    # A library gives its names, but the hidden one; with a version script,
-    # what that says.  The same objects give the same bytes.
-    "${cc[@]}" -shared -Wl,-soname,libtwice.so.1 -o libtwice.so lib.c
-    test "$(nm -D --defined-only libtwice.so | cut -d' ' -f2-)" == $'D number\nD table\nT twice'
-    "${cc[@]}" -shared -Wl,--version-script=lib.map -o versions.so lib.c
-    test "$(nm -D --defined-only versions.so | cut -d' ' -f2-)" == "T twice@@V1"
-    "${cc[@]}" -shared -Wl,-soname,libtwice.so.1 -o again.so lib.c
-    cmp libtwice.so again.so
-
-    # A program names its library and glibc's dynamic linker, and asks for
-    # what it takes from others.
-    "${cc[@]}" -o main main.c -L. -ltwice
-    readelf -d main | grep -q 'NEEDED.*\[libtwice\.so\.1\]'
-    readelf -l main | grep -q 'interpreter: /sw/glibc/lib/ld-linux-wasm64\.so\.1\]'
-    test "$(nm -D --undefined-only main | tr -d ' ')" == $'Unumber\nUtwice'
-
-    # A list of the names to keep is about the debugger's, not about what the
-    # library gives (libtool passes one for a library in C++).
-    echo twice > names
-    "${cc[@]}" -shared -Wl,-soname,libtwice.so.1 -Wl,-retain-symbols-file,names -o names.so lib.c
-    test "$(nm -D names.so)" == "$(nm -D libtwice.so)"
-
-    # A library without a soname is needed by the path that it was given by,
-    # and by its name when -l found it.
-    "${cc[@]}" -shared -o libplain.so lib.c
-    "${cc[@]}" -o plain main.c ./libplain.so
-    readelf -d plain | grep -q 'NEEDED.*\[\./libplain\.so\]'
-    "${cc[@]}" -o plain main.c -L. -lplain
-    readelf -d plain | grep -q 'NEEDED.*\[libplain\.so\]'
-    "${cc[@]}" -o plain main.c ./libtwice.so
-    readelf -d plain | grep -q 'NEEDED.*\[libtwice\.so\.1\]'
-
-    # Its code is WebAssembly that a reader of it takes, and strip takes
-    # away only the names that nobody links with.
-    wasm-opt --all-features libtwice.so -o code.wasm
-    objdump -d libtwice.so | grep -q '<inside>:'
-    cp libtwice.so stripped.so
-    strip stripped.so
-    test $(stat -c %s stripped.so) -lt $(stat -c %s libtwice.so)
-    test "$(nm -D stripped.so)" == "$(nm -D libtwice.so)"
-
-    # What it can't do is an error: a layout of somebody else's, an option
-    # that nobody knows, a name that nobody has.
-    for n in -T,lib.map --no-such-option -z,defs
-    do
-        if "${cc[@]}" -shared "-Wl,$n" -o none.so main.c
-        then
-            echo "no error: $n"
-            return 1
-        fi
-    done
-    # (By this libtool and meson know a linker as good as GNU's.)
-    ld --version | grep -q 'compatible with GNU linkers'
+    export CARGO_HOME="$PWD/cargo-home"
+    cargo test --frozen --release
 }
 
 # ld_helpers DIR: DIR, ../libexec from the linker's, where it looks for the
