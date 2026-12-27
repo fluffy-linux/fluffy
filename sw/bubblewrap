@@ -36,6 +36,16 @@ BUILD_NEEDS=(
     sed
 )
 
+if test "$HOSTTYPE" = wasm64
+then
+    # What the tests start in a sandbox has to be of the world, too.
+    BUILD_NEEDS+=(gawk util-linux)
+    for n in bash coreutils gawk grep python sed
+    do
+        TOOLS=("${TOOLS[@]/%$n/}")
+    done
+fi
+
 source config_shell.common
 source drop.common
 
@@ -51,7 +61,17 @@ MAKE() {
 # CI, Ubuntu's AppArmor doesn't let bubblewrap have one.
 CHECK() {
     config_shell
-    meson test -C build --print-errorlogs
+    local -a there=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # They look for programs in /usr and /bin.
+        sed -i 's,/usr,/sw,g; s,--ro-bind /\(etc\|bin\) ,--ro-bind-try /\1 ,' tests/libtest.sh
+        sed -i 's,/usr/bin/env,/sw/coreutils/bin/env,; s,/bin/sh,/sw/bash&,; s,"/usr",/sw,' \
+            tests/test-run.sh
+        # All of them in the machine beside, from the scripts' shell on.
+        there=(--wrapper=/sysroot/sw/coreutils/bin/env -t 10)
+    fi
+    meson test -C build --print-errorlogs "${there[@]}"
 }
 
 INSTALL() {

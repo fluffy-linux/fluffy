@@ -81,7 +81,14 @@ MAKE() {
 
 CHECK() {
     config_shell
-    meson test -C build --print-errorlogs
+    local -a but=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # (Its server's number is the machine's own, by which this PC's shell
+        # can't end it.  For want of p11tool it tests nothing anywhere.)
+        but=(--exclude=test-server.sh)
+    fi
+    meson test -C build --print-errorlogs "${but[@]}"
 }
 
 INSTALL() {

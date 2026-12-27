@@ -65,6 +65,13 @@ MAKE() {
 # BLFS: without XDG_RUNTIME_DIR, so that the tests make their own.
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # One gets a number by memory that two processes share, and one wants
+        # that nobody may write to address 0.
+        sed -i -E 's/^(FAIL_)?TEST\((bind_fails_on_filtered_global|fail_segv)\)/__attribute__((unused)) static void \2(void)/' \
+            tests/{display,sanity}-test.c
+    fi
     env -u XDG_RUNTIME_DIR meson test -C build --print-errorlogs
 }
 

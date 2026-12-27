@@ -45,7 +45,13 @@ MAKE() {
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    local -a fail=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # A fence is memory that processes share, which wasm64's don't.
+        fail=(XFAIL_TESTS=xshmfence_test)
+    fi
+    make -j$(nproc) check "${fail[@]}"
 }
 
 INSTALL() {

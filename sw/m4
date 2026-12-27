@@ -95,6 +95,7 @@ LANG_NEEDS=(glibc)
 # gmp, which needs m4), so in cross-build their pass1 builds stand in.
 source config_shell.common
 source drop.common
+source gnulib-wasm64.common
 source lang.common
 
 MAKE() {
@@ -118,6 +119,12 @@ NO_DOCS='HELP2MAN=true man_MANS='
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # (A program that has used up its stack ends there, without a word.)
+        sed -i 's, $(srcdir)/stackovf.test$,,' checks/Makefile
+        gnulib_wasm tests
+    fi
     make -j$(nproc) $NO_DOCS check
 }
 

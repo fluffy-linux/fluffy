@@ -91,6 +91,11 @@ MAKE() {
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # (taskset gives it one of this PC's processors, not of the machine's.)
+        sed -i 's/if platform.system() == "Linux":/if False:/' misc/jobserver_test.py
+    fi
     python3 misc/ninja_syntax_test.py
     python3 misc/jobserver_pool_test.py
     python3 misc/jobserver_test.py

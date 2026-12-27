@@ -44,6 +44,12 @@ MAKE() {
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Clang's .symver for WebAssembly names a function that the same file
+        # has: this one, only compiled, asks for older versions of another's.
+        sed -i 's/ oldapi$(EXEEXT)//' test/Makefile
+    fi
     make -j$(nproc) check
 }
 

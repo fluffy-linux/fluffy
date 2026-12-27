@@ -61,7 +61,15 @@ MAKE() {
 
 CHECK() {
     config_shell
-    meson test -C subprojects/gstreamer/build --print-errorlogs
+    local -a longer=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # A test writes down each step in a file, which takes the machine beside
+        # the build a hundred times as long: one of them has 400,000.
+        export CK_TIMEOUT_MULTIPLIER=20
+        longer=(-t 10)
+    fi
+    meson test -C subprojects/gstreamer/build --print-errorlogs "${longer[@]}"
 }
 
 INSTALL() {

@@ -90,6 +90,20 @@ MAKE() {
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # A function that gives nothing back is asked here for its answer, and
+        # elsewhere happens to say yes.
+        sed -i -z 's/void\nhook_func (gpointer data)\n{/gboolean\nhook_func (gpointer data)\n{ return TRUE;/' \
+            glib/tests/hook.c
+        # These wait for changes of files (inotify), of which the machine beside
+        # hears nothing but in a file system of its own.
+        local -a wait=(appmonitor file gsettings testfilemonitor)
+        # (And a program's start takes ten times as long there.)
+        meson test -C build --print-errorlogs -t 5 "${wait[@]/#/--exclude=}"
+        TMPDIR=/dev/shm meson test -C build --print-errorlogs "${wait[@]}"
+        return
+    fi
     meson test -C build --print-errorlogs
 }
 
