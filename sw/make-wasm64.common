@@ -1,0 +1,15 @@
+# The tests of sw/make on wasm64.
+CHECK() {
+    config_shell
+    # Their touch also adds a line to the file, here a library that make loads:
+    # one of ELF's bears something behind its end, one of WebAssembly's is
+    # broken by it.
+    sed -i "s/^utouch(-10, 'testload.so');/utime(time - 10, time - 10, 'testload.so');/" \
+        tests/scripts/features/load
+    # In one a make loses its right to run while it runs, and starts itself
+    # again.  The machine (sw/wasm-machine) has that file open, and doesn't ask
+    # this side for its rights once more.
+    sed -i '/^# Test that a stdin temp file is removed, when execvp/,/^rmdir(\$tmakedir);$/d' \
+        tests/scripts/features/temp_stdin
+    make -j$(nproc) check
+}
