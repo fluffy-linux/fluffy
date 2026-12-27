@@ -1,0 +1,61 @@
+# The tests of sw/python on wasm64.
+
+# What they start in the machine beside is of the world.
+BUILD_NEEDS+=(tar)
+for n in bash coreutils tar
+do
+    TOOLS=("${TOOLS[@]/%$n/}")
+done
+
+# Not by name and with the reason: a pattern of tests each (-i).
+wasm_not=(
+    # as on x86_64
+    test_ftp_error
+    # address 0 is ordinary memory
+    test_read_null
+    # 200 calls of the parser one inside another, and where Python thinks that
+    # its stack ends: an engine of WebAssembly has its own, and less
+    test_max_level
+    test_threadstate_set_stack_protection
+    # no semaphore for processes, which share no memory, and 4 GiB of memory
+    # for all of a program
+    test_111615 test_multiprocessing_queues test_around_4GB
+    # a structure in the place of two numbers
+    'test_issue18060_?'
+    # by the compiler, which is no program of the machine's
+    test_find_library_with_gcc test_find_library_with_ld test_find_on_libpath
+    # the Python that has built this one is there, and has a pip
+    test_no_pip_by_default test_explicit_no_pip
+)
+
+# In a cross build the makefile would test the Python that has built this one.
+# And this one reads some hundred files at each start, for which the machine
+# asks this PC one by one: so its tree goes there as a whole, into memory, and
+# all of its tests with it.
+CHECK() {
+    config_shell
+    unset SOURCE_DATE_EPOCH
+    # (And it stands in sys.path, read-only.)
+    sed -i 's,^    for dirname in sys.path:$,    for dirname in (d for d in sys.path if not d.startswith("/sw/")):,' \
+        Lib/test/support/import_helper.py
+    # (sys.remote_exec is left out: MAKE.)
+    sed -i "s/'remote_debug': True/'remote_debug': False/" Lib/test/test_embed.py
+    # (What the tree knows of its place, by which the tests choose theirs.)
+    sed -i "s,$PWD,/dev/shm/python,g" Makefile build/lib.*/_sysconfig*
+    tar -cf /tmp/python.tar --exclude=./host --exclude='*.o' --exclude='./Doc/*' .
+    # test_external_inspection looks for a section of ELF in another process.
+    WASM_LD_LIBRARY_PATH=$PWD ./python -E - "${wasm_not[@]/#/-i}" --timeout 600 \
+        -x test_urllibnet test_external_inspection <<'E'
+import os, sys, tarfile
+
+there, tmp = "/dev/shm/python", "/dev/shm/tmp"
+with tarfile.open("/tmp/python.tar") as t:
+    t.extractall(there, filter="tar")
+os.mkdir(tmp)
+os.chdir(there)
+del os.environ["WASM_LD_LIBRARY_PATH"]
+os.environ.update(LD_LIBRARY_PATH=there, TMPDIR=tmp)
+os.execv("./python", ["./python", "-E", "-m", "test", "--fast-ci", "-u-gui",
+                      "--tempdir", tmp] + sys.argv[1:])
+E
+}

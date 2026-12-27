@@ -77,6 +77,12 @@ else
     )
 fi
 
+if test "$HOSTTYPE" = wasm64
+then
+    # The tests' C++ library, elsewhere gcc's.
+    BUILD_NEEDS+=(libstdcpp)
+fi
+
 source config_shell.common
 source drop.common
 
@@ -92,6 +98,14 @@ NO_DOCS='dist_man1_MANS='
 
 CHECK() {
     config_shell
+    if test "$HOSTTYPE" = wasm64
+    then
+        # Libtool makes a table of what a program or a library has from what nm
+        # says: of a linked file nothing there, and of a program's own objects
+        # __original_main, by which clang calls main.
+        sed -i -E '/^AT_SETUP\(\[(build and dynamically load .*|hardcoding .*|lt_dlopenext .*|.*\<ltdl\>.*)\]\)/a AT_SKIP_IF([:])' \
+            tests/{demo,lt_dlopenext,mdemo}.at
+    fi
     make -j$(nproc) $NO_DOCS check TESTSUITEFLAGS=-j$(nproc)
 }
 

@@ -49,6 +49,16 @@ BUILD_NEEDS=(
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
+if test "$HOSTTYPE" = wasm64
+then
+    # What the tests start in the machine.
+    BUILD_NEEDS+=(expect)
+    for n in bash coreutils dejagnu expect gawk grep sed tcl
+    do
+        TOOLS=("${TOOLS[@]/%$n/}")
+    done
+fi
+
 source config_shell.common
 source drop.common
 source lang.common
@@ -73,7 +83,18 @@ MAKE() {
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    local -a there=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        # The processes that they look for are the machine's: so all of them
+        # run there, from dejagnu's shell on.
+        there=(RUNTEST="/sysroot/sw/bash/bin/bash /sw/dejagnu/bin/runtest")
+        # The one map that the kernel names of a program there is its stack; and
+        # memory that processes share it gives none.
+        sed -i -e 's/(vdso|vsyscall|heap)/(vdso|vsyscall|heap|stack)/' \
+            -e 's/$shmaddr == ""/& || $shmaddr == "ffffffffffffffff"/' testsuite/pmap.test/pmap.exp
+    fi
+    make -j$(nproc) check "${there[@]}"
 }
 
 # po/Makefile, from the gettext 0.14.1 autopoint gives configure.ac's
