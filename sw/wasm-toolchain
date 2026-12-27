@@ -9,7 +9,7 @@ VERSION=1.0
 # sw/wasm-machine.  Here are the names by which makefiles call them, and the
 # settings of configure, Meson, CMake and pkg-config.
 ARCHIVES=(
-    83281b7f3f9ea9ccf68b012b10ac7aa8f69e8606e5aba46cfe97a553f646b74d file://wasm-toolchain.cc
+    f2831d8aaa4ef8bc944a9fda0e3eb0120daee6f2a922112e0a2ed6b695b54b2f file://wasm-toolchain.cc
     4b8d38027fddd9eaa8ffcd143fe087de11d7a46f52efbb6a0553200d93e405ab file://wasm-toolchain.ld
     5878009ed62d2fae3335e4f486dd6d376b76cb34717db9ea01ef11915e7d29a1 file://wasm-toolchain.ldd
     6d8f777dc059d1aec71d9e6d5909636dd60614118ae6e0d938c4f088c44effd2 file://wasm-toolchain.meson
@@ -38,7 +38,8 @@ BUILD_NEEDS=(
 
 # A program of the world without a C library, compiled and linked by the
 # plain name, and started in the machine: it says a word by Linux's write,
-# and ends by exit_group.
+# and ends by exit_group, with 7 if the compiler asks whether a number fits
+# into an integer.
 CHECK() {
     local status=0 run=/sw/wasm-machine/run
     mkdir check
@@ -46,11 +47,13 @@ CHECK() {
     cat > check/hello.c <<'END'
 __attribute__((import_module("linux"), import_name("syscall")))
 long linux_syscall(long nr, long a, long b, long c, long d, long e, long f);
+static volatile double large = 1e30;
+static int fits(double d) { unsigned long u = d; return (double)u == d; }
 void _start(void)
 {
     static const char text[] = "hello\n";
     linux_syscall(64, 1, (long)text, sizeof text - 1, 0, 0, 0);
-    linux_syscall(94, 7, 0, 0, 0, 0, 0);
+    linux_syscall(94, fits(large) ? 1 : 7, 0, 0, 0, 0, 0);
 }
 END
     check/cc -O2 -nostdlib -static -o check/hello check/hello.c
