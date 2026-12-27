@@ -1424,6 +1424,7 @@ Nothing is built for arm64 any more. The user, 2026-12-26: "Let's replace arm64 
 - **Where the sources are** says `SOURCE`, in each package that has any but this repository's files: the forks with their branches, and this repository. Not the commits, which the recipes name: a package's image would change with each commit of its fork, also with one that changes only a test, and everything built with it would be built again.
 - **What isn't in a package's own source** its recipe adds, in `licenses/<package>/`, as the language packs have it: `sw/notices.common`. The C library's for a static program (`static_notices`: the LGPL wants its text, a word that the library is in there, and a way to link it with another), Rust's and Zig's standard libraries' for what they make (`rust_notices`, `zig_notices`), and the notices at the heads of the sources where a project has no licence file (`header_notices`: libdrm).
 - **Our own packages** (swctl, libfluffy, swmount, swbuild, core-services, wasm-machine, wasm-toolchain, unkernel-system) name `LICENSE` in ARCHIVES, as any other file of the checkout, and the rule takes it.
+- **Two licences want more of a changed program:** Vim's, that it says so and by whom (`--with-modified-by`), and Python's, a summary of the changes (`/sw/python/CHANGES`, kept by its recipe).
 
 ### World manifests and the cache's garbage collector (2026-11-29)
 
