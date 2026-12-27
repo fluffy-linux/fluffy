@@ -160,6 +160,7 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #menu button { display: block; width: 100%; text-align: left; font: inherit; color: var(--fg); background: none; border: 0; padding: 10px 12px; }
 #menu button:disabled { color: var(--dim); opacity: 0.6; }
 #menu button + button { border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
+#menu a { display: block; padding: 10px 12px; font-size: 0.85em; color: var(--dim); text-decoration: none; border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
 /* The disk's load, while it runs (the user, 2026-12-18: "a little loading circle around the power button apple style blue from 0 to 100"): a thin ring around the power button, filling clockwise from the top in Apple's system blue; in the menu, above its items, a bar with the size, the rate and the time left.  Neither once the disk is whole: the UI as it was. */
 :root { --load: #007aff; --kload: #5ac8fa; --pload: #34c759; }
 @media (prefers-color-scheme: dark) { :root { --load: #0a84ff; --kload: #64d2ff; --pload: #30d158; } }
@@ -249,7 +250,7 @@ body:has(#apps.full:not([hidden])) #power { display: none; }
 </head>
 <body>
 <button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><svg id="ring" aria-hidden="true" hidden><path class="track"/><path class="kfill" pathLength="100" stroke-dasharray="0 100"/><path class="fill" pathLength="100" stroke-dasharray="0 100"/></svg></button>
-<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span id="load-what">Loading the kernel</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button></div>
+<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span id="load-what">Loading the kernel</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button><a id="about" role="menuitem" href="licenses.txt" target="_blank" rel="noopener">Licenses and source</a></div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><div id="out"><div id="hist"></div><div id="screen"></div></div><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <div id="keys" hidden></div>
@@ -1448,6 +1449,9 @@ async function boot() {
 	const was = resumed ? `resumed the session saved ${resumed.toLocaleString()}; ` : "";
 	// How many processors, and whether it is the pin that keeps it to one.
 	const on = `${cpus} processor${cpus > 1 ? "s" : ""}${pin.manifest["kernel-smp"] || wanted === 1 ? "" : ` (${wanted} after a Factory reset)`}; `;
+	// What the GPL asks of who gives programs away: where their source is, of
+	// just this system (licenses.txt says how to go from the commit to it).
+	item("about").textContent = `Licenses and source: ${pin.directory.slice(-7)}`;
 	let state = "Running";
 	const show = () => say(`${state}: ${on}${was}${disk}.`, state === "Running" ? "green" : "yellow");
 	show();
