@@ -8,15 +8,5 @@ CHECK() {
     # Where a closure is called isn't where its data are: this test knows it
     # of emscripten's WebAssembly, and it is so for all.
     sed -i 's/__EMSCRIPTEN__/__wasm__/' testsuite/libffi.closures/closure_loc_fn0.c
-    # The tests compile with LD_LIBRARY_PATH set to where this libffi is, and
-    # the compiler is a program of x86_64 that links one of its own.
-    mkdir compiler
-    cat > compiler/gcc << "EOF"
-#!/sw/bash/bin/bash
-unset LD_LIBRARY_PATH
-exec "/sw/wasm-toolchain/bin/${0##*/}" "$@"
-EOF
-    chmod +x compiler/gcc
-    ln compiler/gcc compiler/g++
-    PATH=$PWD/compiler:$PATH make -j$(nproc) check
+    make -j$(nproc) check
 }
