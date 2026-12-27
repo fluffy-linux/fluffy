@@ -10,7 +10,7 @@ wasm_fail=(
     # a copy of its own
     tst-arc4random-fork tst-barrier2 tst-cancel16 tst-cancel7
     tst-cancelx16 tst-cancelx7 tst-cond12 tst-cond13 tst-cond4 tst-cond6
-    tst-flock2 tst-mmap-offset tst-mqueue3 tst-mqueue5 tst-mutex4
+    tst-flock2 tst-mqueue3 tst-mqueue5 tst-mutex4 tst-o_path-locks
     tst-mutex9 tst-mutexpi4 tst-mutexpi9 tst-robust-fork tst-rwlock12
     tst-rwlock4 tst-sem16 tst-sem3 tst-sem4 tst-sem7 tst-sem8 tst-sem9
     tst-shm tst-signal1 tst-signal2 tst-spin2
@@ -18,27 +18,70 @@ wasm_fail=(
     # thread, which only the engine can change
     tst-setcontext10 tst-setcontext2 tst-setcontext3 tst-setcontext4
     tst-setcontext5 tst-setcontext6 tst-setcontext7 tst-setcontext8
-    tst-setcontext9 tst-swapcontext1 tst-swapcontext2
+    tst-setcontext9 tst-swapcontext1 tst-swapcontext2 tst-xbzero-opt
+    tst-xmemset-opt
     # mlock, mseal, mprotect, madvise: no page tables
     test-errno tst-mlock2 tst-mseal
     # servers of FUSE: /dev/fuse takes the pages of its reader, and a
     # program's memory has none for the kernel
     tst-copy_file_range-large tst-fchmod-fuse tst-lstat-nofollow
-    # the same library loaded twice (dlmopen): a program has one copy of
-    # its data
-    tst-getrandom2
-    # 2 GiB in a forked child
+    # 2 GiB, also in a forked child: more than there is when others run
+    # beside it (alone it may pass)
     test-bz22786
     # signalling NaNs: clang leaves x * 1.0 out, and a conversion to
     # long double doesn't make them quiet
-    basic-test test-ldouble-modf
+    basic-test test-float128-modf test-float64x-modf test-ldouble-modf
     # clang's own <tgmath.h>
-    test-tgmath test-tgmath2
-    # what the profiles of the tests that can't be built would say
+    test-tgmath {ISO11,ISO99,POSIX2008,XOPEN2K,XOPEN2K8}/tgmath.h/conform
+    # clang has 64 bits for sig_atomic_t, glibc int, as everywhere
+    {ISO11,ISO99,POSIX2008,XOPEN2K,XOPEN2K8}/{inttypes,stdint}.h/conform
+    # setjmp is the compiler's here: it has no address, which this test
+    # asks for, and pthread.h names it, for pthread_cleanup_push
+    {UNIX98,XOPEN2K,XOPEN2K8,XPG4,XPG42}/setjmp.h/conform
+    {POSIX,POSIX2008,UNIX98,XOPEN2K,XOPEN2K8}/pthread.h/conform
+    # a program can't look at its own stack: backtrace finds nothing
+    tst-backtrace{2,3,4,5,6}
+    # to go on after it has used up its stack: the engine has taken it away
+    tst-longjmp_chk2
+    # all memory can be written, so %n in a format isn't refused for that
+    tst-fortify-c-{default,lfs,nongnu}-{2,3}-def tst-fortify-wide
+    tst-sprintf-fortify-rdonly tst-sprintf-fortify-rdonly-static
+    # they look through a mapping at what is written to the file later: a
+    # mapping is a copy
+    tst-fflush tst-fflush-NULL
+    # shmat: two processes can't have the same memory
+    test-sysvshm
+    # lazy binding: a function that isn't there when a library is loaded, but
+    # when it is called.  All are looked up at once, and this one stays a call
+    # of nothing
+    constload1 dblload dblunload lateglobal reldep6 tst-bz15311
+    tst-latepthread
+    # a process can load some 2,000 libraries in its life: one that is closed
+    # gives nothing back
+    tst-stack4 tst-tls20
+    # they want dlopen to fail: for a file's alignment, but no file is mapped;
+    # for want of room for static thread-local data, which is always there
+    tst-p_align3 tst-tls-ie tst-tls-ie-dlmopen
+    # nothing can be read-only after relocation; and calls between libraries
+    # don't go through a table that readelf would show
+    tst-relro-ldso tst-relro-libc check-localplt
+    # a signal handler isn't told where the program was
+    tst-sigcontext-get_pc
+    # a program's pages have 64 KB, the kernel's 4, of which it writes the most
+    # that is less than 2 GB
+    tst-writev
+    # the list of system calls is arm64's, by an #include, which the script
+    # doesn't follow
+    tst-glibcsyscalls
+    # a shell says its number: a program of the PC, which has another one there
+    # than the machine knows it by (sw/wasm-machine)
+    tst-exec5 tst-spawn3 tst-spawn3-pidfd
+    # a fault by a write to address 0, which is memory like any other
+    tst-cleanup2
+    # what the profiles of the tests that can't be built would say; another
+    # way to the same (LD_PROFILE)
     tst-gmon-gprof tst-gmon-pie-gprof tst-gmon-static-gprof
-    tst-gmon-static-pie-gprof tst-mcount-overflow-check
-    # our port has no list of this library's symbols to compare with
-    check-abi-libthread_db
+    tst-gmon-static-pie-gprof tst-mcount-overflow-check tst-sprof-basic
 )
 
 # Tests that can't be built for wasm64.  Glibc's makefiles have their own word
@@ -47,10 +90,13 @@ wasm_fail=(
 # C++ compiler: sw/wasm-toolchain.config.site).
 wasm_unsupported=(
     # directives of ELF's assembler (.protected, .previous, notes), linker
-    # scripts, an ELF header changed by hand
-    tst-absolute-sym tst-absolute-zero tst-big-note tst-p_align1
-    tst-p_align2 tst-protected1a tst-protected1b tst-ro-dynamic
-    tst-thp-align tst-unique1 tst-unique2 vismain
+    # scripts, debug information in a file of its own; an ELF file that is
+    # written or changed by a script
+    tst-absolute-sym tst-absolute-zero tst-big-note tst-bz26577
+    tst-bz26577-minstack tst-debug1 tst-p_align1 tst-p_align2
+    tst-protected1a tst-protected1b tst-ro-dynamic tst-thp-align
+    tst-tls-allocation-failure-static-patched tst-unique1 tst-unique2
+    vismain
     # a library that is told of each call, with the registers that the
     # processor passes: our port has none to tell of (tst-audit.h)
     tst-audit1 tst-audit13 tst-audit2 tst-audit8 tst-dlopen-tlsreinit3
@@ -62,13 +108,15 @@ wasm_unsupported=(
     # numbers here
     tst-gmon tst-gmon-pie tst-gmon-static tst-gmon-static-pie tst-mcleanup
     tst-mcount-overflow
-    # names of one version each (.symver), which the linker doesn't find: not
-    # looked into yet
+    # one of several versions of a symbol (.symver): on a machine this new
+    # each has only one
     tst-hash-collision3
-    # libc.so has no _IO_wfile_jumps as on other machines: not looked into yet
+    # the names of stdio's tables, for programs from before glibc hid them: our
+    # port doesn't have them (_IO_wfile_jumps; symbol-hacks.h)
     tst-vtables-interposed
-    # a function in a function, which only gcc has: a test of our own
-    tst-glob-bz30635
+    # (this one could be built, but waits for ever, for processes that it shares
+    # memory with)
+    tst-mallocfork2{,-malloc-check,-malloc-hugetlb1,-malloc-hugetlb2,-malloc-largetcache}
     # in C++
     bug-atexit3 test-assert-c++-variadic tst-assert-c++ tst-assert-g++
     tst-cancel24 tst-cancel24-static tst-minstack-throw tst-once5
@@ -80,7 +128,8 @@ wasm_unsupported=(
 # them, or it would try to build them for the lists of all such libraries.
 wasm_no_modules=(
     tst-absolute-sym-lib tst-absolute-zero-lib tst-audit13mod1 tst-auditmod1
-    tst-big-note-lib tst-p_alignmod1 tst-p_alignmod2 tst-protected1moda
+    tst-big-note-lib tst-bz26577-mod tst-debug1mod1
+    tst-p_alignmod1 tst-p_alignmod2 tst-protected1moda
     tst-protected1modb tst-ro-dynamic-mod tst-thp-size-mod tst-unique1mod1
     tst-unique1mod2 tst-unique2mod1 tst-unique2mod2 vismod1 vismod2 vismod3
 )
@@ -126,8 +175,14 @@ CHECK() {
         make_args+=("test-xfail-$d=yes")
     done
     # (Newer than what they would be made of, some of which is built now.)
-    : > ../nptl_db/libthread_db.abilist
-    (cd elf; touch -d tomorrow "${wasm_no_modules[@]/%/.os}" "${wasm_no_modules[@]/%/.so}")
+    (cd elf; touch -d tomorrow "${wasm_no_modules[@]/%/.o}" "${wasm_no_modules[@]/%/.os}")
+    (cd elf; touch -d tomorrow "${wasm_no_modules[@]/%/.so}" tst-tls-allocation-failure-static-patched)
+    # The tests' temporary files are the machine's own, in memory: each access
+    # to one here is a message to this side and back.  (tst-fswc-oracle makes
+    # thousands of directories.  Tests in a container have no such directory
+    # but this one.)
+    mkdir -p testroot.pristine/dev/shm
+    make_args+=("test-wrapper-env=env TMPDIR=/dev/shm" "test-wrapper-env-only=env -i TMPDIR=/dev/shm")
     # Long doubles are printed by one code for all twelve functions like
     # printf, and each test of them prints 21,000, of up to 4,933 digits:
     # printf's own six take some twenty minutes, all seventy-two more hours

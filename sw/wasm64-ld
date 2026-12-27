@@ -82,6 +82,16 @@ END
     readelf -l main | grep -q 'interpreter: /sw/glibc/lib/ld-linux-wasm64\.so\.1\]'
     test "$(nm -D --undefined-only main | tr -d ' ')" == $'Unumber\nUtwice'
 
+    # A library without a soname is needed by the path that it was given by,
+    # and by its name when -l found it.
+    "${cc[@]}" -shared -o libplain.so lib.c
+    "${cc[@]}" -o plain main.c ./libplain.so
+    readelf -d plain | grep -q 'NEEDED.*\[\./libplain\.so\]'
+    "${cc[@]}" -o plain main.c -L. -lplain
+    readelf -d plain | grep -q 'NEEDED.*\[libplain\.so\]'
+    "${cc[@]}" -o plain main.c ./libtwice.so
+    readelf -d plain | grep -q 'NEEDED.*\[libtwice\.so\.1\]'
+
     # Its code is WebAssembly that a reader of it takes, and strip takes
     # away only the names that nobody links with.
     wasm-opt --all-features libtwice.so -o code.wasm

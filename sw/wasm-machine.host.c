@@ -72,7 +72,8 @@ struct start {
 	int socket;			/* its starter's */
 	struct run *run;		/* what it sent, HAVE bytes of it */
 	size_t have;
-	bool told;			/* the machine knows it */
+	bool told, ended;		/* the machine knows it; its program */
+	int users;			/* so many files here are its */
 	int fds, fd[FILES];		/* its open files, -1: given away; */
 	int path[FILES];		/* their places, O_PATH */
 	int64_t next_byte[FILES];	/* next_byte (), below */
@@ -223,11 +224,42 @@ static struct file *file (uint32_t n)
 	return n < files_room ? files[n] : NULL;
 }
 
+static struct start *start_of (uint32_t id)
+{
+	struct start *s = starts;
+	while (s && !(s->told && s->run->id == id))
+		s = s->next;
+	return s;
+}
+
+/* S is no more, once its program has ended and nobody has a file of its: what
+   that has started may go on, with the same files, and the machine looks them
+   up by their names.  */
+static void drop_start (struct start *s)
+{
+	struct start **p = &starts;
+
+	if (!s->ended || s->users)
+		return;
+	while (*p != s)
+		p = &(*p)->next;
+	*p = s->next;
+	for (int i = 0; s->told && i < s->fds; i++)
+		close (s->path[i]);
+	free (s->run);
+	free (s);
+}
+
 static void forget (uint32_t n)
 {
 	struct file *f = file (n);
+	struct start *s = f && f->start ? start_of (f->start) : NULL;
 	if (!f)
 		return;
+	if (s) {
+		s->users--;
+		drop_start (s);
+	}
 	close (f->path);
 	if (f->io >= 0)
 		close (f->io);
@@ -251,14 +283,6 @@ static struct file *remember (uint32_t n, int path)
 	f->path = path;
 	f->io = -1;
 	return f;
-}
-
-static struct start *start_of (uint32_t id)
-{
-	struct start *s = starts;
-	while (s && !(s->told && s->run->id == id))
-		s = s->next;
-	return s;
 }
 
 /* At the other end of F, with the attributes S, is somebody else, who may keep
@@ -517,6 +541,10 @@ static int walk (void)
 		put_qid (&s);
 		count[0] = i + 1;
 	}
+	/* (In this order: N may be the last file of this start.)  */
+	struct start *given = id ? start_of (id) : NULL;
+	if (given)
+		given->users++;
 	f = remember (n, at);
 	f->start = id;
 	f->index = index;
@@ -976,19 +1004,14 @@ static void tell (struct start *s)
 
 static void end_start (struct start *s)
 {
-	struct start **p = &starts;
-	while (*p != s)
-		p = &(*p)->next;
-	*p = s->next;
 	for (int i = 0; i < s->fds; i++) {
 		if (s->fd[i] >= 0)
 			close (s->fd[i]);
-		if (s->told)
-			close (s->path[i]);
+		s->fd[i] = -1;
 	}
 	close (s->socket);
-	free (s->run);
-	free (s);
+	s->ended = true;
+	drop_start (s);
 }
 
 /* S's starter has sent something, or is gone.  */
