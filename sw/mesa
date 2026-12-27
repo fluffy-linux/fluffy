@@ -84,6 +84,7 @@ fi
 
 source config_shell.common
 source drop.common
+source notices.common
 
 # BLFS's build, but for its video-codecs=all: BLFS says to leave it out
 # when others get the compiled libraries, as Fluffy's users do (the codecs
@@ -139,6 +140,11 @@ CHECK() {
 INSTALL() {
     config_shell
     ninja -C build install
+    if test "$HOSTTYPE" != wasm64
+    then
+        # (NVK's compiler is in Rust.)
+        rust_notices $DESTDIR/sw/mesa
+    fi
     drop_docs $DESTDIR/sw/mesa
     drop_debug $DESTDIR/sw/mesa
 }
