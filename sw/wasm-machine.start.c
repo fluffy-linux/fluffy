@@ -78,6 +78,10 @@ static void send_all (int s, const char *buf, size_t size, const int *files, int
 	memcpy (CMSG_DATA (&c.h), files, length);
 	while (v.iov_len) {
 		ssize_t k = sendmsg (s, &m, MSG_NOSIGNAL);
+		/* (Open files that all of this user's programs have on their way
+		   count against our limit: `ulimit -n 7'.  They arrive soon.)  */
+		if (k < 0 && errno == ETOOMANYREFS && poll (NULL, 0, 1) == 0)
+			continue;
 		if (k < 0)
 			die ("the machine does not listen");
 		v.iov_base = (char *) v.iov_base + k;
