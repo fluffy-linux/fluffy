@@ -100,6 +100,12 @@ MAKE() {
         local dirs=(/sw/*/include)
         export C_INCLUDE_PATH="${dirs[*]}"
         unset IFS
+    else
+        # A library that is loaded while a program runs has a fixed place for
+        # its thread-local data only if they are few, and here the linker keeps
+        # 4 KB of a debugging function's that nobody calls: libGL couldn't be
+        # loaded.  So these are found as all others are.
+        sed -i 's/^#elif defined(__GLIBC__)$/#elif 0/' src/util/u_thread.h
     fi
     meson setup build \
         --prefix=/sw/mesa \
