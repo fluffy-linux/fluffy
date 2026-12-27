@@ -16,14 +16,19 @@ same manifest, or fatal); and cross, this commit's cross world
 cross build.  The light lane's native build pins the same two as the full
 one behind it, so that what both build is built once.  Each is fetched
 and verified (fluffyci.world.fetch: signed by a trusted key, its header
-the tag's mode and commit, native-1's of the branch), into
+the tag's mode and commit), into
 DIR/native-1.fstab and DIR/cross.fstab, beside its signature (.sig); and
 the record, a line "NAME TAG DIGEST" per world (its manifest's digest),
 printed, which the plan step stores as the build's meta-data worlds.
 With no native world of the branch yet (bootstrap), or one of another
 format than this checkout's (fluffyci.world.FORMAT_N: an older one, which
 nothing reads), native-1 is left out; of another branch than main, main's
-is taken then, so that a branch begins where main is.
+is taken then, so that a branch begins where main is.  And what is merged
+into a branch brings its world along: a commit of this one's history,
+newer than the one the branch's tag is at, whose build went through to
+the join (its index, commit-<commit>, is there), has native-1.  From the
+branch's own old world, all that the merged branch built would be built
+once more.
 
 For a platform that no machine runs (FLUFFY_CI_FOR: fluffyci.world.FOR),
 one world alone: tools, the world of this machine that builds it, this
@@ -61,12 +66,15 @@ Environment: FLUFFY_CACHE_REGISTRY, read anonymously (the step runs
 without sudo, and the token file is root's); BUILDKITE_BRANCH and
 BUILDKITE_COMMIT (pin, own, branch).
 """
+import concurrent.futures
 import os
 import re
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import fluffyci  # noqa: E402
 from fluffyci import fatal, log  # noqa: E402
 from fluffyci import registry, world  # noqa: E402
 
@@ -81,6 +89,24 @@ def want(tag, platforms):
     if not m or not m.group("name").startswith("commit-") or m.group("platform") not in platforms:
         fatal(f"worlds: {tag} is not a commit's world of {' or '.join(platforms)}")
     return {"commit": m.group("name").removeprefix("commit-"), "mode": "cross" if m.group("cross") else "native"}
+
+
+def joined_since(reg, old, new):
+    """The newest commit after old, up to new, whose worlds a build has
+    joined (its index is there); None when there is none, or when this
+    checkout doesn't have old (history rewritten)."""
+    p = subprocess.run(["git", "-c", f"safe.directory={fluffyci.REPO}", "rev-list", f"{old}..{new}"],
+                       cwd=fluffyci.REPO, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    commits = p.stdout.split()
+    index = [world.commit_tag(c, "native") for c in commits]
+    with concurrent.futures.ThreadPoolExecutor(16) as pool:
+        for c, i, (status, _, _) in zip(commits, index, pool.map(
+                lambda i: reg.get(f"manifests/{i}", registry.MANIFEST_TYPES), index)):
+            if status == 200:
+                return c
+            if status != 404:
+                fatal(f"worlds: GET manifest {i}: HTTP {status}")
+    return None
 
 
 def pin(reg, d):
@@ -111,7 +137,12 @@ def pin(reg, d):
         for x in (f, f + ".sig"):
             os.remove(x)
     elif status == 200:
-        digest, head = world.fetch(reg, btag, f, {"mode": "native", "branch": branch})
+        digest, head = world.fetch(reg, btag, f, {"mode": "native"})
+        merged = joined_since(reg, head["commit"], commit)
+        if merged:
+            btag = world.commit_tag(merged, "native", a)
+            log(f"worlds: {merged[:12]}'s worlds were merged, newer than {head['commit'][:12]}'s: native-1 is {btag}")
+            digest, head = world.fetch(reg, btag, f, want(btag, [a]))
         tag = world.commit_tag(head["commit"], "native", a)
         if reg.manifest(tag)[0] != digest:
             fatal(f"worlds: {btag} names a world that isn't {tag}'s")
