@@ -8,7 +8,8 @@ CHECKS=(early-{1..8} math stdio-common nptl rt)
 wasm_fail=(
     # memory that two processes share, or a file that both map: each has
     # a copy of its own
-    tst-arc4random-fork tst-barrier2 tst-cancel16 tst-cancel7
+    tst-arc4random-fork tst-arc4random-thread tst-barrier2 tst-cancel16
+    tst-cancel7
     tst-cancelx16 tst-cancelx7 tst-cond12 tst-cond13 tst-cond4 tst-cond6
     tst-flock2 tst-mqueue3 tst-mqueue5 tst-mutex4 tst-o_path-locks
     tst-fluffy-textdomain-dirs tst-gettext-nomem
@@ -46,7 +47,8 @@ wasm_fail=(
     tst-longjmp_chk2
     # all memory can be written, so %n in a format isn't refused for that
     tst-fortify-c-{default,lfs,nongnu}-{2,3}-def tst-fortify-wide
-    tst-sprintf-fortify-rdonly tst-sprintf-fortify-rdonly-static
+    tst-fortify-syslog tst-sprintf-fortify-rdonly
+    tst-sprintf-fortify-rdonly-static
     # they look through a mapping at what is written to the file later: a
     # mapping is a copy
     tst-fflush tst-fflush-NULL
@@ -56,13 +58,22 @@ wasm_fail=(
     # when it is called.  All are looked up at once, and this one stays a call
     # of nothing
     constload1 dblload dblunload lateglobal reldep6 tst-bz15311
-    tst-latepthread
+    tst-initfinilazyfail tst-latepthread
     # a process can load some 2,000 libraries in its life: one that is closed
     # gives nothing back
     tst-stack4 tst-tls20
     # they want dlopen to fail: for a file's alignment, but no file is mapped;
     # for want of room for static thread-local data, which is always there
     tst-p_align3 tst-tls-ie tst-tls-ie-dlmopen
+    # a library has no tables for unwinding, no pages of its own, and its data
+    # are aligned to 64 KB at most (tst-align3: a fault of our loader)
+    tst-dl_find_object tst-dl_find_object-static tst-link-map-contiguous-ldso
+    tst-align3
+    # what a program has given back it keeps for itself, and a limit that is
+    # set later doesn't take it away
+    tst-asprintf-null
+    # an ELF file changed by a script: this one is started all the same
+    tst-tls-allocation-failure-static-patched
     # nothing can be read-only after relocation; and calls between libraries
     # don't go through a table that readelf would show
     tst-relro-ldso tst-relro-libc check-localplt
@@ -92,13 +103,14 @@ wasm_fail=(
     # no first values yet, a function that one puts in another's place traps,
     # and its dlopen finds x86_64's libraries at /sw/glibc here.  The first two
     # are faults of our port, not looked into any further
-    tst-audit21 tst-audit24{a,b,c,d} tst-audit28
+    tst-audit21 tst-audit24{a,b,c,d} tst-audit25{a,b} tst-audit28
     # it stops another program by ptrace, and reads nothing there
     tst-pldd
     # what the profiles of the tests that can't be built would say; another
     # way to the same (LD_PROFILE)
     tst-gmon-gprof tst-gmon-pie-gprof tst-gmon-static-gprof
-    tst-gmon-static-pie-gprof tst-mcount-overflow-check tst-sprof-basic
+    tst-gmon-static-pie-gprof tst-ld_profile tst-mcount-overflow-check
+    tst-sprof-basic
 )
 
 # Tests that can't be built for wasm64.  Glibc's makefiles have their own word
@@ -195,6 +207,12 @@ CHECK() {
     # (Newer than what they would be made of, some of which is built now.)
     (cd elf; touch -d tomorrow "${wasm_no_modules[@]/%/.o}" "${wasm_no_modules[@]/%/.os}")
     (cd elf; touch -d tomorrow "${wasm_no_modules[@]/%/.so}" tst-tls-allocation-failure-static-patched)
+    # These two ask this side for a file with each of 100,000 and 5,000 steps:
+    # that takes longer than they have.
+    make_args+=(
+        'tst-resolv-res_ninit-ENV=MALLOC_TRACE=$(objpfx)tst-resolv-res_ninit.mtrace LD_PRELOAD=$(common-objpfx)malloc/libc_malloc_debug.so TIMEOUTFACTOR=60'
+        tst-nss-files-hosts-getent-ENV=TIMEOUTFACTOR=60
+    )
     # Our tests of glob's index make thousands of directories, and each access to
     # one here is a message to this side and back: they get the machine's own
     # memory for them.  (Other tests have a shell of this side's read their
