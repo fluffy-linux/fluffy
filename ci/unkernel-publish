@@ -41,7 +41,9 @@ build of one commit.
 
 Then ONE commit to the branch, its parent the head read first (a publish
 that raced another fails, and changes nothing), holding the new
-directory, the new unkernel/seed.json, and the deletes: every directory
+directory, the new unkernel/seed.json, at the dataset's top what ci/images
+holds (README.md: the licenses of what is published here and where its
+source is; and the licenses' texts), and the deletes: every directory
 older than RETAIN by its name's date, and anything else in unkernel/ but
 seed.json (the flat files of before 2026-12-18, seed-<sha256>.btrfs and
 the rest, the first time).  Then the branch's history squashed to that
@@ -108,6 +110,10 @@ STAMP = "%Y-%m-%dT%H%MZ"
 FILES = {"seed": "seed.btrfs", "template": "template.kwsparse.gz",
          "kernel": "vmlinux32.wasm", "kernel-smp": "vmlinux32-smp.wasm"}
 SDK = "sdk/"
+# What the dataset says of itself, at its top, whenever something is
+# published: which licenses the files are under, their texts, and where the
+# source is.
+ABOUT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "images")
 # The .gitattributes line that keeps every btrfs file in Xet.
 BTRFS = "*.btrfs filter=lfs diff=lfs merge=lfs -text"
 
@@ -223,6 +229,7 @@ def publish(src, api, repo, branch, now, top):
 
         ops = list(adds.values()) + [CommitOperationAdd(f"{top}/{name}/seed.json", path),
                                      CommitOperationAdd(f"{top}/seed.json", path)]
+        ops += [CommitOperationAdd(n, os.path.join(ABOUT, n)) for n in sorted(os.listdir(ABOUT))]
         ops += [CommitOperationDelete(f"{top}/{n}/" if isinstance(there[n], RepoFolder) else f"{top}/{n}") for n in old]
         attrs = (read(api, repo, head, ".gitattributes", tmp) or "").splitlines()
         lines = [line for line in attrs if not line.startswith(top + "/")]
