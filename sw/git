@@ -149,8 +149,24 @@ then
     CHECKS=(05 16 27 38 49)
     CHECK() {
         config_shell
-        # (The machine beside starts no program in a directory that is gone.)
-        export GIT_SKIP_TESTS=t2501.21
+        local skip=(
+            # In the machine beside, no program starts in a directory that is
+            # gone,
+            t2501.21
+            # one that is removed here is there for as long as a program of
+            # its own is in it,
+            t9210.9 't9210.1[67]'
+            # init is the parent of what a script of this machine starts,
+            't0213.[2-5]'
+            # a pipe that a program of this machine has only inherited is read
+            # for it after a second, and what was in it is lost,
+            t1800.57
+            # and a server is not found by this machine's perl.
+            t5570.25
+            # 4,100 calls one inside another
+            t6700.2
+        )
+        export GIT_SKIP_TESTS="${skip[*]}"
         GIT_UNZIP=nonexist setsid -w make -j$(nproc) test -k T="$(cd t && echo t[$1]*.sh)"
     }
 fi
