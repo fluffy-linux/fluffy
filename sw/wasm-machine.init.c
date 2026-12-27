@@ -404,7 +404,7 @@ static struct run *inherited (const char *first, uint32_t count, const char **va
 	struct { long handler, flags, restorer, mask; } old;
 	const uint64_t all = -1;
 	const char *end = first;
-	long pid = call (getpid), flags;
+	long pid = call (getpid), parent = call (getppid), flags;
 
 	must (call (getcwd, cwd, sizeof cwd), "its directory");
 	r.uid = call (geteuid);
@@ -424,6 +424,7 @@ static struct run *inherited (const char *first, uint32_t count, const char **va
 		for (uint32_t i = 0; i < n && r.file[n].same < 0; i++)
 			if (!call (kcmp, pid, pid, KCMP_FILE, r.file[i].number, fd))
 				r.file[n].same = i;
+		r.file[n].kept = !call (kcmp, pid, parent, KCMP_FILE, fd, fd);
 		r.file[n].flags = flags;
 		r.file[n].position = call (lseek, fd, 0, SEEK_CUR);
 		must (call (statx, fd, "", AT_EMPTY_PATH, 0x7ff, &s), "its open file");

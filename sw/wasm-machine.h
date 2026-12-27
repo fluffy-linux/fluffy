@@ -25,6 +25,9 @@ struct run {
 		int32_t same;
 		int64_t position;	/* or -1: it has none */
 		int32_t flags;	/* fcntl's */
+		/* To the host: its starter has it, too, by the same number, so
+		   the program may have it only by the way.  */
+		uint32_t kept;
 		/* To the host: what the machine knows the sandbox's file by; or
 		   CARRIED: the machine alone has it, a pipe perhaps, and its
 		   bytes go to and fro in frames.  */
