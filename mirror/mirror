@@ -8,6 +8,8 @@
 #   mirror sync REPO [UPSTREAM-URL]
 #                       sync one repository (UPSTREAM-URL instead of the
 #                       repository's properties: for testing)
+#   mirror keep REPO    a tag on each commit of the fork that our recipes
+#                       have named and no branch has any more (cmd_keep)
 #
 # Each repository's upstream git URL is its organization custom property
 # "upstream" ("URL of upstream Git repository, if any").  A repository
@@ -54,12 +56,13 @@
 # environment hook makes one per job, for the step's FLUFFY_MIRROR_REPO,
 # which dag sets: ci/mirror-hooks/), FLUFFY_MIRROR_ORG
 # (default fluffy-linux); for testing, FLUFFY_MIRROR_FORKS (where the
-# forks are, default https://github.com/<org>) and FLUFFY_MIRROR_RETRY_DELAY
-# (seconds before the first retry, default 30).
+# forks are, default https://github.com/<org>), FLUFFY_MIRROR_API (default
+# https://api.github.com) and FLUFFY_MIRROR_RETRY_DELAY (seconds before the
+# first retry, default 30).
 set -euo pipefail
 
 org=${FLUFFY_MIRROR_ORG:-fluffy-linux}
-api=https://api.github.com
+api=${FLUFFY_MIRROR_API:-https://api.github.com}
 # Never ask for a password: a fetch that needs one fails.
 export GIT_TERMINAL_PROMPT=0
 
@@ -104,11 +107,11 @@ tagged_by_us() {
     test "$email" = "$ours" || test "$email" = "$bot"
 }
 
-# github PATH: GET from GitHub's API with the token, read from its file on
-# stdin (never on the command line).
+# github PATH [CURL-ARG...]: GET from GitHub's API (or what the ARGs say)
+# with the token, read from its file on stdin (never on the command line).
 github() {
     printf 'header = "Authorization: Bearer %s"\n' "$(tr -d '[:space:]' < "$FLUFFY_MIRROR_TOKEN_FILE")" |
-        curl -fsS --retry 5 -K - -H 'Accept: application/vnd.github+json' "$api$1"
+        curl -fsS --retry 5 -K - -H 'Accept: application/vnd.github+json' "${@:2}" "$api$1"
 }
 
 # transient ERRORS: do git's error messages look like a network or server
@@ -183,7 +186,7 @@ print("\n".join(r["name"] for r in json.load(sys.stdin)["repositories"]
         fi
         printf '  - label: "%s"\n' "$r"
         printf '    key: "sync-%s"\n' "$(printf '%s' "$r" | tr -c 'A-Za-z0-9_-' '_')"
-        printf '    command: "./mirror/mirror sync %s"\n' "$r"
+        printf '    command: "./mirror/mirror keep %s && ./mirror/mirror sync %s"\n' "$r" "$r"
         # The token the job gets is for this fork alone.
         printf '    env:\n      FLUFFY_MIRROR_REPO: "%s"\n' "$r"
         printf '    agents:\n      queue: "mirror"\n'
@@ -609,6 +612,69 @@ cmd_sync() {
     echo "mirror: $repo: synced from $url"
 }
 
+# cmd_keep REPO: each commit of the fork that a recipe has named since the
+# first disk of ours that is public can still be had there.  Disks and
+# packages name it as their source, a disk for a year; but we amend and
+# rewrite our branches, and GitHub drops in time what no ref reaches.  So one
+# that no branch of ours has any more gets a tag, kept/<commit>, which the
+# fork's rulesets keep from then on.  (Once a day is enough: GitHub gives such
+# a commit by its name for some time.)
+#
+# What the recipes named: the lines with the fork's address in sw/ that came
+# or went since then, and those that stand.
+kept_since=2026-12-18
+cmd_keep() {
+    repo=$1
+    : "${FLUFFY_MIRROR_TOKEN_FILE:?}"
+    fork="${FLUFFY_MIRROR_FORKS:-https://github.com/$org}/$repo.git"
+    local named forkrefs sha commit branches branch status
+    named=$({ git log -p --since="$kept_since" --format= -- sw; git grep -h "/$repo\.git" HEAD -- sw || true; } |
+        sed -nE "s|^.*\b([0-9a-f]{40}) +(ARCHIVES\[1\]=)?https://github\.com/$org/$repo\.git.*|\1|p" | sort -u)
+    if test -z "$named"
+    then
+        return 0
+    fi
+    if ! forkrefs=$(retry 3 refs "$fork" "${auth[@]}")
+    then
+        fatal "$repo: listing the fork failed"
+    fi
+    for sha in $named
+    do
+        # A branch's or a tag's own commit, or one kept already.
+        if grep -q "^$sha" <<< "$forkrefs"
+        then
+            continue
+        fi
+        # (One that was only tried on a PC never was on the fork.)
+        if ! commit=$(github "/repos/$org/$repo/git/commits/$sha")
+        then
+            warn "gone" "named by a recipe, and not on the fork" "$sha"
+            continue
+        fi
+        # One of ours is on our branches, or on none; upstream's, on any.
+        branches=$(awk '$2 ~ /^refs\/heads\/fluffy\// {print substr($2, 12)}' <<< "$forkrefs")
+        if ! grep -q "\"email\": *\"$ours\"" <<< "$commit"
+        then
+            branches+=$'\n'$(awk '$2 ~ /^refs\/heads\// && $2 !~ /^refs\/heads\/fluffy\// {print substr($2, 12)}' <<< "$forkrefs")
+        fi
+        status=
+        for branch in $branches
+        do
+            status=$(github "/repos/$org/$repo/compare/$sha...$branch?per_page=1" |
+                python3 -I -c 'import json, sys; print(json.load(sys.stdin)["status"])')
+            if test "$status" = ahead
+            then
+                break
+            fi
+        done
+        if test "$status" != ahead
+        then
+            github "/repos/$org/$repo/git/refs" -d "{\"ref\": \"refs/tags/kept/$sha\", \"sha\": \"$sha\"}" > /dev/null
+            log "mirror: $repo: kept $sha, which no branch has any more"
+        fi
+    done
+}
+
 case "${1:-}" in
     dag)
         cmd_dag
@@ -620,7 +686,14 @@ case "${1:-}" in
         fi
         cmd_sync "$2" "${3:-}"
         ;;
+    keep)
+        if test $# -ne 2
+        then
+            fatal "usage: $0 keep REPO"
+        fi
+        cmd_keep "$2"
+        ;;
     *)
-        fatal "usage: $0 dag | sync REPO"
+        fatal "usage: $0 dag | sync REPO | keep REPO"
         ;;
 esac
