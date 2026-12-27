@@ -1556,6 +1556,76 @@ static void end_back (struct back *b)
 	free (b);
 }
 
+/* The parent of the process PID, by system calls alone.  */
+static int parent (int pid)
+{
+	char text[400], *s;
+	int fd;
+
+	snprintf (text, sizeof text, "/proc/%d/stat", pid);
+	if ((fd = open (text, O_RDONLY | O_CLOEXEC)) < 0)
+		return 0;
+	ssize_t n = read (fd, text, sizeof text - 1);
+	close (fd);
+	text[n > 0 ? n : 0] = 0;
+	/* (Its number, its name in parentheses, a letter for its state.)  */
+	return (s = strrchr (text, ')')) ? atoi (s + 4) : 0;
+}
+
+/* A signal for us comes mostly from a program that we have started for one of
+   the machine's: it takes us for its parent, and says kill $PPID.  So who has
+   sent it is looked up at once, with its parents: a moment later it may be
+   gone.  */
+struct sent { int signal, from[8]; };
+static struct { ready *ready; int in, out; } sent;
+
+static void take_note (int signal, siginfo_t *i, void *context)
+{
+	struct sent s = { signal, { i->si_pid } };
+	int saved = errno;
+
+	(void) context;
+	for (int k = 1; k < 8 && s.from[k - 1] > 1; k++)
+		s.from[k] = parent (s.from[k - 1]);
+	if (write (sent.in, &s, sizeof s)) {}
+	errno = saved;
+}
+
+/* And here it goes to the one in the machine that started that program.  From
+   anybody else it is for us.  */
+static void hand_on (void *whose)
+{
+	struct sent s;
+
+	(void) whose;
+	if (read (sent.out, &s, sizeof s) != sizeof s)
+		return;
+	for (struct back *b = backs; b; b = b->next)
+		for (int k = 0; k < 8; k++)
+			if (b->pid > 0 && !b->ended && s.from[k] == b->pid) {
+				send_frame (b, SIGNAL, s.signal, NULL, 0);
+				return;
+			}
+	signal (s.signal, SIG_DFL);
+	raise (s.signal);
+}
+
+static void listen_to_signals (void)
+{
+	const int signals[] = { SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGALRM, SIGUSR1, SIGUSR2 };
+	struct sigaction a = { .sa_sigaction = take_note, .sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK };
+	int p[2];
+
+	if (pipe2 (p, O_CLOEXEC | O_NONBLOCK))
+		return;
+	sent.ready = hand_on;
+	sent.out = p[0];
+	sent.in = p[1];
+	watch (sent.out, EPOLLIN, &sent);
+	for (size_t i = 0; i < sizeof signals / sizeof *signals; i++)
+		sigaction (signals[i], &a, NULL);
+}
+
 /* What the machine sends on the connection TO; nothing: it is closed.  */
 static void take_back (uint32_t to, const uint8_t *data, size_t size)
 {
@@ -1662,6 +1732,7 @@ static napi_value attach (napi_env e, napi_callback_info info)
 	moments.fd = timerfd_create (CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	watch (starters.fd, EPOLLIN, &starters);
 	watch (moments.fd, EPOLLIN, &moments);
+	listen_to_signals ();
 	napi_get_uv_event_loop (env, &loop);
 	uv_poll_init (loop, &p, epoll);
 	uv_poll_start (&p, UV_READABLE, event);

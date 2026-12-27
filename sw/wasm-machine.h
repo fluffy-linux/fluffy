@@ -40,7 +40,8 @@ struct run {
      TAKEN: they are in their place, and the next may come; from the host also
         first of all, when somebody there waits for stream I.
      OVER: nothing more comes on stream I, or nobody takes more.
-     SIGNAL: number I, for the program.
+     SIGNAL: number I, for the program; from the host: for the one that started
+        it, from a program that says kill $PPID.
      ENDED: the program has, and what it wrote has come; a struct ended
         follows.  */
 struct frame { uint32_t what, i, size; };

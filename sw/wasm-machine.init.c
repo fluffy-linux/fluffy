@@ -34,7 +34,7 @@ enum {
 	SYS_kill = 129, SYS_rt_sigaction = 134, SYS_rt_sigprocmask = 135,
 	SYS_reboot = 142, SYS_setresuid = 147, SYS_setresgid = 149,
 	SYS_setsid = 157, SYS_setgroups = 159,
-	SYS_umask = 166, SYS_getpid = 172, SYS_geteuid = 175,
+	SYS_umask = 166, SYS_getpid = 172, SYS_getppid = 173, SYS_geteuid = 175,
 	SYS_getegid = 177, SYS_socket = 198, SYS_connect = 203,
 	SYS_shutdown = 210, SYS_clone = 220, SYS_execve = 221, SYS_mmap = 222,
 	SYS_wait4 = 260, SYS_prlimit64 = 261, SYS_kcmp = 272, SYS_statx = 291,
@@ -598,6 +598,8 @@ static void bring_back (const char *first, uint32_t count, const char **variable
 			s->waits = false;
 		else if (f.what == OVER)
 			end_stream (r, streams, f.i);
+		else if (f.what == SIGNAL)
+			call (kill, call (getppid), f.i);
 		else if (f.what == ENDED) {
 			read_all (last[0].fd, &e, sizeof e);
 			end_as (r, streams, &e);
