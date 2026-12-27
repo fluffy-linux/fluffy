@@ -99,6 +99,15 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
+if test "$HOSTTYPE" = wasm64
+then
+    # What the tests start in the machine.
+    for n in bash coreutils diffutils findutils gawk grep gzip sed tar
+    do
+        TOOLS=("${TOOLS[@]/%$n/}")
+    done
+fi
+
 source config_shell.common
 source drop.common
 source lang.common
@@ -160,6 +169,23 @@ MAKE() {
 CHECK() {
     config_shell
     make -j$(nproc) check-programs
+    if test "$HOSTTYPE" = wasm64
+    then
+        # A pipe has sixteen pages of the kernel's, which are smaller there than
+        # a program's.
+        sed -i 's/^DEFAULT_PIPE_SIZE=.*/DEFAULT_PIPE_SIZE=65536/' tests/ts/pipesz/pipesz
+        # The processes, files and locks that they look at are the machine's:
+        # so they run there, from their shell on and in its own memory.  (lsfd
+        # finds what a process waits for only where its memory has pages.)
+        tar -cf /tmp/util-linux.tar --exclude=./po --exclude=./po-man --exclude='*.o' .
+        /sysroot/sw/bash/bin/bash -ec '
+            mkdir /dev/shm/util-linux
+            cd /dev/shm/util-linux
+            tar -xf /tmp/util-linux.tar
+            bash ./tests/run.sh --nonroot --exclude=lsfd/mkfds-multiplexing
+        '
+        return
+    fi
     bash ./tests/run.sh --nonroot
 }
 
