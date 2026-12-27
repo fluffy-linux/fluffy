@@ -76,8 +76,17 @@ wasm_fail=(
     # a shell says its number: a program of the PC, which has another one there
     # than the machine knows it by (sw/wasm-machine)
     tst-exec5 tst-spawn3 tst-spawn3-pidfd
-    # a fault by a write to address 0, which is memory like any other
-    tst-cleanup2
+    # a fault by a write to address 0, or behind a stack: all is memory like
+    # any other
+    tst-cleanup2 tst-guard1
+    # vfork is fork: the parent doesn't see what the child writes
+    tst-fswc-vfork
+    # the kernel keeps no user of a login (/proc/self/loginuid)
+    tst-nss-malloc-failure-getlogin_r
+    # a fault of glibc's, on every machine: with too many arguments
+    # __libc_message writes behind its array, and clang takes that for
+    # impossible
+    tst-libc-message
     # what the profiles of the tests that can't be built would say; another
     # way to the same (LD_PROFILE)
     tst-gmon-gprof tst-gmon-pie-gprof tst-gmon-static-gprof
@@ -114,9 +123,10 @@ wasm_unsupported=(
     # the names of stdio's tables, for programs from before glibc hid them: our
     # port doesn't have them (_IO_wfile_jumps; symbol-hacks.h)
     tst-vtables-interposed
-    # (this one could be built, but waits for ever, for processes that it shares
+    # (these could be built, but wait for ever, for processes that they share
     # memory with)
     tst-mallocfork2{,-malloc-check,-malloc-hugetlb1,-malloc-hugetlb2,-malloc-largetcache}
+    tst-pututxline-cache
     # in C++
     bug-atexit3 test-assert-c++-variadic tst-assert-c++ tst-assert-g++
     tst-cancel24 tst-cancel24-static tst-minstack-throw tst-once5
@@ -177,12 +187,11 @@ CHECK() {
     # (Newer than what they would be made of, some of which is built now.)
     (cd elf; touch -d tomorrow "${wasm_no_modules[@]/%/.o}" "${wasm_no_modules[@]/%/.os}")
     (cd elf; touch -d tomorrow "${wasm_no_modules[@]/%/.so}" tst-tls-allocation-failure-static-patched)
-    # The tests' temporary files are the machine's own, in memory: each access
-    # to one here is a message to this side and back.  (tst-fswc-oracle makes
-    # thousands of directories.  Tests in a container have no such directory
-    # but this one.)
-    mkdir -p testroot.pristine/dev/shm
-    make_args+=("test-wrapper-env=env TMPDIR=/dev/shm" "test-wrapper-env-only=env -i TMPDIR=/dev/shm")
+    # Our tests of glob's index make thousands of directories, and each access to
+    # one here is a message to this side and back: they get the machine's own
+    # memory for them.  (Other tests have a shell of this side's read their
+    # files.)
+    make_args+=(tst-fswc-oracle{,-static}-ENV=TMPDIR=/dev/shm)
     # Long doubles are printed by one code for all twelve functions like
     # printf, and each test of them prints 21,000, of up to 4,933 digits:
     # printf's own six take some twenty minutes, all seventy-two more hours
