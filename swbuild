@@ -2375,6 +2375,14 @@ package_image() {
     done
     # Out of the sources, which clear_work removes.
     cd "$work_dir"
+    # The compile caches know a compiler by its image (ccache_key): with
+    # another, all of the world is compiled again.  So these keep theirs, with
+    # the notices at the top of their sources alone, until something else
+    # changes them: then this goes.
+    if [[ "$pkg" == @(@(binutils|gcc)?(-pass?)|llvm) ]]
+    then
+        rm -f "$work_dir"/notices/{NOTICES,SOURCE}
+    fi
     (
         umask 022
         for dir in "${dirs[@]}"

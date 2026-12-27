@@ -1425,6 +1425,7 @@ Nothing is built for arm64 any more. The user, 2026-12-26: "Let's replace arm64 
 - **What isn't in a package's own source** its recipe adds, in `licenses/<package>/`, as the language packs have it: `sw/notices.common`. The C library's for a static program (`static_notices`: the LGPL wants its text, a word that the library is in there, and a way to link it with another), Rust's and Zig's standard libraries' for what they make (`rust_notices`, `zig_notices`), and the notices at the heads of the sources where a project has no licence file (`header_notices`: libdrm).
 - **Our own packages** (swctl, libfluffy, swmount, swbuild, core-services, wasm-machine, wasm-toolchain, unkernel-system) name `LICENSE` in ARCHIVES, as any other file of the checkout, and the rule takes it.
 - **Two licences want more of a changed program:** Vim's, that it says so and by whom (`--with-modified-by`), and Python's, a summary of the changes (`/sw/python/CHANGES`, kept by its recipe).
+- **Not yet: gcc, binutils and llvm** (and their passes), whose images are the compile caches' key ("A compile cache beside each package's image"): with NOTICES and SOURCE in them, everything would be compiled again once. They have the notices at the top of their sources, as before, and wasm-toolchain, our own compiler scripts, no LICENSE. Whoever changes one of them next takes the exception out of swbuild's `package_image`.
 
 ### World manifests and the cache's garbage collector (2026-11-29)
 
