@@ -34,6 +34,10 @@ source drop.common
 
 MAKE() {
     config_shell
+    # Its header leaves out what works on files where __wasm__ is defined,
+    # as if that said that there is no Linux.
+    sed -i 's/!defined(__wasm__)/(defined(__linux__) || &)/' include/fmt/os.h
+    grep -q 'defined(__linux__) || !defined(__wasm__)' include/fmt/os.h
     cmake -S . -B build -G Ninja \
         -D CMAKE_BUILD_TYPE=Release \
         -D CMAKE_INSTALL_PREFIX=/sw/fmt \
