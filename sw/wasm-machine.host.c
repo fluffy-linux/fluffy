@@ -86,6 +86,7 @@ static uint32_t last_id;
 struct file {
 	int path, io;			/* O_PATH; -1 */
 	int64_t next_byte;		/* next_byte (), below */
+	int64_t told;			/* how large it is, as the machine last heard */
 	bool fifo;			/* others are at its other end */
 	uint32_t start, index;		/* START's file INDEX (0: none) */
 	/* Or an extended attribute's value, SIZE bytes: read, or to be written
@@ -608,6 +609,7 @@ static int get_attributes (struct file *f)
 	struct stat s;
 
 	fstat (f->path, &s);
+	f->told = s.st_size;
 	put (0x7ff, 8);
 	put_qid (&s);
 	put (is_fifo (f, &s) ? S_IFIFO | (s.st_mode & 07777) : s.st_mode, 4);
@@ -741,7 +743,12 @@ static int write_file (uint8_t type, uint16_t tag, uint32_t n, struct file *f)
 		return -EBADF;
 	if (f->fifo)
 		return fifo (type, tag, n, f->io, 0, in, count);
-	if (*next_byte (f) == offset || fcntl (f->io, F_GETFL) & O_APPEND) {
+	if (*next_byte (f) == offset || offset == f->told || fcntl (f->io, F_GETFL) & O_APPEND) {
+		/* (Where the file ends, as the machine has just heard: with
+		   O_APPEND its kernel asks before each write.  Somebody may have
+		   written since: to the end it is then as well.)  */
+		if (*next_byte (f) != offset)
+			lseek (f->io, 0, SEEK_END);
 		k = write (f->io, in, count);
 		if (k > 0)
 			*next_byte (f) = offset + k;
