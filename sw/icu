@@ -76,6 +76,17 @@ MAKE() {
 CHECK() {
     config_shell
     cd icu4c/source
+    if test "$HOSTTYPE" = wasm64
+    then
+        # A cross build's makefiles start its own programs, too, with the
+        # libraries of the tools for the machine that builds.
+        export WASM_LD_LIBRARY_PATH=$PWD/lib:$PWD/stubdata:$PWD/tools/ctestfw
+        # The tests open the data's files some 100,000 times, each of which
+        # the machine beside the build asks this one for: all in one file.
+        LD_LIBRARY_PATH=host/lib:host/stubdata host/bin/icupkg -tl -s data/out/build/icudt${VERSION%.*}l \
+            -a data/out/tmp/icudata.lst new icudt${VERSION%.*}l.dat
+        export ICU_DATA=../..
+    fi
     make -j$(nproc) check
 }
 
