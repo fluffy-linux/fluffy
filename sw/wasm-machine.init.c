@@ -33,7 +33,7 @@ enum {
 	SYS_ppoll = 73, SYS_signalfd4 = 74, SYS_exit_group = 94,
 	SYS_kill = 129, SYS_rt_sigaction = 134, SYS_rt_sigprocmask = 135,
 	SYS_reboot = 142, SYS_setresuid = 147, SYS_setresgid = 149,
-	SYS_setsid = 157, SYS_setgroups = 159, SYS_sethostname = 161,
+	SYS_setsid = 157, SYS_setgroups = 159,
 	SYS_umask = 166, SYS_getpid = 172, SYS_geteuid = 175,
 	SYS_getegid = 177, SYS_socket = 198, SYS_connect = 203,
 	SYS_shutdown = 210, SYS_clone = 220, SYS_execve = 221, SYS_mmap = 222,
@@ -268,7 +268,6 @@ static void make_machine (void)
 	must (call (write, s, "4194304", 7), "process numbers");
 	call (close, s);
 	number_last (3000000);
-	call (sethostname, "localhost", 9);
 	struct { char name[16]; short flags; char rest[22]; } lo = { "lo", IFF_UP, "" };
 	s = call (socket, AF_INET, SOCK_DGRAM, 0);
 	call (ioctl, s, SIOCSIFFLAGS, &lo);
