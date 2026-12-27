@@ -61,6 +61,7 @@ then
         glibc
         linux-headers
         python
+        sed
     )
 fi
 
@@ -88,6 +89,13 @@ relay_by_c() {
 # writes lib/wland.wasm.  The target named: with none, Zig makes a binary
 # for the CPU it runs on.
 MAKE() {
+    if test "$HOSTTYPE" = wasm64
+    then
+        # With the C library, whose are then the program's start and its
+        # threads: Zig's own are arm64's instructions.
+        sed -i '/^fn serverModule/,/^}/s/^        \.strip = strip,$/&\n        .link_libc = true,/' build.zig
+        [[ "$(< build.zig)" == *link_libc* ]]
+    fi
     zig_build -Dhttp=false -Dsession=false
     if test "$HOSTTYPE" = wasm64
     then
