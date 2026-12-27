@@ -1451,7 +1451,11 @@ ccache_said() {
 # they run (compiler_check=string:, ccache_key); their type other than
 # gcc (as gcc, ccache adds -fdiagnostics-urls=always, which gcc records
 # in DW_AT_producer: another image); no size limit (the cache holds one
-# package's compiles, and the step keeps only this build's).  A phase
+# package's compiles, and the step keeps only this build's).  Each source
+# is preprocessed again (CCACHE_NODIRECT): ccache can know it by the files
+# it was made of the last time instead, but then doesn't see a new header
+# that now comes before one of them, and gives the old object without a
+# word (so CI had a glibc without a repair that was such a header).  A phase
 # with no compiler has an empty CCACHE_PATH and never runs ccache.  Best
 # effort: a key that can't be worked out turns the cache off for the
 # phase (this is its subshell, lockdown_exec), said once.
@@ -1487,7 +1491,7 @@ ccache_env() {
         log "swbuild: make: the compile cache keyed on: ${key:-no compiler}"
     fi
     export CCACHE_PATH="$path" CCACHE_DIR="$ccache_dir" CCACHE_COMPILERCHECK="string:$key" \
-        CCACHE_COMPILERTYPE=other CCACHE_MAXSIZE=0
+        CCACHE_COMPILERTYPE=other CCACHE_MAXSIZE=0 CCACHE_NODIRECT=1
     if test -n "$SWBUILD"
     then
         export CCACHE_PREFIX=/sw/.build/ccache/ccache-name CCACHE_PREFIX_CPP=/sw/.build/ccache/ccache-name
