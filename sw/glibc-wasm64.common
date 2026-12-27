@@ -34,11 +34,60 @@ wasm_fail=(
     basic-test test-ldouble-modf
     # clang's own <tgmath.h>
     test-tgmath test-tgmath2
+    # what the profiles of the tests that can't be built would say
+    tst-gmon-gprof tst-gmon-pie-gprof tst-gmon-static-gprof
+    tst-gmon-static-pie-gprof tst-mcount-overflow-check
+    # our port has no list of this library's symbols to compare with
+    check-abi-libthread_db
+)
+
+# Tests that can't be built for wasm64.  Glibc's makefiles have their own word
+# for them, tests-unsupported, and what they add to it themselves has to be
+# here as well, since ours takes its place: the tests in C++ (configure has no
+# C++ compiler: sw/wasm-toolchain.config.site).
+wasm_unsupported=(
+    # directives of ELF's assembler (.protected, .previous, notes), linker
+    # scripts, an ELF header changed by hand
+    tst-absolute-sym tst-absolute-zero tst-big-note tst-p_align1
+    tst-p_align2 tst-protected1a tst-protected1b tst-ro-dynamic
+    tst-thp-align tst-unique1 tst-unique2 vismain
+    # a library that is told of each call, with the registers that the
+    # processor passes: our port has none to tell of (tst-audit.h)
+    tst-audit1 tst-audit13 tst-audit2 tst-audit8 tst-dlopen-tlsreinit3
+    tst-dlopen-tlsreinit4 tst-rtld-no-malloc-audit
+    tst-rtld-no-malloc-preload
+    # _Unwind_Backtrace: a program can't look at its own stack
+    tst-unwind-ctor tst-unwind-main tst-unwind-thread
+    # profiles by address, up to where the code ends (etext): functions have
+    # numbers here
+    tst-gmon tst-gmon-pie tst-gmon-static tst-gmon-static-pie tst-mcleanup
+    tst-mcount-overflow
+    # names of one version each (.symver), which the linker doesn't find: not
+    # looked into yet
+    tst-hash-collision3
+    # libc.so has no _IO_wfile_jumps as on other machines: not looked into yet
+    tst-vtables-interposed
+    # a function in a function, which only gcc has: a test of our own
+    tst-glob-bz30635
+    # in C++
+    bug-atexit3 test-assert-c++-variadic tst-assert-c++ tst-assert-g++
+    tst-cancel24 tst-cancel24-static tst-minstack-throw tst-once5
+    tst-quick_exit tst-thread-exit-clobber tst-thread-quick_exit
+    tst-thread_local1 '$(tests-cc-def-chk)' '$(tests-cc-time64-chk)'
+)
+
+# The libraries that some of them would load: make takes these empty files for
+# them, or it would try to build them for the lists of all such libraries.
+wasm_no_modules=(
+    tst-absolute-sym-lib tst-absolute-zero-lib tst-audit13mod1 tst-auditmod1
+    tst-big-note-lib tst-p_alignmod1 tst-p_alignmod2 tst-protected1moda
+    tst-protected1modb tst-ro-dynamic-mod tst-thp-size-mod tst-unique1mod1
+    tst-unique1mod2 tst-unique2mod1 tst-unique2mod2 vismod1 vismod2 vismod3
 )
 
 CHECK() {
     config_shell
-    local subdirs="$1" d i n size
+    local subdirs="$1" d i n size f
     local -a early=() pieces=() make_args
     cd build
     for d in "${CHECKS[@]}"
@@ -71,15 +120,36 @@ CHECK() {
         rt) subdirs='$(filter rt,$(subdirs))' ;;
     esac
     # (glibc's makefiles run no test of a cross build; here they can.)
-    make_args=(run-built-tests=yes)
+    make_args=(run-built-tests=yes "tests-unsupported=${wasm_unsupported[*]}")
     for d in "${wasm_fail[@]}"
     do
         make_args+=("test-xfail-$d=yes")
     done
+    # (Newer than what they would be made of, some of which is built now.)
+    : > ../nptl_db/libthread_db.abilist
+    (cd elf; touch -d tomorrow "${wasm_no_modules[@]/%/.os}" "${wasm_no_modules[@]/%/.so}")
     # Long doubles are printed by one code for all twelve functions like
     # printf, and each test of them prints 21,000, of up to 4,933 digits:
     # printf's own six take some twenty minutes, all seventy-two more hours
     # than a check has.
     make_args+=("fmt-xprintf-stems=$(echo tst-printf-format-{{p,as,d,f,s,sn,v,vas,vd,vf,vs,vsn}-double,p-ldouble}-{E,e,F,f,G,g})")
-    check_subdirs "$subdirs" "${make_args[@]}"
+    # A piece says all that is wrong in it, not the first alone: what can be
+    # built is built, in parallel, and then run (make check would run nothing
+    # after an error).
+    make -k -j$(nproc) tests "test-subdirs=$subdirs" "${make_args[@]}" \
+        run-built-tests=no tests-summary=no || true
+    if ! check_subdirs "$subdirs" "${make_args[@]}" -k check-twopass=
+    then
+        # (After an error there is no list of the results to go by.)
+        if ! test -f tests.sum
+        then
+            grep -rhE --include='*.test-result' '^(FAIL|XPASS|ERROR):' . | sort
+            for f in $(grep -rlE --include='*.test-result' '^(FAIL|ERROR):' .)
+            do
+                echo "=== ${f%.test-result}.out ==="
+                tail -n 200 "${f%.test-result}.out" || true
+            done
+        fi
+        return 1
+    fi
 }
