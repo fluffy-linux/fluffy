@@ -1901,26 +1901,90 @@ image_exec() (
     "$@"
 )
 
-# install_notices SRC DEST: SRC's top-level licence and notice files
-# (COPYING, LICENSE, LICENCE, COPYRIGHT, NOTICE, AUTHORS, README, with any
-# suffix; libyaml's License, git's LGPL-2.1) and a directory of licences
-# (curl's LICENSES, CMake's Licenses, Mesa's licenses) into the package's
-# root, DEST, unless the recipe installed one of that name.  Part of the
-# image format: swbuild's step, not the recipe's.
-install_notices() {
-    local f n
-    for f in "$1"/{COPYING,LICENSE,LICENCE,License,LGPL,COPYRIGHT,NOTICE,AUTHORS,README}* "$1"/licenses
+# How a licence's or a notice's file is called, in any case: COPYING.LIB,
+# LICENSE-MIT, tcl's license.terms, libxml2's Copyright, perl's Artistic,
+# dboolhuff.LICENSE.
+notice_names='(copying|licen[cs]e|copyright|notice|patents|[al]?gpl|artistic|third.?party)[^/]*|([^/]*licen[cs]es?|legal|ofl)(\.[^/]*)?'
+
+# gather_notices TOP: the licences and notices of the sources, into
+# $work_dir/notices, for install_notices:
+# - those at the top of the package's source, TOP, as they are, with its
+#   AUTHORS, CREDITS and README and a directory of licences (curl's
+#   LICENSES);
+# - NOTICES, one file with all others, from below TOP and from the sources
+#   beside it, each text once, after the names of the files that have it:
+#   the licences of the code that a source brings along (vendored crates,
+#   CMake's Utilities), and those that a project keeps further down (acl's
+#   doc/COPYING, util-linux's Documentation/licenses).  And what each
+#   vendored crate's Cargo.toml says of it: some have no other notice.
+#   Not from the tests, which no package has, nor a program's or a manual's
+#   source (license.c, gpl.texi) or a picture.
+# It is what the sources say: of what they bring along, a build may leave
+# something out.  In PREPARE, before MAKE adds its own files to them.
+gather_notices() {
+    local f n sum path
+    local -A at=()
+    local -a sums=()
+    mkdir "$work_dir/notices"
+    for f in "$1"/*
     do
         n="${f##*/}"
-        if ! test -f "$f" && ! { test "${n,,}" = licenses && test -d "$f"; }
+        if { test -f "$f" && [[ "${n,,}" =~ ^($notice_names|(authors|credits|readme).*)$ ]]; } ||
+            { test -d "$f" && [[ "${n,,}" == licen[cs]es ]]; }
+        then
+            cp -rL -- "$f" "$work_dir/notices/$n"
+        fi
+    done
+    # (A text that is at the top isn't said again.)
+    while IFS= read -r -d '' f
+    do
+        at["${f:0:64}"]=top
+    done < <(find "$work_dir/notices" -type f -print0 | xargs -0 -r sha256sum -z --)
+    while IFS= read -r -d '' f
+    do
+        sum="${f:0:64}" path="${f:66}"
+        if test "${at[$sum]:-}" == top
         then
             continue
         fi
-        if ! test -e "$2/$n" && ! test -L "$2/$n"
+        if ! test -v "at[$sum]"
         then
-            cp -rL -- "$f" "$2/$n"
+            sums+=("$sum")
         fi
-    done
+        at["$sum"]+="==> $path"$'\n'
+    done < <(
+        cd "$work_dir/src"
+        find . -mindepth 2 -regextype posix-extended \
+            -type d -iregex '.*/(tests?|testsuite|t)' -prune -o \
+            -type f \( -regex '.*/vendor/[^/]+/Cargo\.toml' -o \
+                -iregex ".*/(licen[cs]es/.*|$notice_names)" \
+                ! -iregex '.*\.(c|h|t|py|pm|rs|sh|texi|png)' \) -printf '%P\0' |
+            LC_ALL=C sort -z | xargs -0 -r sha256sum -z --
+    )
+    if (( ${#sums[@]} == 0 ))
+    then
+        return 0
+    fi
+    for sum in "${sums[@]}"
+    do
+        path="${at[$sum]%%$'\n'*}"
+        path="$work_dir/src/${path#==> }"
+        echo "${at[$sum]}"
+        if [[ "$path" == */Cargo.toml ]]
+        then
+            awk '/^\[package\]$/, /^$/' "$path"
+        else
+            cat -- "$path"
+            echo
+        fi
+    done > "$work_dir/notices/NOTICES"
+}
+
+# install_notices DEST: what gather_notices found, into the package's root,
+# DEST, beside what the recipe installed there, which stays.  Part of the
+# image format: swbuild's step, not the recipe's.
+install_notices() {
+    cp -r --update=none -- "$work_dir/notices/." "$1"
 }
 
 lockdown() {
@@ -1961,7 +2025,7 @@ run_checks() {
 # directories only root may remove.
 clear_work() (
     as_root
-    rm -rf "$work_dir"/{src,installed,parts,test-results,test-work}
+    rm -rf "$work_dir"/{src,notices,installed,parts,test-results,test-work}
 )
 
 # How swbuild makes an erofs image (mkfs.erofs), the same everywhere:
@@ -2211,7 +2275,7 @@ place_archive() {
 }
 
 # fetch_sources (PREPARE): the archives fetched and placed under
-# $work_dir/src.
+# $work_dir/src, and their notices gathered.
 fetch_sources() {
     local i t
     clock t
@@ -2237,6 +2301,9 @@ fetch_sources() {
             place_archive "$i"
         done
         took_step "$t" "sources unpacked" "${#arc_url[@]} archives"
+        clock t
+        gather_notices "$src_dir"
+        took_step "$t" "notices gathered"
     )
 }
 
@@ -2259,10 +2326,9 @@ make_tree() {
 # package_image (PACKAGE): for the package and each part, the notices
 # added and duplicates linked, the image made; then their lines
 # registered, together.  install_notices and link_duplicates run as the
-# build user, whose INSTALL left the tree, with swbuild's tools: as root
-# install_notices would follow a source's symlink to a file only root
-# may read; and in make_images' sandbox the tree is read-only (/ is, and
-# the work directory is on /'s file system, as on CI's runners).  (The
+# build user, whose INSTALL left the tree, with swbuild's tools: in
+# make_images' sandbox the tree is read-only (/ is, and the work directory
+# is on /'s file system, as on CI's runners).  (The
 # notices go into every image, a part's too: each is a package, shipped
 # on its own.)
 package_image() {
@@ -2278,10 +2344,7 @@ package_image() {
         umask 022
         for dir in "${dirs[@]}"
         do
-            if test -n "${arc_into[0]:-}"
-            then
-                install_notices "$src_dir" "$dir"
-            fi
+            install_notices "$dir"
             link_duplicates "$dir"
         done
     )
@@ -2418,9 +2481,10 @@ build_single_pkg() {
 # The image format: what swbuild itself puts into or leaves out of every
 # image (2: no documentation; 3: licence and notice files; 4: nothing
 # left out, the documentation the recipe's to delete, drop.common; 5:
-# erofs, not squashfs: make_images).  It is in every recipe checksum, so
-# raising it rebuilds every package.
-fluffy_image_format=5
+# erofs, not squashfs: make_images; 6: every licence and notice in the
+# sources, NOTICES).  It is in every recipe checksum, so raising it
+# rebuilds every package.
+fluffy_image_format=6
 
 # format_recipe_mime PKG: the recipe manifest, whose sha256 is PKG's
 # recipe checksum: a MIME multipart of the recipe, the sha256s of the files
