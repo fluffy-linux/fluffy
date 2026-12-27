@@ -139,13 +139,23 @@ MAKE() {
 
 CHECK() {
     config_shell
+    local -a lib=()
     if test "$HOSTTYPE" = wasm64
     then
         # Not System V's shared memory and gdbm's mapped file, of which each
         # process has a copy there; nor ways to round: it has one.
         export TEST_ARGS='-nre=/(ipcsysv|shm|iv_const).t|GDBM_File/t/opt.t'
+        # Nor a terminal, nor whether two programs see one /dev: that program
+        # of this PC, and those of the machine beside, have one each.
+        export PERL_SKIP_TTY_TEST=1
+        sed -i 's,\$LS /dev 2,$LS /none 2,' t/op/stat.t
+        # The build for this PC's tools is no part of what the tests look at.
+        mv host /tmp/host
+        ln -s /tmp/host host
+        # (Its libperl.so is for the world's programs alone.)
+        lib=(LDLIBPTH="WASM_LD_PRELOAD=$PWD/libperl.so WASM_LD_LIBRARY_PATH=$PWD")
     fi
-    TEST_JOBS=$(nproc) make -j$(nproc) test_harness
+    TEST_JOBS=$(nproc) make -j$(nproc) test_harness "${lib[@]}"
 }
 
 INSTALL() {
