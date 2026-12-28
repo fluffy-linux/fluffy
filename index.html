@@ -903,6 +903,7 @@ new ResizeObserver(() => {
 const pieces = new Set();
 const kernelBytes = new Set();
 let loading = null; // the boot's diskLoad
+let making = false; // programs are made ready: the ring is theirs (below)
 const ringShown = (on) => {
 	ring.classList.remove("done");
 	ring.toggleAttribute("hidden", !on);
@@ -946,6 +947,7 @@ function diskLoad(pin) {
 		const r = before && (all - before.all) / ((now - before.at) / 1000);
 		if (before) rate = rate ? rate * 0.8 + r * 0.2 : r;
 		before = { at: now, all };
+		if (making) return; // (the ring is the programs', a moment)
 		const K = 100 * km.size / total, k = 100 * kgot / total, d = 100 * got / total, pct = k + d;
 		ring.querySelector(".kfill").setAttribute("stroke-dasharray", `${k} 100`);
 		ring.querySelector(".fill").setAttribute("stroke-dasharray", `0 ${K} ${d} 100`);
@@ -982,7 +984,7 @@ function diskLoad(pin) {
 			if (!whole()) return;
 			clearInterval(tick);
 			show();
-			ringDone();
+			if (!making) ringDone();
 		}, 1000);
 	};
 	const run = async () => {
@@ -1004,6 +1006,13 @@ function diskLoad(pin) {
 	};
 	const load = {
 		started: false,
+		whole,
+		show,
+		// The kernel is here (the boot has it).  sw.js tells of its bytes
+		// only while it fetches them itself: one that another load of the
+		// page had it fetch came from the cache without a word, and the ring
+		// stood still at the disk's 89 % (the user, 2026-12-28).
+		kernel() { kgot = km.size; },
 		start() {
 			if (load.started) return;
 			load.started = true;
@@ -1031,18 +1040,19 @@ function diskLoad(pin) {
 // precaching step running async as a one shot after a swctl add/upgrade,
 // probably."), and tells how far it is by this host command, in lines
 // "DONE TOTAL" (bytes) on its input, which ends when all is done.  Shown
-// as the disk's load is, in green, when that hasn't the ring.
+// as the disk's load is, in green, and before it: this takes seconds, that
+// a minute, and gets the ring back.
 async function programsReady({ stdin }) {
 	const fill = ring.querySelector(".fill"), kfill = ring.querySelector(".kfill"), mb = (b) => (b / 1e6).toFixed(0);
 	const reader = stdin.pipeThrough(new TextDecoderStream()).getReader();
-	let text = "", mine = false;
+	let text = "";
 	for (;;) {
 		const { value, done: end } = await reader.read();
 		if (end) break;
 		const lines = (text += value).split("\n");
 		text = lines.pop();
 		const [ready, total] = (lines.at(-1) ?? "").split(" ").map(Number);
-		if (!(total > 0) || (!mine && !ring.hasAttribute("hidden"))) continue;
+		if (!(total > 0)) continue;
 		const pct = Math.min(100, 100 * ready / total);
 		kfill.setAttribute("stroke-dasharray", "0 100");
 		fill.setAttribute("stroke-dasharray", `${pct} 100`);
@@ -1054,14 +1064,20 @@ async function programsReady({ stdin }) {
 		document.getElementById("load-what").textContent = "Making programs ready";
 		document.getElementById("load-pct").textContent = `${Math.floor(pct)}%`;
 		document.getElementById("load-detail").textContent = `${mb(ready)}\u00a0/\u00a0${mb(total)}\u00a0MB`;
-		if (mine) continue;
-		mine = true;
+		if (making) continue;
+		making = true;
 		for (const e of [ring, loadBox]) e.classList.add("programs");
 		ringShown(true);
 	}
-	if (!mine) return;
+	if (!making) return;
+	making = false;
+	const blue = () => { for (const e of [ring, loadBox]) e.classList.remove("programs"); };
+	if (loading && !loading.whole()) {
+		blue();
+		return loading.show();
+	}
 	ringDone();
-	setTimeout(() => { for (const e of [ring, loadBox]) e.classList.remove("programs"); }, 1600);
+	setTimeout(blue, 1600);
 }
 
 // --- Files in and out -----------------------------------------------------
@@ -1354,6 +1370,7 @@ async function boot() {
 	const load = loading = diskLoad(pin);
 	const template = await fetchPinned(file(pin, "template"), "the data disk's template");
 	const kernel = await fetchPinned(file(pin, KERNEL), "the kernel");
+	loading.kernel();
 	// The tab with the disk keeps it in OPFS (moved there first if the page
 	// before kept it in IndexedDB); one without it, or a browser that
 	// refuses OPFS (a private window), runs a copy of the template in
