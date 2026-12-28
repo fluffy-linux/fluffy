@@ -191,7 +191,7 @@ The desktop's tab holds 1.5 to 2.1 GB.
 | | |
 |---|---|
 | the kernel's half | [`arch/wasm/kernel/prog.c`, `progs.c`, `binfmt_wasm.c`](https://github.com/fluffy-linux/linux/tree/fluffy/v7.4-wasm64/arch/wasm/kernel) |
-| the browser's half | [`js/core/prog.ts`, `progs.ts`](https://github.com/fluffy-linux/unkernel/tree/fluffy/v0.3.0-261225-0e61fec-wasm64/js/core) |
+| the browser's half | [`js/core/prog.ts`, `progs.ts`](https://github.com/fluffy-linux/unkernel/tree/fluffy/v0.3.0-261228-f14432f/js/core) |
 | the linker | [wasm64-ld](https://github.com/fluffy-linux/wasm64-ld): `src/main.rs` begins with how a file is made, `src/park` prepares `fork` |
 | the compiler | [llvm-project, `fluffy/llvmorg-22.1.8-wasm64`](https://github.com/fluffy-linux/llvm-project/tree/fluffy/llvmorg-22.1.8-wasm64) |
 | the C library | [glibc, `sysdeps/wasm`](https://github.com/fluffy-linux/glibc/tree/fluffy/glibc-2.44-wasm64/sysdeps/wasm) |
