@@ -9,6 +9,7 @@
      tFD=SIZE	cut it off, or make it longer
      AFD BFD	all writes go to its end from now on; no longer
      fFD	how large it is, to standard output
+     l	the numbers of all our open files, to standard output
      rFD=COUNT	so many bytes of it, to standard output
      |	a pipe, which 3 reads and 4 writes, if they are free
      z =SECONDS	nothing, for so long
@@ -35,7 +36,7 @@ enum { SIZE_AT = 48 };	/* st_size in struct stat */
 enum { SIZE_AT = 48 };
 #endif
 enum {
-	RDWR = 2, CREAT = 0100, TRUNC = 01000, APPEND = 02000, SETFL = 4,
+	RDWR = 2, CREAT = 0100, TRUNC = 01000, APPEND = 02000, GETFD = 1, SETFL = 4,
 	HERE = -100, SIGKILL_ = 9, SIGCHLD_ = 17
 };
 
@@ -55,10 +56,21 @@ static long length (const char *s)
 	return n;
 }
 
+static void say_number (long n)
+{
+	char bytes[32], *digit = bytes + 32;
+
+	*--digit = '\n';
+	do
+		*--digit = '0' + n % 10;
+	while (n /= 10);
+	syscall (SYS_write, 1, digit, bytes + 32 - digit, 0);
+}
+
 /* What fails says so by its argument, and the rest is done all the same.  */
 static void act (const char *what)
 {
-	char bytes[256], *digit = bytes + 32;
+	char bytes[256];
 	int fd = what[1] - '0';
 	const char *s = what + 3;
 	long r = 0, n;
@@ -85,12 +97,12 @@ static void act (const char *what)
 	case 'B': r = syscall (SYS_fcntl, fd, SETFL, RDWR, 0); break;
 	case 'f':
 		r = syscall (SYS_fstat, fd, bytes, 0, 0);
-		n = *(long *) (bytes + SIZE_AT);
-		*--digit = '\n';
-		do
-			*--digit = '0' + n % 10;
-		while (n /= 10);
-		syscall (SYS_write, 1, digit, bytes + 32 - digit, 0);
+		say_number (*(long *) (bytes + SIZE_AT));
+		break;
+	case 'l':
+		for (n = 0; n < 1024; n++)
+			if (syscall (SYS_fcntl, n, GETFD, 0, 0) >= 0)
+				say_number (n);
 		break;
 	case 'r':
 		n = number (&s);

@@ -480,7 +480,7 @@ static int fifo (uint8_t type, uint16_t tag, uint32_t n, int fd, int flags,
 	else {
 		if (unwanted && type == Tread)
 			want (fd);
-		l->fd = dup (fd);
+		l->fd = fcntl (fd, F_DUPFD_CLOEXEC, 0);
 		watch (l->fd, type == Tread ? EPOLLIN : EPOLLOUT, l);
 	}
 	return LATER;
