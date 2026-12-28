@@ -131,12 +131,18 @@ cleared, and its instances.
 That is only right if the last one can't have changed them.  The rule: a process
 in which only the system's own files ran leaves both.  Those are files on a
 read-only file system that nobody but root can mount, as every package is.  If
-any other code ran, only the memory stays, cleared as far as that code could
-reach.  (`kw_prog_installed` in the kernel.)
+any other code ran, its instances stay only if it can't change them: it has been
+read for that.  Its memory stays in any case, cleared as far as that code could
+reach.  (`kw_prog_installed` in the kernel, `prog-user.ts` beside it.)
 
-A program that doesn't come from our linker may have no looks in its loops.
-Such a program can still stop the machine.  The kernel will refuse it when it is
-loaded; that isn't finished.
+## A program that a user brings
+
+It may have no looks in its loops, or clear the word that it looks at.  So it
+isn't trusted to look: when such a file is first loaded, a counter is put into
+its code, which it can't reach, and which hands the processor back again and
+again.  Then it can always be interrupted and killed.  That takes about 40 ms
+for each megabyte, once per file.  The rewriter is upstream's,
+[Unkernel's own](https://github.com/pithings/unkernel/pull/448).
 
 ## What can't work
 
@@ -146,6 +152,9 @@ loaded; that isn't finished.
 - **Protection of pages.**  A write through a null pointer isn't noticed, and
   there are no guard pages.
 - **Machine code made at run time**, as a JIT makes it.
+- **Hundreds of programs at once.**  Chrome gives a tab 1 TiB of addresses, and
+  on a PC each program's memory takes 8 GiB of them: there is room for about
+  120.  Xfce has 45.
 - **Very deep recursion.**  The engine's stack has about 1 MB.
 - **Looking at one's own stack:** `backtrace`, `makecontext`.
 - **Other rounding modes** than to the nearest.
