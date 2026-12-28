@@ -51,7 +51,9 @@ tag can't be seen that way, and none can be deleted.
 
 No build runs while it does: its step holds the builds' lock
 (.buildkite/gc.yml, concurrency group fluffy/ci), so it starts once the
-build running is done, and a build pushed meanwhile waits for it.
+build running is done, and a build pushed meanwhile waits for it.  Only
+the last steps of a build that was stopped may still push something: then
+the versions are listed again (LISTINGS).
 Deletes are paced (one a second at most), and wait out GitHub's rate
 limits; a version already gone counts as deleted, so a run cut short
 (--max-minutes) or failed is simply run again.
@@ -76,6 +78,9 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from fluffyci import fatal, log, section  # noqa: E402
 from fluffyci import fstab, registry, world  # noqa: E402
 
+# How often the versions are listed at most (some minutes each time), until
+# nothing is pushed meanwhile.
+LISTINGS = 3
 # A recipe's tag: vetted, or CI's own; its own package's, or a part's
 # (group 2, the part; group 3, the kind).
 RECIPE_TAG = re.compile(r"([0-9a-f]{64})(?:-(" + registry.PART + r"))?(?:\.(" + "|".join(registry.TAG_KINDS) + "))?")
@@ -87,6 +92,27 @@ def package_path(reg):
     return f"/orgs/{org}/packages/container/{urllib.parse.quote(package, safe='')}"
 
 
+def listed(reg, base):
+    """(count, [(id, digest, time, [tag...])]): how many versions GitHub's API
+    says that the package has, and then, page after page, which."""
+    status, _, body = reg.github(base)
+    if status != 200:
+        fatal(f"gc: GET {base}: HTTP {status}")
+    count, vers, page = json.loads(body).get("version_count"), [], 1
+    while True:
+        status, _, body = reg.github(f"{base}/versions?per_page=100&page={page}")
+        if status != 200:
+            fatal(f"gc: GET {base}/versions page {page}: HTTP {status}")
+        got = json.loads(body)
+        if not got:
+            return count, vers
+        for v in got:
+            t = max(registry.epoch(v.get("created_at")) or 0, registry.epoch(v.get("updated_at")) or 0)
+            tags = ((v.get("metadata") or {}).get("container") or {}).get("tags") or []
+            vers.append((str(v["id"]), v["name"], t, tags))
+        page += 1
+
+
 def versions(reg):
     """[(id, digest, time, [tag...])] of every version, and the manifests
     read on the way ({digest: manifest}).  The time is the newest of its
@@ -94,26 +120,20 @@ def versions(reg):
     creation time, or now)."""
     vers, manifests = [], {}
     if reg.token:
-        base = package_path(reg)
-        status, _, body = reg.github(base)
-        if status != 200:
-            fatal(f"gc: GET {base}: HTTP {status}")
-        count = json.loads(body).get("version_count")
-        page = 1
-        while True:
-            status, _, body = reg.github(f"{base}/versions?per_page=100&page={page}")
-            if status != 200:
-                fatal(f"gc: GET {base}/versions page {page}: HTTP {status}")
-            got = json.loads(body)
-            if not got:
+        # A build that was stopped has lost the lock at once, but its last
+        # steps still push what they have (their compile caches).  Versions
+        # shift from page to page then, and one can be listed twice, or not at
+        # all, which might be a root's.  So a list counts only when each
+        # version is in it once and they are as many as the package had when
+        # it was begun; else it is made again, some minutes later.
+        for again in range(LISTINGS - 1, -1, -1):
+            count, vers = listed(reg, package_path(reg))
+            if count == len(vers) == len({v[0] for v in vers}):
                 break
-            for v in got:
-                t = max(registry.epoch(v.get("created_at")) or 0, registry.epoch(v.get("updated_at")) or 0)
-                tags = ((v.get("metadata") or {}).get("container") or {}).get("tags") or []
-                vers.append((str(v["id"]), v["name"], t, tags))
-            page += 1
-        if count is not None and count != len(vers):
-            fatal(f"gc: the package has {count} versions, but {len(vers)} were listed")
+            said = f"gc: the package has {count} versions, but {len(vers)} were listed"
+            if not again:
+                fatal(f"{said}, {LISTINGS} times")
+            log(f"{said}: something was pushed meanwhile; listed again")
         log(f"gc: {len(vers)} versions, from GitHub's API")
     else:
         tags = reg.tags()
