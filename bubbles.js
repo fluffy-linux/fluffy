@@ -9,8 +9,9 @@ const SIZE = 48, ROOM = 56;
 // A press that goes this far drags.
 const SLOP = 8;
 
-// bubbles(layer): the icons in layer.
-export function bubbles(layer) {
+// bubbles(layer, bar): the icons in layer, whose right edge has a scroll bar
+// of bar pixels.
+export function bubbles(layer, bar) {
 	// A place's name -> where it is; and an icon's key -> it.
 	const spots = new Map(), icons = new Map();
 
@@ -21,7 +22,7 @@ export function bubbles(layer) {
 			const taken = [...spots.values()].map((s) => s.y);
 			let y = 88;
 			while (taken.includes(y)) y += ROOM;
-			spots.set(key, { x: ROOM - SIZE, y });
+			spots.set(key, { x: ROOM - SIZE + bar, y });
 		}
 		return spots.get(key);
 	};

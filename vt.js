@@ -163,7 +163,7 @@ class Vt {
 				const cur = (cursor && cursor[1] === y) || (this.lastCursor && this.lastCursor[1] === y);
 				if (!full && !dirty && !(cur && cursorMoved)) continue;
 			}
-			const html = this.row(cursor && cursor[1] === y ? cursor[0] : -1);
+			const html = this.row(cursor && cursor[1] === y ? cursor[0] : -1) + (this.wrapped() ? "\u2060" : "");
 			if (y < 0) history.push(html);
 			else if (y < this.rows) screen[y] = html;
 		}
@@ -180,6 +180,14 @@ class Vt {
 		// ROW_ITERATOR writes into an existing iterator handle: its address.
 		this.mem().setUint32(this.s + 8, this.it, true);
 		return this.s + 8;
+	}
+	// Whether its line goes on in the next row: such a row ends with U+2060,
+	// which shows nothing, so that a copy has the line whole (index.html).
+	// (The row's bit 32, `wrap` in ghostty's src/terminal/page.zig: this
+	// build is without ghostty_row_get, which would tell.)
+	wrapped() {
+		this.x.ghostty_render_state_row_get(this.it, this.V("GhosttyRenderStateRowData", "RAW"), this.s);
+		return (this.mem().getUint32(this.s + 4, true) & 1) !== 0;
 	}
 	// The iterator's current row as HTML: runs of cells of one style, as
 	// spans; a wide character in a span two cells wide; the cursor's cell
@@ -283,6 +291,25 @@ class Vt {
 		if (bit("inverse")) [fg, bg] = [bg ?? "var(--bg)", fg ?? "var(--fg)"];
 		const st = (fg ? `color:${fg};` : "") + (bg ? `background:${bg};` : "");
 		return (cls.length ? ` class="${cls.join(" ")}"` : "") + (st ? ` style="${st}"` : "");
+	}
+
+	// Text pasted, as the guest's terminal would send it: between marks if
+	// the program asked for them (a shell runs nothing of it before Enter
+	// then), else its line ends as Enter; control characters are blanks.
+	encodePaste(text) {
+		const { x, V } = this, s = this.s, bytes = new TextEncoder().encode(text.replace(/\r\n?/g, "\n"));
+		if (!bytes.length) return "";
+		const d = this.mem();
+		d.setUint16(s, 2004, true); // (bracketed paste, a DEC private mode)
+		d.setUint8(s + 2, 0);
+		x.ghostty_terminal_get(this.term, V("GhosttyTerminalData", "MODE"), s);
+		const marks = this.mem().getUint8(s + 2), cap = bytes.length + 64;
+		const ptr = x.ghostty_wasm_alloc(bytes.length + cap), out = ptr + bytes.length;
+		this.u8().set(bytes, ptr);
+		const r = x.ghostty_paste_encode(ptr, bytes.length, marks, out, cap, s);
+		const text2 = r === 0 ? new TextDecoder().decode(this.u8().slice(out, out + this.mem().getUint32(s, true))) : "";
+		x.ghostty_wasm_free(ptr, bytes.length + cap);
+		return text2;
 	}
 
 	// A key as the guest's terminal would send it, following its modes

@@ -63,7 +63,7 @@ function buffers(shm) {
 	};
 }
 
-// windows(vm, { layer, console }): the relay awaited, and its apps shown in
+// windows(vm, { layer, console, bar }): the relay awaited, and its apps shown in
 // `layer`, an element over the console, which is seen and used where no
 // window is.  A window has the size its app chooses, and a frame unless its
 // app draws one: frames.js, moved, resized and closed by it, and minimized
@@ -71,13 +71,14 @@ function buffers(shm) {
 // its own compositor does, changes places with the console: the one behind
 // is an icon (the user, 2026-12-23: "maybe we just display the console as a
 // "minimized window" and when console is active the desktop is a "minimized
-// window"").  console() gives the keyboard back to the console.
-export function windows(vm, { layer, console: toConsole }) {
+// window"").  console() gives the keyboard back to the console, whose scroll
+// bar is bar pixels wide.
+export function windows(vm, { layer, console: toConsole, bar = 0 }) {
 	const listener = vm.vsock.listen(PORT);
 	let wl = null;
 	// The windows seen, by their keys, so that a new one is known.
 	const known = new Set();
-	const icons = bubbles(layer);
+	const icons = bubbles(layer, bar);
 	let typing = null;
 	const type = () => typing();
 	const frame = frames(() => wl, layer, icons, type);

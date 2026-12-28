@@ -150,12 +150,12 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #ask p { margin: 0 0 10px; }
 #ask button { font: inherit; margin: 0 8px 4px 0; }
 /* The power button, floating at the top right over the console: its light (red stopped, yellow on the way, green running) and the power symbol; its menu below it. */
-#power { position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(8px, env(safe-area-inset-right)); z-index: 2; display: flex; align-items: center; gap: 6px; padding: 6px 10px; font: inherit; color: var(--fg); background: color-mix(in srgb, var(--bg) 85%, transparent); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 18px; }
+#power { position: fixed; top: max(8px, env(safe-area-inset-top)); right: calc(max(8px, env(safe-area-inset-right)) + var(--bar, 0px)); z-index: 2; display: flex; align-items: center; gap: 6px; padding: 6px 10px; font: inherit; color: var(--fg); background: color-mix(in srgb, var(--bg) 85%, transparent); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 18px; }
 #light { width: 10px; height: 10px; border-radius: 50%; background: #d9a400; }
 #light[data-light="red"] { background: #d23a2e; }
 #light[data-light="green"] { background: #2e9e4f; }
 #power svg { width: 18px; height: 18px; }
-#menu { position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 40px); right: max(8px, env(safe-area-inset-right)); z-index: 2; min-width: 12em; max-width: min(22em, calc(100vw - 16px)); background: var(--bg); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 8px; box-shadow: 0 4px 16px color-mix(in srgb, #000 25%, transparent); overflow: hidden; }
+#menu { position: fixed; top: calc(max(8px, env(safe-area-inset-top)) + 40px); right: calc(max(8px, env(safe-area-inset-right)) + var(--bar, 0px)); z-index: 2; min-width: 12em; max-width: min(22em, calc(100vw - 16px)); background: var(--bg); border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent); border-radius: 8px; box-shadow: 0 4px 16px color-mix(in srgb, #000 25%, transparent); overflow: hidden; }
 #menu[hidden] { display: none; }
 #status { padding: 8px 12px; color: var(--dim); border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
 #menu button { display: block; width: 100%; text-align: left; font: inherit; color: var(--fg); background: none; border: 0; padding: 10px 12px; }
@@ -238,7 +238,7 @@ body:has(#apps.full:not([hidden])) #power { display: none; }
 	.frame .title span { display: block; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.frame .title button { display: grid; width: 36px; }
 	.frame.fixed .max { display: none; }
-	.wland-window.maximized .title { padding-right: 84px; }
+	.wland-window.maximized .title { padding-right: calc(84px + var(--bar, 0px)); }
 	/* (A small window: room for its name before its maximize button.) */
 	@container (max-width: 200px) { .frame .title .max { display: none; } .frame .title button { width: 28px; } }
 }
@@ -408,6 +408,12 @@ function put(bytes) {
 	else requestAnimationFrame(() => draw());
 }
 
+// The console's scroll bar, where the browser gives it room of its own (a
+// mouse's; a phone's has none): the power button, its menu and the icons
+// (bubbles.js) stay beside it (the user, 2026-12-28).
+const BAR = out.offsetWidth - out.clientWidth;
+document.documentElement.style.setProperty("--bar", `${BAR}px`);
+
 // The console's size in characters: the <pre>'s inner box over one
 // character's width (a run of them measured, in the console's font) and
 // its line height.  The guest is told on start and on every change (the
@@ -508,11 +514,64 @@ term.addEventListener("click", () => { if (getSelection().isCollapsed) kbd.focus
 // bottom and makes the machine one worth keeping (touched).
 let write = () => {}, touched = false;
 const send = (s) => { touched = true; toBottom(); write(s); };
-kbd.addEventListener("keydown", (e) => {
-	if (!vt || e.isComposing || e.metaKey || /^(Unidentified|Process|Dead|Shift|Control|Alt|Meta|CapsLock|NumLock|AltGraph)$/.test(e.key)) return;
+const NOKEY = /^(Unidentified|Process|Dead|Shift|Control|Alt|Meta|CapsLock|NumLock|AltGraph)$/;
+const down = (e) => {
+	if (!vt || e.isComposing || e.metaKey || NOKEY.test(e.key)) return;
 	if (e.key.length === 1 && !e.ctrlKey && !e.altKey) return;
+	if (pastes(e)) return; // (the browser's: a paste event)
+	if (copies(e)) return e.preventDefault(); // (nothing is selected; and not the browser's inspector)
 	if (key(e.code, e.key.length === 1 ? e.key : "", { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey })) e.preventDefault();
+};
+kbd.addEventListener("keydown", down);
+
+// Copy and paste on a computer (the user, 2026-12-28: "on desktop there's
+// no good way to copy paste"), as Linux's terminals have them:
+// Ctrl+Shift+C and Ctrl+Shift+V or Shift+Insert, for Ctrl+C and Ctrl+V are
+// the program's.  But Ctrl+C with text selected copies it.  (Cmd+C and
+// Cmd+V on a Mac are the browser's.)
+const pastes = (e) => e.shiftKey && (e.ctrlKey ? /^v$/i.test(e.key) : e.key === "Insert");
+const copies = (e) => e.ctrlKey && e.shiftKey && /^c$/i.test(e.key);
+// The selection, if it is the console's: its rows as lines, and a line
+// that was too long for one row whole again (vt.js marks such a row).
+const selected = () => {
+	const s = getSelection();
+	if (s.isCollapsed || !out.contains(s.anchorNode) || !out.contains(s.focusNode)) return "";
+	const part = s.getRangeAt(0).cloneContents();
+	const lines = [...part.querySelectorAll("[data-n], .r")].map((r) => r.textContent.replace(/\n$/, ""));
+	return (lines.length ? lines.join("\n") : part.textContent).replace(/\u2060\n?/g, "");
+};
+document.addEventListener("copy", (e) => {
+	const text = selected();
+	if (!text) return;
+	e.preventDefault();
+	e.clipboardData.setData("text/plain", text);
+	// (A mouse's: back to typing.  A finger's would open the keyboard.)
+	if (!touch) setTimeout(() => { getSelection().removeAllRanges(); kbd.focus(); });
 });
+// The mouse's drag took the keyboard from the textarea: with text
+// selected, copying is the browser's, and any other key goes on typing.
+document.addEventListener("keydown", (e) => {
+	if (document.activeElement !== document.body || NOKEY.test(e.key) || !selected()) return;
+	if (copies(e)) {
+		e.preventDefault();
+		document.execCommand("copy");
+	} else if (!((e.ctrlKey || e.metaKey) && /^c$/i.test(e.key))) {
+		getSelection().removeAllRanges();
+		kbd.focus();
+		down(e);
+	}
+});
+// A browser offers Paste only over a field: so the textarea is put under
+// the mouse for its right and its middle button (as xterm.js does it).
+// With text selected, the browser's menu has Copy as it is.
+out.addEventListener("mousedown", (e) => {
+	if (e.button === 0 || !vt || selected()) return;
+	e.preventDefault(); // (or the focus goes)
+	const at = term.getBoundingClientRect();
+	Object.assign(kbd.style, { left: `${e.clientX - at.left - 10}px`, top: `${e.clientY - at.top - 10}px`, bottom: "auto", width: "20px", height: "20px", pointerEvents: "auto" });
+	kbd.focus();
+});
+for (const what of ["contextmenu", "mouseup"]) kbd.addEventListener(what, () => setTimeout(() => kbd.removeAttribute("style"), 200));
 
 // The key row: on a phone, while its keyboard is open, a row above it
 // with the keys a phone's keyboard lacks (the user, 2026-12-16: "Only on
@@ -623,7 +682,8 @@ kbd.addEventListener("beforeinput", (e) => {
 });
 kbd.addEventListener("paste", (e) => {
 	e.preventDefault();
-	send(e.clipboardData.getData("text").replace(/\r?\n/g, "\r"));
+	const text = vt?.encodePaste(e.clipboardData.getData("text"));
+	if (text) send(text);
 });
 
 // --- The pin --------------------------------------------------------------
@@ -1481,7 +1541,7 @@ async function boot() {
 	const show = () => say(`${state}: ${on}${was}${disk}.`, state === "Running" ? "green" : "yellow");
 	show();
 	let running = true;
-	const unwindow = windows(vm, { layer: item("apps"), console: () => kbd.focus() });
+	const unwindow = windows(vm, { layer: item("apps"), console: () => kbd.focus(), bar: BAR });
 
 	// Suspending: the machine saved (vm.snapshot's commit, while the
 	// kernel waits at its snapshot point, its disks flushed), then held
