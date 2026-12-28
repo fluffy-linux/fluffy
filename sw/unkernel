@@ -52,7 +52,7 @@ VERSION=0.3.0
 # (-unkernel).  And unkernel.sdk.mjs (beside this recipe), which makes the
 # SDK.
 ARCHIVES=(
-    27cdd918149c4e5f08417da5e055ed2d1431e11a https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261225-0e61fec-wasm64
+    db24cb156037dc58f626f0c5e9a62677e901efbe https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261225-0e61fec-wasm64
     a0ef94c83cb0712b8c20adc297fc769a9cfee562 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v7.4 linux
     ffbf53bafe93552fe0651b6d8b1cd8104ec8901e https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-22.1.8 llvm-project
     3e8ba8b471045033dd793d74942c7e951eb343aa1d4ca2bf85e2176e668d087d file://config-7.4-unkernel
@@ -277,6 +277,10 @@ CHECK() {
     node --test --test-isolation=none --test-name-pattern='^the embedded module' test/simd.test.ts
     (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$kernel" ZIG=/sw/zig/bin/zig node --test --test-isolation=none test/btrfs-park.test.ts)
     (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$smp" UNKERNEL_TEST_CPUS=2 ZIG=/sw/zig/bin/zig node --test --test-isolation=none test/btrfs-park.test.ts)
+    # What one WebAssembly program leaves, or a wrong one does, reaches no other
+    # and not the kernel.
+    (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$kernel" ZIG=/sw/zig/bin/zig WASM_AS=/sw/binaryen/bin/wasm-as node --test --test-isolation=none test/progs.test.ts)
+    (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$smp" UNKERNEL_TEST_CPUS=2 ZIG=/sw/zig/bin/zig WASM_AS=/sw/binaryen/bin/wasm-as node --test --test-isolation=none test/progs.test.ts)
 }
 
 # The kernels, and the SDK (its modules and package.json), which CI puts
