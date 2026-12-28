@@ -33,6 +33,7 @@ NEEDS=(
     xfce4-terminal
     xfdesktop
     xfwm4
+    xrdb
     xwayland
 )
 BUILD_NEEDS=(
@@ -59,8 +60,9 @@ mkdir -p -m 1777 /tmp/.X11-unix /tmp/.ICE-unix
 
 # The X server, which writes its display's number once it takes clients.
 # -noreset: a server starts over when its last client leaves, and the
-# session's first, xrdb, leaves before the next one comes.
-exec {number}< <(exec Xwayland -fullscreen -noreset -displayfd 3 3>&1 >&2)
+# session's first, xrdb, leaves before the next one comes.  -hidpi: as many
+# pixels as the screen has, not the browser's enlargement of fewer.
+exec {number}< <(exec Xwayland -fullscreen -hidpi -noreset -displayfd 3 3>&1 >&2)
 server=$!
 trap 'kill "$server" 2> /dev/null || true' EXIT
 if ! read -r -u "$number" display
@@ -76,6 +78,16 @@ fi
 # with it.
 unset WAYLAND_DISPLAY
 export DISPLAY=":$display" GDK_BACKEND=x11
+
+# On a screen with twice the usual 96 dots an inch, 7560 a metre, everything
+# is drawn at twice the size.
+for symbol in $(xrdb -symbols)
+do
+    if test "${symbol%%=*}" = -DX_RESOLUTION && test "${symbol#*=}" -gt 7000
+    then
+        export GDK_SCALE="${GDK_SCALE:-2}"
+    fi
+done
 dbus-run-session -- startxfce4
 END
     chmod 755 $DESTDIR/sw/xfce/bin/xfce
