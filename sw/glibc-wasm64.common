@@ -1,21 +1,20 @@
 # The tests of sw/glibc on wasm64.  All programs of a check run on the one
 # processor of a machine beside it (sw/wasm-build), so it has smaller
-# pieces than x86_64's, two of them the longest directories alone.
-CHECKS=(early-{1..8} math stdio-common nptl rt)
+# pieces than x86_64's, two of them the longest directories alone; and
+# stdio-common's tests of twelve functions like printf (printf_functions),
+# an hour in all, are pieces of their own.
+CHECKS=(early-{1..8} math stdio-common printf-{1..3} nptl rt)
+printf_functions=("p as d" "f s sn v" "vas vd vf vs vsn")
 
 # Tests that no program for wasm64 can pass, each with what it wants.  (Known
 # from 889 of them, run in Unkernel; the others show it when they run.)
 wasm_fail=(
     # memory that two processes share, or a file that both map: each has
-    # a copy of its own
-    tst-arc4random-fork tst-arc4random-thread tst-barrier2 tst-cancel16
-    tst-cancel7
-    tst-cancelx16 tst-cancelx7 tst-cond12 tst-cond13 tst-cond4 tst-cond6
-    tst-flock2 tst-mqueue3 tst-mqueue5 tst-mutex4 tst-o_path-locks
-    tst-fluffy-textdomain-dirs tst-gettext-nomem
-    tst-mutexpi4 tst-mutexpi9 tst-robust-fork tst-rwlock12
-    tst-rwlock4 tst-sem3 tst-sem4
-    tst-shm tst-signal1 tst-signal2 tst-spin2
+    # a copy of its own (and those that wait for the other one aren't run:
+    # below)
+    tst-arc4random-fork tst-arc4random-thread tst-barrier2
+    tst-fluffy-textdomain-dirs tst-gettext-nomem tst-mutexpi9
+    tst-o_path-locks tst-robust-fork
     # getcontext and makecontext: a program has one stack for each
     # thread, which only the engine can change
     tst-setcontext10 tst-setcontext2 tst-setcontext3 tst-setcontext4
@@ -154,9 +153,12 @@ wasm_unsupported=(
     # all, and the machine kills them when it has less left)
     tst-free-errno{,-malloc-check,-malloc-hugetlb1,-malloc-hugetlb2,-malloc-largetcache,-mcheck,-threaded-main,-threaded-worker}
     # (these could be built, but wait for ever, for processes that they share
-    # memory with)
+    # memory with: each until its time is up, 200 seconds)
+    tst-cancel{16,7} tst-cancelx{16,7} tst-cond{12,13,4,6} tst-flock2
     tst-mallocfork2{,-malloc-check,-malloc-hugetlb1,-malloc-hugetlb2,-malloc-largetcache}
-    tst-pututxline-cache tst-pututxline-lockfail
+    tst-mqueue{3,5} tst-mutex4 tst-mutexpi4 tst-pututxline-cache
+    tst-pututxline-lockfail tst-rwlock{12,4} tst-sem{3,4} tst-shm
+    tst-signal{1,2} tst-spin2
     # in C++
     bug-atexit3 test-assert-c++-variadic tst-assert-c++ tst-assert-g++
     tst-cancel24 tst-cancel24-static tst-minstack-throw tst-once5
@@ -205,11 +207,24 @@ CHECK() {
                 subdirs+=" ."
             fi
             ;;
+        printf-*) subdirs=stdio-common ;;
         nptl) subdirs='$(filter nptl htl,$(subdirs))' ;;
         rt) subdirs='$(filter rt,$(subdirs))' ;;
     esac
     # (glibc's makefiles run no test of a cross build; here they can.)
     make_args=(run-built-tests=yes "tests-unsupported=${wasm_unsupported[*]}")
+    case "$1" in
+        stdio-common) make_args+=(xprintf-funcs=) ;;
+        printf-*)
+            make_args+=(
+                "xprintf-funcs=${printf_functions[${1#printf-} - 1]}"
+                tests= tests-static= tests-internal= tests-container=
+                'tests-special=$(foreach f,$(xprintf-stems),$(objpfx)$(f).out $(objpfx)$(f)-mem.out)'
+                # (One alone takes up to three minutes, of 200 seconds.)
+                TIMEOUTFACTOR=60
+            )
+            ;;
+    esac
     for d in "${wasm_fail[@]}"
     do
         make_args+=("test-xfail-$d=yes")
@@ -228,11 +243,17 @@ CHECK() {
     # memory for them.  (Other tests have a shell of this side's read their
     # files.)
     make_args+=(tst-fswc-oracle{,-static}-ENV=TMPDIR=/dev/shm)
+    # And a thread that waits in open () for a FIFO of this side's is woken by
+    # the program's end alone, not when it is cancelled (9P): one of the
+    # machine's own.
+    make_args+=(tst-cancel31-ENV=TMPDIR=/dev/shm)
     # Long doubles are printed by one code for all twelve functions like
     # printf, and each test of them prints 21,000, of up to 4,933 digits:
     # printf's own six take some twenty minutes, all seventy-two more hours
     # than a check has.
-    make_args+=("fmt-xprintf-stems=$(echo tst-printf-format-{{p,as,d,f,s,sn,v,vas,vd,vf,vs,vsn}-double,p-ldouble}-{E,e,F,f,G,g})")
+    make_args+=(
+        'fmt-xprintf-stems=$(foreach f,$(fmts),$(foreach p,$(xprintf-funcs),tst-printf-format-$(p)-double-$(f)) $(patsubst p,tst-printf-format-p-ldouble-$(f),$(filter p,$(xprintf-funcs))))'
+    )
     # A piece says all that is wrong in it, not the first alone: what can be
     # built is built, in parallel, and then run (make check would run nothing
     # after an error).
