@@ -158,6 +158,10 @@ export function windows(vm, { layer, console: toConsole }) {
 		layer.hidden = false;
 		wl = await W.createWland({
 			container: layer,
+			// (Two of an app's pixels for one of the page's, at most: a
+			// phone's three would be slow to draw.  And the same as long as
+			// the page is open, as a whole desktop doesn't change its own.)
+			scale: Math.min(Math.ceil(devicePixelRatio), 2),
 			link: W.createStreamLink(conns),
 			buffers: buffers(vm.shm),
 			onWindowsChange: changed,
