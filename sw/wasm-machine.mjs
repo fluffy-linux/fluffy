@@ -50,14 +50,18 @@ const writers = [];
 const listen = (port, number) => vm.vsock.listen(port, async (c) => {
 	const n = number ?? Math.max(2, writers.length);
 	const writer = writers[n] = c.writable.getWriter();
-	for await (const bytes of c.readable) host.take(n, bytes);
+	try {
+		for await (const bytes of c.readable) host.take(n, bytes);
+	} catch {
+		// (The machine's kernel resets one whose caller is killed as it calls.)
+	}
 	if (n < 2) {
 		say(`it has left port ${port}`);
 		process.exit(1);
 	}
 	host.take(n, new Uint8Array());
 	delete writers[n];
-	await writer.close();
+	await writer.close().catch(() => {});
 });
 host.attach(3, (to, bytes) => writers[to]?.write(bytes).catch((e) => {
 	if (to < 2) {

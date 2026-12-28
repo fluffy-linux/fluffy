@@ -13,6 +13,8 @@
      |	a pipe, which 3 reads and 4 writes, if they are free
      z =SECONDS	nothing, for so long
      x PROGRAM ARG... ;	another program does this, with our open files
+     kCOUNT PROGRAM ARG... ;	so many do, one after the other, each killed some
+				moments after its start, from none to 10 ms
    The world has no C library yet, so it is system calls alone.  */
 #ifdef __wasm__
 extern long linux_syscall (long nr, long a, long b, long c, long d, long e, long f)
@@ -24,7 +26,7 @@ enum {
 	SYS_dup3 = 24, SYS_fcntl = 25, SYS_ftruncate = 46, SYS_openat = 56,
 	SYS_close = 57, SYS_pipe2 = 59, SYS_lseek = 62, SYS_read = 63, SYS_write = 64,
 	SYS_pwrite64 = 68, SYS_fstat = 80, SYS_exit_group = 94, SYS_nanosleep = 101,
-	SYS_clone = 220, SYS_execve = 221, SYS_wait4 = 260
+	SYS_kill = 129, SYS_clone = 220, SYS_execve = 221, SYS_wait4 = 260
 };
 enum { SIZE_AT = 48 };	/* st_size in struct stat */
 #else
@@ -34,7 +36,7 @@ enum { SIZE_AT = 48 };
 #endif
 enum {
 	RDWR = 2, CREAT = 0100, TRUNC = 01000, APPEND = 02000, SETFL = 4,
-	HERE = -100, SIGCHLD_ = 17
+	HERE = -100, SIGKILL_ = 9, SIGCHLD_ = 17
 };
 
 static long number (const char **s)
@@ -107,24 +109,32 @@ static int act_all (int n, char **what)
 	char *none = 0;
 
 	for (int i = 1; i < n; i++) {
-		if (what[i][0] != 'x' || what[i][1]) {
+		if (what[i][0] != 'k' && (what[i][0] != 'x' || what[i][1])) {
 			act (what[i]);
 			continue;
 		}
+		const char *s = what[i] + 1;
+		long kills = number (&s);
 		char **program = what + i + 1;
 		while (what[i][0] != ';')
 			i++;
 		what[i] = 0;
+		for (long k = 0; k < kills || !k; k++) {
 #ifdef __wasm__
-		long pid = syscall (SYS_clone, SIGCHLD_, 0, 0, 0);
+			long pid = syscall (SYS_clone, SIGCHLD_, 0, 0, 0);
 #else
-		long pid = fork ();
+			long pid = fork ();
 #endif
-		if (!pid) {
-			syscall (SYS_execve, program[0], program, &none, 0);
-			syscall (SYS_exit_group, 127, 0, 0, 0);
+			if (!pid) {
+				syscall (SYS_execve, program[0], program, &none, 0);
+				syscall (SYS_exit_group, 127, 0, 0, 0);
+			}
+			if (kills) {
+				syscall (SYS_nanosleep, &((long[2]) { 0, 10000000 / kills * k }), 0, 0, 0);
+				syscall (SYS_kill, pid, SIGKILL_, 0, 0);
+			}
+			syscall (SYS_wait4, pid, 0, 0, 0);
 		}
-		syscall (SYS_wait4, pid, 0, 0, 0);
 	}
 	return 0;
 }
