@@ -1,125 +1,126 @@
 // What a finger can't do on a desktop made for a mouse (windows.js; the
 // user, 2026-12-22: "We would still have to solve right click"): held
 // still for HOLD ms, it is the right button, pressed and let go there, and
-// the phone shakes once.  Only in a window that fills the screen, a whole
-// desktop in its own compositor.  Other apps know fingers themselves.
+// the phone shakes once.
 //
-// The app hears nothing more of that finger until it lifts: its touch is
-// cancelled, so that it is no left click as well.
+// And two fingers hold the window under them as they hold a picture on a
+// phone: each edge goes with the finger that is nearer to it, so that they
+// resize it, and move it as far as they go together (the user, 2026-12-28:
+// "think of window resizing with two fingers like pinch zoom pan on a
+// modern phones picture gallery").  That is the desktop's window manager's
+// to do, which knows the window: it gets both fingers as they are, with Alt
+// and Super held, by which our xfwm4 knows that they are for it.
 //
-// And two fingers that move apart, or together, resize the window under
-// them by as much (the user, 2026-12-26: "resizing a window takes pinpoint
-// precision"): the lower right one is the right button with Alt held, by
-// which a desktop's window manager resizes from anywhere in a window, at
-// the corner or side that is nearest.
+// Only in a window that fills the screen, a whole desktop in its own
+// compositor: other apps know fingers themselves.  An X server knows no
+// touch that is called off, only one that ends, which is a click.  So the
+// desktop hears of a finger when it is clear that it is a tap or a drag,
+// and of others nothing.
 
 // GTK has a long press of its own, of 500 ms: earlier than that.
 const HOLD = 450;
-// How far a finger that is held still may stray.
+// How far a finger that is held still may stray, and how far one of two
+// goes before they hold the window.
 const STILL = 10;
-const RIGHT = 0x111, ALT = 56;
-// How much nearer or farther two fingers get before they are a pinch.
-const PINCH = 14;
+const RIGHT = 0x111, KEYS = [56, 125]; // (Alt, Super)
 
 // finger(engine, desktop): engine's (wland's) touches watched from now on;
 // desktop(conn, surface): is that one of a window that fills the screen?
 export function finger(engine, desktop) {
-	const { touchDown, touchMotion, touchUp, touchFrame, touchCancel, pointerEnter, pointerMotion, pointerButton, pointerLeave } = engine;
+	const { touchDown, touchMotion, touchUp, touchFrame, touchCancel, pointerEnter, pointerButton, pointerLeave } = engine;
 	// The app that a mouse's pointer is in, if there is one, too: a finger
 	// that has clicked leaves it there.
 	let mouse = 0;
 	engine.pointerEnter = (conn, ...at) => { mouse = conn; pointerEnter(conn, ...at); };
 	engine.pointerLeave = (conn) => { if (mouse === conn) mouse = 0; pointerLeave(conn); };
-	const leave = (conn) => { if (mouse !== conn) pointerLeave(conn); };
-	// The fingers down, by name: where each began, and where it is.
-	const down = new Map();
-	// The one that may become a right click; and the one that was.
-	let held = null, timer = 0, taken = null;
-	const name = (conn, id) => `${conn} ${id}`;
-	// Two fingers on a desktop: a, the lower right one, and b; on, once
-	// they are a pinch.  Theirs until both have lifted.
-	let two = null;
-	const apart = (a, b, k) => Math.hypot(a[k].x - b[k].x, a[k].y - b[k].y);
-	const pinch = (time) => {
-		const { conn, surface, a, b } = two;
-		if (!two.on) {
-			if (Math.abs(apart(a, b, "at") - apart(a, b, "from")) < PINCH) return;
-			two.on = true;
-			pointerEnter(conn, surface, a.from.x, a.from.y);
-			engine.key(conn, time, ALT, true);
-			pointerButton(conn, time, RIGHT, true);
-		}
-		pointerMotion(conn, time, a.at.x - (b.at.x - b.from.x), a.at.y - (b.at.y - b.from.y));
-	};
-	const unpinch = (time) => {
-		if (!two?.on) return;
-		two.on = false;
-		pointerButton(two.conn, time, RIGHT, false);
-		engine.key(two.conn, time, ALT, false);
-		leave(two.conn);
-	};
-	const forget = () => {
-		clearTimeout(timer);
-		held = null;
+
+	// The fingers on a desktop, from the first one down until the last is
+	// up, and what they do: "wait" (not clear yet), "touch" (the desktop has
+	// the first one), "click" (the right button's), "two" (they may hold a
+	// window), "held" (they do), "over".  Each finger: where it began, and
+	// where it is.
+	let all = null;
+	const mine = (conn, id) => all?.conn === conn ? all.fingers.find((f) => f.id === id && !f.up) : undefined;
+	const moved = ({ from, at }) => Math.hypot(at.x - from.x, at.y - from.y) >= STILL;
+	const pass = () => {
+		const { conn, surface, fingers: [f] } = all;
+		clearTimeout(all.timer);
+		all.does = "touch";
+		touchDown(conn, f.time, surface, f.id, f.from.x, f.from.y);
+		touchFrame(conn);
 	};
 	const click = () => {
-		const { conn, surface, id, x, y, time } = held;
-		taken = name(conn, id);
-		held = null;
-		touchCancel(conn);
-		pointerEnter(conn, surface, x, y);
+		const { conn, surface, fingers: [{ from, time }] } = all;
+		all.does = "click";
+		pointerEnter(conn, surface, from.x, from.y);
 		pointerButton(conn, time + HOLD, RIGHT, true);
 		pointerButton(conn, time + HOLD, RIGHT, false);
 		navigator.vibrate?.(20);
 	};
+	const hold = (time, f) => {
+		const { conn, surface, fingers } = all;
+		if (all.does === "two") {
+			if (!moved(f)) return;
+			all.does = "held";
+			for (const k of KEYS) engine.key(conn, time, k, true);
+			for (const { id, from } of fingers.slice(0, 2)) touchDown(conn, time, surface, id, from.x, from.y);
+		}
+		touchMotion(conn, time, f.id, f.at.x, f.at.y);
+		touchFrame(conn);
+	};
+	const letGo = (time) => {
+		const { conn, fingers } = all;
+		for (const { id } of fingers.slice(0, 2)) touchUp(conn, time, id);
+		touchFrame(conn);
+		for (const k of KEYS.toReversed()) engine.key(conn, time, k, false);
+	};
+	const over = () => {
+		if (all.does === "click" && mouse !== all.conn) pointerLeave(all.conn);
+		all = null;
+	};
+
+	// (The first finger, says the browser, and here are some still down:
+	// their end was lost.)
+	addEventListener("pointerdown", (e) => {
+		if (all && e.pointerType === "touch" && e.isPrimary) engine.touchCancel(all.conn);
+	}, true);
 	engine.touchDown = (conn, time, surface, id, x, y) => {
-		forget();
-		const f = { conn, surface, from: { x, y }, at: { x, y } }, [first] = down.values();
-		down.set(name(conn, id), f);
-		if (two) return;
-		if (down.size === 2 && !taken && first.conn === conn && first.surface === surface && desktop(conn, surface)) {
-			touchCancel(conn);
-			first.from = first.at;
-			const [b, a] = [first, f].sort((p, q) => p.at.x + p.at.y - q.at.x - q.at.y);
-			two = { conn, surface, a, b, on: false };
-			return;
-		}
-		if (down.size === 1 && desktop(conn, surface)) {
-			held = { conn, surface, id, x, y, time };
-			timer = setTimeout(click, HOLD);
-		}
-		touchDown(conn, time, surface, id, x, y);
+		const f = { id, time, from: { x, y }, at: { x, y } };
+		if (all?.conn === conn) {
+			if (all.does === "wait" && all.surface === surface) {
+				clearTimeout(all.timer);
+				all.does = "two";
+				all.fingers[0].from = all.fingers[0].at;
+			}
+			all.fingers.push(f);
+		} else if (all || !desktop(conn, surface)) touchDown(conn, time, surface, id, x, y);
+		else all = { conn, surface, does: "wait", fingers: [f], timer: setTimeout(click, HOLD) };
 	};
 	engine.touchMotion = (conn, time, id, x, y) => {
-		if (taken === name(conn, id)) return;
-		const f = down.get(name(conn, id));
-		if (f) f.at = { x, y };
-		if (two) return void ((f === two.a || f === two.b) && down.size === 2 && pinch(time));
-		if (held && Math.hypot(x - held.x, y - held.y) > STILL) forget();
-		touchMotion(conn, time, id, x, y);
+		const f = mine(conn, id), n = f && all.fingers.indexOf(f);
+		if (!f) return void touchMotion(conn, time, id, x, y);
+		f.at = { x, y };
+		if (all.does === "wait" && moved(f)) pass();
+		if (all.does === "touch" && n === 0) touchMotion(conn, time, id, x, y);
+		else if ((all.does === "two" || all.does === "held") && n < 2) hold(time, f);
 	};
 	engine.touchUp = (conn, time, id) => {
-		forget();
-		down.delete(name(conn, id));
-		if (two) {
-			unpinch(time);
-			if (!down.size) two = null;
-		} else if (taken === name(conn, id)) {
-			taken = null;
-			leave(conn);
-		} else touchUp(conn, time, id);
+		const f = mine(conn, id), n = f && all.fingers.indexOf(f);
+		if (!f) return void touchUp(conn, time, id);
+		f.up = true;
+		if (all.does === "wait") pass();
+		if (all.does === "touch" && n === 0) touchUp(conn, time, id);
+		else if (all.does === "held" && n < 2) letGo(time);
+		if (all.fingers.every((g) => g.up)) return void over();
+		if (all.does === "touch" ? n === 0 : all.does !== "click" && n < 2) all.does = "over";
 	};
-	engine.touchFrame = (conn) => { if (two?.conn !== conn && !taken?.startsWith(`${conn} `)) touchFrame(conn); };
+	// (A frame of the desktop's own touch, or of another app's.)
+	engine.touchFrame = (conn) => { if (all?.conn !== conn || all.does === "touch") touchFrame(conn); };
 	engine.touchCancel = (conn) => {
-		forget();
-		for (const n of [...down.keys()]) if (n.startsWith(`${conn} `)) down.delete(n);
-		if (two?.conn === conn) {
-			unpinch(performance.now() >>> 0);
-			two = null;
-		}
-		if (taken?.startsWith(`${conn} `)) {
-			taken = null;
-			leave(conn);
+		if (all?.conn === conn) {
+			clearTimeout(all.timer);
+			if (all.does === "held") letGo(performance.now() >>> 0);
+			over();
 		}
 		touchCancel(conn);
 	};
