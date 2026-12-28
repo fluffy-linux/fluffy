@@ -25,6 +25,12 @@ const PINCH = 14;
 // desktop(conn, surface): is that one of a window that fills the screen?
 export function finger(engine, desktop) {
 	const { touchDown, touchMotion, touchUp, touchFrame, touchCancel, pointerEnter, pointerMotion, pointerButton, pointerLeave } = engine;
+	// The app that a mouse's pointer is in, if there is one, too: a finger
+	// that has clicked leaves it there.
+	let mouse = 0;
+	engine.pointerEnter = (conn, ...at) => { mouse = conn; pointerEnter(conn, ...at); };
+	engine.pointerLeave = (conn) => { if (mouse === conn) mouse = 0; pointerLeave(conn); };
+	const leave = (conn) => { if (mouse !== conn) pointerLeave(conn); };
 	// The fingers down, by name: where each began, and where it is.
 	const down = new Map();
 	// The one that may become a right click; and the one that was.
@@ -50,7 +56,7 @@ export function finger(engine, desktop) {
 		two.on = false;
 		pointerButton(two.conn, time, RIGHT, false);
 		engine.key(two.conn, time, ALT, false);
-		pointerLeave(two.conn);
+		leave(two.conn);
 	};
 	const forget = () => {
 		clearTimeout(timer);
@@ -100,7 +106,7 @@ export function finger(engine, desktop) {
 			if (!down.size) two = null;
 		} else if (taken === name(conn, id)) {
 			taken = null;
-			pointerLeave(conn);
+			leave(conn);
 		} else touchUp(conn, time, id);
 	};
 	engine.touchFrame = (conn) => { if (two?.conn !== conn && !taken?.startsWith(`${conn} `)) touchFrame(conn); };
@@ -113,7 +119,7 @@ export function finger(engine, desktop) {
 		}
 		if (taken?.startsWith(`${conn} `)) {
 			taken = null;
-			pointerLeave(conn);
+			leave(conn);
 		}
 		touchCancel(conn);
 	};
