@@ -38,8 +38,13 @@
 // new generation's: the shell that ran swctl keeps its own until it ends,
 // as a console's does until logout), its bin/PKG --version run there; and
 // removes it, PKG gone from PID 1's /sw.
+//
+// Last, in every mode, its disks as a browser has them (Node reads files):
+// the data disk, in memory over its template, is exported while the machine
+// writes to it, and a second machine boots from the exported image, the
+// seed over HTTP, of which only KEEP bytes stay in memory.
 import fs from "node:fs";
-import os from "node:os";
+import http from "node:http";
 import path from "node:path";
 
 const [dir, flag, value, ...more] = process.argv.slice(2);
@@ -57,10 +62,12 @@ const CMDLINE = "console=hvc0 loglevel=4 norandmaps root=/dev/wdb rootfstype=btr
 	" sysctl.vm.dirty_expire_centisecs=100 sysctl.vm.dirty_writeback_centisecs=100";
 const man = JSON.parse(fs.readFileSync(path.join(dir, "seed.json"), "utf8"));
 const kernel = path.join(dir, man[cpus > 1 ? "kernel-smp" : "kernel"].file);
-const { createKernel, openDisk, createImageFromKwsparse, NetStack, directBackend } = await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "unkernel-boot-"));
-const data = path.join(tmp, "data.img");
-await createImageFromKwsparse(data, fs.readFileSync(path.join(dir, man.template.file)));
+const seed = path.join(dir, man.seed.file);
+const { BaseDisk, CowDisk, HttpBase, NetStack, SparseBase, createKernel, decodeKwsparse, directBackend, openDisk, readKwsparse } =
+	await import(path.resolve(dir, man.sdk.dir, "js/node.js"));
+// What stays in memory of the seed over HTTP: less than in a browser
+// (32 MiB), so that any seed is several times as large.
+const KEEP = 8 * 1024 * 1024;
 
 const t0 = performance.now();
 const s = () => ((performance.now() - t0) / 1000).toFixed(1) + " s";
@@ -85,38 +92,46 @@ const backend = add ? directBackend() : {
 		return { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, buffered: 0 };
 	},
 };
-const vm = await createKernel({
-	kernel, cpus, initrd: null, cmdline: CMDLINE, memoryMiB: man.memoryMiB, programsMiB: man.programsMiB,
-	disks: [await openDisk(path.join(dir, man.seed.file), { readOnly: true }), await openDisk(data)],
-	net: new NetStack({ backend }),
-	log: (m) => console.error(`[host] ${m}`),
-});
-vm.onOutput((b) => {
-	const t = Buffer.from(b).toString();
-	out += t;
-	process.stdout.write(t);
-});
-const until = (re, secs) => new Promise((resolve, reject) => {
-	const t = setInterval(() => {
-		if (re.test(out)) {
+// A machine with these disks: its console (stdout has it too), and
+// commands run in it.
+const boot = async (disks) => {
+	const vm = await createKernel({
+		kernel, cpus, initrd: null, cmdline: CMDLINE, memoryMiB: man.memoryMiB, programsMiB: man.programsMiB,
+		disks, net: new NetStack({ backend }),
+		log: (m) => console.error(`[host] ${m}`),
+	});
+	let out = "";
+	vm.onOutput((b) => {
+		const t = Buffer.from(b).toString();
+		out += t;
+		process.stdout.write(t);
+	});
+	const until = (re, secs) => new Promise((resolve, reject) => {
+		const t = setInterval(() => {
+			if (re.test(out)) {
+				clearInterval(t);
+				resolve();
+			}
+		}, 20);
+		setTimeout(() => {
 			clearInterval(t);
-			resolve();
-		}
-	}, 20);
-	setTimeout(() => {
-		clearInterval(t);
-		reject(new Error(`no ${re} on the console in ${secs} s`));
-	}, secs * 1000);
-});
-const sh = async (cmd) => {
-	const r = await vm.exec("/sw/bash/bin/bash", ["-c", `export PATH='/sw/*/bin'; ${cmd}`], { user: "root", timeout: 60000 });
-	return Buffer.from(r.stdout).toString().trim();
+			reject(new Error(`no ${re} on the console in ${secs} s`));
+		}, secs * 1000);
+	});
+	const sh = async (cmd) => {
+		const r = await vm.exec("/sw/bash/bin/bash", ["-c", `export PATH='/sw/*/bin'; ${cmd}`], { user: "root", timeout: 60000 });
+		return Buffer.from(r.stdout).toString().trim();
+	};
+	// A command's status and its output (stderr into stdout), within secs.
+	const run = async (cmd, secs) => {
+		const r = await vm.exec("/sw/bash/bin/bash", ["-c", `export PATH='/sw/*/bin'; ${cmd} 2>&1`], { user: "root", timeout: secs * 1000 });
+		return { code: r.exitCode, out: Buffer.from(r.stdout).toString().trim() };
+	};
+	return { vm, until, sh, run };
 };
-// A command's status and its output (stderr into stdout), within secs.
-const run = async (cmd, secs) => {
-	const r = await vm.exec("/sw/bash/bin/bash", ["-c", `export PATH='/sw/*/bin'; ${cmd} 2>&1`], { user: "root", timeout: secs * 1000 });
-	return { code: r.exitCode, out: Buffer.from(r.stdout).toString().trim() };
-};
+// The data disk, made from the template, in memory.
+const data = new CowDisk(SparseBase.fromKwsparse(await readKwsparse(fs.readFileSync(path.join(dir, man.template.file)))));
+const { vm, until, sh, run } = await boot([await openDisk(seed, { readOnly: true }), data]);
 try {
 	await until(/login: root \(automatic login\)/, 300);
 	say("root logged in on the console by itself");
@@ -125,7 +140,8 @@ try {
 	for (let i = 0; i < 30 && !/^0 -?bash$/m.test(shells); i++)
 		shells = await sh("sleep 1; for p in /proc/[0-9]*; do if test \"$(readlink $p/fd/0)\" == /dev/hvc0; then echo \"$(stat -c %u $p) $(cat $p/comm)\"; fi; done");
 	check(/^0 -?bash$/m.test(shells), `root's shell on hvc0 (${shells.replace(/\n/g, ", ")})`);
-	check(/^[0-9a-f]{32}$/.test(await sh("cat /etc/machine-id")), "the machine's ID, made at its first boot");
+	const id = await sh("cat /etc/machine-id");
+	check(/^[0-9a-f]{32}$/.test(id), "the machine's ID, made at its first boot");
 	check(/^\/sw\/nitro\/bin\/nitro /.test(await sh("tr '\\0' ' ' < /proc/1/cmdline")), "PID 1 is nitro (exec'd by /swmount)");
 	// (All but the first come up once the boot is over, at the machine's
 	// first idle moment.)
@@ -179,12 +195,43 @@ try {
 		check(r.code === 0, `swctl remove ${add} (${r.code})`);
 		check(await sh(`if test -e /proc/1/root/sw/${add}; then echo there; else echo gone; fi`) === "gone", `${add} gone from the new generation's /sw`);
 	}
+	// The export takes the image's header, then waits until the machine has
+	// written: what follows is the disk of the moment it began all the same.
+	await sh("echo before > /root/export; sync");
+	const image = [];
+	const { blocks } = await data.exportTo(new WritableStream({
+		write: async (piece) => {
+			image.push(piece);
+			if (image.length === 1)
+				check(await sh("echo after > /root/export; head -c 32M /dev/urandom > /root/more; sync; cat /root/export") === "after", "the machine writes while its data disk is exported");
+		},
+	}));
 	vm.exec("/sw/nitro/bin/poweroff", [], { user: "root" }).catch(() => {});
 	const x = await Promise.race([vm.exited, new Promise((r) => setTimeout(() => r("timeout"), 60000))]);
 	check(x !== "timeout", `the kernel exited after nitro's poweroff (${JSON.stringify(x)})`);
+
+	const size = fs.statSync(seed).size;
+	const server = http.createServer((q, r) => {
+		const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(q.headers.range).map(Number);
+		r.writeHead(206, { "content-range": `bytes ${from}-${to}/${size}`, "content-length": to - from + 1, etag: '"seed"' });
+		fs.createReadStream(seed, { start: from, end: to }).pipe(r);
+	});
+	await new Promise((r) => server.listen(0, "127.0.0.1", r));
+	const base = await HttpBase.open(`http://127.0.0.1:${server.address().port}/`, { strict: true, keep: KEEP });
+	const second = await boot([new BaseDisk(base), new CowDisk(SparseBase.fromKwsparse(decodeKwsparse(Buffer.concat(image))))]);
+	await second.until(/login: root \(automatic login\)/, 300);
+	check(await second.sh("cat /etc/machine-id") === id, `a second machine boots from the export (${blocks} blocks), the seed over HTTP`);
+	check(await second.sh("cat /root/export; ls /root/more 2> /dev/null") === "before", "its disk is that of the moment the export began");
+	// Every image of a package, more than stays in memory, each block
+	// checked by btrfs.
+	const read = await second.run("cat /var/lib/sw/*/* > /dev/null; cat /sys/fs/btrfs/*/devinfo/*/error_stats", 300);
+	check(read.code === 0 && !/[1-9]/.test(read.out), `btrfs finds no fault in it (${read.out.replace(/\n/g, ", ")})`);
+	const kept = base.chunks.size * base.chunkSize;
+	check(base.stats.bytes > KEEP && kept <= KEEP, `${kept >> 20} MiB of the seed stay in memory, of ${base.stats.bytes >> 20} fetched`);
+	await second.vm.stop();
+	server.close();
 } catch (e) {
 	check(false, e.message);
 }
-fs.rmSync(tmp, { recursive: true, force: true });
 say(failed ? `${failed} check(s) failed` : "every check passed");
 process.exit(failed ? 1 : 0);
