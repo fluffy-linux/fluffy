@@ -13,6 +13,7 @@ It also takes liberties of its own:
 
 - nitro starts the system and its services, not systemd.
 - It runs in a browser tab too, on Unkernel: [try.libfluffy.so](https://try.libfluffy.so).
+  Its programs are compiled to WebAssembly for that: [how that works](WASM.md).
 - There is no documentation, only `--help`.
 
 LFS is done; BLFS is under way, a desktop first.
