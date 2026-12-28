@@ -16,6 +16,7 @@ checkout="$here"
 shopt -u sourcepath
 
 CLONE_NEWNET=0x40000000 # unshare: a network namespace of our own
+CLONE_NEWPID=0x20000000 # unshare: process numbers of our children's own
 CLOSE_RANGE_CLOEXEC=4 # close_range: the fds kept, each made close-on-exec
 FD_MAX=4294967295 # close_range: the last fd, ~0U, every fd from the first
 
@@ -1128,8 +1129,19 @@ make_dirs() {
 
 # A phase runs in a sandbox of its own, entered in steps:
 #
+# sandbox_pids COMMAND [ARG...]: COMMAND in a shell that is process 1 of
+# process numbers of its own.  So a test that ends its server by a number
+# from a file can't meet a process of the machine's, and what the phase
+# leaves running ends with it.
+sandbox_pids() {
+    as_root
+    call unshare "int:$(( CLONE_NEWPID ))"
+    ( "$@" )
+}
+
 # sandbox_ns: root again, in new network and mount namespaces, lo up, /
-# private: the sandbox's own, its mounts gone with it; and every fd past
+# private: the sandbox's own, its mounts gone with it; /proc by the
+# sandbox's process numbers (sandbox_pids); and every fd past
 # 0, 1 and 2 close-on-exec, so that what the sandbox runs gets those
 # three alone.  An fd open here is one swbuild inherited or holds: the
 # host's libcurl makes its sockets without close-on-exec before 8.19
@@ -1143,6 +1155,8 @@ sandbox_ns() {
     call unshare "int:$(( CLONE_NEWNET | CLONE_NEWNS ))"
     bring_up_lo
     call mount string:none string:/ "$NULL" "ulong:$(( MS_REC | MS_PRIVATE ))" "$NULL"
+    call umount2 string:/proc "int:$MNT_DETACH"
+    call mount string:proc string:/proc string:proc ulong:0 "$NULL"
     call close_range uint32:3 "uint32:$FD_MAX" "int:$CLOSE_RANGE_CLOEXEC"
 }
 
@@ -1850,6 +1864,10 @@ lockdown_exec() (
         CHECK) mkdir -p "$work_dir/test-results" "$work_dir/test-work"; ccache_dir="" ;;
         INSTALL) mkdir -p "$work_dir/installed" "${PARTS[@]/#/$work_dir/parts/}" ;;
     esac
+    sandbox_pids lockdown_run "$@"
+)
+# lockdown_run PHASE [ARG]: the rest of lockdown_exec, in the sandbox.
+lockdown_run() {
     sandbox_tools "${BUILD_NEEDS[@]}"
     phase_mounts "$1" "$wd" "$sub"
     sandbox_root "$wd"
@@ -1887,7 +1905,7 @@ lockdown_exec() (
     ccache_said "$1"
     sccache_said "$1"
     sccache_stop
-)
+}
 
 # image_exec STEP [ARG...]: STEP ARGs, as root, in a sandbox
 # (sandbox_ns), with the store, /var/sw, writable, where STEP writes (an
@@ -2065,7 +2083,8 @@ source_notice() {
   built and names the commit of each source, and Fluffy's own files in it
 
 A branch fluffy/... is a release of its project with Fluffy's changes on top,
-each a commit of its own.
+each a commit of its own.  An installed Fluffy names the commit of fluffy that
+its packages were built from in /var/sw/fstab, after "# commit".
 END
 }
 
