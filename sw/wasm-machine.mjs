@@ -35,7 +35,9 @@ const initrd = Buffer.concat([
 const vm = await createKernel({
 	kernel, initrd, cpus: Math.min(4, availableParallelism()), memoryMiB: 1024,
 	log: say, onOutput: (bytes) => writeSync(2, bytes),
-	cmdline: `console=hvc0 rdinit=/init norandmaps panic=-1 loglevel=4 hostname=${name}`,
+	// (kw.trust: the programs that a build has just made are run as they are, as
+	// the system will run them.)
+	cmdline: `console=hvc0 rdinit=/init norandmaps panic=-1 loglevel=4 kw.trust hostname=${name}`,
 });
 vm.exited.then((how) => {
 	say(`the kernel has ended: ${JSON.stringify(how)}`);

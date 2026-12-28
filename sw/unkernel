@@ -52,7 +52,7 @@ VERSION=0.3.0
 # (-unkernel).  And unkernel.sdk.mjs (beside this recipe), which makes the
 # SDK.
 ARCHIVES=(
-    15094b01fdf0d17dc76d9258a640e9add250a47b https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261225-0e61fec-wasm64
+    5b7f51df26da932cd3327e4be61c698c7e8b6c17 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261225-0e61fec-wasm64
     a0ef94c83cb0712b8c20adc297fc769a9cfee562 https://github.com/fluffy-linux/linux.git#refs/heads/fluffy/v7.4 linux
     ffbf53bafe93552fe0651b6d8b1cd8104ec8901e https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-22.1.8 llvm-project
     3e8ba8b471045033dd793d74942c7e951eb343aa1d4ca2bf85e2176e668d087d file://config-7.4-unkernel
@@ -266,7 +266,7 @@ CHECK() {
     ln -s ../sdk/js sdk-test/js
     grep -rlZ '\.\./js/' sdk-test/test | xargs -0 sed -i -E "s#([\"'])\.\./js/([^\"']*)\.ts\1#\1../js/\2.js\1#g"
     for t in 9p audio audio-in block bluetooth-host display gl-gpu guest-files http jit net net-policy opfs-disk \
-        output prog-store serial-host simd tty usb-host va va-av1 va-camera va-decoders va-enc va-frames va-h264 worker-shared ws
+        output prog-store prog-user serial-host simd tty usb-host va va-av1 va-camera va-decoders va-enc va-frames va-h264 worker-shared ws
     do
         tests+=("test/$t.test.ts")
     done
@@ -277,6 +277,10 @@ CHECK() {
     node --test --test-isolation=none --test-name-pattern='^the embedded module' test/simd.test.ts
     (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$kernel" ZIG=/sw/zig/bin/zig node --test --test-isolation=none test/btrfs-park.test.ts)
     (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$smp" UNKERNEL_TEST_CPUS=2 ZIG=/sw/zig/bin/zig node --test --test-isolation=none test/btrfs-park.test.ts)
+    # A program that a user brings is rewritten, so that it can be interrupted:
+    # every instruction does the same afterwards, and none keeps on for longer
+    # than WORST milliseconds (many: a CI runner has other work, too).
+    (cd sdk-test && WORST=1000 BINARYEN=/sw/binaryen/bin node test/wasm-preempt.ts)
     # What one WebAssembly program leaves, or a wrong one does, reaches no other
     # and not the kernel.
     (cd sdk-test && UNKERNEL_TEST_KERNEL="$PWD/../$kernel" ZIG=/sw/zig/bin/zig WASM_AS=/sw/binaryen/bin/wasm-as node --test --test-isolation=none test/progs.test.ts)
