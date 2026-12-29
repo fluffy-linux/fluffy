@@ -3,22 +3,17 @@
  * it trusts (see NOTES, "The installer" and "Applying installs to a
  * running system: generations").
  *
- *   swctl upgrade        the newest world of the system's source installed
  *   swctl add [--group G] PKG...     PKGs added to the group G (default),
  *                        and all they need installed
  *   swctl remove [--group G] PKG...  PKGs taken out of the group G
  *                        (default), and what no group needs then no
  *                        longer installed
- *   swctl undo [SNAP]    the packages as they were at a snapshot (the
- *                        newest: the last change undone)
- *   swctl apply          the running system's tree made the selection's,
- *                        after a change that didn't go live
  *   swctl list           every package, installed or available: its
  *                        version, and for an installed one the group
  *                        members that keep it
  *   swctl list installed the installed packages alone
  *   swctl list available the installed world's packages not installed
- *   swctl why PKG        the chains of NEEDS from each such member to PKG
+ *   swctl upgrade        the newest world of the system's source installed
  *
  * The system's state (FLUFFY=ROOT: a root's, not the running system's):
  *   /etc/sw/<source>.fstab.pub    the key a source's worlds are signed with
@@ -175,11 +170,6 @@ static int is_file(const char *path)
     struct stat st;
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
-static int is_dir(const char *path)
-{
-    struct stat st;
-    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-}
 static int exists(const char *path)
 {
     struct stat st;
@@ -241,7 +231,6 @@ static void copy_reflink(const char *src, const char *dst, int keep)
 /* ---- the state swctl reads ------------------------------------------------------ */
 
 static const char *root = "";            /* FLUFFY's root, or "" */
-static const char *self;                 /* $0, for usage */
 static char *new_fstab;                  /* the new selection, aside until the commit */
 static struct fl_strv exit_rm;           /* removed at exit */
 static const char *change_how = "";
@@ -454,9 +443,8 @@ static void install_set(struct fl_map *set)
  * the meter's total the sizes the world's lines give (X-fluffy.size: a
  * line without is refused); one there already is kept, and one kept as
  * installed has its image. */
-static void fetch_images(void *arg)
+static void fetch_images(struct fl_map *set)
 {
-    struct fl_map *set = arg;
     struct fl_strv names = { 0 }, files = { 0 }, sums = { 0 };
     char *dir = xasprintf("%s/var/sw", root);
     mkdir_p(dir);
@@ -475,46 +463,6 @@ static void fetch_images(void *arg)
         fl_strv_add(&sums, sum);
     }
     TIMED("reg_get", TRY(fl_reg_get(files.v, sums.v, sizes, files.n)));
-}
-
-/* restore_images: (undo's) each image the new fstab names that /var/sw
- * lacks copied back from the snapshot SNAP (reflinked), its sha256
- * checked, synced, then renamed into place. */
-static void restore_images(void *arg)
-{
-    const char *snap = arg;
-    struct libmnt_table *t;
-    TRY((t = fl_table_load(new_fstab)) ? 0 : -1);
-    struct libmnt_iter *it = mnt_new_iter(MNT_ITER_FORWARD);
-    struct libmnt_fs *fs;
-    while (mnt_table_next_fs(t, it, &fs) == 0) {
-        if (fl_fs_is_group(fs))
-            continue;
-        const char *src = fl_str(mnt_fs_get_source(fs));
-        char *sum = NULL, got[65];
-        if (fl_image_parts(src, NULL, NULL, &sum) < 0)
-            fatal("swctl: %s/etc/sw/fstab names no image by its sha256: %s", snap, src);
-        if (fl_check_sha256(src, sum))
-            continue;
-        char *from = xasprintf("%s%s", snap, src), *tmp = xasprintf("%s.new", src);
-        if (!is_file(from))
-            fatal("swctl: %s is neither in /var/sw nor in %s", src, snap);
-        copy_reflink(from, tmp, 0);
-        TRY(fl_sha256_hash(tmp, got));
-        if (strcmp(got, sum)) {
-            unlink(tmp);
-            fatal("swctl: %s is not its image", from);
-        }
-        int fd = open(tmp, O_RDONLY | O_CLOEXEC);
-        if (fd < 0 || fsync(fd) < 0)
-            fatal("sync: error syncing '%s': %s", tmp, strerror(errno));
-        close(fd);
-        if (rename(tmp, src) < 0)
-            fatal("mv: %s: %s", tmp, strerror(errno));
-        free(from), free(tmp), free(sum);
-    }
-    mnt_free_iter(it);
-    mnt_unref_table(t);
 }
 
 /* ---- the change ---------------------------------------------------------------------- */
@@ -816,7 +764,7 @@ static int linux_next(void)
  * swmount and nitroctl: neither forks.  Whether nitro moved is read from
  * PID 1's namespace, not from nitroctl, which may time out after nitro
  * moved.  If it didn't, the change is committed but not live (change_rc
- * 1): swctl apply makes it live, unless the new nitro refused the old
+ * 1): the next change makes it live, unless the new nitro refused the old
  * one's state and went back (NITRO_REEXEC_FAILED in PID 1's environment),
  * when only a reboot can run it.  Each outcome goes in the kernel's log. */
 static char *ns_of(const char *path)
@@ -892,7 +840,7 @@ static void go_live(void)
         change_how = "committed, not live: the new nitro can't take over from the running one: reboot to run it";
     } else {
         kmsg("no new generation: the running system keeps its own");
-        change_how = "committed, not live: swctl apply makes it live";
+        change_how = "committed, not live: swctl upgrade makes it live, or a reboot";
     }
 }
 
@@ -999,8 +947,7 @@ static void extend_generations(void)
 
 /* clean_images: every image in /var/sw that no line of /etc/sw/fstab
  * names deleted.  A mounted image stays readable while a generation mounts
- * it (its mount holds the file open); a snapshot keeps its own /var/sw for
- * undo. */
+ * it (its mount holds the file open); a snapshot keeps its own /var/sw. */
 static void clean_images(void)
 {
     char *f = xasprintf("%s/etc/sw/fstab", root), *pat = xasprintf("%s/var/sw/*.erofs", root);
@@ -1101,7 +1048,7 @@ static void pkgs_of_fstab(const char *file, struct pkgs *p)
         free(file_of);
     }
 }
-/* pkgs_of_tree: the packages PID 1's tree mounts (apply's before), each
+/* pkgs_of_tree: the packages PID 1's tree mounts (a change's before), each
  * image as its mount's source in PID 1's mountinfo names it. */
 static void pkgs_of_tree(struct pkgs *p)
 {
@@ -1195,10 +1142,20 @@ static void said_after(void)
         say("%s", change_how);
 }
 
-/* change WHAT WORLD IMAGES ARG: the change WHAT, from the selection to the
- * new fstab, with WORLD (and WORLD.sig) the world it installs from, or
- * none; IMAGES(ARG) puts the images the new fstab names in /var/sw.  The
- * steps:
+/* make_live HOW: the running system moved onto the selection, from which
+ * PID 1's tree differs as HOW says (tree_change). */
+static void make_live(const char *how)
+{
+    if (!strcmp(how, "same"))
+        return;
+    TIMED("go_live", go_live());
+    if (!strcmp(how, "adds"))
+        TIMED("extend_generations", extend_generations());
+}
+
+/* change WHAT WORLD SET: the change WHAT, from the selection to the new
+ * fstab, SET's packages, with WORLD (and WORLD.sig) the world it installs
+ * from, or none.  The steps:
  *   1. a running system's / snapshotted;
  *   2. the images put in /var/sw, which no current line can lose;
  *   3. the world renamed into place;
@@ -1213,26 +1170,30 @@ static void said_after(void)
  *   9. the images no line names deleted, and synced.
  * A failure before the commit leaves the selection as it was and drops
  * the snapshot (on_exit); the images it fetched go at the next change.  A
- * change that changes nothing (the same fstab and world) does nothing,
- * and takes no snapshot. */
-static void change(const char *what, const char *world, void (*images)(void *), void *arg)
+ * change that changes nothing (the same fstab and world) is step 8 alone:
+ * an earlier one, committed but cut short before it went live, does now. */
+static void change(const char *what, const char *world, struct fl_map *set)
 {
     char *cur = xasprintf("%s/etc/sw/fstab", root), *cur_world = xasprintf("%s/var/sw/fstab", root);
-    if (same_text(new_fstab, cur) && (!world || same_text(world, cur_world))) {
-        unlink(new_fstab);
-        return;
-    }
-    if (is_file(cur))
-        pkgs_of_fstab(cur, &before);
     /* (How PID 1's tree differs from the new fstab, read first: nothing
      * changes that tree before go_live, and the check's mounts leave the
      * kernel and udev work that slows whatever follows.) */
-    const char *how = "";
-    if (!*root)
+    const char *how = "same";
+    if (!*root) {
         TIMED("tree_change", how = tree_change(new_fstab));
+        pkgs_of_tree(&before);
+    } else if (is_file(cur)) {
+        pkgs_of_fstab(cur, &before);
+    }
+    if (same_text(new_fstab, cur) && (!world || same_text(world, cur_world))) {
+        unlink(new_fstab);
+        make_live(how);
+        pkgs_of_fstab(cur, &after);
+        return;
+    }
     change_open = 1;
     TIMED("snapshot_take", snapshot_take(what));
-    TIMED("images", images(arg));
+    TIMED("images", fetch_images(set));
     if (world) {
         char *sig = xasprintf("%s.sig", world), *cur_sig = xasprintf("%s/var/sw/fstab.sig", root);
         put_file(sig, cur_sig);
@@ -1247,11 +1208,7 @@ static void change(const char *what, const char *world, void (*images)(void *), 
     TIMED("write_grub", TRY(fl_write_grub(root)));
     TIMED("sync_root", sync_root());
     TIMED("snapshots_prune", snapshots_prune());
-    if (!*root && strcmp(how, "same")) {
-        TIMED("go_live", go_live());
-        if (!strcmp(how, "adds"))
-            TIMED("extend_generations", extend_generations());
-    }
+    make_live(how);
     TIMED("clean_images", clean_images());
     TIMED("sync_root", sync_root());
 }
@@ -1274,7 +1231,7 @@ static void install(struct fl_map *set, const char *what, const char *world)
     mkdir_p(dir);
     fl_strv_add(&exit_rm, new_fstab);
     TIMED("system_fstab", TRY(fl_system_fstab(new_fstab, &groups, names.v, lines, names.n)));
-    TIMED("change", change(what, world, fetch_images, set));
+    TIMED("change", change(what, world, set));
 }
 
 /* lock: this swctl the only one changing the root, by an exclusive flock
@@ -1340,7 +1297,7 @@ static void cmd_upgrade(int argc, char **argv)
 {
     (void)argv;
     if (argc != 0)
-        fatal("Usage: %s upgrade", self);
+        fatal("Usage: swctl upgrade");
     lock();
     char *ref = source_ref(), *m = NULL, fstab[65], sig[65];
     long long sizes[2];
@@ -1360,7 +1317,11 @@ static void cmd_upgrade(int argc, char **argv)
      * its bytes were checked when they were installed). */
     char *sel = xasprintf("%s/etc/sw/fstab", root);
     if (is_file(sel) && fl_check_sha256(cur, fstab)) {
-        say("nothing to upgrade");
+        copy_reflink(sel, new_fstab, 0);
+        change("upgrade", NULL, NULL);
+        if (!said_changes())
+            say("nothing to upgrade");
+        said_after();
         return;
     }
     mkdir_p(strndup(cur, strlen(cur) - 6));
@@ -1429,7 +1390,7 @@ static void cmd_add(int argc, char **argv)
 {
     const char *gname = group_arg(&argc, &argv);
     if (argc < 1)
-        fatal("Usage: %s add [--group G] <package>...", self);
+        fatal("Usage: swctl add [--group G] <package>...");
     TIMED("lock", lock());
     TIMED("installed_world", installed_world());
     TIMED("installed_read", installed_read());
@@ -1469,7 +1430,7 @@ static void cmd_remove(int argc, char **argv)
 {
     const char *gname = group_arg(&argc, &argv);
     if (argc < 1)
-        fatal("Usage: %s remove [--group G] <package>...", self);
+        fatal("Usage: swctl remove [--group G] <package>...");
     TIMED("lock", lock());
     TIMED("installed_world", installed_world());
     TIMED("installed_read", installed_read());
@@ -1529,68 +1490,10 @@ static void cmd_remove(int argc, char **argv)
     said_after();
 }
 
-/* swctl undo [SNAPSHOT]: the selection, the world and /swmount put back
- * as SNAPSHOT has them (one of /.snapshots' that swctl took, by name; the
- * newest by default), as a change like any other.  It takes a snapshot
- * first, so a second undo is a redo.  The images SNAPSHOT names that
- * /var/sw lacks are copied back from it.  Only the packages go back;
- * booting the snapshot from grub's menu goes back to all of it. */
-static void cmd_undo(int argc, char **argv)
-{
-    if (argc > 1)
-        fatal("Usage: %s undo [snapshot]", self);
-    if (*root)
-        fatal("swctl: undo is the running system's (no FLUFFY)");
-    lock();
-    struct fl_strv snaps = { 0 };
-    fl_snapshots_of("", &snaps);
-    if (snaps.n == 0)
-        fatal("swctl: no snapshot of swctl's in %s", FL_SNAPSHOTS);
-    char *snap = snaps.v[snaps.n - 1];
-    if (argc == 1) {
-        snap = xasprintf(FL_SNAPSHOTS "/%s", fl_base_name(argv[0]));
-        if (!is_dir(snap))
-            fatal("swctl: no snapshot %s (ls %s)", argv[0], FL_SNAPSHOTS);
-    }
-    char *sel = xasprintf("%s/etc/sw/fstab", snap), *world = xasprintf("%s/var/sw/fstab", snap);
-    if (!is_file(sel) || !is_file(world))
-        fatal("swctl: %s has no /etc/sw/fstab or /var/sw/fstab: nothing to put back", snap);
-    fl_strv_add(&exit_rm, new_fstab);
-    copy_reflink(sel, new_fstab, 0);
-    change("undo", world, restore_images, snap);
-    if (!said_changes())
-        say("nothing to undo");
-    said_after();
-}
-
-/* swctl apply: the running system made live on the selection, when PID
- * 1's tree isn't /etc/sw/fstab's: after a change whose go_live failed. */
-static void cmd_apply(int argc, char **argv)
-{
-    (void)argv;
-    if (argc != 0)
-        fatal("Usage: %s apply", self);
-    if (*root)
-        fatal("swctl: apply is the running system's (no FLUFFY)");
-    lock();
-    const char *how = tree_change("/etc/sw/fstab");
-    if (!strcmp(how, "same")) {
-        say("nothing to apply");
-        return;
-    }
-    pkgs_of_tree(&before);
-    go_live();
-    if (!strcmp(how, "adds"))
-        extend_generations();
-    pkgs_of_fstab("/etc/sw/fstab", &after);
-    said_changes();
-    said_after();
-}
-
 /* ---- the listings ---------------------------------------------------------------------------- */
 
-/* swctl list [installed|available] and swctl why read the root's state and
- * change nothing: no lock (a change commits by one rename, so a reader
+/* swctl list [installed|available] reads the root's state and
+ * changes nothing: no lock (a change commits by one rename, so a reader
  * sees the selection before it or after it, whole), no snapshot.  They
  * print to stdout, one line a package, apart from the change messages
  * (stderr), and aligned in columns (the user, 2026-12-16; NOTES,
@@ -1772,61 +1675,7 @@ static void cmd_list(int argc, char **argv)
     else if (argc == 1 && !strcmp(argv[0], "available"))
         list(0, 1);
     else
-        fatal("Usage: %s list [installed|available]", self);
-}
-
-/* swctl why PKG: the installed package PKG, its version, then one chain
- * a reason (as list installed gives them, in its order), member to PKG,
- * "a > b > PKG", each step a NEED (the first, in its line's order, whose
- * closure has PKG; PKG itself when it is one); PKG alone when it was
- * added directly.  Another group's chain after "GROUP: ". */
-static void cmd_why(int argc, char **argv)
-{
-    if (argc != 1)
-        fatal("Usage: %s why <package>", self);
-    const char *pkg = argv[0];
-    selection_read();
-    struct libmnt_fs *line = fl_map_get(&installed, pkg);
-    if (!line)
-        fatal("swctl: %s is not installed", pkg);
-    reasons_read();
-    char *ver = version_of(line);
-    printf("%s%s%s\n", pkg, *ver ? " " : "", ver);
-    for (size_t r = 0; r < reasons_n; r++) {
-        if (!fl_map_get(&reasons[r].closure, pkg))
-            continue;
-        struct fl_map on = { 0 };
-        const char *at = reasons[r].member;
-        char *chain = xstrdup(at);
-        fl_map_put(&on, at, (void *)1);
-        while (strcmp(at, pkg)) {
-            struct fl_strv needs = { 0 };
-            const char *next = NULL;
-            TRY(fl_fs_needs(selection_line(at, NULL), 1, &needs));
-            if (fl_strv_has(&needs, pkg))
-                next = pkg;
-            for (size_t k = 0; !next && k < needs.n; k++) {
-                struct fl_strv all = { 0 };
-                if (fl_map_get(&on, needs.v[k]))
-                    continue;
-                TRY(fl_needs_closure(selection_line, NULL, 1, &needs.v[k], 1, &all));
-                if (fl_strv_has(&all, pkg))
-                    next = needs.v[k];
-            }
-            if (!next)
-                fatal("swctl: no chain from %s to %s", reasons[r].member, pkg);
-            char *c = xasprintf("%s > %s", chain, next);
-            free(chain);
-            chain = c;
-            fl_map_put(&on, next, (void *)1);
-            at = next;
-        }
-        if (strcmp(reasons[r].group, "default"))
-            printf("  %s: %s\n", reasons[r].group, chain);
-        else
-            printf("  %s\n", chain);
-        free(chain);
-    }
+        fatal("Usage: swctl list [installed | available]");
 }
 
 int main(int argc, char *argv[])
@@ -1835,10 +1684,6 @@ int main(int argc, char *argv[])
     long long t0 = now_us();
 #endif
     const char *fluffy = getenv("FLUFFY");
-    /* (Usage names swctl as bash's $0 did: the path it ran from.) */
-    self = strchr(argv[0], '/') ? argv[0] : realpath("/proc/self/exe", NULL);
-    if (!self)
-        self = argv[0];
     if (fluffy) {
         char *r = xstrdup(fluffy);
         size_t n = strlen(r);
@@ -1849,7 +1694,7 @@ int main(int argc, char *argv[])
     new_fstab = xasprintf("%s/etc/sw/fstab.new", root);
     atexit(on_exit_rm);
     if (argc < 2)
-        fatal("Usage: %s upgrade|add|remove|undo|apply|list|why ...", self);
+        fatal("Usage: swctl add | remove | list [installed | available] | upgrade");
     const char *cmd = argv[1];
     if (!strcmp(cmd, "upgrade"))
         TIMED("cmd_upgrade", cmd_upgrade(argc - 2, argv + 2));
@@ -1857,14 +1702,8 @@ int main(int argc, char *argv[])
         TIMED("cmd_add", cmd_add(argc - 2, argv + 2));
     else if (!strcmp(cmd, "remove"))
         TIMED("cmd_remove", cmd_remove(argc - 2, argv + 2));
-    else if (!strcmp(cmd, "undo"))
-        TIMED("cmd_undo", cmd_undo(argc - 2, argv + 2));
-    else if (!strcmp(cmd, "apply"))
-        TIMED("cmd_apply", cmd_apply(argc - 2, argv + 2));
     else if (!strcmp(cmd, "list"))
         cmd_list(argc - 2, argv + 2);
-    else if (!strcmp(cmd, "why"))
-        cmd_why(argc - 2, argv + 2);
     else
         fatal("unknown command: %s", cmd);
 #ifdef SWCTL_TIMES

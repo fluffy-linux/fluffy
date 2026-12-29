@@ -168,20 +168,6 @@ baz     0.9  (via mine: baz)
 foo     2.1  (via foo; system: system)
 system  1.0  (via system: system)
 LISTED
-listed 0 why bar << 'LISTED'
-bar 3.0
-  foo > bar
-  system: system > foo > bar
-LISTED
-listed 0 why foo << 'LISTED'
-foo 2.1
-  foo
-  system: system > foo
-LISTED
-listed 0 why baz << 'LISTED'
-baz 0.9
-  mine: baz
-LISTED
 # Every package of the world installed: none available, and swctl list
 # is swctl list installed.
 listed 0 list available < /dev/null
@@ -203,10 +189,9 @@ foo     2.0  (via foo; system: system)
 system  1.0  (via system: system)
 LISTED
 cp "$OUT/selection.list" "$r/etc/sw/fstab"
-expect 1 "swctl: nosuch is not installed" why nosuch
-expect 1 "Usage: $OUT/swctl why <package>" why
-expect 1 "Usage: $OUT/swctl list [installed|available]" list everything
-expect 1 "Usage: $OUT/swctl list [installed|available]" list installed available
+expect 1 "Usage: swctl add | remove | list [installed | available] | upgrade"
+expect 1 "Usage: swctl list [installed | available]" list everything
+expect 1 "Usage: swctl list [installed | available]" list installed available
 said 0 remove foo <<< "foo stays: another group, or what one needs, needs it"
 said 0 remove --group mine baz <<< $'baz removed\n0 KiB freed'
 # baz no longer installed: available, and listed with no reason; foo

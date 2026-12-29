@@ -14,8 +14,7 @@
  *   - fl_run: no program runs (swctl's one, nitroctl list after a
  *     change gone live, is past where a run stops anyway);
  *   - exit (fatal's), and atexit: the run ends, on_exit's files removed,
- *     and the next starts.  undo and apply refuse a FLUFFY root before
- *     they do anything.
+ *     and the next starts.
  */
 #include <dirent.h>
 #include <dlfcn.h>

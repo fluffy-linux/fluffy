@@ -5,15 +5,15 @@
 #      upgrade: the package system, its group's, and all it needs) boots.
 #   2. swctl add vim, then add world, on the image; it boots.
 #   3. On the running system, with the world's own swctl: remove
-#      world, undo and redo, each live as a new generation (nitro, PID 1,
-#      re-executed into a new mount namespace, every running service
-#      readopted, unchanged mounts carried over); a refused change and a
-#      no-op change, neither leaving a snapshot; a second swctl waiting
-#      for the first's lock; a change killed after its commit made live
-#      by swctl apply; one mount more for which, the older
-#      generations' sessions given it too, kept by them after it is
-#      removed; five snapshots kept; a new linux mounted by swctl
-#      apply, its kernel the next boot's; the kernel's own module
+#      world, add it again and remove it, each live as a new generation
+#      (nitro, PID 1, re-executed into a new mount namespace, every
+#      running service readopted, unchanged mounts carried over); a
+#      refused change and a no-op change, neither leaving a snapshot; a
+#      second swctl waiting for the first's lock; a change killed after
+#      its commit made live by the next swctl; one mount more for which,
+#      the older generations' sessions given it too, kept by them after
+#      it is removed; five snapshots kept; a new linux mounted, its
+#      kernel the next boot's; the kernel's own module
 #      requests (CONFIG_MODPROBE_PATH);
 #      every mount of PID 1 shared but /sw's.  journald, through every
 #      generation, the same process taking a service's stream, its lines
@@ -359,7 +359,7 @@ then
 fi
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/2-add-world"
 
-say "3: on the running system: remove world, undo and redo, refused and no-op changes, apply, a new linux"
+say "3: on the running system: remove world, add and remove it again, refused and no-op changes, one cut short, a new linux"
 on_image "$OUT/3-before.fstab"
 if ! in_group "$OUT/3-before.fstab" system system
 then
@@ -1111,35 +1111,37 @@ then
     fail "udevd, restarted, isn't in the newest generation, or is still marked pending restart: $(nitroctl list udevd)"
 fi
 
-# swctl undo, to the snapshot before remove world: world back at once,
-# gcc's image copied back from the snapshot.
-live undo
+# World added again, live at once: its images put back in /var/sw as a
+# download would leave them, each with its sha256 in its xattr, from the
+# snapshot before remove world.  (The guest has no network.)
+snaps=(/.snapshots/*.swctl-remove)
+cp -a --update=none --reflink=always "${snaps[0]}"/var/sw/*.erofs /var/sw/
+live add world
 if ! test -d "$sw/gcc/bin" || ! test -f "$gcc_img" || ! new_sees /sw/gcc/bin || ! login_sees /sw/gcc/bin
 then
-    fail "no /sw/gcc/bin for PID 1, a new service or a login, or no gcc image in /var/sw, after swctl undo"
+    fail "no /sw/gcc/bin for PID 1, a new service or a login, or no gcc image in /var/sw, after swctl add world"
 fi
 if ! up dbus || test "$(ns "$(nitroctl pidof dbus)")" != "$(ns 1)"
 then
-    fail "dbus, installed by swctl undo, isn't running in the newest generation"
+    fail "dbus, installed by swctl add world, isn't running in the newest generation"
 fi
 whole
-running "after swctl undo"
-# swctl undo again, to the snapshot undo took: redo, world gone again.
-live undo
+running "after swctl add world"
+live remove world
 if test "$(packages)" != "$removed" || test -e "$sw/gcc" || test -e "$gcc_img" || ! down dbus
 then
-    fail "$(packages) packages after swctl undo again ($removed without world), or gcc or dbus still there"
+    fail "$(packages) packages after swctl remove world again ($removed without world), or gcc or dbus still there"
 fi
 whole
-running "after swctl undo again"
+running "after swctl remove world again"
 
-# A read-only snapshot of / before each change: remove world, undo,
-# undo; the one before remove world has world and its own images, the
-# one before the first undo hasn't.
+# A read-only snapshot of / before each change: remove world, add world,
+# remove world; the one before the first has world and its own images, the
+# one before the second hasn't.
 snaps=(/.snapshots/*.swctl-*)
-if ! [[ "${#snaps[@]}" == 3 && "${snaps[0]}" == *.swctl-remove && "${snaps[1]}" == *.swctl-undo && "${snaps[2]}" == *.swctl-undo ]]
+if ! [[ "${#snaps[@]}" == 3 && "${snaps[0]}" == *.swctl-remove && "${snaps[1]}" == *.swctl-add && "${snaps[2]}" == *.swctl-remove ]]
 then
-    fail "snapshots after remove world and two undos: ${snaps[*]}"
+    fail "snapshots after remove, add and remove world: ${snaps[*]}"
 fi
 if ! source_of "${snaps[0]}/etc/sw/fstab" /sw/world > /dev/null || ! test -f "${snaps[0]}$gcc_img" ||
     source_of "${snaps[1]}/etc/sw/fstab" /sw/world > /dev/null
@@ -1151,8 +1153,7 @@ then
     fail "${snaps[0]} is writable"
 fi
 # which's image kept for the changes after, outside /var/sw (which swctl
-# keeps as its fstab says), as a download would leave it: its sha256 in
-# its xattr (cp -a).  (The guest has no network.)
+# keeps as its fstab says), as a download would leave it (cp -a).
 which_img="$(source_of "${snaps[0]}/etc/sw/fstab" /sw/which)"
 cp -a "${snaps[0]}$which_img" /root/install-test-which
 echo "$which_img" > /root/install-test-which.path
@@ -1180,14 +1181,19 @@ fi
 echo "refused, no snapshot left: ${out##*$'\n'}"
 running "after a refused swctl add which"
 
-# A change that changes nothing takes no snapshot: vim is in the group
-# default already.
-if ! out="$("$swctl" add vim 2>&1)" || test "$out" != "vim is already installed" || test "$(snapshots)" != "$n"
-then
-    printf '%s\n' "$out"
-    fail "swctl add vim, in default already, changed something or took a snapshot"
-fi
-echo "no-op, no snapshot: ${out##*$'\n'}"
+# A change that changes nothing takes no snapshot, and makes no new
+# generation: vim is in the group default already.
+noop() {
+    n="$(snapshots)" was="$(ns 1)"
+    if ! out="$("$swctl" add vim 2>&1)" || test "$out" != "vim is already installed" ||
+        test "$(snapshots)" != "$n" || test "$(ns 1)" != "$was"
+    then
+        printf '%s\n' "$out"
+        fail "swctl add vim, in default already, changed something, took a snapshot or made a generation"
+    fi
+    echo "no-op, no snapshot, no generation: ${out##*$'\n'}"
+}
+noop
 
 # The base is the group system's: a plain swctl remove system, aimed at
 # the group default, is refused, naming the group it is in, and changes
@@ -1201,18 +1207,18 @@ then
 fi
 echo "refused, the base in its group: ${out##*$'\n'}"
 
-# A change committed but not made live, made live by swctl apply: swctl
+# A change committed but not made live, made live by the next swctl: swctl
 # add which (its image as downloaded) held right after its commit, a
-# second swctl (apply) waiting for its lock, naming its PID; the first
-# killed, so its change is committed and not live; the second then makes
-# it live.
+# second swctl waiting for its lock, naming its PID; the first killed, so
+# its change is committed and not live; the second, which has nothing to
+# change itself, then makes it live.
 cp -a /root/install-test-which "$which_img"
 hold_after_commit /run/install-test-cut.log add which
 if ! source_of /etc/sw/fstab /sw/which > /dev/null || test -e "$sw/which"
 then
     fail "swctl add which, held after its commit, has no which in /etc/sw/fstab, or which is live"
 fi
-"$swctl" apply > /run/install-test-next.log 2>&1 &
+"$swctl" add vim > /run/install-test-next.log 2>&1 &
 next=$!
 for _ in $(seq 100)
 do
@@ -1229,30 +1235,24 @@ wait "$cut"
 if ! wait "$next" || ! [[ "$(< /run/install-test-next.log)" == *"waiting for swctl PID $cut"* ]]
 then
     cat /run/install-test-next.log
-    fail "swctl apply didn't wait for PID $cut, or failed"
+    fail "the next swctl didn't wait for PID $cut, or failed"
 fi
 if ! [[ "$(< /run/install-test-next.log)" == *$'\nwhich added\n'* ]] ||
     test "$(ns 1)" == "$was" || ! test -x "$sw/which/bin/which"
 then
     cat /run/install-test-next.log
-    fail "swctl apply didn't make the committed change live"
+    fail "the next swctl didn't make the committed change live"
 fi
 echo "committed, not live, then: $(tail -n 1 /run/install-test-next.log)"
-if out="$("$swctl" apply 2>&1)" && [[ "$out" == *"nothing to apply"* ]]
-then
-    echo "swctl apply again: ${out##*$'\n'}"
-else
-    printf '%s\n' "$out"
-    fail "swctl apply, the tree the selection's, didn't say nothing to apply"
-fi
+noop
 whole
-running "after swctl apply"
+running "after a change cut short"
 
 # A change costs what it changes: swctl add which (which NEEDS glibc
 # alone) takes one mount more, every other package's mount carried over
 # (glibc's the same superblock), and the older generations given which
 # share it; it is freed once no generation has which.  (The count of all
-# erofs superblocks changes as older generations end: an undo that brings
+# erofs superblocks changes as older generations end: an add that brings
 # world back gives world to udevd's, below.)
 live remove which
 cp -a /root/install-test-which "$which_img"
@@ -1381,7 +1381,7 @@ running "after the changes"
 # linux changes like any package, but the kernel that runs is the one
 # booted: /etc/sw/fstab's /sw/linux made another image (the same bytes
 # under another name, as an upgrade with a new kernel would name it), by
-# hand, as only a test does, and made live by swctl apply: /sw/linux
+# hand, as only a test does, and made live by the next swctl: /sw/linux
 # mounted anew, the rest carried over; /run/kernel/modules still the
 # boot's; swctl's line naming it "linux (next boot)".  Then put back: the
 # booted linux again, a plain "linux upgraded".
@@ -1395,33 +1395,33 @@ dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
 call mnt_fs_set_source "$fs" "string:$next_img"
 table_save "$t" /etc/sw/fstab
 bash_dev="$(dev "$sw/bash")"
-live apply
+live add vim
 if test "$(dev "$sw/linux")" == "$linux_dev" || test "$(image_name "$sw/linux")" != "${next_img##*/}" ||
     test "$(dev "$sw/bash")" != "$bash_dev" || test "$(dev /run/kernel/modules)" != "$linux_dev"
 then
-    fail "swctl apply didn't mount the new linux ($(image_name "$sw/linux")), didn't carry bash over, or moved /run/kernel/modules"
+    fail "swctl didn't mount the new linux ($(image_name "$sw/linux")), didn't carry bash over, or moved /run/kernel/modules"
 fi
 if ! [[ $'\n'"$said"$'\n' == *$'\n'"linux (next boot) upgraded"$'\n'* ]]
 then
     printf '%s\n' "$said"
-    fail "swctl apply of a new linux doesn't say: linux (next boot) upgraded"
+    fail "swctl, given a new linux, doesn't say: linux (next boot) upgraded"
 fi
-echo "swctl apply with a new linux: linux (next boot) upgraded"
+echo "swctl with a new linux: linux (next boot) upgraded"
 cp /run/install-test-fstab /etc/sw/fstab
-live apply
+live add vim
 rm "$next_img"
 if test "$(image_name "$sw/linux")" != "${linux_img##*/}" ||
     ! [[ $'\n'"$said"$'\n' == *$'\n'"linux upgraded"$'\n'* ]] || [[ "$said" == *"next boot"* ]]
 then
     printf '%s\n' "$said"
-    fail "/sw/linux isn't ${linux_img##*/} again, or swctl apply doesn't say a plain linux upgraded"
+    fail "/sw/linux isn't ${linux_img##*/} again, or swctl doesn't say a plain linux upgraded"
 fi
 running "after a new linux"
 kill "$outside" "$session"
 
 # Each change made live, by swctl's lines in the kernel's log: remove
-# world, undo, undo, apply, remove which, add which, remove which, and
-# the two applies of the new linux: nine.
+# world, add world, remove world, add which (cut short), remove which, add
+# which, remove which, and the two of the new linux: nine.
 gens="$(dmesg | grep -c 'swctl: a new generation, nitro in it')"
 if test "$gens" != 9
 then
@@ -1634,7 +1634,7 @@ rm -rf /etc/nitro/install-test-probe*
 # On disk before the boot test stops the machine at once: the fstab put
 # back by hand above was not written by swctl, which syncs its own.
 sync
-echo "PASS: $before packages with world, $removed without; 9 generations, unchanged mounts carried over, every running service readopted; undo and redo; a refused and a no-op change leaving no snapshot; a committed change made live by swctl apply after waiting for the lock; a new linux mounted, the running kernel's modules kept; sit loaded by the kernel's request; journald the same through the generations, no line lost to its kill -9; a service's child kept through the generations, killed with its service; every mount shared but /sw's"
+echo "PASS: $before packages with world, $removed without; 9 generations, unchanged mounts carried over, every running service readopted; world removed, added and removed again; a refused and a no-op change leaving no snapshot; a change cut short made live by the next swctl after waiting for the lock; a new linux mounted, the running kernel's modules kept; sit loaded by the kernel's request; journald the same through the generations, no line lost to its kill -9; a service's child kept through the generations, killed with its service; every mount shared but /sw's"
 EOF
 "$REPO/boot-test.sh" --image "$IMG" --out "$OUT/3-live" --guest "$OUT/3-guest.sh"
 on_image "$OUT/3-after.fstab"
