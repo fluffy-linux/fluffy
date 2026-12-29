@@ -1379,21 +1379,24 @@ whole
 running "after the changes"
 
 # linux changes like any package, but the kernel that runs is the one
-# booted: /etc/sw/fstab's /sw/linux made another image (the same bytes
-# under another name, as an upgrade with a new kernel would name it), by
-# hand, as only a test does, and made live by the next swctl: /sw/linux
-# mounted anew, the rest carried over; /run/kernel/modules still the
-# boot's; swctl's line naming it "linux (next boot)".  Then put back: the
-# booted linux again, a plain "linux upgraded".
-cp /etc/sw/fstab /run/install-test-fstab
+# booted: the installed world's linux made another image (the same with a
+# block more at its end, by its own sha256), by hand, as only a test does
+# and an upgrade with a new kernel would leave it.  The next change takes
+# it: /sw/linux mounted anew, the rest carried over; /run/kernel/modules
+# still the boot's; swctl's line naming it "linux (next boot)".  Then put
+# back, its image too, deleted meanwhile: the booted linux again, a plain
+# "linux upgraded".
+cp -a /var/sw/fstab /run/install-test-world
 linux_img="$(source_of /etc/sw/fstab /sw/linux)"
+cp -a --reflink=always "$linux_img" /root/install-test-linux
 image_parts "$linux_img" pkg ver
-next_img="/var/sw/linux-$ver.$(printf '%064d' 1).erofs"
-cp --reflink=always "$linux_img" "$next_img"
-table_load t /etc/sw/fstab
-dlcall -r pointer -n fs mnt_table_find_target "$t" string:/sw/linux int:0
-call mnt_fs_set_source "$fs" "string:$next_img"
-table_save "$t" /etc/sw/fstab
+cp --reflink=always "$linux_img" /var/sw/install-test-next
+head -c 4096 /dev/zero >> /var/sw/install-test-next
+next_img="$(sha256sum < /var/sw/install-test-next)"
+next_img="/var/sw/linux-$ver.${next_img%% *}.erofs"
+mv /var/sw/install-test-next "$next_img"
+world="$(< /var/sw/fstab)"
+printf '%s\n' "${world/"${linux_img##*/}"/"${next_img##*/}"}" > /var/sw/fstab
 bash_dev="$(dev "$sw/bash")"
 live add vim
 if test "$(dev "$sw/linux")" == "$linux_dev" || test "$(image_name "$sw/linux")" != "${next_img##*/}" ||
@@ -1407,9 +1410,9 @@ then
     fail "swctl, given a new linux, doesn't say: linux (next boot) upgraded"
 fi
 echo "swctl with a new linux: linux (next boot) upgraded"
-cp /run/install-test-fstab /etc/sw/fstab
+cp -a --reflink=always /root/install-test-linux "$linux_img"
+cp -a /run/install-test-world /var/sw/fstab
 live add vim
-rm "$next_img"
 if test "$(image_name "$sw/linux")" != "${linux_img##*/}" ||
     ! [[ $'\n'"$said"$'\n' == *$'\n'"linux upgraded"$'\n'* ]] || [[ "$said" == *"next boot"* ]]
 then
@@ -1631,8 +1634,7 @@ do
 done < <(findmnt --task 1 -rn -o TARGET,PROPAGATION)
 whole
 rm -rf /etc/nitro/install-test-probe*
-# On disk before the boot test stops the machine at once: the fstab put
-# back by hand above was not written by swctl, which syncs its own.
+# On disk before the boot test stops the machine at once.
 sync
 echo "PASS: $before packages with world, $removed without; 9 generations, unchanged mounts carried over, every running service readopted; world removed, added and removed again; a refused and a no-op change leaving no snapshot; a change cut short made live by the next swctl after waiting for the lock; a new linux mounted, the running kernel's modules kept; sit loaded by the kernel's request; journald the same through the generations, no line lost to its kill -9; a service's child kept through the generations, killed with its service; every mount shared but /sw's"
 EOF
@@ -1801,4 +1803,4 @@ fstab_source src "$1/etc/sw/fstab" /sw/vim
 dd if="$1/root/install-test-vim-head" of="$1$src" bs=4096 count=1 conv=notrunc status=none
 rm "$1/root/install-test-vim-head"'
 
-say "PASS: upgrade${FROM:+ from $FROM by its own swctl, vim kept} ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), booted; live changes, undo and redo, refused and no-op changes, apply, a new linux, the kernel's module requests, journald and cgroups; killed before and after the rename, rebooted whole each time; the newest snapshot booted; upgrade again changing nothing; a spoiled image halting the boot"
+say "PASS: upgrade${FROM:+ from $FROM by its own swctl, vim kept} ($(lines_of "$OUT/1-upgrade.fstab") packages), add vim ($(lines_of "$OUT/2-add-vim.fstab")), add world ($(lines_of "$OUT/2-add-world.fstab")), booted; live changes, refused and no-op ones, one cut short, a new linux, the kernel's module requests, journald and cgroups; killed before and after the rename, rebooted whole each time; the newest snapshot booted; upgrade again changing nothing; a spoiled image halting the boot"
