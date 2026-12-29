@@ -41,6 +41,7 @@ BUILD_NEEDS=(
     pkgconf
     sed
     tar
+    util-linux
     xz
 )
 
@@ -94,7 +95,10 @@ CHECK() {
         sed -i -e 's/(vdso|vsyscall|heap)/(vdso|vsyscall|heap|stack)/' \
             -e 's/$shmaddr == ""/& || $shmaddr == "ffffffffffffffff"/' testsuite/pmap.test/pmap.exp
     fi
-    make -j$(nproc) check "${there[@]}"
+    # In a session of its own, as Git's tests: a phase's session began
+    # outside of its process numbers, so it is number 0 in here, which
+    # pgrep -s takes for "my own" (its test "matches with its own sid").
+    setsid -w make -j$(nproc) check "${there[@]}"
 }
 
 # po/Makefile, from the gettext 0.14.1 autopoint gives configure.ac's
