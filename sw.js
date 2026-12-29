@@ -51,6 +51,51 @@
 const PIN = "fluffy";
 const SDK = new URL("sdk/", self.registration.scope).href;
 const CACHE = "fluffy-pinned";
+// CACHE is in a storage bucket of its own where the browser has them
+// (Chrome), not beside the user's data disk: a browser that needs room
+// clears a bucket as a whole, and everything here can be fetched again,
+// which the disk can't (the user, 2026-12-29: "our implementation can't
+// risk dropping user data").  index.html opens it the same way.
+const BUCKET = "fluffy-pinned";
+const kept = async () => (await navigator.storageBuckets?.open(BUCKET) ?? self).caches.open(CACHE);
+// Nothing is kept with less room than this left to the site: the rest is
+// the disk's.
+const ROOM = 1024 * 1024 * 1024;
+let asked = 0, answer;
+function roomy() {
+	if (Date.now() - asked > 10000) {
+		asked = Date.now();
+		answer = roomFor(ROOM);
+	}
+	return answer;
+}
+// Whether the site may store that much more.  Tried, as a file of holes
+// that is given up again: navigator.storage.estimate() doesn't tell
+// (Chrome's quota is always 10 GiB more than is used).  Only where there
+// are buckets: Firefox writes such a file out.  index.html has the same.
+async function roomFor(bytes) {
+	if (!navigator.storageBuckets) return true;
+	const name = `room-${crypto.randomUUID()}`;
+	let root, file;
+	try {
+		root = await navigator.storage.getDirectory();
+		file = await (await root.getFileHandle(name, { create: true })).createWritable();
+	} catch {
+		return true; // (no such files here, so no data disk in one)
+	}
+	try {
+		await file.truncate(bytes);
+		return true;
+	} catch {
+		return false;
+	} finally {
+		await file.abort().catch(() => {});
+		await root.removeEntry(name).catch(() => {});
+	}
+}
+async function keep(cache, key, response) {
+	if (await roomy()) await cache.put(key, response).catch(() => {}); // (no room after all)
+}
 // A pinned file is kept under KEPT (a URL of this site's, never fetched)
 // by its content: KEPT<sha256> (a seed's piece N: KEPT<sha256>?piece=N),
 // an SDK's file KEPT sdk-<tree>/<path>.
@@ -199,14 +244,14 @@ async function sdk(path) {
 // kernel's): how many of its bytes have come, told the pages as they
 // come, at most every 256 KiB, and at the end.
 async function whole(url, e) {
-	const cache = await caches.open(CACHE);
+	const cache = await kept();
 	const hit = await cache.match(e.key);
 	if (hit) return hit;
 	const r = await held(await fetch(url, { cache: "no-store" }), url, e);
 	if (r.status !== 200) return r;
 	const headers = { "content-type": r.headers.get("content-type") ?? "application/octet-stream" };
 	const body = e.told ? await counted(r, e.key) : await r.arrayBuffer();
-	await cache.put(e.key, new Response(body, { headers }));
+	await keep(cache, e.key, new Response(body, { headers }));
 	return new Response(body, { headers });
 }
 
@@ -263,7 +308,7 @@ async function ranged(url, e, range) {
 	const start = Number(m[1]);
 	if (start >= e.size) return new Response(null, { status: 416, headers: { "content-range": `bytes */${e.size}` } });
 	const end = Math.min(m[2] === "" ? Infinity : Number(m[2]) + 1, e.size); // exclusive
-	const cache = await caches.open(CACHE);
+	const cache = await kept();
 	const p0 = Math.floor(start / CHUNK), p1 = Math.ceil(end / CHUNK);
 	// Each piece: CACHE's, one being fetched (the load's, maybe), or part of
 	// a run fetched here.
@@ -334,7 +379,7 @@ function fetchRun(cache, url, e, from, to, signal) {
 		for (let p = from; p < to; p++) {
 			const piece = all.slice((p - from) * CHUNK, Math.min((p - from + 1) * CHUNK, all.length));
 			out.push(piece);
-			await cache.put(`${e.key}?piece=${p}`, new Response(piece));
+			await keep(cache, `${e.key}?piece=${p}`, new Response(piece));
 			void tell({ t: "piece", key: e.key, piece: p });
 		}
 		settle((d, i) => d.ok(out[i]));
@@ -346,20 +391,21 @@ function fetchRun(cache, url, e, from, to, signal) {
 // here (fetched, or here already); 503 when it gave way to the guest, or
 // the guest kept reading for a minute (the page asks again); 504 when the
 // network failed (the page asks again later); else Hugging Face's answer
-// (404: gone; 502: refused).  Fetched only once the guest has read
+// (404: gone; 502: refused); 507: no room to keep it.  Fetched only once the guest has read
 // nothing for IDLE ms, and given up (aborted) as soon as the guest wants
 // the network for another piece.
 async function load(p) {
 	const pin = await pinned();
 	const e = pin?.directory ? entry(pin, pin.url + pin.manifest.seed.file) : null;
 	if (!e || !(p >= 0 && p * CHUNK < e.size)) return new Response("sw.js: no such piece of a pinned seed", { status: 404 });
-	const cache = await caches.open(CACHE);
+	const cache = await kept();
 	const busy = () => new Response(null, { status: 503 });
 	for (const t = Date.now(); reading > 0 || Date.now() - lastRead < IDLE;) {
 		if (Date.now() - t > 60000) return busy();
 		await new Promise((later) => setTimeout(later, 100));
 	}
 	if (await cache.match(`${e.key}?piece=${p}`)) return new Response(null, { status: 204 });
+	if (!await roomy()) return new Response(null, { status: 507 });
 	const ongoing = flight.get(`${e.key}#${p}`);
 	if (ongoing) return ongoing.then(() => new Response(null, { status: 204 }), () => busy());
 	const abort = new AbortController();

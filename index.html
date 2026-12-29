@@ -922,13 +922,47 @@ const ranOn = (pin) => JSON.stringify([...["seed", "template", KERNEL, "sdk"].ma
 // pinned/sdk-<tree>/...) that this pin doesn't name, deleted: a pin made
 // anew (a Factory reset) leaves the old seed's.  A file this pin names
 // stays, whichever pin fetched it.
-const CACHE = "fluffy-pinned";
+const CACHE = "fluffy-pinned", BUCKET = "fluffy-pinned";
+const pinnedKept = async () => (await navigator.storageBuckets?.open(BUCKET) ?? window).caches.open(CACHE);
 async function unpinnedDropped(pin) {
+	// (Where it was until 2026-12-29: beside the data disk.)
+	if (navigator.storageBuckets) await caches.delete(CACHE);
 	const m = pin.manifest;
 	const names = [m.seed.sha256, m.template.sha256, m.kernel.sha256, m["kernel-smp"]?.sha256, `sdk-${m.sdk.sha256}`];
-	const cache = await caches.open(CACHE);
+	const cache = await pinnedKept();
 	for (const req of await cache.keys())
 		if (!names.includes(/\/pinned\/([^/?]+)/.exec(new URL(req.url).pathname)?.[1])) await cache.delete(req);
+}
+
+// The data disk's room: what can be fetched or made again goes when the
+// site has little left (the seed's pieces and the kernel, the compiled
+// programs), before the guest's writes fail.  sw.js keeps nothing more
+// below twice this.
+// (sw.js says why it is tried, not asked.)
+async function roomFor(bytes) {
+	if (!navigator.storageBuckets) return true;
+	const name = `room-${crypto.randomUUID()}`;
+	let root, file;
+	try {
+		root = await navigator.storage.getDirectory();
+		file = await (await root.getFileHandle(name, { create: true })).createWritable();
+	} catch {
+		return true;
+	}
+	try {
+		await file.truncate(bytes);
+		return true;
+	} catch {
+		return false;
+	} finally {
+		await file.abort().catch(() => {});
+		await root.removeEntry(name).catch(() => {});
+	}
+}
+async function roomKept() {
+	if (await roomFor(512 * 1024 * 1024)) return;
+	await navigator.storageBuckets.delete(BUCKET);
+	await caches.delete("programs");
 }
 
 // --- The disk's load -----------------------------------------------------
@@ -1024,7 +1058,7 @@ function diskLoad(pin) {
 	// What this browser has already: the kernel kept, and which pieces of
 	// the seed.
 	const held = (async () => {
-		const cache = await caches.open(CACHE);
+		const cache = await pinnedKept();
 		for (const req of await cache.keys()) {
 			const u = new URL(req.url);
 			if (u.origin + u.pathname === key) add(Number(u.searchParams.get("piece")));
@@ -1523,14 +1557,10 @@ async function boot() {
 	// What the worker made of the data disk: kept (OPFS), or in memory.
 	const data = vm.disks.find((d) => d.index === 1);
 	const kept = opfs && !!data?.persistent;
-	const disk = kept ? (mine === "handed" ? "the other tab has closed: this tab has the data disk now, kept in this browser" : "the data disk is kept in this browser")
+	let disk = kept ? (mine === "handed" ? "the other tab has closed: this tab has the data disk now, kept in this browser" : "the data disk is kept in this browser")
 		: `the data disk is in memory only (${!mine ? "open in another tab: this tab's changes are lost when it closes"
 			: !opfs ? "this browser refused OPFS, the files the page keeps it in"
 			: data?.notice ?? "not kept"})`;
-	// What this browser keeps of the site (the data disk, a session) kept
-	// under storage pressure too, where it grants that (Chrome decides by
-	// itself; Firefox asks).
-	if (kept) navigator.storage?.persist?.().catch(() => {});
 	const was = resumed ? `resumed the session saved ${resumed.toLocaleString()}; ` : "";
 	// How many processors, and whether it is the pin that keeps it to one.
 	const on = `${cpus} processor${cpus > 1 ? "s" : ""}${pin.manifest["kernel-smp"] || wanted === 1 ? "" : ` (${wanted} after a Factory reset)`}; `;
@@ -1540,6 +1570,16 @@ async function boot() {
 	let state = "Running";
 	const show = () => say(`${state}: ${on}${was}${disk}.`, state === "Running" ? "green" : "yellow");
 	show();
+	// The data disk kept when the computer runs out of room too, where the
+	// browser grants that (Chrome decides by itself; Firefox asks).
+	if (kept) {
+		void navigator.storage.persist().catch(() => false).then((granted) => {
+			if (granted) return;
+			disk += ", which may delete it when this computer runs out of room";
+			show();
+		});
+		setInterval(() => roomKept().catch(() => {}), 30000);
+	}
 	let running = true;
 	const unwindow = windows(vm, { layer: item("apps"), console: () => kbd.focus(), bar: BAR });
 
