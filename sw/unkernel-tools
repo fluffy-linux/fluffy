@@ -6,9 +6,7 @@
 # console and vm.exec (kwtty serve, nitro's service kwtty here); 9p, the
 # SDK's mounts; cmd, its host commands.  Built against Fluffy's glibc, not
 # Unkernel's static musl, so that its accounts are Fluffy's
-# (/sw/*/etc/passwd: vm.exec as nobody).  And kwprogs, which has the
-# browser compile the programs of packages before anybody starts them
-# (unkernel-system's service kwprogs).  For wasm64 alone, whose machines
+# (/sw/*/etc/passwd: vm.exec as nobody).  For wasm64 alone, whose machines
 # Unkernel's are.
 if test "$HOSTTYPE" != wasm64
 then
@@ -21,11 +19,10 @@ VERSION=0.3.0
 
 # Built straight from Fluffy's branch of Unkernel, sw/unkernel's (our
 # commits on upstream's commit f14432f, release 0.3.0's line; for this
-# package, a kwbox linked with only some of the tools, kwbox found on the
-# guest's own PATH, and kwprogs): swbuild fetches the pinned commit with
-# git.
+# package, a kwbox linked with only some of the tools, and kwbox found on
+# the guest's own PATH): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    03aa5ae60be0452b476aede6b52556b794de9bb5 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261228-f14432f
+    a34d8be88f9eff32197c336e911b69fe98ad0221 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261228-f14432f
 )
 
 NEEDS=(
@@ -54,7 +51,7 @@ source drop.common
 
 # As Unkernel's base build links kwbox (guest/base/build.sh): each tool's
 # source an object of its own, its main renamed, linked with kwbox.c; here
-# with Fluffy's gcc and glibc, and only tty, 9p and cmd.  Then kwprogs.
+# with Fluffy's gcc and glibc, and only tty, 9p and cmd.
 MAKE() {
     local t
     for t in kwtty kw9p kwcmd
@@ -62,7 +59,6 @@ MAKE() {
         gcc -O2 -c -Dmain=${t}_main -o $t.o guest/src/$t.c
     done
     gcc -O2 -o kwbox guest/src/kwbox.c kwtty.o kw9p.o kwcmd.o
-    gcc -O2 -o kwprogs guest/src/kwprogs.c
 }
 
 # Our fork commit's test, kwbox linked with every tool that builds on
@@ -80,7 +76,7 @@ CHECK() {
     grep -qx 'usage: kwbox TOOL \[ARG...\], TOOL one of tty 9p cmd growfs' kwbox.usage
 }
 
-# kwbox and kwprogs, and kwtty serve as nitro's service kwtty (/sw/*/etc/nitro), which
+# kwbox, and kwtty serve as nitro's service kwtty (/sw/*/etc/nitro), which
 # the SDK reaches on vsock: the console (vm.connect), vm.exec, and the
 # commands of mounts and host commands.  It runs whatever user a session
 # asks for; nitro restarts it if it exits.  Its PATH is Fluffy's, every
@@ -89,7 +85,6 @@ CHECK() {
 INSTALL() {
     local d=$DESTDIR/sw/unkernel-tools
     install -vDm0755 kwbox $d/bin/kwbox
-    install -vDm0755 kwprogs $d/bin/kwprogs
     mkdir -p $d/etc/nitro/kwtty
     cat > $d/etc/nitro/kwtty/run << 'RUN'
 #!/sw/bash/bin/bash
