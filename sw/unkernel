@@ -120,7 +120,8 @@ source notices.common
 #   Fluffy's fragment added to the end of kw_defconfig, whose later lines
 #   win (kernel/build.sh checks that every line it sets is in .config);
 # - the toolchain (build_toolchain's vendor/toolchain/bin): clang and
-#   LLVM's tools are sw/llvm's; wasm-ld is lld with Unkernel's patches,
+#   LLVM's tools are sw/llvm's, as PATH has them (the compile cache's
+#   clang, where there is one); wasm-ld is lld with Unkernel's patches,
 #   built here against sw/llvm's LLVM (lld alone: its own sources and
 #   the build's shared cmake modules), with the stamp of the patches it
 #   has (.llvm-patches), so the kernel build takes it as is.
@@ -162,7 +163,7 @@ MAKE() {
     mkdir -p vendor/toolchain/bin
     for t in clang llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-ranlib llvm-readelf llvm-strip
     do
-        ln -s /sw/llvm/bin/$t vendor/toolchain/bin/$t
+        ln -s "$(type -P $t)" vendor/toolchain/bin/$t
     done
     ln -s "$(realpath ../lld-build/bin/lld)" vendor/toolchain/bin/wasm-ld
     cat kernel/patches/llvm/*.patch | sha256sum | cut -d' ' -f1 > vendor/toolchain/bin/.llvm-patches

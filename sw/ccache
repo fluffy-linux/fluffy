@@ -21,11 +21,11 @@ DOCTEST_VERSION=2.5.3
 # v1.5.7 and v2.5.3 tags): swbuild fetches the pinned commits with git.
 # doctest, a header, is the unit tests' framework.
 ARCHIVES=(
-    99dc22a19cafececc16f791dddbb65ea4d3c28bf https://github.com/fluffy-linux/ccache.git#refs/heads/fluffy/v$VERSION-wasm64
+    6b638daaa12d8cdba866ce0ee252f40a6924b520 https://github.com/fluffy-linux/ccache.git#refs/heads/fluffy/v$VERSION-wasm64
     c87183a77d67f7d37e3d2d1b7eaac5e7c695e4f0 https://github.com/fluffy-linux/xxhash.git#refs/heads/fluffy/v$XXHASH_VERSION xxhash
     47e70f96b26f7c5eba829ee3f111af5213231e79 https://github.com/fluffy-linux/zstd.git#refs/heads/fluffy/v$ZSTD_VERSION zstd
     45fbc469dd4cf4e99a7b3a287a8e57d3bbd253bfc25577dbcb0875929cd6a544 file://ccache-name.c
-    f59ffb783c043d1ee612fd6571aae005304e31197cc2f8019b6dd7ba3f2cce16 file://../swbuild
+    9fdb60315cde40ede84fb236fbd7326e27b3d51097e2ae524783a7ba1cf6ca15 file://../swbuild
     2d0a9359a60c51affe2a9bebb1be1dca47868151 https://github.com/fluffy-linux/doctest.git#refs/heads/fluffy/v$DOCTEST_VERSION doctest
 )
 
@@ -159,6 +159,17 @@ new_header() {
         echo "ccache gives the old object, though a file that it includes has changed"
         return 1
     fi
+    # Linux's way to compile is cached, with the dependency file that the
+    # compiler writes.
+    gcc -Isecond -Wp,-MMD,want.d -c -o linux.o says.c
+    ../ccache --zero-stats
+    for i in 1 2
+    do
+        rm -f got.d
+        ../ccache gcc -Isecond -Wp,-MMD,got.d -c -o linux.o says.c
+        cmp got.d want.d
+    done
+    ../ccache --print-stats | awk '/^(direct|preprocessed)_cache_hit/ { n += $2 } END { exit n != 1 }'
 }
 
 INSTALL() {

@@ -1330,6 +1330,9 @@ tool_env() {
 ccache_dir="" ccache_t0="" ccache_bin=/sw/.build/ccache/ccache
 # The compilers ccache stands for, by the names a build runs them by.
 ccache_compilers=(cc c++ gcc g++ "$HOSTTYPE"-fluffy-linux-gnu-{cc,c++,gcc,g++})
+# Those that find their own files by where they are, not by the name they
+# are run by (/proc/self/exe), so ccache can't take their place (ccache_links).
+ccache_clangs=(clang clang++)
 ccache_on() {
     test -n "$ccache_dir"
 }
@@ -1414,6 +1417,19 @@ ccache_links() {
             call mount string:/sw/.build/ccache/ccache "string:$d/$name" "$NULL" "ulong:$(( MS_BIND ))" "$NULL"
         done
     done
+    # Clang stays where it is, with a link to ccache before it on PATH.
+    if test -v TOOLCHAIN
+    then
+        return 0
+    fi
+    for name in "${ccache_clangs[@]}"
+    do
+        if ccache_which "$name" f
+        then
+            make_dirs /sw/.build/ccache/bin
+            call symlink string:../ccache "string:/sw/.build/ccache/bin/$name"
+        fi
+    done
 }
 
 # ccache_zero: with the compile cache, its counters zeroed for a phase
@@ -1426,13 +1442,14 @@ ccache_zero() {
 }
 
 # ccache_said PHASE: with the compile cache, after PHASE, how many of its
-# compiles were found in the cache, of how many.  After INSTALL, the
+# compiles were found in the cache, of how many, and how many it could
+# only pass on (the kernel's 3200 once, and nothing said so).  After INSTALL, the
 # build's last, the entries this build didn't use are removed (a hit
 # refreshes its entry's time; ccache_t0, the build's start), and the
 # cache's size said: what the step publishes is the cache of this build
 # alone.
 ccache_said() {
-    local k v hit=0 miss=0 kib=0 size=""
+    local k v hit=0 miss=0 past=0 kib=0 size=""
     if ! ccache_on
     then
         return 0
@@ -1446,6 +1463,7 @@ ccache_said() {
         case "$k" in
             direct_cache_hit|preprocessed_cache_hit) hit=$(( hit + v )) ;;
             cache_miss) miss="$v" ;;
+            unsupported_*|could_not_use_*) past=$(( past + v )) ;;
             cache_size_kibibyte) kib="$v" ;;
         esac
     done < <("$ccache_bin" --print-stats)
@@ -1453,7 +1471,7 @@ ccache_said() {
     then
         mib size $(( kib * 1024 ))
     fi
-    log "swbuild: ${1,,}: the compile cache: $hit of $(( hit + miss )) compiles found${size:+, $size}"
+    log "swbuild: ${1,,}: the compile cache: $hit of $(( hit + miss )) compiles found, $past more not cacheable${size:+, $size}"
 }
 
 # ccache_env: with the compile cache, ccache's settings: CCACHE_PATH, the
@@ -1477,7 +1495,7 @@ ccache_said() {
 # With the host's tools: ccache's links (ccache_links) first on PATH,
 # CCACHE_PATH the PATH as it was (SWBUILD_ENV's), and no prefix.
 ccache_env() {
-    local d path="" key
+    local d f path="" key first=""
     if ! ccache_on
     then
         return 0
@@ -1488,9 +1506,17 @@ ccache_env() {
     else
         for d in /sw/.build/ccache/*/
         do
-            if test -d "$d"
+            if test -d "$d" && test "$d" != /sw/.build/ccache/bin/
             then
                 path+="${path:+:}${d%/}"
+            fi
+        done
+        for d in "${ccache_clangs[@]}"
+        do
+            if test -L "/sw/.build/ccache/bin/$d" && ccache_which "$d" f
+            then
+                path+="${path:+:}${f%/*}"
+                first=/sw/.build/ccache/bin:
             fi
         done
     fi
@@ -1509,6 +1535,7 @@ ccache_env() {
     if test -n "$SWBUILD"
     then
         export CCACHE_PREFIX=/sw/.build/ccache/ccache-name CCACHE_PREFIX_CPP=/sw/.build/ccache/ccache-name
+        export PATH="$first$PATH"
     else
         export PATH="/sw/.build/ccache/bin:$PATH"
     fi
@@ -1580,10 +1607,10 @@ sccache_stop() {
 }
 
 # sccache_said PHASE: after PHASE, how many of rustc's compiles were found
-# in the cache, of how many (not counted: what it doesn't cache, programs
-# and build scripts).
+# in the cache, of how many, and how many more it doesn't cache: programs,
+# build scripts and shared libraries, whose code is made as they are linked.
 sccache_said() {
-    local stats hit=0 miss=0
+    local stats hit=0 miss=0 past=0
     if test -z "$sccache_bin"
     then
         return 0
@@ -1597,7 +1624,11 @@ sccache_said() {
     then
         miss="${BASH_REMATCH[1]}"
     fi
-    log "swbuild: ${1,,}: the Rust compile cache: $hit of $(( hit + miss )) compiles found"
+    if [[ "$stats" =~ \"requests_not_cacheable\":([0-9]+) ]]
+    then
+        past="${BASH_REMATCH[1]}"
+    fi
+    log "swbuild: ${1,,}: the Rust compile cache: $hit of $(( hit + miss )) compiles found, $past more not cacheable"
 }
 
 # ccache_key VAR: into VAR, the compilers' identity: the images of what
@@ -1639,6 +1670,14 @@ ccache_key() {
                     ccache_compiler found "$c" /sw/.build/ccache/ccache-name "$c" || return 1
                 fi
             done
+        done
+        for name in "${ccache_clangs[@]}"
+        do
+            if test -L "/sw/.build/ccache/bin/$name"
+            then
+                ccache_which "$name" c || return 1
+                ccache_clang found "$c" || return 1
+            fi
         done
     fi
     # Sorted in bash, byte order, each once (an insertion sort of a few).
@@ -1684,8 +1723,7 @@ ccache_compiler() {
         ccache_ident "$f" who || return 1
         onto+=("$who")
     done
-    # A TOOLCHAIN's compilers are clang by another name, and clang's code is
-    # in its libraries: which, the dynamic loader says.
+    # A TOOLCHAIN's compilers are clang by another name.
     if test -v TOOLCHAIN
     then
         f=$("${@:3}" -print-prog-name=clang) || return 1
@@ -1693,17 +1731,25 @@ ccache_compiler() {
         then
             return 1
         fi
-        ccache_ident "$f" who || return 1
-        onto+=("$who")
-        while read -r prog _ f _
-        do
-            if [[ "$prog" == lib@(LLVM|clang)* ]]
-            then
-                ccache_ident "$f" who || return 1
-                onto+=("$who")
-            fi
-        done < <(LD_TRACE_LOADED_OBJECTS=1 "$f")
+        ccache_clang "$1" "$f" || return 1
     fi
+}
+
+# ccache_clang VAR FILE: onto VAR, the identity of the clang FILE and of
+# the libraries that its code is in: which, the dynamic loader says.
+ccache_clang() {
+    local -n clang_onto="$1"
+    local lib f who
+    ccache_ident "$2" who || return 1
+    clang_onto+=("$who")
+    while read -r lib _ f _
+    do
+        if [[ "$lib" == lib@(LLVM|clang)* ]]
+        then
+            ccache_ident "$f" who || return 1
+            clang_onto+=("$who")
+        fi
+    done < <(LD_TRACE_LOADED_OBJECTS=1 "$2")
 }
 
 # (who, not id: a name VAR refers to must be none of ccache_image's
