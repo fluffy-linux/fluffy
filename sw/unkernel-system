@@ -94,7 +94,8 @@ BUILD_NEEDS=("${NEEDS[@]}")
 # page knowing nothing of Fluffy.  Printed by the profile, not login's
 # own message of the day: that is /etc/motd, the user's file, and login
 # reads no package's.  The words are the user's; no line is wider than a
-# phone held upright shows (45 columns).
+# phone held upright shows (45 columns).  Its last entry, the desktop, is
+# left out where the world that swctl installs from has none: light's.
 INSTALL() {
     local d=$DESTDIR/sw/unkernel-system/etc
     install -vdm0755 $d/getty
@@ -103,7 +104,12 @@ INSTALL() {
     cat > $d/profile << "EOF"
 export LANG=C.UTF-8
 if [[ $- == *i* ]]; then
-    printf '\n%s\n\n' "$(< /sw/unkernel-system/etc/motd)"
+    motd="$(< /sw/unkernel-system/etc/motd)"
+    if [[ "$(< /var/sw/fstab)" != *' /sw/xfce '* ]]; then
+        motd="${motd%$'\n* Run a desktop'*}"
+    fi
+    printf '\n%s\n\n' "$motd"
+    unset motd
 fi
 EOF
     cat > $d/motd << "EOF"
@@ -112,6 +118,8 @@ Things to know:
 * Service management: `nitroctl`
 * Transfer files: `upload`, `download`
 * In-browser networking only supports `swctl`
+* Run a desktop: `swctl add xfce wland-relay`
+  then `logout` and `xfce`
 EOF
     install -vDm0755 unkernel-system.nitro-kwnet $d/nitro/kwnet/setup
     install -vdm0755 $d/nitro/kwprogs $DESTDIR/sw/unkernel-system/libexec
