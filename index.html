@@ -163,29 +163,23 @@ body { display: flex; flex-direction: column; font: 14px/1.35 ui-monospace, "SF 
 #menu button + button { border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
 #menu a { display: block; padding: 10px 12px; font-size: 0.85em; color: var(--dim); text-decoration: none; border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent); }
 /* The disk's load, while it runs (the user, 2026-12-18: "a little loading circle around the power button apple style blue from 0 to 100"): a thin ring around the power button, filling clockwise from the top in Apple's system blue; in the menu, above its items, a bar with the size, the rate and the time left.  Neither once the disk is whole: the UI as it was. */
-:root { --load: #007aff; --kload: #5ac8fa; --pload: #34c759; }
-@media (prefers-color-scheme: dark) { :root { --load: #0a84ff; --kload: #64d2ff; --pload: #30d158; } }
-#power .ring { position: absolute; left: -4px; top: -4px; width: calc(100% + 8px); height: calc(100% + 8px); overflow: visible; pointer-events: none; }
-.ring path { fill: none; stroke: var(--load); stroke-width: 2.5px; }
-.ring .track { opacity: 0.2; }
-.ring .kfill { stroke: var(--kload); }
-.ring .fill, .ring .kfill { transition: stroke-dasharray 0.6s linear; }
-/* Programs made ready (programsReady, below), in green (the user, 2026-12-25: "It could sit on the progress ring, like loads.  But maybe green ring."), on a ring of their own around the disk's (2026-12-29: "Or just have an outer ring for green"; on the same one, the disk's seemed to be done, and to go back): seconds, not minutes, so drawn faster. */
-#power #pring { left: -8px; top: -8px; width: calc(100% + 16px); height: calc(100% + 16px); }
-#pring path { stroke: var(--pload); }
-#pring .fill, #made .bar div { transition-duration: 0.15s; }
-#made .bar { background: color-mix(in srgb, var(--pload) 20%, transparent); }
-#made .bar div { background: var(--pload); }
-.ring[hidden], .load[hidden] { display: none; }
+:root { --load: #007aff; --kload: #5ac8fa; }
+@media (prefers-color-scheme: dark) { :root { --load: #0a84ff; --kload: #64d2ff; } }
+#power #ring { position: absolute; left: -4px; top: -4px; width: calc(100% + 8px); height: calc(100% + 8px); overflow: visible; pointer-events: none; }
+#ring path { fill: none; stroke: var(--load); stroke-width: 2.5px; }
+#ring .track { opacity: 0.2; }
+#ring .kfill { stroke: var(--kload); }
+#ring .fill, #ring .kfill { transition: stroke-dasharray 0.6s linear; }
+#ring[hidden], #load[hidden] { display: none; }
 /* At 100%, the ring fades out (the user, 2026-12-20: "When it reaches 100%, just have it fade out instead of just disappearing"): the fill's last step drawn first (its 0.6 s), then 0.8 s to nothing. */
-.ring.done { opacity: 0; transition: opacity 0.8s ease 0.6s; }
-.load { padding: 8px 12px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
-.load .head { display: flex; justify-content: space-between; gap: 8px; }
-.load .bar { position: relative; height: 4px; margin: 6px 0; border-radius: 2px; background: color-mix(in srgb, var(--load) 20%, transparent); overflow: hidden; }
-.load .bar div { position: absolute; top: 0; left: 0; width: 0; height: 100%; background: var(--load); transition: width 0.6s linear; }
-.load .k { background: var(--kload); }
-.load .detail { color: var(--dim); }
-@media (prefers-reduced-motion: reduce) { .ring .fill, .ring .kfill, .ring.done, .load .bar div { transition: none; } }
+#ring.done { opacity: 0; transition: opacity 0.8s ease 0.6s; }
+#load { padding: 8px 12px; border-bottom: 1px solid color-mix(in srgb, var(--fg) 15%, transparent); }
+#load-head { display: flex; justify-content: space-between; gap: 8px; }
+#load-bar { position: relative; height: 4px; margin: 6px 0; border-radius: 2px; background: color-mix(in srgb, var(--load) 20%, transparent); overflow: hidden; }
+#load-bar div { position: absolute; top: 0; left: 0; width: 0; height: 100%; background: var(--load); transition: width 0.6s linear; }
+#load-bar .k { background: var(--kload); }
+#load-detail { color: var(--dim); }
+@media (prefers-reduced-motion: reduce) { #ring .fill, #ring .kfill, #ring.done, #load-bar div { transition: none; } }
 #term { position: relative; flex: 1; min-height: 0; overflow: hidden; }
 /* (overscroll-behavior: a swipe down at the console's top doesn't pull the page, which reloads it on Android's Chrome.
    scrollbar-gutter: the console as wide with its scroll bar as without, so that its columns don't change when it starts to scroll.
@@ -251,8 +245,8 @@ body:has(#apps.full:not([hidden])) #power { display: none; }
 </style>
 </head>
 <body>
-<button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><svg id="ring" class="ring" aria-hidden="true" hidden><path class="track"/><path class="kfill" pathLength="100" stroke-dasharray="0 100"/><path class="fill" pathLength="100" stroke-dasharray="0 100"/></svg><svg id="pring" class="ring" aria-hidden="true" hidden><path class="track"/><path class="fill" pathLength="100" stroke-dasharray="0 100"/></svg></button>
-<div id="menu" role="menu" hidden><div id="load" class="load" hidden><div class="head"><span class="what">Loading the kernel</span><span class="pct"></span></div><div class="bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div class="detail"></div></div><div id="made" class="load" hidden><div class="head"><span class="what">Making programs ready</span><span class="pct"></span></div><div class="bar" role="progressbar" aria-label="Programs made ready" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div></div></div><div class="detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button><a id="about" role="menuitem" href="licenses.txt" target="_blank" rel="noopener">Licenses and source</a></div>
+<button id="power" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Power"><span id="light" data-light="yellow"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg><svg id="ring" aria-hidden="true" hidden><path class="track"/><path class="kfill" pathLength="100" stroke-dasharray="0 100"/><path class="fill" pathLength="100" stroke-dasharray="0 100"/></svg></button>
+<div id="menu" role="menu" hidden><div id="load" hidden><div id="load-head"><span id="load-what">Loading the kernel</span><span id="load-pct"></span></div><div id="load-bar" role="progressbar" aria-label="The kernel's and the disk's load" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="k"></div><div></div></div><div id="load-detail"></div></div><div id="status">Starting...</div><button id="stop" role="menuitem" disabled>Stop</button><button id="start" role="menuitem" disabled>Start</button><button id="restart" role="menuitem" disabled>Restart</button><button id="reset" role="menuitem" hidden>Factory reset</button><a id="about" role="menuitem" href="licenses.txt" target="_blank" rel="noopener">Licenses and source</a></div>
 <div id="ask" hidden><p>Fluffy's data disk is open in another tab, and only one tab at a time can use it. Without it, this tab keeps its changes in memory only: they are lost when the tab closes.</p><p id="ask-note" hidden></p><button id="ask-without">Start without the disk</button><button id="ask-close">Close this tab</button></div>
 <div id="term"><div id="out"><div id="hist"></div><div id="screen"></div></div><span id="cell" aria-hidden="true"></span><textarea id="kbd" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Fluffy's console"></textarea></div>
 <div id="keys" hidden></div>
@@ -980,51 +974,36 @@ async function roomKept() {
 // progress bar"); the rate counts every piece kept, the guest's reads'
 // too.  Both go once the seed is whole: the UI as it was.
 const CHUNK = 1024 * 1024; // sw.js's pieces
-// A progress: its ring (a capsule around the power button, its shape, a
-// pill, grown by the ring's margin, from the top's middle, clockwise;
-// drawn anew when its size changes: the button's, or shown, for hidden it
-// has none) and its box in the menu, shown and hidden together.
-class Progress {
-	#hide = 0;
-	constructor(ring, box) {
-		this.ring = document.getElementById(ring);
-		this.box = document.getElementById(box);
-		this.bar = this.box.querySelector(".bar");
-		new ResizeObserver(() => {
-			const { width: w, height: h } = this.ring.getBoundingClientRect();
-			const s = 1.25, r = h / 2 - s;
-			this.ring.setAttribute("viewBox", `0 0 ${w} ${h}`);
-			const d = `M ${w / 2} ${s} H ${w - s - r} A ${r} ${r} 0 0 1 ${w - s - r} ${h - s} H ${s + r} A ${r} ${r} 0 0 1 ${s + r} ${s} Z`;
-			for (const path of this.ring.children) path.setAttribute("d", d);
-		}).observe(this.ring);
-	}
-	shown(on) {
-		clearTimeout(this.#hide);
-		this.ring.classList.remove("done");
-		this.ring.toggleAttribute("hidden", !on);
-		this.box.hidden = !on;
-	}
-	// All there: the ring, drawn full, is faded out (.ring.done), and only
-	// then hidden; the menu's bar goes at once.
-	done() {
-		this.box.hidden = true;
-		this.ring.classList.add("done");
-		this.#hide = setTimeout(() => this.shown(false), 1500);
-	}
-	say(pct, value, detail, what) {
-		this.bar.setAttribute("aria-valuenow", String(Math.floor(pct)));
-		this.bar.setAttribute("aria-valuetext", value);
-		this.box.querySelector(".pct").textContent = `${Math.floor(pct)}%`;
-		this.box.querySelector(".detail").textContent = detail;
-		if (what) this.box.querySelector(".what").textContent = what;
-	}
-}
-const diskProgress = new Progress("ring", "load"), programsProgress = new Progress("pring", "made");
+const ring = document.getElementById("ring");
+const loadBox = document.getElementById("load");
+const bar = document.getElementById("load-bar");
+// The ring: a capsule around the power button (its shape, a pill, grown
+// by the ring's margin), from the top's middle, clockwise; drawn anew
+// when its size changes (the button's, or shown: hidden, it has none).
+new ResizeObserver(() => {
+	const { width: w, height: h } = ring.getBoundingClientRect();
+	const s = 1.25, r = h / 2 - s;
+	ring.setAttribute("viewBox", `0 0 ${w} ${h}`);
+	const d = `M ${w / 2} ${s} H ${w - s - r} A ${r} ${r} 0 0 1 ${w - s - r} ${h - s} H ${s + r} A ${r} ${r} 0 0 1 ${s + r} ${s} Z`;
+	for (const path of ring.children) path.setAttribute("d", d);
+}).observe(ring);
 // sw.js's word of each piece it keeps, and of the kernel's bytes as they
 // come (the message listener, below).
 const pieces = new Set();
 const kernelBytes = new Set();
 let loading = null; // the boot's diskLoad
+const ringShown = (on) => {
+	ring.classList.remove("done");
+	ring.toggleAttribute("hidden", !on);
+	loadBox.hidden = !on;
+};
+// All there: the ring, drawn full, is faded out (#ring.done), and only
+// then hidden; the menu's bar goes at once.
+const ringDone = () => {
+	loadBox.hidden = true;
+	ring.classList.add("done");
+	setTimeout(() => ringShown(false), 1500);
+};
 const sleep = (ms) => new Promise((later) => setTimeout(later, ms));
 // The load of the pinned seed: start() it (once); started.
 function diskLoad(pin) {
@@ -1057,16 +1036,17 @@ function diskLoad(pin) {
 		if (before) rate = rate ? rate * 0.8 + r * 0.2 : r;
 		before = { at: now, all };
 		const K = 100 * km.size / total, k = 100 * kgot / total, d = 100 * got / total, pct = k + d;
-		const { ring, bar } = diskProgress;
 		ring.querySelector(".kfill").setAttribute("stroke-dasharray", `${k} 100`);
 		ring.querySelector(".fill").setAttribute("stroke-dasharray", `0 ${K} ${d} 100`);
 		bar.children[0].style.width = `${k}%`;
 		bar.children[1].style.left = `${K}%`;
 		bar.children[1].style.width = `${d}%`;
+		bar.setAttribute("aria-valuenow", String(Math.floor(pct)));
 		const left = rate >= 1000 ? `${time((total - all) / rate)}\u00a0left` : null;
-		diskProgress.say(pct, `${mb(all)} of ${mb(total)} MB${left ? `, ${left}` : ""}`.replace(/\u00a0/g, " "),
-			[`${mb(all)}\u00a0/\u00a0${mb(total)}\u00a0MB`, rate >= 1000 && `${mb(rate)}\u00a0MB/s`, left].filter(Boolean).join(" · "),
-			kgot < km.size ? "Loading the kernel" : "Loading the disk");
+		bar.setAttribute("aria-valuetext", `${mb(all)} of ${mb(total)} MB${left ? `, ${left}` : ""}`.replace(/\u00a0/g, " "));
+		document.getElementById("load-what").textContent = kgot < km.size ? "Loading the kernel" : "Loading the disk";
+		document.getElementById("load-pct").textContent = `${Math.floor(pct)}%`;
+		document.getElementById("load-detail").textContent = [`${mb(all)}\u00a0/\u00a0${mb(total)}\u00a0MB`, rate >= 1000 && `${mb(rate)}\u00a0MB/s`, left].filter(Boolean).join(" · ");
 	};
 	// What this browser has already: the kernel kept, and which pieces of
 	// the seed.
@@ -1085,13 +1065,13 @@ function diskLoad(pin) {
 		await held;
 		if (whole()) return;
 		show();
-		diskProgress.shown(true);
+		ringShown(true);
 		tick = setInterval(() => {
 			show();
 			if (!whole()) return;
 			clearInterval(tick);
 			show();
-			diskProgress.done();
+			ringDone();
 		}, 1000);
 	};
 	const run = async () => {
@@ -1132,42 +1112,11 @@ function diskLoad(pin) {
 		// no progress; the status says why.)
 		stop() {
 			clearInterval(tick);
-			diskProgress.shown(false);
+			ringShown(false);
 		},
 	};
 	void watch();
 	return load;
-}
-
-// --- Programs made ready --------------------------------------------------
-// In a world of WebAssembly programs, a program is compiled by the browser
-// when it is first started, and that takes a while.  So the guest has the
-// programs of a package compiled as soon as it is there (kwprogs, a
-// service of the guest's: the user, 2026-12-25: "We could write a small
-// precaching step running async as a one shot after a swctl add/upgrade,
-// probably."), and tells how far it is by this host command, in lines
-// "DONE TOTAL" (bytes) on its input, which ends when all is done.  Shown
-// as the disk's load is, beside it, in green.
-async function programsReady({ stdin }) {
-	const { ring, bar } = programsProgress, mb = (b) => (b / 1e6).toFixed(0);
-	const reader = stdin.pipeThrough(new TextDecoderStream()).getReader();
-	let text = "", shown = false;
-	for (;;) {
-		const { value, done: end } = await reader.read();
-		if (end) break;
-		const lines = (text += value).split("\n");
-		text = lines.pop();
-		const [ready, total] = (lines.at(-1) ?? "").split(" ").map(Number);
-		if (!(total > 0)) continue;
-		const pct = Math.min(100, 100 * ready / total);
-		ring.querySelector(".fill").setAttribute("stroke-dasharray", `${pct} 100`);
-		bar.children[0].style.width = `${pct}%`;
-		programsProgress.say(pct, `${mb(ready)} of ${mb(total)} MB`, `${mb(ready)}\u00a0/\u00a0${mb(total)}\u00a0MB`);
-		if (shown) continue;
-		shown = true;
-		programsProgress.shown(true);
-	}
-	if (shown) programsProgress.done();
 }
 
 // --- Files in and out -----------------------------------------------------
@@ -1494,7 +1443,7 @@ async function boot() {
 		log: (m) => console.log(m),
 		// Files in and out (above); vm, once there is one: a guest runs
 		// neither before.
-		commands: { download: (c) => download(vm, c), upload: (c) => upload(vm, c), programs: programsReady },
+		commands: { download: (c) => download(vm, c), upload: (c) => upload(vm, c) },
 		// The Wayland apps' buffers, read where they are (windows.js).
 		shm: true,
 	});
