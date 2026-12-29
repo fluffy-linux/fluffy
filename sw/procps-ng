@@ -41,7 +41,6 @@ BUILD_NEEDS=(
     pkgconf
     sed
     tar
-    util-linux
     xz
 )
 
@@ -58,6 +57,9 @@ then
     do
         TOOLS=("${TOOLS[@]/%$n/}")
     done
+else
+    # script: a terminal for the tests (CHECK).
+    BUILD_NEEDS+=(util-linux)
 fi
 
 source config_shell.common
@@ -84,21 +86,21 @@ MAKE() {
 
 CHECK() {
     config_shell
-    local -a there=()
     if test "$HOSTTYPE" = wasm64
     then
-        # The processes that they look for are the machine's: so all of them
-        # run there, from dejagnu's shell on.
-        there=(RUNTEST="/sysroot/sw/bash/bin/bash /sw/dejagnu/bin/runtest")
         # The one map that the kernel names of a program there is its stack; and
         # memory that processes share it gives none.
         sed -i -e 's/(vdso|vsyscall|heap)/(vdso|vsyscall|heap|stack)/' \
             -e 's/$shmaddr == ""/& || $shmaddr == "ffffffffffffffff"/' testsuite/pmap.test/pmap.exp
+        # The processes that they look for are the machine's: so all of them
+        # run there, from dejagnu's shell on.
+        make -j$(nproc) check RUNTEST="/sysroot/sw/bash/bin/bash /sw/dejagnu/bin/runtest"
+    else
+        # In a session and at a terminal of their own: a phase's session began
+        # outside of its process numbers, so it is number 0 in here, which
+        # pgrep -s takes for "my own" (its test "matches with its own sid").
+        script -qec "make -j$(nproc) check" /dev/null
     fi
-    # In a session of its own, as Git's tests: a phase's session began
-    # outside of its process numbers, so it is number 0 in here, which
-    # pgrep -s takes for "my own" (its test "matches with its own sid").
-    setsid -w make -j$(nproc) check "${there[@]}"
 }
 
 # po/Makefile, from the gettext 0.14.1 autopoint gives configure.ac's
