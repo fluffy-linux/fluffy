@@ -1635,15 +1635,15 @@ async function boot() {
 	addEventListener("beforeunload", (e) => {
 		if (!mobile && running && touched && !held) e.preventDefault();
 	});
-	// A page that the browser keeps in its back/forward cache stops its
-	// kernel, which would run on there: each load's machine stayed, and
-	// Chrome's fifth load in a tab hung.  Any other page left (a reload)
-	// is the browser's to end.  A worker stopped by us just then left the
-	// whole page in the tab's memory, its machine too, at every other
-	// reload; after four, programs got no memory.  A held machine's
-	// session is stored; any other loses what it hadn't written (about
-	// its last two seconds).
-	addEventListener("pagehide", (e) => { if (e.persisted) vm.stop().catch(() => {}); });
+	// A page that is left ends its machine, all its workers at once: one
+	// that the browser keeps in its back/forward cache would run on there,
+	// and after a reload Chrome sometimes kept the old page with its whole
+	// machine in the tab's memory, until programs got none.  A held
+	// machine's session is stored; any other loses what it hadn't written
+	// (about its last two seconds).  (An SDK of before 2026-12-28 can't end
+	// them at once: its kernel is stopped, and only in a page that is kept,
+	// as stopping it left the page in memory at every other reload.)
+	addEventListener("pagehide", (e) => { if (vm.terminate) vm.terminate(); else if (e.persisted) vm.stop().catch(() => {}); });
 	// Stop and Restart ask the guest (its poweroff and reboot, nitro's:
 	// services stopped, the disk synced and unmounted), and if it hasn't
 	// gone in 30 s, the machine is stopped as a reload would (its writes
