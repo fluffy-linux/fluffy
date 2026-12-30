@@ -9,7 +9,7 @@ VERSION=1.0
 # sw/wasm-machine.  Here are the names by which makefiles call them, and the
 # settings of configure, Meson, CMake and pkg-config.
 ARCHIVES=(
-    f2831d8aaa4ef8bc944a9fda0e3eb0120daee6f2a922112e0a2ed6b695b54b2f file://wasm-toolchain.cc
+    586137a3397d0b8d80ed2776b860c6ccb6ec95fc2568fc7b4ee210abd92e849b file://wasm-toolchain.cc
     4b8d38027fddd9eaa8ffcd143fe087de11d7a46f52efbb6a0553200d93e405ab file://wasm-toolchain.ld
     5878009ed62d2fae3335e4f486dd6d376b76cb34717db9ea01ef11915e7d29a1 file://wasm-toolchain.ldd
     6d8f777dc059d1aec71d9e6d5909636dd60614118ae6e0d938c4f088c44effd2 file://wasm-toolchain.meson
@@ -39,9 +39,10 @@ BUILD_NEEDS=(
 # A program of the world without a C library, compiled and linked by the
 # plain name, and started in the machine: it says a word by Linux's write,
 # and ends by exit_group, with 7 if the compiler asks whether a number fits
-# into an integer.
+# into an integer.  And a file in a language that clang doesn't know is an
+# error, by both names: it once started itself without end.
 CHECK() {
-    local status=0 run=/sw/wasm-machine/run
+    local n status=0 run=/sw/wasm-machine/run
     mkdir check
     install -m 0755 wasm-toolchain.cc check/cc
     cat > check/hello.c <<'END'
@@ -64,6 +65,17 @@ END
     $run/wasm-binfmt check/hello hello > check/out || status=$?
     test $status = 7
     test "$(cat check/out)" == hello
+
+    ln -s cc check/gcc
+    ln -s cc check/wasm64-unknown-linux-gnu-gcc
+    echo 'procedure hello is begin null; end hello;' > check/ada.adb
+    for n in gcc wasm64-unknown-linux-gnu-gcc
+    do
+        status=0
+        PATH=$PWD/check:$PATH timeout 5 $n -c check/ada.adb -o check/ada.o 2> check/err || status=$?
+        test $status = 1
+        [[ "$(cat check/err)" == *"unable to execute command"* ]]
+    done
 }
 
 # bin: each tool by its plain name, as makefiles say it, and with the
@@ -77,9 +89,9 @@ INSTALL() {
     for n in c++ clang clang++ cpp g++ gcc
     do
         ln -s cc $d/bin/$n
-        ln -s /sw/llvm/bin/clang $d/bin/$t-$n
+        ln -s cc $d/bin/$t-$n
     done
-    ln -s /sw/llvm/bin/clang $d/bin/$t-cc
+    ln -s cc $d/bin/$t-cc
     for n in ar ranlib
     do
         ln -s /sw/llvm/bin/llvm-$n $d/bin/$n
