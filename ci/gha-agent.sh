@@ -18,7 +18,7 @@
 #                           (packages: write), for the binary cache
 #   INFRA_REF               the infra commit to provision from (default main)
 #   AGENT_QUEUE             the queue to take jobs from: gha (the
-#                           default), or mirror, the mirror sync's (mirror/)
+#                           default), or mirror, the mirror sync's (infra)
 #   MIRROR_APP_ID, MIRROR_APP_PRIVATE_KEY, MIRROR_APP_INSTALLATION_ID
 #                           mirror only: the mirror's GitHub App (its id or
 #                           client id, its private key, and its installation
