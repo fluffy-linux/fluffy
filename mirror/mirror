@@ -7,15 +7,13 @@
 #                       repositories the token's App installation has)
 #   mirror sync REPO [UPSTREAM-URL]
 #                       sync one repository (UPSTREAM-URL instead of the
-#                       repository's properties: for testing)
+#                       one in mirror/remotes: for testing)
 #   mirror keep REPO    a tag on each commit of the fork that our recipes
 #                       have named and no branch has any more (cmd_keep)
 #
-# Each repository's upstream git URL is its organization custom property
-# "upstream" ("URL of upstream Git repository, if any").  A repository
-# without one comes from something other than git (CVS, Fossil, release
-# tarballs, the Translation Project; its description names the source):
-# those need their own importers and are reported as skipped for now.
+# mirror/remotes says where each repository comes from.  One whose source
+# isn't git (Fossil, release tarballs, the Translation Project) needs an
+# importer of its own, and is reported as skipped for now.
 #
 # What a sync changes on the fork:
 #   - branches outside fluffy/* follow upstream exactly: created, moved
@@ -51,7 +49,7 @@
 # an object while packing.  Upstream fetches use no credentials.
 #
 # Environment: FLUFFY_MIRROR_TOKEN_FILE (a GitHub App installation token
-# that can push to the fork and read its properties; for dag, one that can
+# that can push to the fork; for dag, one that can
 # list the installation's repositories.  On the mirror queue, the agent's
 # environment hook makes one per job, for the step's FLUFFY_MIRROR_REPO,
 # which dag sets: ci/mirror-hooks/), FLUFFY_MIRROR_ORG
@@ -62,6 +60,7 @@
 set -euo pipefail
 
 org=${FLUFFY_MIRROR_ORG:-fluffy-linux}
+remotes=$(dirname "$0")/remotes
 api=${FLUFFY_MIRROR_API:-https://api.github.com}
 # Never ask for a password: a fetch that needs one fails.
 export GIT_TERMINAL_PROMPT=0
@@ -174,7 +173,16 @@ print("\n".join(r["name"] for r in json.load(sys.stdin)["repositories"]
     then
         fatal "the token's installation has no repositories"
     fi
-    mapfile -t repos < <(printf '%s\n' "${repos[@]}" | sort)
+    # git config accepts any key: a misspelt one would be ignored.
+    local keys
+    keys=$(git config -f "$remotes" --name-only --list)
+    if grep -vE '^(remote|fossil|releases|other)\..+\.url$' <<< "$keys" >&2
+    then
+        fatal "mirror/remotes has keys that nothing reads (above)"
+    fi
+    # Both the forks and the sections: one without the other gets a step,
+    # which fails.
+    mapfile -t repos < <({ printf '%s\n' "${repos[@]}"; sed -E 's/^[a-z]+\.(.*)\.url$/\1/' <<< "$keys"; } | sort -u)
     echo "steps:"
     local r
     for r in "${repos[@]}"
@@ -214,6 +222,12 @@ noauth=(-c credential.helper=)
 # Every fetch keeps its pack (the new objects are read from it).
 quiet=(-c gc.auto=0 -c maintenance.auto=false -c fetch.writeCommitGraph=false
        -c pack.useSparse=false -c transfer.unpackLimit=1)
+
+# source_kind REPO: the kind of its section in mirror/remotes (nothing: none).
+source_kind() {
+    git config -f "$remotes" --name-only --list |
+        awk -v repo="$1" '{ kind = $0; sub(/\..*/, "", kind); if ($0 == kind "." repo ".url") print kind }'
+}
 
 # commits FORMAT: log FORMAT for the commits named on stdin (none: nothing).
 commits() {
@@ -305,13 +319,20 @@ cmd_sync() {
     : "${FLUFFY_MIRROR_TOKEN_FILE:?}"
     if test -z "$url"
     then
-        url=$(github "/repos/$org/$repo/properties/values" |
-            python3 -I -c 'import json, sys; print(next((p["value"] or "" for p in json.load(sys.stdin) if p["property_name"] == "upstream"), ""))')
-    fi
-    if test -z "$url"
-    then
-        echo "mirror: $repo: no upstream git repository; manual: skipped (no importer yet)"
-        return 0
+        local kind
+        kind=$(source_kind "$repo")
+        case $kind in
+            remote)
+                url=$(git config -f "$remotes" --get "remote.$repo.url")
+                ;;
+            "")
+                fatal "$repo: not in mirror/remotes"
+                ;;
+            *)
+                echo "mirror: $repo: from $kind, not git; manual: skipped (no importer yet)"
+                return 0
+                ;;
+        esac
     fi
     fork="${FLUFFY_MIRROR_FORKS:-https://github.com/$org}/$repo.git"
 
