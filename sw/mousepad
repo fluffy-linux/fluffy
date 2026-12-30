@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=0.7.0
+
+# Xfce's text editor, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    e9b6bebf91bfcf20a5c3a4d23a476471c98ee456 https://github.com/fluffy-linux/mousepad.git#refs/heads/fluffy/mousepad-$VERSION
+)
+
+NEEDS=(
+    glibc
+    gspell
+    gtksourceview4
+    libxfce4ui
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/mousepad \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/mousepad
+    drop_debug $DESTDIR/sw/mousepad
+}

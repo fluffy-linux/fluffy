@@ -1,0 +1,68 @@
+source fluffy-build
+
+VERSION=17.2
+
+# The debugger, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    7adf9fa6b1ccb3c70f86cb630368b9d3dffcf3aa https://github.com/fluffy-linux/binutils-gdb.git#refs/heads/fluffy/gdb-$VERSION-release
+)
+
+NEEDS=(
+    expat
+    glibc
+    gmp
+    libgcc
+    libstdcpp
+    mpfr
+    ncurses
+    python
+    readline
+    six
+    xz
+    zlib
+    zstd
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/gdb \
+        --with-system-readline \
+        --with-system-zlib \
+        --with-python=/usr/bin/python3
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/gdb
+    drop_debug $DESTDIR/sw/gdb
+    drop_la $DESTDIR/sw/gdb
+}

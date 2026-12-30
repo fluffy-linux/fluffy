@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=2.3.1
+
+# Who and what a sound file is by, read and written.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    54ae7d8ac45755e286a5c574280f48d5bef93aef https://github.com/fluffy-linux/taglib.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    utfcpp
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    diffutils
+    gcc
+    grep
+    linux-headers
+    ninja
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -G Ninja -B build \
+        -D CMAKE_INSTALL_PREFIX=/sw/taglib \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D BUILD_SHARED_LIBS=ON
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/taglib
+    drop_debug $DESTDIR/sw/taglib
+}

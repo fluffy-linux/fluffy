@@ -1,0 +1,61 @@
+source fluffy-build
+
+VERSION=2.8.7
+
+# Encrypted disks (LUKS), as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    0e2fadbd02be23796006d57d448dbf1080b79cea https://github.com/fluffy-linux/cryptsetup.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    json-c
+    lvm2
+    openssl
+    popt
+    util-linux
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/cryptsetup \
+        --disable-ssh-token \
+        --disable-asciidoc
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/cryptsetup
+    drop_debug $DESTDIR/sw/cryptsetup
+    drop_la $DESTDIR/sw/cryptsetup
+}

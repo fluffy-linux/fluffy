@@ -1,0 +1,62 @@
+source fluffy-build
+
+VERSION=2.03.42
+
+# Disks joined and divided: logical volumes, and libdevmapper.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    56bef2d3430fcc5d5b00f64c099251ea824ad16f https://github.com/fluffy-linux/lvm2.git#refs/heads/fluffy/v2_03_42
+)
+
+NEEDS=(
+    glibc
+    libaio
+    ncurses
+    readline
+    udev
+    util-linux
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/lvm2 \
+        --enable-cmdlib \
+        --enable-pkgconfig \
+        --enable-udev_sync
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/lvm2
+    drop_debug $DESTDIR/sw/lvm2
+    drop_la $DESTDIR/sw/lvm2
+}

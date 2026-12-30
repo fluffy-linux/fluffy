@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=4.40
+
+# NSS's and Firefox's portable runtime, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    a40697238e2d01a1e9c9aaed0de5609cda641f8d https://github.com/fluffy-linux/nspr.git#refs/heads/fluffy/NSPR_4_40_RTM
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/nspr \
+        --with-mozilla \
+        --with-pthreads
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/nspr
+    drop_debug $DESTDIR/sw/nspr
+    drop_la $DESTDIR/sw/nspr
+}

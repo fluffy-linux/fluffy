@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=1.16.0
+
+# VP8 and VP9 video, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    1024874c5919305883187e2953de8fcb4c3d7fa6 https://github.com/fluffy-linux/libvpx.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libvpx \
+        --enable-shared \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libvpx
+    drop_debug $DESTDIR/sw/libvpx
+    drop_la $DESTDIR/sw/libvpx
+}

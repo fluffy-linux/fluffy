@@ -1,0 +1,52 @@
+source fluffy-build
+
+VERSION=0.3.113
+
+# The kernel's asynchronous input and output.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    1b18bfafc6a2f7b9fa2c6be77a95afed8b7be448 https://github.com/fluffy-linux/libaio.git#refs/heads/fluffy/libaio-$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make partcheck
+}
+
+INSTALL() {
+    config_shell
+    make prefix=/sw/libaio install
+    rm -f $DESTDIR/sw/libaio/lib/libaio.a
+    drop_docs $DESTDIR/sw/libaio
+    drop_debug $DESTDIR/sw/libaio
+}

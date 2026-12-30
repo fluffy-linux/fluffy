@@ -1,0 +1,55 @@
+source fluffy-build
+
+VERSION=3.0.2
+
+# How GnuPG's programs talk to each other, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    0f84595a4bc706d3afb969d59618244c7db3b59f https://github.com/fluffy-linux/libassuan.git#refs/heads/fluffy/libassuan-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgpg-error
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libassuan
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libassuan
+    drop_debug $DESTDIR/sw/libassuan
+    drop_la $DESTDIR/sw/libassuan
+}

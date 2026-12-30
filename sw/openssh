@@ -1,0 +1,61 @@
+source fluffy-build
+
+VERSION=10.5p1
+
+# A shell and files on another computer, encrypted.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    b3f7344209832eea8ece447d871ea748767c444b https://github.com/fluffy-linux/openssh-portable.git#refs/heads/fluffy/V_10_5_P1
+)
+
+NEEDS=(
+    glibc
+    libxcrypt
+    openssl
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/openssh \
+        --with-privsep-path=/var/lib/sshd \
+        --with-default-path=/usr/bin \
+        --with-superuser-path=/usr/sbin:/usr/bin \
+        --with-pid-dir=/run
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/openssh
+    drop_debug $DESTDIR/sw/openssh
+    drop_la $DESTDIR/sw/openssh
+}

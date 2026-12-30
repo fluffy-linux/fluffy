@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=3g-2026.7.7
+
+# Windows' NTFS file systems read and written.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    d327833ec1d5eb1358b6f2c37139f10a3460944d https://github.com/fluffy-linux/ntfs-3g.git#refs/heads/fluffy/2026.7.7
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/ntfs-3g \
+        --disable-static \
+        --with-fuse=internal
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/ntfs-3g
+    drop_debug $DESTDIR/sw/ntfs-3g
+    drop_la $DESTDIR/sw/ntfs-3g
+}

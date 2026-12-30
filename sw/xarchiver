@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=0.5.4.27
+
+# A window for archives, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    fbc3330ff6b6e4330190ecebd490cfc27941555c https://github.com/fluffy-linux/xarchiver.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    gtk3
+    intltool
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xarchiver
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/xarchiver
+    drop_debug $DESTDIR/sw/xarchiver
+    drop_la $DESTDIR/sw/xarchiver
+}

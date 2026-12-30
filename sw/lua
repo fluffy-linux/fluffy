@@ -1,0 +1,49 @@
+source fluffy-build
+
+VERSION=5.4.8
+
+# A small language, often built into programs.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    6e22fedb74cf0c9b6656e9fce8b7331db847c605 https://github.com/fluffy-linux/lua.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    readline
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # TODO: the git repository has no src/ and no install target, which the
+    # release has; BLFS patches in a shared library.
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    false # TODO
+    drop_docs $DESTDIR/sw/lua
+    drop_debug $DESTDIR/sw/lua
+}

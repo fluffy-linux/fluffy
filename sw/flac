@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=1.5.0
+
+# Lossless sound, its library and programs, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    1507800de4b70e21be71f38caa0d9079d0bc6e45 https://github.com/fluffy-linux/flac.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/flac \
+        --disable-thorough-tests
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/flac
+    drop_debug $DESTDIR/sw/flac
+    drop_la $DESTDIR/sw/flac
+}

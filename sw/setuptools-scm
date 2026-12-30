@@ -1,0 +1,36 @@
+source fluffy-build
+
+VERSION=10.1.2
+
+# A Python package's version taken from git, for setuptools.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    fa1c6e29dce8f490d34cdf69b87e730dc11d6077 https://github.com/fluffy-linux/setuptools-scm.git#refs/heads/fluffy/setuptools-scm-v$VERSION
+)
+
+NEEDS=(
+    packaging
+    python
+    setuptools
+    vcs-versioning
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    wheel
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    pip_wheel "$PWD/setuptools-scm"
+}
+
+INSTALL() {
+    pip_install /sw/setuptools-scm setuptools-scm
+    drop_docs $DESTDIR/sw/setuptools-scm
+}

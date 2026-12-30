@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=4.8.4
+
+# A text widget for GTK 3 that colours source code.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    7fd3adb3134bbec167167bb6400e018e4f781eb9 https://github.com/fluffy-linux/gtksourceview.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    gtk3
+    libxml2
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/gtksourceview4 \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/gtksourceview4
+    drop_debug $DESTDIR/sw/gtksourceview4
+}

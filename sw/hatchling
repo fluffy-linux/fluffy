@@ -1,0 +1,37 @@
+source fluffy-build
+
+VERSION=1.32.0
+
+# Builds Python packages, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    558061c5ecbe7e9b10d81965d4cdc8df05832228 https://github.com/fluffy-linux/hatch.git#refs/heads/fluffy/hatchling-v$VERSION
+)
+
+NEEDS=(
+    packaging
+    pathspec
+    pluggy
+    python
+    tomlkit
+    trove-classifiers
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    pip_wheel "$PWD/backend"
+}
+
+INSTALL() {
+    pip_install /sw/hatchling hatchling
+    drop_docs $DESTDIR/sw/hatchling
+}

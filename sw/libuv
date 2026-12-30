@@ -1,0 +1,55 @@
+source fluffy-build
+
+VERSION=1.52.1
+
+# Asynchronous input and output, Node's, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    1cfa32ff59c076ffb6ed735bbc8c18361558661f https://github.com/fluffy-linux/libuv.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libuv \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libuv
+    drop_debug $DESTDIR/sw/libuv
+    drop_la $DESTDIR/sw/libuv
+}

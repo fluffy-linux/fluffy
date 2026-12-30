@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=3.22.0
+
+# Log files put aside before they grow too large.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    41efb71b765b08e53e2c411e0a2897d30f44eefc https://github.com/fluffy-linux/logrotate.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    acl
+    glibc
+    popt
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/logrotate
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/logrotate
+    drop_debug $DESTDIR/sw/logrotate
+    drop_la $DESTDIR/sw/logrotate
+}

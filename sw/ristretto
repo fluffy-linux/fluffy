@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=0.14.0
+
+# Xfce's picture viewer, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    b86c41c21ad7946b1da3f90b4569d9a460714fd7 https://github.com/fluffy-linux/ristretto.git#refs/heads/fluffy/ristretto-$VERSION
+)
+
+NEEDS=(
+    file
+    glibc
+    libexif
+    libxfce4ui
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/ristretto \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/ristretto
+    drop_debug $DESTDIR/sw/ristretto
+}

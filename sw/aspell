@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=0.60.8.2
+
+# A spelling checker and its library, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    3de79d40aee4e9ccdc0d83856637949801a3d33b https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    ncurses
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/aspell
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/aspell
+    drop_debug $DESTDIR/sw/aspell
+    drop_la $DESTDIR/sw/aspell
+}

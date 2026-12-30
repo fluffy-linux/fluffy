@@ -1,0 +1,68 @@
+source fluffy-build
+
+VERSION=7.1.2-13
+
+# Pictures converted and changed from the command line.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    dd991e286b96918917a3392d6dc3ffc0e6907a4e https://github.com/fluffy-linux/ImageMagick.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    bzip2
+    fontconfig
+    freetype
+    glibc
+    libgcc
+    libpng
+    libstdcpp
+    libx11
+    libxext
+    libxml2
+    xz
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/imagemagick \
+        --enable-hdri \
+        --with-modules \
+        --with-perl \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/imagemagick
+    drop_debug $DESTDIR/sw/imagemagick
+    drop_la $DESTDIR/sw/imagemagick
+}

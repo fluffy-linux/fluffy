@@ -1,0 +1,54 @@
+source fluffy-build
+
+VERSION=1.61
+
+# GnuPG's error codes and common code, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    687c9da501c21a64f7dcedfa73146a4670009cea https://github.com/fluffy-linux/libgpg-error.git#refs/heads/fluffy/libgpg-error-$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libgpg-error
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libgpg-error
+    drop_debug $DESTDIR/sw/libgpg-error
+    drop_la $DESTDIR/sw/libgpg-error
+}

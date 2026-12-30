@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=3.7.6
+
+# A directory on another computer mounted over SSH.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    7a2d988775446ebe7af9b01c99b3b8e86bddb05a https://github.com/fluffy-linux/sshfs.git#refs/heads/fluffy/sshfs-$VERSION
+)
+
+NEEDS=(
+    fuse3
+    glib
+    glibc
+    openssh
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/sshfs \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/sshfs
+    drop_debug $DESTDIR/sw/sshfs
+}

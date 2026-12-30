@@ -1,0 +1,52 @@
+source fluffy-build
+
+VERSION=7.1.1
+
+# XFS file systems made, checked and grown, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    35d1a6ff4eb4d5f26f415ae71461f90ac24273a0 https://github.com/fluffy-linux/xfsprogs-dev.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    inih
+    liburcu
+    util-linux
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # TODO: configure is made with autoconf (make configure).
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfsprogs
+    make -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    make DIST_ROOT=$DESTDIR install install-dev
+    drop_docs $DESTDIR/sw/xfsprogs
+    drop_debug $DESTDIR/sw/xfsprogs
+}

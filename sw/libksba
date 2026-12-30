@@ -1,0 +1,55 @@
+source fluffy-build
+
+VERSION=1.8.0
+
+# X.509 certificates, for GnuPG, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    476c602e2f35f1ddd769a613fa44681df33d0101 https://github.com/fluffy-linux/libksba.git#refs/heads/fluffy/libksba-$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgpg-error
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libksba
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libksba
+    drop_debug $DESTDIR/sw/libksba
+    drop_la $DESTDIR/sw/libksba
+}

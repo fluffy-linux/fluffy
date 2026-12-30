@@ -1,0 +1,59 @@
+source fluffy-build
+
+VERSION=1.26.12
+
+# PDF files shown, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    4b34e2ee9ed0171f16c2891fee1601bc844334ac https://github.com/fluffy-linux/mupdf.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    brotli
+    curl
+    freeglut
+    freetype
+    glibc
+    harfbuzz
+    libjpeg-turbo
+    libx11
+    libxext
+    openjpeg
+    openssl
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # TODO: its submodules, of which mujs, jbig2dec, gumbo and its own lcms2
+    # are no packages of ours.
+    make -j$(nproc) USE_SYSTEM_LIBS=yes shared=yes build=release prefix=/sw/mupdf
+}
+
+INSTALL() {
+    config_shell
+    make USE_SYSTEM_LIBS=yes shared=yes build=release prefix=/sw/mupdf install
+    drop_docs $DESTDIR/sw/mupdf
+    drop_debug $DESTDIR/sw/mupdf
+}

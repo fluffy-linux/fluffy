@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=9.2
+
+# A small text editor, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    8e6360d1663998c62ddd0cf934923d1f18004e3e https://github.com/fluffy-linux/nano.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    file
+    glibc
+    ncurses
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/nano \
+        --enable-utf8
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/nano
+    drop_debug $DESTDIR/sw/nano
+    drop_la $DESTDIR/sw/nano
+}

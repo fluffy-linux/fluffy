@@ -1,0 +1,67 @@
+source fluffy-build
+
+VERSION=2.9.3
+
+# A web browser for the terminal, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    bf39a4f6c05ed874b63fdde5efd9b8369818feb5 https://github.com/fluffy-linux/lynx-snapshots.git#refs/heads/fluffy/v2-9-3
+)
+
+NEEDS=(
+    brotli
+    bzip2
+    glibc
+    ncurses
+    openssl
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/lynx \
+        --with-zlib \
+        --with-bzlib \
+        --with-ssl \
+        --with-screen=ncursesw \
+        --enable-ipv6 \
+        --enable-locale-charset \
+        --enable-nls \
+        --datadir=/usr/share/doc/lynx-2.9.3
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/lynx
+    drop_debug $DESTDIR/sw/lynx
+    drop_la $DESTDIR/sw/lynx
+}

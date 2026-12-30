@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=0.23.3
+
+# Which domain names anybody may register under.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    ec4d52b9872251d3b0a4cdfb869ced06907a7f6a https://github.com/fluffy-linux/libpsl.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libidn2
+    libunistring
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libpsl \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libpsl
+    drop_debug $DESTDIR/sw/libpsl
+}
