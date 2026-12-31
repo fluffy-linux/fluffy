@@ -56,7 +56,9 @@ the last steps of a build that was stopped may still push something: then
 the versions are listed again (LISTINGS).
 Deletes are paced (one a second at most), and wait out GitHub's rate
 limits; a version already gone counts as deleted, so a run cut short
-(--max-minutes) or failed is simply run again.
+(--max-minutes) or failed is simply run again.  Either way it fails: a
+cache that grows faster than it is cleaned isn't to look clean (the user,
+2026-12-31; until then a run left 32,000 versions and passed).
 It refuses to delete anything when it finds no world manifest of the
 branch at all: that would keep only the last few days.
 """
@@ -188,12 +190,12 @@ def worlds(reg, vers, manifests, tmp):
 
 
 def delete(reg, ids, deadline):
-    """Delete the versions ids: 0, or 1 when a delete failed."""
+    """Delete the versions ids: what kept it from deleting all, or None."""
     base = package_path(reg) + "/versions"
-    done = gone = failed = 0
+    done = gone = failed = left = 0
     for i, vid in enumerate(ids):
         if deadline and time.time() >= deadline:
-            log(f"gc: out of time: {len(ids) - i} versions left for the next run")
+            left = len(ids) - i
             break
         started = time.time()
         status, _, body = reg.github(f"{base}/{vid}", "DELETE")
@@ -210,7 +212,11 @@ def delete(reg, ids, deadline):
             log(f"gc: {i + 1} of {len(ids)}: {done} deleted, {gone} gone already, {failed} failed")
         time.sleep(max(0, 1 - (time.time() - started)))
     log(f"gc: {done} deleted, {gone} gone already, {failed} failed, of {len(ids)}")
-    return 1 if failed else 0
+    if failed:
+        return f"{failed} deletes failed (run it again)"
+    if left:
+        return f"out of time: {left} versions left for the next run"
+    return None
 
 
 def options():
@@ -392,8 +398,9 @@ def main():
         return
     section("DELETE")
     deadline = int(time.time()) + a.max_minutes * 60 if a.max_minutes else 0
-    if delete(reg, todo, deadline):
-        fatal("gc: some deletes failed (run it again)")
+    wrong = delete(reg, todo, deadline)
+    if wrong:
+        fatal(f"gc: {wrong}")
 
 
 if __name__ == "__main__":

@@ -7,9 +7,9 @@
 # lock and unlock steps: a group runs its jobs in the order they were
 # made), so it starts once the build running is done, and a build pushed
 # meanwhile waits for it: no build ever runs beside it.  It lists every
-# version (some minutes), then deletes one a second for 60 minutes at
-# most, so a run that goes wrong can't hold the builds for long, and what
-# one leaves the next finishes.  It checks each
+# version (some minutes), then deletes one a second for 4 hours at most,
+# some 14,000: a run that leaves any fails, and the next one goes on (the
+# user, 2026-12-31: "Let's let it run for 4 hours in general").  It checks each
 # world manifest's signature with signify, which provisioning installs on
 # every agent (the infra repository's provision/provision.sh).
 agents:
@@ -19,7 +19,7 @@ steps:
   - label: "gc"
     command: |
       set -euo pipefail
-      sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE python3 -I ci/gc.py --apply --max-minutes 60
-    timeout_in_minutes: 90
+      sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY,FLUFFY_CACHE_TOKEN_FILE python3 -I ci/gc.py --apply --max-minutes 240
+    timeout_in_minutes: 285
     concurrency: 1
     concurrency_group: "fluffy/ci"
