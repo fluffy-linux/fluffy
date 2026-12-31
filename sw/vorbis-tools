@@ -6,7 +6,7 @@ VERSION=1.4.3
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    235540c05ad3f9cdc673ca09c237c9a9b5bda6eb https://github.com/fluffy-linux/vorbis-tools.git#refs/heads/fluffy/v$VERSION
+    cbd1450b433dd8cc627eaa2f7e0e497205ea46f3 https://github.com/fluffy-linux/vorbis-tools.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -23,6 +23,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
@@ -31,8 +32,14 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part vorbis-tools-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -50,6 +57,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/vorbis-tools/share/locale $LANG_DESTDIR/sw/vorbis-tools-lang/share/locale
     drop_docs $DESTDIR/sw/vorbis-tools
     drop_debug $DESTDIR/sw/vorbis-tools
     drop_la $DESTDIR/sw/vorbis-tools

@@ -1,0 +1,55 @@
+source fluffy-build
+
+VERSION=1.22.5
+
+# The standard text editor, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    be16028950136e2c44b758ff62a21e8732f95fca https://github.com/fluffy-linux/ed.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libarchive
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/ed
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/ed
+    drop_debug $DESTDIR/sw/ed
+    drop_la $DESTDIR/sw/ed
+}

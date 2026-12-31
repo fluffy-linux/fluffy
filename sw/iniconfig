@@ -1,0 +1,36 @@
+source fluffy-build
+
+VERSION=2.3.0
+
+# .ini files read, for pytest, as BLFS 13.1-systemd builds it.
+ARCHIVES=(
+    7faed13ae50bad7c5da3f5782f254a8a7736bb84 https://github.com/fluffy-linux/iniconfig.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    python
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    packaging
+    setuptools
+    setuptools-scm
+    vcs-versioning
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    # Its version, which it would ask git for.
+    export SETUPTOOLS_SCM_PRETEND_VERSION=$VERSION
+    pip_wheel "$PWD"
+}
+
+INSTALL() {
+    pip_install /sw/iniconfig iniconfig
+    drop_docs $DESTDIR/sw/iniconfig
+}

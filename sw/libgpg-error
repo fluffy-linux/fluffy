@@ -6,7 +6,7 @@ VERSION=1.61
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    687c9da501c21a64f7dcedfa73146a4670009cea https://github.com/fluffy-linux/libgpg-error.git#refs/heads/fluffy/libgpg-error-$VERSION
+    9881fde7cf8a54d793f7975a7a9fbfaf30e1d6f4 https://github.com/fluffy-linux/libgpg-error.git#refs/heads/fluffy/libgpg-error-$VERSION
 )
 
 NEEDS=(
@@ -22,6 +22,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
@@ -30,13 +31,20 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part libgpg-error-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/libgpg-error
+        --prefix=/sw/libgpg-error \
+        INSTALLSHELLPATH=/sw/bash/bin/sh
     make -j$(nproc)
 }
 
@@ -48,6 +56,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/libgpg-error/share/locale $LANG_DESTDIR/sw/libgpg-error-lang/share/locale
     drop_docs $DESTDIR/sw/libgpg-error
     drop_debug $DESTDIR/sw/libgpg-error
     drop_la $DESTDIR/sw/libgpg-error

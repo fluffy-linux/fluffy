@@ -6,7 +6,7 @@ VERSION=9.2
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    8e6360d1663998c62ddd0cf934923d1f18004e3e https://github.com/fluffy-linux/nano.git#refs/heads/fluffy/v$VERSION
+    7ad16bd09eac13291ad904b6da6d95136a792c95 https://github.com/fluffy-linux/nano.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -24,16 +24,24 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
     make
     pkgconf
     sed
+    texinfo
 )
+
+# Its translations but English, in the build-only part nano-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -51,6 +59,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/nano/share/locale $LANG_DESTDIR/sw/nano-lang/share/locale
     drop_docs $DESTDIR/sw/nano
     drop_debug $DESTDIR/sw/nano
     drop_la $DESTDIR/sw/nano

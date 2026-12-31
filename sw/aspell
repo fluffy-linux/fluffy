@@ -6,7 +6,7 @@ VERSION=0.60.8.2
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    3de79d40aee4e9ccdc0d83856637949801a3d33b https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION
+    9f27641ef006d9c5688c4709eb31d6ee794192eb https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION
 )
 
 NEEDS=(
@@ -25,6 +25,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     linux-headers
     make
@@ -32,8 +33,14 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part aspell-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -50,6 +57,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/aspell/share/locale $LANG_DESTDIR/sw/aspell-lang/share/locale
     drop_docs $DESTDIR/sw/aspell
     drop_debug $DESTDIR/sw/aspell
     drop_la $DESTDIR/sw/aspell

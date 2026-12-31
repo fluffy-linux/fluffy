@@ -34,6 +34,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     linux-headers
     make
@@ -41,8 +42,14 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part gdb-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -62,6 +69,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/gdb/share/locale $LANG_DESTDIR/sw/gdb-lang/share/locale
     drop_docs $DESTDIR/sw/gdb
     drop_debug $DESTDIR/sw/gdb
     drop_la $DESTDIR/sw/gdb

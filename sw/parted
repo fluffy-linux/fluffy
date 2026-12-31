@@ -6,7 +6,7 @@ VERSION=3.7
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    1b59264682c0a2ab9656ed519633bc5ca877f3cf https://github.com/fluffy-linux/parted.git#refs/heads/fluffy/v$VERSION
+    7e14af774beba70209c570ef10180e53f155631a https://github.com/fluffy-linux/parted.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -26,16 +26,24 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
     make
     pkgconf
     sed
+    texinfo
 )
+
+# Its translations but English, in the build-only part parted-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -53,6 +61,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/parted/share/locale $LANG_DESTDIR/sw/parted-lang/share/locale
     drop_docs $DESTDIR/sw/parted
     drop_debug $DESTDIR/sw/parted
     drop_la $DESTDIR/sw/parted

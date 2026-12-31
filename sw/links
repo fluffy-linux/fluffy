@@ -1,0 +1,60 @@
+source fluffy-build
+
+VERSION=2.30
+
+# A web browser for the terminal, and with pictures.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    9d97006b3f76902b69c677dc72274ba41b1f6ff5 https://github.com/fluffy-linux/links.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    bzip2
+    glibc
+    libevent
+    openssl
+    xz
+    zlib
+    zstd
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/links
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/links
+    drop_debug $DESTDIR/sw/links
+    drop_la $DESTDIR/sw/links
+}

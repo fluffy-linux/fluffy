@@ -6,7 +6,7 @@ VERSION=2.8.7
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    0e2fadbd02be23796006d57d448dbf1080b79cea https://github.com/fluffy-linux/cryptsetup.git#refs/heads/fluffy/v$VERSION
+    71594d059cb09fd2a47cdf099218c66e74f6d6a2 https://github.com/fluffy-linux/cryptsetup.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -27,6 +27,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
@@ -35,8 +36,14 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part cryptsetup-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -55,6 +62,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/cryptsetup/share/locale $LANG_DESTDIR/sw/cryptsetup-lang/share/locale
     drop_docs $DESTDIR/sw/cryptsetup
     drop_debug $DESTDIR/sw/cryptsetup
     drop_la $DESTDIR/sw/cryptsetup

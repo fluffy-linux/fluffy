@@ -27,6 +27,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
@@ -35,8 +36,14 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part lynx-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -61,6 +68,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/lynx/share/locale $LANG_DESTDIR/sw/lynx-lang/share/locale
     drop_docs $DESTDIR/sw/lynx
     drop_debug $DESTDIR/sw/lynx
     drop_la $DESTDIR/sw/lynx

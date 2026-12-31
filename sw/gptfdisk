@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=1.0.10
+
+# Disks partitioned the GPT way: gdisk, sgdisk.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    53ac725a88a616b9f3395500d6e520aa04742fa5 https://github.com/fluffy-linux/gptfdisk.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    ncurses
+    popt
+    util-linux
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    bash ./gdisk_test.sh
+}
+
+INSTALL() {
+    config_shell
+    install -d $DESTDIR/sw/gptfdisk/bin
+    install {,c,s}gdisk fixparts $DESTDIR/sw/gptfdisk/bin
+    drop_docs $DESTDIR/sw/gptfdisk
+    drop_debug $DESTDIR/sw/gptfdisk
+}

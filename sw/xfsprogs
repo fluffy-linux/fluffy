@@ -25,6 +25,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
@@ -33,8 +34,14 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part xfsprogs-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -47,6 +54,7 @@ MAKE() {
 INSTALL() {
     config_shell
     make DIST_ROOT=$DESTDIR install install-dev
+    split_lang $DESTDIR/sw/xfsprogs/share/locale $LANG_DESTDIR/sw/xfsprogs-lang/share/locale
     drop_docs $DESTDIR/sw/xfsprogs
     drop_debug $DESTDIR/sw/xfsprogs
 }

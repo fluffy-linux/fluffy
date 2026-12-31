@@ -6,7 +6,7 @@ VERSION=1.19
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    916e61045d268f7e37ade5ec047eb77e8299e6ad https://github.com/fluffy-linux/popt.git#refs/heads/fluffy/popt-$VERSION-release
+    d2c8dee98f30215a85403cefb61bc111210b8f3c https://github.com/fluffy-linux/popt.git#refs/heads/fluffy/popt-$VERSION-release
 )
 
 NEEDS=(
@@ -22,6 +22,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
@@ -30,8 +31,14 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part popt-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -49,6 +56,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/popt/share/locale $LANG_DESTDIR/sw/popt-lang/share/locale
     drop_docs $DESTDIR/sw/popt
     drop_debug $DESTDIR/sw/popt
     drop_la $DESTDIR/sw/popt

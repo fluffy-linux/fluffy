@@ -26,8 +26,10 @@ BUILD_NEEDS=(
     meson
     ninja
     pkgconf
+    pytest
     python
     sed
+    which
 )
 
 source config_shell.common
@@ -37,13 +39,15 @@ MAKE() {
     config_shell
     meson setup build \
         --prefix=/sw/fuse3 \
-        --buildtype=release
+        --buildtype=release \
+        -D udevrulesdir=/sw/fuse3/lib/udev/rules.d \
+        -D initscriptdir=
     ninja -C build
 }
 
 CHECK() {
     config_shell
-    meson test -C build --print-errorlogs
+    python3 -m pytest build/test
 }
 
 INSTALL() {

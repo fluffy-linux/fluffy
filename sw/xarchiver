@@ -24,16 +24,24 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
     make
     pkgconf
     sed
+    xorgproto
 )
+
+# Its translations but English, in the build-only part xarchiver-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -50,6 +58,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/xarchiver/share/locale $LANG_DESTDIR/sw/xarchiver-lang/share/locale
     drop_docs $DESTDIR/sw/xarchiver
     drop_debug $DESTDIR/sw/xarchiver
     drop_la $DESTDIR/sw/xarchiver

@@ -6,7 +6,7 @@ VERSION=4.8.33
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    e7e21869da5a2651ebccce5274e47fb3e607eba6 https://github.com/fluffy-linux/mc.git#refs/heads/fluffy/$VERSION
+    c9af8fc55a9ac27ac90c1027d3278c8d6fc27e17 https://github.com/fluffy-linux/mc.git#refs/heads/fluffy/$VERSION
 )
 
 NEEDS=(
@@ -14,6 +14,7 @@ NEEDS=(
     glib
     glibc
     ncurses
+    slang
 )
 
 BUILD_NEEDS=(
@@ -25,6 +26,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
     grep
     libgcc
     linux-headers
@@ -33,15 +35,20 @@ BUILD_NEEDS=(
     sed
 )
 
+# Its translations but English, in the build-only part mc-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
         --prefix=/sw/mc \
-        --enable-charset \
-        --with-screen=ncurses
+        --enable-charset
     make -j$(nproc)
 }
 
@@ -53,6 +60,7 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    split_lang $DESTDIR/sw/mc/share/locale $LANG_DESTDIR/sw/mc-lang/share/locale
     drop_docs $DESTDIR/sw/mc
     drop_debug $DESTDIR/sw/mc
     drop_la $DESTDIR/sw/mc

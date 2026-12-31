@@ -1,0 +1,55 @@
+source fluffy-build
+
+VERSION=1.33.7
+
+# MP3 sound played, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    f9e65a23b02357ca4a381400152f0cbf58dedaae https://github.com/fluffy-linux/mpg123.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    alsa-lib
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/mpg123
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/mpg123
+    drop_debug $DESTDIR/sw/mpg123
+    drop_la $DESTDIR/sw/mpg123
+}

@@ -23,6 +23,8 @@ BUILD_NEEDS=(
     coreutils
     diffutils
     gcc
+    gettext
+    gobject-introspection
     grep
     libgcc
     linux-headers
@@ -31,10 +33,17 @@ BUILD_NEEDS=(
     pkgconf
     python
     sed
+    xorgproto
 )
+
+# Its translations but English, in the build-only part gspell-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -53,6 +62,7 @@ CHECK() {
 INSTALL() {
     config_shell
     ninja -C build install
+    split_lang $DESTDIR/sw/gspell/share/locale $LANG_DESTDIR/sw/gspell-lang/share/locale
     drop_docs $DESTDIR/sw/gspell
     drop_debug $DESTDIR/sw/gspell
 }

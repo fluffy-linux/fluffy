@@ -22,6 +22,8 @@ BUILD_NEEDS=(
     coreutils
     diffutils
     gcc
+    gettext
+    gobject-introspection
     grep
     libgcc
     linux-headers
@@ -30,10 +32,17 @@ BUILD_NEEDS=(
     pkgconf
     python
     sed
+    xorgproto
 )
+
+# Its translations but English, in the build-only part gtksourceview4-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -51,6 +60,7 @@ CHECK() {
 INSTALL() {
     config_shell
     ninja -C build install
+    split_lang $DESTDIR/sw/gtksourceview4/share/locale $LANG_DESTDIR/sw/gtksourceview4-lang/share/locale
     drop_docs $DESTDIR/sw/gtksourceview4
     drop_debug $DESTDIR/sw/gtksourceview4
 }

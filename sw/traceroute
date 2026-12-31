@@ -1,0 +1,47 @@
+source fluffy-build
+
+VERSION=2.1.6
+
+# The way of packets through the network, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    334f114c112bb03f1f7ebf07057d198987a72a92 https://github.com/fluffy-linux/traceroute.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # VPATH: where it looks for the -lm it names as a prerequisite.
+    make -j$(nproc) prefix=/sw/traceroute VPATH=/sw/glibc/lib
+}
+
+INSTALL() {
+    config_shell
+    make prefix=$DESTDIR/sw/traceroute VPATH=/sw/glibc/lib install
+    drop_docs $DESTDIR/sw/traceroute
+    drop_debug $DESTDIR/sw/traceroute
+}

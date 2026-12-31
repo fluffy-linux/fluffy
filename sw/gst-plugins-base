@@ -32,6 +32,7 @@ BUILD_NEEDS=(
     coreutils
     diffutils
     gcc
+    gettext
     grep
     libgcc
     linux-headers
@@ -41,10 +42,17 @@ BUILD_NEEDS=(
     python
     sed
     wayland-protocols
+    xorgproto
 )
+
+# Its translations but English, in the build-only part gst-plugins-base-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -63,6 +71,7 @@ CHECK() {
 INSTALL() {
     config_shell
     ninja -C build install
+    split_lang $DESTDIR/sw/gst-plugins-base/share/locale $LANG_DESTDIR/sw/gst-plugins-base-lang/share/locale
     drop_docs $DESTDIR/sw/gst-plugins-base
     drop_debug $DESTDIR/sw/gst-plugins-base
 }
