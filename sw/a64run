@@ -1,0 +1,99 @@
+source fluffy-build
+
+VERSION=1.0
+
+# How what gcc makes in the browser's world runs there.  That gcc makes
+# aarch64 programs and libraries (GNU has nothing for WebAssembly).  Their
+# code runs in the WebAssembly process that has loaded them, on its memory,
+# and calls this world's own libraries, as these call it: WASM.md, "gcc".
+#   lib/liba64run.so: the CPU, Unkernel's emulator, for all of them.
+#   libexec/ld: GNU ld with a step before and one behind, which makes a file
+#       like any other of this world's of what it linked.  gcc starts it.
+#   lib/door.N.F: N doorways into aarch64 code, WebAssembly functions, the
+#       first at place F of the file's part of the table.
+#   lib: what each program and library begins with; gcc's settings.
+# The emulator is the one of the kernel, from the same commit (sw/unkernel).
+ARCHIVES=(
+    b100947197168e853e6b09ce0116f38dcec3ef59 https://github.com/fluffy-linux/unkernel.git#refs/heads/fluffy/v0.3.0-261228-f14432f
+    035adee95c278572f732676587ae119e62fa24632b917d3c5f4e41c61c6218b3 file://a64run.cpu.c
+    6589bc43327712bcc4a582ffc9f2c72d285df6f5783304ac5bfd21ee0b914c2b file://a64run.ld.c
+    97fe563a4454bc6ca20f391b3142d73fabc17a905b93f9af8809a79b53b2c848 file://a64run.h
+    b2c7fbf878e71a8533262c7130f60eb31627798983529cf92e9de23faa18440d file://a64run.common.s
+    1a160120129dfa8465b91157fa1965a8e11c6d55c0ff484f2d43d6c1c5efe205 file://a64run.crt1.s
+    93a8774b486580b2b2f529323d18e7e1cd575f9327e286469f9745f87f209f31 file://a64run.specs
+)
+
+NEEDS=(
+    binutils
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    linux-headers
+    sed
+    zig
+)
+
+if test "$HOSTTYPE" = wasm64
+then
+    # (Its as, for aarch64, is that world's.)
+    TOOLS=("${TOOLS[@]/%binutils/}")
+fi
+
+MAKE() {
+    local b=/sysroot/sw/binutils/bin n k
+    local -a cc=(gcc -O2 -Wall -Wextra -I../ -Iinclude)
+
+    # As LLVM's intermediate code, from which this world's own compiler makes
+    # what a shared library wants.  (With atomics, as threads share memory.)
+    sed -i 's/obj_wasm.getEmittedBin(), "kwemu.o"/obj_wasm.getEmittedLlvmBc(), "kwemu.bc"/' build.zig
+    HOME=$PWD ZIG_GLOBAL_CACHE_DIR=$PWD/zig-cache ZIG_LOCAL_CACHE_DIR=$PWD/zig-cache \
+        /sw/zig/bin/zig build -Dkwemu-x86=false -Dkwemu-atomics=true --prefix $PWD/out
+    gcc -O2 -fPIC -Wno-override-module -c -x ir out/lib/kwemu.bc -o kwemu.o
+    "${cc[@]}" -fPIC -shared -Wl,-soname,liba64run.so ../a64run.cpu.c kwemu.o -o liba64run.so
+    "${cc[@]}" -D_GNU_SOURCE ../a64run.ld.c -o ld
+
+    $b/as ../a64run.crt1.s -o crt1.o
+    $b/as ../a64run.common.s -o a64.o
+    $b/as --defsym SHARED=1 ../a64run.common.s -o a64S.o
+
+    # The doorways: functions of the one type that all functions in the table
+    # have.  a64_module is at 8192, where ld.c puts it: a page has
+    # __dso_handle before it.
+    for n in 128 1024 8192 16384
+    do
+        {
+            echo '#include "a64run.h"
+__attribute__((visibility("hidden"), aligned(4096))) struct a64_module a64_module = {1};
+#define P u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h, u64 i, u64 j, u64 k, u64 l, u64 m, u64 n, u64 o, u64 p
+#define A a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p
+static __attribute__((noinline)) u64 enter(P, u64 number) { return a64_module.enter(&a64_module, number, (u64[]){A}); }
+#define T(N) static u64 t##N(P) { return enter(A, N); }'
+            for (( k = 0; k < n; k++ ))
+            do
+                echo "T($k)"
+            done
+            echo '__attribute__((visibility("hidden"), used)) u64 (*const all[])(P) = {'
+            for (( k = 0; k < n; k++ ))
+            do
+                echo "t$k,"
+            done
+            echo '};'
+        } > door.c
+        gcc -O2 -I../ -fPIC -shared door.c -o door.$n.2
+    done
+}
+
+# (What it does is tested where there is a gcc: sw/gcc's CHECK.)
+
+INSTALL() {
+    local d=$DESTDIR/sw/a64run
+    mkdir -p $d/{lib,libexec}
+    install -m 0755 ld $d/libexec/ld
+    install -m 0755 liba64run.so door.*.2 $d/lib/
+    install -m 0644 crt1.o a64.o a64S.o $d/lib/
+    install -m 0644 ../a64run.specs $d/lib/specs
+}

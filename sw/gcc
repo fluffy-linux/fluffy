@@ -15,6 +15,25 @@ ARCHIVES=(
     8a1a178bfcdc5f89ff596fb250bb8a89d8774f2a https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION
 )
 
+# In the browser's world it makes aarch64 programs, which run in WebAssembly
+# processes and call this world's libraries (sw/a64run).  Three commits more
+# on a branch of its own: how it calls, and what a function's address is.
+if test "$HOSTTYPE" = wasm64
+then
+    ARCHIVES=(
+        ff65663bded83960953e34a58eca59ca6b11b600 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-wasm64
+        7d40119d7bd378423cb420b146a32038729d5f1971fb19450f5baa9a9d5cd5ba file://gcc.check.sh
+        a2651ba074d66fa9e6ac104ee825cb826f0c9fe75cfb746e05bb8855f8157e17 file://gcc.check.out
+        9bf269f410390b0e8ff29c3e7f76f32a6c079d7879837dff7d9e20a5fc41155b file://gcc.check-c.c
+        33eacb1b1a49011b04d7665be2ba67d025948622df17b9f600af05362b101387 file://gcc.check-sys.c
+        28d6b69df025ca3f05232a005a6b25bf5cfd4b2f5a02f363452edaf4ca6d80df file://gcc.check-lib.c
+        6b4408b7bcaff7fed8316117e1a6df4a65b6df4880383351980135631b8df17a file://gcc.check-use.c
+        39846da3914c19bdd23589283900d1ff9b3c76c60b3b5980d4210b18fa623cdd file://gcc.check-bash.c
+        a1a1e0674b53f265a52d9361f717fd3073bb4fffdfba5a69cee67c0058426bd8 file://gcc.check-xlib.cc
+        560a14022a8e0301f478dd202447a06ceeadfb44a3bcda1d3413c6568ebaf0c6 file://gcc.check-xmain.cc
+    )
+fi
+
 if test -v CROSS
 then
     NEEDS=(
@@ -112,19 +131,64 @@ fi
 PARTS=(lang)
 LANG_NEEDS=(glibc)
 
+# In the browser's world, gcc-libs too: libgcc and libstdc++ for aarch64,
+# which the new gcc makes itself.  What it has made needs them to run, and
+# not gcc.  Of the world's own tools the build wants bash, for a test, and
+# the assembler and the linker, which configure asks what they can do.
+if test "$HOSTTYPE" = wasm64
+then
+    PARTS+=(libs)
+    LIBS_NEEDS=(
+        a64run
+        glibc
+    )
+    NEEDS+=(
+        a64run
+        gcc-libs
+        linux-headers
+    )
+    BUILD_NEEDS+=(a64run)
+    for n in bash binutils
+    do
+        TOOLS=("${TOOLS[@]/%$n/}")
+    done
+    unset n
+fi
+
 source config_shell.common
 source drop.common
 source lang.common
 
 MAKE() {
     config_shell
+    local target=() all=(all) gxx='/sw/*/include/c++'
+    if test "$HOSTTYPE" = wasm64
+    then
+        # What the assembler and the linker can do configure asks them (the
+        # build runs this world's programs): without them it takes it that
+        # they can do nothing, and says no word.  And what the build asks of
+        # a gcc for aarch64, the new one answers.
+        local b=/sysroot/sw/binutils/bin
+        gxx=//sw/gcc-libs/include/c++ # (configure takes the system's root, /, from it)
+        target=(
+            --target=aarch64-unknown-linux-gnu --program-prefix=
+            --with-sysroot=/ --with-glibc-version=2.44
+            gcc_cv_libc_provides_ssp=yes
+            --disable-libcc1
+            AS_FOR_TARGET=$b/as LD_FOR_TARGET=$b/ld NM_FOR_TARGET=$b/nm
+            OBJDUMP_FOR_TARGET=$b/objdump READELF_FOR_TARGET=$b/readelf
+        )
+        all=(all-host "GCC_FOR_TARGET=./xgcc -B./")
+    fi
+
     mkdir -v build
     cd build
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ../configure \
         --prefix=/sw/gcc \
+        "${target[@]}" \
         LD=ld \
         --with-native-system-header-dir='/sw/*/include' \
-        --with-gxx-include-dir='/sw/*/include/c++' \
+        --with-gxx-include-dir="$gxx" \
         --enable-default-pie \
         --enable-default-ssp \
         --enable-host-pie \
@@ -135,7 +199,83 @@ MAKE() {
         --with-system-zlib \
         --with-zstd \
         --enable-languages=c,c++
-    CONFIG_SITE=/sw/glibc/share/config.site make -j$(nproc)
+    CONFIG_SITE=/sw/glibc/share/config.site make -j$(nproc) "${all[@]}"
+    if test "$HOSTTYPE" = wasm64
+    then
+        make_libs
+    fi
+}
+
+# own_files DIR: what gcc finds beside itself at DIR/sw/gcc: how programs
+# begin, its settings, the linker (a64run's), and gcc-libs'.
+own_files() {
+    local f d=gcc/aarch64-unknown-linux-gnu/$VERSION
+    for f in specs crt1.o
+    do
+        ln -s /sw/a64run/lib/$f $1/sw/gcc/lib/$d/$f
+    done
+    ln -s /sw/a64run/libexec/ld $1/sw/gcc/libexec/$d/ld
+    ln -s /sw/gcc-libs/lib/libgcc.a $1/sw/gcc/lib/$d/libgcc.a
+    # (Before LLVM's, which this world has too.)
+    ln -s /sw/gcc-libs/lib/unwind.h $1/sw/gcc/lib/$d/include/unwind.h
+}
+
+# make_libs: libgcc and libstdc++ by the gcc just made, which lies in stage
+# as if installed.  (Both configures link small programs, before there is a
+# library to link them with: hence the empty ones in none.)
+make_libs() {
+    local t=aarch64-unknown-linux-gnu b=/sysroot/sw/binutils/bin s=$PWD/../stage
+    local -a tools=(AR=$b/ar NM=$b/nm RANLIB=$b/ranlib STRIP=$b/strip OBJCOPY=$b/objcopy OBJDUMP=$b/objdump)
+    local -a config=(--build=x86_64-pc-linux-gnu --host=$t --target=$t --prefix=/sw/gcc-libs --disable-multilib)
+    make install-host "GCC_FOR_TARGET=./xgcc -B./" DESTDIR=$s
+    own_files $s
+    mkdir -p ../libgcc-build/gcc/include ../none/include
+    $b/ar rc ../none/libgcc.a
+    $b/ar rc ../none/libstdc++.a
+
+    # What libgcc's Makefile wants of gcc's build directory (as sw/libgcc).
+    cd ../libgcc-build
+    sed 's|^gcc_objdir =.*|gcc_objdir = ./gcc|' -i ../libgcc/Makefile.in
+    ln -s $s/sw/gcc/lib/gcc/$t/$VERSION/plugin/include/* gcc/
+    cat > gcc/tconfig.h << 'END'
+#ifndef GCC_TCONFIG_H
+#define GCC_TCONFIG_H
+#ifndef USED_FOR_TARGET
+# define USED_FOR_TARGET
+#endif
+#include "auto-host.h"
+#ifdef IN_GCC
+# include "ansidecl.h"
+#endif
+#endif /* GCC_TCONFIG_H */
+END
+    cat > gcc/libgcc.mvars << 'END'
+GCC_CFLAGS = -g0 -O2 -DIN_GCC -isystem ./include
+INHIBIT_LIBC_CFLAGS =
+END
+    env CONFIG_SITE= CC="$s/sw/gcc/bin/gcc -B$PWD/../none/" "${tools[@]}" \
+        $CONFIG_SHELL ../libgcc/configure "${config[@]}" --enable-shared
+    make -j$(nproc)
+    ln -sf libgcc_s.so.1 libgcc_s.so
+    cp -d libgcc.a libgcc_eh.a libgcc_s.so.1 libgcc_s.so ../none/
+    cp -L unwind.h ../none/include/
+
+    mkdir ../libstdc++-build
+    cd ../libstdc++-build
+    ln -sf gthr-posix.h ../libgcc/gthr-default.h
+    local f="-B$PWD/../none/ -L$PWD/../none -isystem $PWD/../none/include"
+    env CONFIG_SITE= CC="$s/sw/gcc/bin/gcc $f" CXX="$s/sw/gcc/bin/g++ -nostdinc++ $f" CFLAGS='-O2 -g0' CXXFLAGS='-O2 -g0' \
+        LD=/sysroot/sw/a64run/libexec/ld "${tools[@]}" \
+        $CONFIG_SHELL ../libstdc++-v3/configure "${config[@]}" \
+        --disable-libstdcxx-pch --disable-nls --with-gxx-include-dir=/sw/gcc-libs/include/c++
+    make -j$(nproc)
+    install_libs $s
+}
+
+# install_libs DIR: both at DIR/sw/gcc-libs, from the build's directory.
+install_libs() {
+    make -C ../libstdc++-build install DESTDIR=$1
+    cp -d ../none/libgcc.a ../none/libgcc_eh.a ../none/libgcc_s.so* ../none/include/unwind.h $1/sw/gcc-libs/lib/
 }
 
 # In thirteen pieces, each its own CI step (CHECK PIECE): gcc's C
@@ -193,10 +333,35 @@ CHECK() {
     ! grep -E '^(FAIL|XPASS|UNRESOLVED|ERROR):' $(find . -name '*.sum')
 }
 
+# In the browser's world gcc's own testsuite isn't run yet: it wants a file's
+# format to be plain ELF.  Tried instead is what is of our own there: calls
+# both ways between the two kinds of code, shared libraries both ways,
+# exceptions, threads, signals, processes.
+if test "$HOSTTYPE" = wasm64
+then
+    CHECKS=()
+    CHECK() {
+        mkdir build/check
+        cd build/check
+        /sysroot/sw/bash/bin/bash ../../../gcc.check.sh $PWD/../../stage/sw > out 2>&1 || true
+        diff -u ../../../gcc.check.out out
+    }
+fi
+
 INSTALL() {
     config_shell
     cd build
-    make install
+    if test "$HOSTTYPE" = wasm64
+    then
+        make install-host "GCC_FOR_TARGET=./xgcc -B./"
+        own_files $DESTDIR
+        install_libs $LIBS_DESTDIR
+        drop_docs $LIBS_DESTDIR/sw/gcc-libs
+        drop_la $LIBS_DESTDIR/sw/gcc-libs
+        rm $LIBS_DESTDIR/sw/gcc-libs/lib/*-gdb.py
+    else
+        make install
+    fi
     ln -svr $DESTDIR/sw/gcc/bin/cpp $DESTDIR/sw/gcc/lib
     ln -sv gcc $DESTDIR/sw/gcc/bin/cc
     install -v -dm755 $DESTDIR/sw/gcc/lib/bfd-plugins

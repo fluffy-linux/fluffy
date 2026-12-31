@@ -454,9 +454,8 @@ then
     # It is made of what it NEEDS, tools among them.
     TOOLS=()
     # What isn't compiled to WebAssembly yet: each a package to port.
-    # (A compiler there makes WebAssembly: clang's turn, not gcc's.  And Mesa
-    # has no Vulkan driver there for a loader to load.)
-    lacks=(binutils gcc llvm-lib sccache vulkan-loader)
+    # (Mesa has no Vulkan driver there for a loader to load.)
+    lacks=(llvm-lib sccache vulkan-loader)
     for i in "${!NEEDS[@]}"
     do
         if [[ " ${lacks[*]} " == *" ${NEEDS[i]} "* ]]
@@ -465,6 +464,12 @@ then
         fi
     done
     unset lacks i
+    NEEDS+=(
+        # what runs the programs that gcc makes there.
+        a64run
+        # gcc's libraries for them.
+        gcc-libs
+    )
 fi
 
 BUILD_NEEDS=("${NEEDS[@]}")

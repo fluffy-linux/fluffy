@@ -173,6 +173,41 @@ A package's own tests run too: on the PC, with every program of the package
 started in a small Unkernel machine beside them.  What can't work there is left
 out by name, with the reason.
 
+## gcc
+
+GNU's compiler can't make WebAssembly.  So `gcc` here, itself a WebAssembly
+program, makes aarch64 code, and that runs *inside* a WebAssembly process: on
+its memory, with its libraries.  There is no second set of libraries.  A
+program that gcc has made calls this world's `libc.so.6` and GTK, and Python
+loads a module that gcc has made.
+
+- **The processor** is a library, `liba64run.so`: Unkernel's emulator, which
+  the kernel has too.  An address is itself, for both kinds of code.
+- **A function's address** is its place in the process's table, for both kinds
+  of code.  gcc takes every function's address from the object's table of
+  addresses (the GOT), where `ld.so` writes it.  When aarch64 code jumps to such
+  a small number, that is a call into the other world.
+- **A call** is what all functions in the table have: sixteen numbers, and one
+  back.  Our gcc calls like that among its own functions too, so nobody has to
+  know what a function takes, `printf` included.  Structures lie in memory, as
+  in WebAssembly's C ABI; `char` and `wchar_t` are signed, as there.
+- **The file.**  `ld` makes an aarch64 program or library, and one step more
+  makes it a file like any other here.  The ELF file keeps the aarch64 code, as
+  data.  Each function that others can reach gets a *doorway*, a WebAssembly
+  function of some 80 bytes, and in the ELF file the doorway's address.  Then
+  the kernel and `ld.so` see nothing special: constructors, `dlopen`, versions,
+  thread-local data, `fork`, threads and signals are as elsewhere.
+
+gcc brings two libraries of its own, `libgcc` and `libstdc++`, made by itself.
+What can't work: `-static`; an exception of C++ that passes through functions of
+the other world; vectors as arguments between the two; more than seven named
+arguments before `...`.  And such code is interpreted: a program that computes
+by itself takes 25 to 100 times as long as on the PC, one that lets the
+libraries work hardly longer.
+
+The recipes are `sw/gcc` and `sw/a64run`; gcc's own changes are three commits on
+[gcc, `fluffy/releases/gcc-16.2.0-wasm64`](https://github.com/fluffy-linux/gcc/tree/fluffy/releases/gcc-16.2.0-wasm64).
+
 ## How fast it is
 
 On one PC (Intel i7-6700K, Chrome 158), December 2026:
