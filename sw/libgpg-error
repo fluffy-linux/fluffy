@@ -6,7 +6,7 @@ VERSION=1.61
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    9881fde7cf8a54d793f7975a7a9fbfaf30e1d6f4 https://github.com/fluffy-linux/libgpg-error.git#refs/heads/fluffy/libgpg-error-$VERSION
+    055f47ff11788c67a6f7f0081cb859db552e4b18 https://github.com/fluffy-linux/libgpg-error.git#refs/heads/fluffy/libgpg-error-$VERSION
 )
 
 NEEDS=(
@@ -43,19 +43,20 @@ source lang.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
+        --disable-doc \
         --prefix=/sw/libgpg-error \
         INSTALLSHELLPATH=/sw/bash/bin/sh
-    make -j$(nproc)
+    make -j$(nproc) MAKEINFO=true
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) check MAKEINFO=true
 }
 
 INSTALL() {
     config_shell
-    make install
+    make install MAKEINFO=true
     split_lang $DESTDIR/sw/libgpg-error/share/locale $LANG_DESTDIR/sw/libgpg-error-lang/share/locale
     drop_docs $DESTDIR/sw/libgpg-error
     drop_debug $DESTDIR/sw/libgpg-error

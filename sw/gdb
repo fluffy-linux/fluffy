@@ -6,7 +6,7 @@ VERSION=17.2
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    7adf9fa6b1ccb3c70f86cb630368b9d3dffcf3aa https://github.com/fluffy-linux/binutils-gdb.git#refs/heads/fluffy/gdb-$VERSION-release
+    5a54e928e4ba1cc5a911ef309696fae9eff1b9ed https://github.com/fluffy-linux/binutils-gdb.git#refs/heads/fluffy/gdb-$VERSION-release
 )
 
 NEEDS=(
@@ -29,9 +29,11 @@ BUILD_NEEDS=(
     "${NEEDS[@]}"
     bash
     binutils
+    bison
     coreutils
     diffutils
     findutils
+    flex
     gawk
     gcc
     gettext
@@ -55,10 +57,15 @@ MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
         --prefix=/sw/gdb \
+        --disable-binutils \
+        --disable-gas \
+        --disable-gprof \
+        --disable-gprofng \
+        --disable-ld \
         --with-system-readline \
         --with-system-zlib \
-        --with-python=/usr/bin/python3
-    make -j$(nproc)
+        --with-python=/sw/python/bin/python3
+    make -j$(nproc) MAKEINFO=true
 }
 
 CHECK() {
@@ -68,7 +75,7 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
+    make install MAKEINFO=true
     split_lang $DESTDIR/sw/gdb/share/locale $LANG_DESTDIR/sw/gdb-lang/share/locale
     drop_docs $DESTDIR/sw/gdb
     drop_debug $DESTDIR/sw/gdb

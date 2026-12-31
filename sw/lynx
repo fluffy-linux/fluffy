@@ -16,6 +16,7 @@ NEEDS=(
     ncurses
     openssl
     zlib
+    zstd
 )
 
 BUILD_NEEDS=(
@@ -51,13 +52,13 @@ MAKE() {
         --prefix=/sw/lynx \
         --with-zlib \
         --with-bzlib \
-        --with-ssl \
+        --with-ssl=/sw/openssl \
         --with-screen=ncursesw \
         --enable-ipv6 \
         --enable-locale-charset \
         --enable-nls \
-        --datadir=/usr/share/doc/lynx-2.9.3
-    make -j$(nproc)
+        --datadir=/sw/lynx/share/doc/lynx
+    make -j$(nproc) SHELL=$CONFIG_SHELL
 }
 
 CHECK() {
@@ -67,7 +68,7 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
+    make install SHELL=$CONFIG_SHELL DESTDIR=$DESTDIR
     split_lang $DESTDIR/sw/lynx/share/locale $LANG_DESTDIR/sw/lynx-lang/share/locale
     drop_docs $DESTDIR/sw/lynx
     drop_debug $DESTDIR/sw/lynx

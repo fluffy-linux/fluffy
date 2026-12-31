@@ -36,14 +36,8 @@ BUILD_NEEDS=(
     sed
 )
 
-# Its translations but English, in the build-only part lvm2-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
-source lang.common
 
 MAKE() {
     config_shell
@@ -51,7 +45,8 @@ MAKE() {
         --prefix=/sw/lvm2 \
         --enable-cmdlib \
         --enable-pkgconfig \
-        --enable-udev_sync
+        --enable-udev_sync \
+        --with-confdir=/sw/lvm2/etc
     make -j$(nproc)
 }
 
@@ -63,7 +58,6 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
-    split_lang $DESTDIR/sw/lvm2/share/locale $LANG_DESTDIR/sw/lvm2-lang/share/locale
     drop_docs $DESTDIR/sw/lvm2
     drop_debug $DESTDIR/sw/lvm2
     drop_la $DESTDIR/sw/lvm2

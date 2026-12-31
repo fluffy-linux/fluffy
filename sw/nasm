@@ -6,11 +6,12 @@ VERSION=3.02
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    4a56d66ed9626d5a3ded5414c9d8b7f1a48ce065 https://github.com/fluffy-linux/nasm.git#refs/heads/fluffy/nasm-$VERSION
+    ab8948a039ba2085f369434a9b2dc33ed4052a05 https://github.com/fluffy-linux/nasm.git#refs/heads/fluffy/nasm-$VERSION
 )
 
 NEEDS=(
     glibc
+    zlib
 )
 
 BUILD_NEEDS=(
@@ -26,6 +27,7 @@ BUILD_NEEDS=(
     libgcc
     linux-headers
     make
+    perl
     pkgconf
     sed
 )
@@ -42,11 +44,12 @@ MAKE() {
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) test
 }
 
 INSTALL() {
     config_shell
+    touch nasm.1 ndisasm.1 # (the man pages, which nothing keeps)
     make install
     drop_docs $DESTDIR/sw/nasm
     drop_debug $DESTDIR/sw/nasm
