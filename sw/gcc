@@ -34,35 +34,75 @@ then
     )
 fi
 
-if test -v CROSS
-then
-    NEEDS=(
-        bash-pass1
-        binutils
-        glibc
-        gmp
-        libgcc
-        libstdcpp
-        mpc
-        mpfr
-        zlib
-        zstd
-    )
-else
-    NEEDS=(
-        bash
-        binutils
-        glibc
-        gmp
-        libgcc
-        libstdcpp
-        mpc
-        mpfr
-        zlib
-        zstd
-    )
-fi
-
+# gcc itself is empty: the compiler as LFS has it, all the parts but the
+# translations.  The driver finds what it runs (cc1plus, lto1) and its files
+# (libgcov.a) in every package (STANDARD_LIBEXEC_PREFIX, below).
+#   core      C: gcc, cc, cpp, cc1, collect2, gcc-ar and the like, libgcc's
+#             static half
+#   cxx       C++: g++, cc1plus
+#   lto       link-time optimization: lto1, lto-wrapper
+#   gcov      coverage: gcov (libgcov is in libgcc)
+#   plugin    what a plugin of gcc is built with; gdb's libcc1
+#   atomic, gomp, quadmath
+#             libraries that programs link to, with their headers
+NEEDS=(
+    gcc-atomic
+    gcc-core
+    gcc-cxx
+    gcc-gcov
+    gcc-gomp
+    gcc-lto
+    gcc-plugin
+    gcc-quadmath
+)
+PARTS=(atomic core cxx gcov gomp lang lto plugin quadmath)
+ATOMIC_NEEDS=(glibc)
+# (gcc links every program with libatomic, as needed: without it none.)
+CORE_NEEDS=(
+    binutils
+    gcc-atomic
+    glibc
+    gmp
+    libgcc
+    mpc
+    mpfr
+    zlib
+    zstd
+)
+CXX_NEEDS=(
+    gcc-core
+    glibc
+    gmp
+    libstdcpp
+    mpc
+    mpfr
+    zlib
+    zstd
+)
+GCOV_NEEDS=(
+    glibc
+    zlib
+)
+GOMP_NEEDS=(glibc)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+LTO_NEEDS=(
+    binutils
+    gcc-core
+    glibc
+    gmp
+    mpc
+    mpfr
+    zlib
+    zstd
+)
+PLUGIN_NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+)
+QUADMATH_NEEDS=(glibc)
 if test -v CROSS
 then
     BUILD_NEEDS=(
@@ -126,11 +166,6 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part gcc-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 # In the browser's world, gcc-libs too: libgcc and libstdc++ for aarch64,
 # which the new gcc makes itself.  What it has made needs them to run, and
 # not gcc.  Of the world's own tools the build wants bash, for a test, and
@@ -181,10 +216,16 @@ MAKE() {
         all=(all-host "GCC_FOR_TARGET=./xgcc -B./")
     fi
 
+    # Where the driver looks for what it runs and for its files: beside
+    # itself, and so in every package.
+    sed -i -e 's|-DSTANDARD_EXEC_PREFIX=\\"$(libdir)/gcc/\\" \\|-DSTANDARD_EXEC_PREFIX=\\"/sw/*/lib/gcc/\\" \\|' \
+        -e 's|-DSTANDARD_LIBEXEC_PREFIX=\\"$(libexecdir)/gcc/\\"|-DSTANDARD_LIBEXEC_PREFIX=\\"/sw/*/libexec/gcc/\\"|' gcc/Makefile.in
+    test "$(grep -c 'DSTANDARD_.*EXEC_PREFIX=.*/sw/\*/' gcc/Makefile.in)" == 3
+
     mkdir -v build
     cd build
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ../configure \
-        --prefix=/sw/gcc \
+        --prefix=/sw/gcc-core \
         "${target[@]}" \
         LD=ld \
         --with-native-system-header-dir='/sw/*/include' \
@@ -196,6 +237,7 @@ MAKE() {
         --disable-multilib \
         --disable-bootstrap \
         --disable-libstdcxx \
+        --disable-libssp \
         --with-system-zlib \
         --with-zstd \
         --enable-languages=c,c++
@@ -348,28 +390,55 @@ then
     }
 fi
 
+# part NAME FILE...: FILEs (patterns, below gcc's directory) moved from the
+# core's to the part NAME's.
+part() {
+    local n=$1 d=$1 f
+    d=${d^^}_DESTDIR
+    d=${!d}/sw/gcc-$n
+    shift
+    for f in $(cd $CORE_DESTDIR/sw/gcc-core && shopt -s nullglob && set +f && printf '%s\n' $*)
+    do
+        mkdir -p $d/${f%/*}
+        mv $CORE_DESTDIR/sw/gcc-core/$f $d/$f
+    done
+}
+
 INSTALL() {
     config_shell
     cd build
-    if test "$HOSTTYPE" = wasm64
-    then
-        make install-host "GCC_FOR_TARGET=./xgcc -B./"
-        own_files $DESTDIR
-        install_libs $LIBS_DESTDIR
-        drop_docs $LIBS_DESTDIR/sw/gcc-libs
-        drop_la $LIBS_DESTDIR/sw/gcc-libs
-        rm $LIBS_DESTDIR/sw/gcc-libs/lib/*-gdb.py
-    else
-        make install
-    fi
-    ln -svr $DESTDIR/sw/gcc/bin/cpp $DESTDIR/sw/gcc/lib
-    ln -sv gcc $DESTDIR/sw/gcc/bin/cc
-    install -v -dm755 $DESTDIR/sw/gcc/lib/bfd-plugins
-    ln -sfvr $DESTDIR/sw/gcc/libexec/gcc/*/$VERSION/liblto_plugin.so $DESTDIR/sw/gcc/lib/bfd-plugins/
+    local core=$CORE_DESTDIR/sw/gcc-core m n
+    make install DESTDIR=$CORE_DESTDIR
+    ln -svr $core/bin/cpp $core/lib
+    ln -sv gcc $core/bin/cc
+    m=$(cd $core/lib && echo gcc/*/$VERSION)
+    install -v -dm755 $core/lib/bfd-plugins
+    ln -sfvr $core/libexec/$m/liblto_plugin.so $core/lib/bfd-plugins/
+    rm -fv $core/lib/libgcc_s.so*
+    drop_docs $core
+    drop_la $core
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gcc-lang/share/locale
+    rm -r $core/lib/$m/install-tools $core/libexec/$m/install-tools
 
-    rm -fv $DESTDIR/sw/gcc/lib/libgcc_s.so*
-    split_lang $DESTDIR/sw/gcc/share/locale $LANG_DESTDIR/sw/gcc-lang/share/locale
-    drop_docs $DESTDIR/sw/gcc
-    drop_debug $DESTDIR/sw/gcc
-    drop_la $DESTDIR/sw/gcc
+    set -f # (part expands the patterns, in the core's directory)
+    part cxx bin/{,*-}{c++,g++} libexec/$m/{cc1plus,g++-mapper-server}
+    part lto bin/lto-dump libexec/$m/{lto1,lto-wrapper}
+    part gcov bin/{gcov,gcov-dump,gcov-tool}
+    rm $core/lib/$m/libgcov.a # (libgcc has it)
+    part plugin lib/$m/plugin lib/libcc1.so*
+    part atomic lib/libatomic*
+    part gomp lib/libgomp*
+    part quadmath lib/libquadmath*
+    set +f
+    # (Their headers where every package has its own.)
+    mkdir -p {$GCOV_DESTDIR/sw/gcc-gcov,$GOMP_DESTDIR/sw/gcc-gomp,$QUADMATH_DESTDIR/sw/gcc-quadmath}/include
+    mv $core/lib/$m/include/gcov.h $GCOV_DESTDIR/sw/gcc-gcov/include/
+    mv $core/lib/$m/include/{omp,openacc,acc_prof}.h $GOMP_DESTDIR/sw/gcc-gomp/include/
+    mv $core/lib/$m/include/quadmath*.h $QUADMATH_DESTDIR/sw/gcc-quadmath/include/
+
+    for n in atomic core cxx gcov gomp lto plugin quadmath
+    do
+        m=${n^^}_DESTDIR
+        drop_debug ${!m}/sw/gcc-$n
+    done
 }
