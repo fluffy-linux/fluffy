@@ -2,69 +2,198 @@ source fluffy-build
 
 VERSION=7.1.2.13
 
-# Pictures converted and changed from the command line.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Pictures converted and changed from the command line.  The program and
+# the formats that need no library are imagemagick-core; a format that
+# needs one is a module in a part of its own, found in every package's
+# module directory (MODULES).  imagemagick itself is empty: what BLFS
+# 13.1-systemd has by default.
 ARCHIVES=(
-    dd991e286b96918917a3392d6dc3ffc0e6907a4e https://github.com/fluffy-linux/ImageMagick.git#refs/heads/fluffy/${VERSION%.*}-${VERSION##*.}
+    106b8036be7099602683ff3b3469a0cfe5fe7d67 https://github.com/fluffy-linux/ImageMagick.git#refs/heads/fluffy/${VERSION%.*}-${VERSION##*.}-parts
 )
 
 NEEDS=(
+    imagemagick-core
+    imagemagick-miff
+)
+
+PARTS=(core jp2 miff pango png svg tiff)
+
+CORE_NEEDS=(
     bzip2
     fontconfig
     freetype
     glibc
+    lcms2
     libgcc
-    libpng
     libstdcpp
     libtool
     libx11
     libxext
     libxml2
+    zlib
+)
+
+JP2_NEEDS=(
+    glibc
+    imagemagick-core
+    openjpeg
+)
+
+MIFF_NEEDS=(
+    bzip2
+    glibc
+    imagemagick-core
     xz
     zlib
 )
 
+PANGO_NEEDS=(
+    cairo
+    glib
+    glibc
+    imagemagick-core
+    pango
+)
+
+PNG_NEEDS=(
+    glibc
+    imagemagick-core
+    libpng
+    zlib
+)
+
+SVG_NEEDS=(
+    cairo
+    glib
+    glibc
+    imagemagick-core
+    librsvg
+    libxml2
+)
+
+TIFF_NEEDS=(
+    glibc
+    imagemagick-core
+    libgcc
+    tiff
+    zlib
+)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    bzip2
+    cairo
     coreutils
     diffutils
     findutils
+    fontconfig
+    freetype
     gawk
     gcc
+    glib
+    glibc
     grep
+    lcms2
+    libgcc
+    libpng
+    librsvg
+    libstdcpp
+    libtool
+    libx11
+    libxext
+    libxml2
     linux-headers
     make
+    openjpeg
+    pango
     pkgconf
     sed
+    tiff
     xorgproto
+    xz
+    zlib
 )
 
 source config_shell.common
 source drop.common
 
+# Where a package has its modules, below its own directory.
+MODULES=lib/ImageMagick-${VERSION%.*}/modules-Q16HDRI
+
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries configure found.
+    # No OpenMP: libgomp is in the package gcc, all of it.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/imagemagick \
+        --prefix=/sw/imagemagick-core \
         --enable-hdri \
         --with-modules \
+        --with-rsvg \
         --without-perl \
-        --disable-static
-    make -j$(nproc)
+        --disable-openmp \
+        --disable-static \
+        CC='gcc -Wl,--as-needed' \
+        CXX='g++ -Wl,--as-needed'
+    make -j$(nproc) DEFS="-DHAVE_CONFIG_H '-DMAGICKCORE_CODER_PATH=\"/sw/*/$MODULES/coders\"' '-DMAGICKCORE_FILTER_PATH=\"/sw/*/$MODULES/filters\"'"
+}
+
+# The core with no part's module there, then with one from a second
+# directory of a `*'.
+check_parts() {
+    local part t=$PWD/check-parts
+    mkdir -p $t/core/coders $t/png/coders
+    cp coders/.libs/*.so $t/core/coders
+    for part in jp2 miff pango png svg tiff
+    do
+        rm $t/core/coders/$part.so
+    done
+    cp coders/.libs/png.so $t/png/coders
+
+    (
+        LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}
+        source ./common.shi
+        MAGICK_CODER_MODULE_PATH=$t/core/coders
+        $MAGICK -size 8x8 gradient:red-blue $t/a.bmp
+        $MAGICK $t/a.bmp $t/a.gif
+        test "$($MAGICK identify -format '%m %wx%h' $t/a.gif)" == "GIF 8x8"
+
+        MAGICK_CODER_MODULE_PATH="$t/*/coders"
+        $MAGICK $t/a.bmp $t/a.png
+        test "$($MAGICK identify -format '%m %wx%h' $t/a.png)" == "PNG 8x8"
+        test "$($MAGICK $t/a.png -format '%#' info:)" == "$($MAGICK $t/a.bmp -format '%#' info:)"
+        $MAGICK -list format | grep '^ *PNG'
+
+        MAGICK_CODER_MODULE_PATH=$t/core/coders
+        if $MAGICK $t/a.png $t/b.bmp 2> $t/err
+        then
+            echo "PNG was read without its module"
+            exit 1
+        fi
+        cat $t/err
+        grep -q "no decode delegate" $t/err
+    )
 }
 
 CHECK() {
     config_shell
+    check_parts
     make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/imagemagick
-    drop_debug $DESTDIR/sw/imagemagick
-    drop_la $DESTDIR/sw/imagemagick
+    local part dir
+    make install DESTDIR=$CORE_DESTDIR
+    for part in jp2 miff pango png svg tiff
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/imagemagick-$part/$MODULES/coders
+        mkdir -p $dir
+        mv $CORE_DESTDIR/sw/imagemagick-core/$MODULES/coders/$part.so $dir
+        drop_debug ${dir%/lib/*}
+    done
+    drop_docs $CORE_DESTDIR/sw/imagemagick-core
+    drop_debug $CORE_DESTDIR/sw/imagemagick-core
+    drop_la $CORE_DESTDIR/sw/imagemagick-core
 }
