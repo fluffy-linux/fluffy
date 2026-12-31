@@ -10,21 +10,29 @@ VERSION=1.0.8
 # Built straight from Fluffy's branch (our commits on upstream's
 # bzip2-1.0.8 tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    d59a992df949e3c9344a34f8a59c02ebed8ebae0 https://github.com/fluffy-linux/bzip2.git#refs/heads/fluffy/bzip2-$VERSION
+    06b64a4b77e54eeb8ee3ddba33c5735490bb759f https://github.com/fluffy-linux/bzip2.git#refs/heads/fluffy/bzip2-$VERSION-parts
 )
 
-if test -v CROSS
-then
-    NEEDS=(
-        bash-pass1
-        glibc
-    )
-else
-    NEEDS=(
-        bash
-        glibc
-    )
-fi
+# bzip2 itself is empty: the library and the programs, and the scripts,
+# which alone want a shell and other packages' programs.
+NEEDS=(
+    bzip2-core
+    bzip2-scripts
+)
+
+PARTS=(core scripts)
+CORE_NEEDS=(glibc)
+# bzdiff, bzgrep, bzmore, bzless, by what they run.
+SCRIPTS_NEEDS=(
+    bash
+    bzip2-core
+    coreutils
+    diffutils
+    grep
+    less
+    sed
+    util-linux
+)
 
 if test -v CROSS
 then
@@ -47,9 +55,11 @@ else
         diffutils
         gcc
         glibc
+        grep
         libgcc
         linux-headers
         make
+        sed
     )
 fi
 
@@ -66,20 +76,41 @@ MAKE() {
 CHECK() {
     config_shell
     make -j$(nproc) test
+    # The scripts, with the bzip2 built here.
+    mkdir check-scripts
+    ln -s $PWD/bzip2-shared check-scripts/bzip2
+    (
+        cd check-scripts
+        export LD_LIBRARY_PATH=$PWD/.. PATH=$PWD:$PATH TMPDIR=$PWD
+        printf '%s\n' one two > a
+        printf '%s\n' one three > b
+        bzip2 a b
+        test "$(../bzgrep w a.bz2)" == two
+        if ../bzdiff a.bz2 b.bz2 > diff
+        then
+            exit 1
+        fi
+        printf '%s\n' 2c2 "< two" --- "> three" | cmp - diff
+        # (Nothing left behind.)
+        test "$(echo *)" == "a.bz2 b.bz2 bzip2 diff"
+    )
 }
 
 INSTALL() {
     config_shell
-    make PREFIX=$DESTDIR/sw/bzip2 install
-    cp -av libbz2.so.* $DESTDIR/sw/bzip2/lib
-    ln -sfv libbz2.so.$VERSION $DESTDIR/sw/bzip2/lib/libbz2.so
-    ln -sfv libbz2.so.$VERSION $DESTDIR/sw/bzip2/lib/libbz2.so.1
-    cp -v bzip2-shared $DESTDIR/sw/bzip2/bin/bzip2
-    for i in $DESTDIR/sw/bzip2/bin/{bzcat,bunzip2}
+    local core=$CORE_DESTDIR/sw/bzip2-core scripts=$SCRIPTS_DESTDIR/sw/bzip2-scripts i
+    make PREFIX=$core install
+    cp -av libbz2.so.* $core/lib
+    ln -sfv libbz2.so.$VERSION $core/lib/libbz2.so
+    ln -sfv libbz2.so.$VERSION $core/lib/libbz2.so.1
+    cp -v bzip2-shared $core/bin/bzip2
+    for i in $core/bin/{bzcat,bunzip2}
     do
         ln -sfv bzip2 "$i"
     done
-    rm -fv $DESTDIR/sw/bzip2/lib/libbz2.a
-    drop_docs $DESTDIR/sw/bzip2
-    drop_debug $DESTDIR/sw/bzip2
+    rm -fv $core/lib/libbz2.a
+    mkdir -p $scripts/bin
+    mv $core/bin/bz{cmp,diff,egrep,fgrep,grep,less,more} $scripts/bin
+    drop_docs $core
+    drop_debug $core
 }
