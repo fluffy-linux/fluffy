@@ -30,22 +30,10 @@ ARCHIVES=(
     39f82ee81fc29be4a2b5644ade0c9a810076c25591367a25fb26650c5f4f7b68 file://glibc.config.site
 )
 
-if test -v CROSS
-then
-    NEEDS=(
-        bash-pass1
-        libgcc
-    )
-else
-    NEEDS=(
-        bash
-        libgcc
-    )
-fi
+# (Nothing of bash's: its five scripts are the part scripts.  What system(),
+# popen() and wordexp() run is a need of the packages that call them.)
+NEEDS=(libgcc)
 
-# gettext (-pass1): msgfmt, which makes glibc's own catalogs (po/*.mo,
-# libc.mo); without it the po install makes their directories and
-# nothing in them.  (Natively it was there anyway, bison's NEED.)
 if test -v CROSS
 then
     BUILD_NEEDS=(
@@ -108,7 +96,16 @@ fi
 # localedef finds the sources in every /sw/*/share/i18n (the branch's
 # default search lists; I18NPATH is looked in first), and reads the
 # charmaps, which glibc installs gzipped, through gzip (posix_spawnp).
-PARTS=(locales i18n)
+# scripts: ldd, mtrace, sotruss, tzselect and xtrace, which are bash's.  The
+# package itself keeps its name, not glibc-core: every program has
+# /sw/glibc/lib/ld-linux-x86-64.so.2 in it by that name.
+if test -v CROSS
+then
+    SCRIPTS_NEEDS=(bash-pass1 glibc)
+else
+    SCRIPTS_NEEDS=(bash glibc)
+fi
+PARTS=(locales i18n scripts)
 LOCALES_NEEDS=(glibc)
 I18N_NEEDS=(glibc gzip)
 
@@ -279,6 +276,14 @@ INSTALL() {
     # The sources, into glibc-i18n (PARTS, above).
     mkdir -p $I18N_DESTDIR/sw/glibc-i18n/share
     mv $DESTDIR/sw/glibc/share/i18n $I18N_DESTDIR/sw/glibc-i18n/share
+    mkdir -p $SCRIPTS_DESTDIR/sw/glibc-scripts/bin
+    mv $DESTDIR/sw/glibc/bin/{ldd,mtrace,sotruss,tzselect,xtrace} $SCRIPTS_DESTDIR/sw/glibc-scripts/bin/
+    # No other script stays, or it would want bash.
+    if grep -rlI '^#!' $DESTDIR/sw/glibc/bin $DESTDIR/sw/glibc/libexec
+    then
+        echo "glibc: scripts (above) that belong in glibc-scripts" >&2
+        return 1
+    fi
 
     mkdir -p $DESTDIR/sw/glibc/etc
     install -m 644 ../../glibc.passwd $DESTDIR/sw/glibc/etc/passwd
