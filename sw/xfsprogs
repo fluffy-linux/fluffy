@@ -6,7 +6,7 @@ VERSION=7.1.1
 # TODO: a shell, never built.  To settle at its first build: what it
 # really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    35d1a6ff4eb4d5f26f415ae71461f90ac24273a0 https://github.com/fluffy-linux/xfsprogs-dev.git#refs/heads/fluffy/v$VERSION
+    8bac006f017b6df97ebbde7f56d63d8a561d8e1e https://github.com/fluffy-linux/xfsprogs-dev.git#refs/heads/fluffy/v$VERSION
 )
 
 NEEDS=(
@@ -45,15 +45,17 @@ source lang.common
 
 MAKE() {
     config_shell
-    # TODO: configure is made with autoconf (make configure).
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xfsprogs
+        --prefix=/sw/xfsprogs \
+        --with-udev-rule-dir=/sw/xfsprogs/lib/udev/rules.d \
+        --with-systemd-unit-dir=no \
+        --with-crond-dir=no
     make -j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    make DIST_ROOT=$DESTDIR install install-dev
+    make DESTDIR=$DESTDIR DIST_ROOT=$DESTDIR install install-dev
     split_lang $DESTDIR/sw/xfsprogs/share/locale $LANG_DESTDIR/sw/xfsprogs-lang/share/locale
     drop_docs $DESTDIR/sw/xfsprogs
     drop_debug $DESTDIR/sw/xfsprogs
