@@ -30,6 +30,7 @@ BUILD_NEEDS=(
     libgcc
     linux-headers
     make
+    ncurses
     pkgconf
     sed
 )
@@ -39,6 +40,8 @@ source drop.common
 
 MAKE() {
     config_shell
+    # (ncurses says where terminfo is, or it links the old termcap library.)
+    ac_cv_path_nc5config=/sw/ncurses/bin/ncursesw6-config \
     $CONFIG_SHELL ./configure \
         --prefix=/sw/slang \
         --with-readline=gnu
@@ -48,7 +51,7 @@ MAKE() {
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j1 RPATH= LN="ln -sf" CP="cp -p" check
 }
 
 INSTALL() {

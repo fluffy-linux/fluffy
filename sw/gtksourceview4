@@ -10,9 +10,15 @@ ARCHIVES=(
 )
 
 NEEDS=(
+    at-spi2-core
+    cairo
+    fribidi
+    gdk-pixbuf
+    glib
     glibc
     gtk3
     libxml2
+    pango
 )
 
 BUILD_NEEDS=(
@@ -48,13 +54,19 @@ MAKE() {
     config_shell
     meson setup build \
         --prefix=/sw/gtksourceview4 \
-        --buildtype=release
+        --buildtype=release \
+        -Dvapi=false
     ninja -C build
 }
 
 CHECK() {
     config_shell
-    meson test -C build --print-errorlogs
+    # Its tests open windows: on GTK's display for a web browser, with none
+    # there.
+    broadwayd :9 &
+    local display=$!
+    GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 meson test -C build --print-errorlogs
+    kill $display
 }
 
 INSTALL() {

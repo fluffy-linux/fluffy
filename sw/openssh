@@ -50,12 +50,14 @@ MAKE() {
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    # (The rest starts sshd, which wants its own user and a login.)
+    make -j$(nproc) unit file-tests
 }
 
 INSTALL() {
     config_shell
-    make install
+    # (The empty directory that sshd wants is made when the machine runs.)
+    make install PRIVSEP_PATH=/sw/openssh/share/empty
     drop_docs $DESTDIR/sw/openssh
     drop_debug $DESTDIR/sw/openssh
     drop_la $DESTDIR/sw/openssh
