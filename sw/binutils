@@ -125,11 +125,19 @@ MAKE() {
     # Not LFS's: --enable-deterministic-archives makes ar's D the default,
     # so static libraries record uid, gid and mtime 0, not the builder's
     # (glibc's .a files differed only in that between CI and a local build).
+    # In the browser's world these make aarch64 programs, as gcc does there.
+    local target=()
+    if test "$HOSTTYPE" = wasm64
+    then
+        target=(--target=aarch64-unknown-linux-gnu --program-prefix=)
+    fi
+
     mkdir -v build
     cd build
 
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ../configure \
         --prefix=/sw/binutils \
+        "${target[@]}" \
         --sysconfdir=/sw/binutils/etc \
         --with-lib-path='=/sw/*/lib' \
         --enable-ld=default \
