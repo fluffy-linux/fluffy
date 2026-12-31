@@ -16,12 +16,30 @@ VERSION=3.12
 # translations are the Translation Project's files, merged as the
 # release's make dist did.
 ARCHIVES=(
-    139334eb3a7f13835a2b7c7b5bb67b42eafdc3fd https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION
+    7169b2a869d668323a0708222552c2c1f4cebdd5 https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-NEEDS=(
+# grep-default, empty, is grep with both its parts:
+#   egrep  egrep and fgrep, scripts that run grep -E and grep -F
+#   perl   grep -P, a library that grep opens for it
+NEEDS=(glibc)
+
+PARTS=(default egrep lang perl)
+DEFAULT_NEEDS=(
+    grep
+    grep-egrep
+    grep-perl
+)
+EGREP_NEEDS=(
     bash
+    grep
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+PERL_NEEDS=(
     glibc
+    grep
     pcre2
 )
 
@@ -35,7 +53,7 @@ then
         findutils-pass1
         gawk-pass1
         gcc
-        gettext
+        gettext-tools
         glibc
         grep-pass1
         gzip-pass1
@@ -55,12 +73,12 @@ else
     BUILD_NEEDS=(
         bash
         binutils
-        coreutils
+        coreutils-default
         diffutils
         findutils
         gawk
         gcc
-        gettext
+        gettext-tools
         glibc
         grep
         gzip
@@ -77,11 +95,6 @@ else
         xz
     )
 fi
-
-# Its translations but English, in the build-only part grep-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 # gettext gives the build xgettext, msgmerge and msgfmt.
 source config_shell.common
@@ -107,6 +120,8 @@ CHECK() {
         gnulib_wasm gnulib-tests
     fi
     make -j$(nproc) check
+    # (Without the module just built the tests of -P would be skipped.)
+    grep "^:test-result: PASS" tests/pcre-module.trs
 }
 
 INSTALL() {
@@ -115,4 +130,8 @@ INSTALL() {
     split_lang $DESTDIR/sw/grep/share/locale $LANG_DESTDIR/sw/grep-lang/share/locale
     drop_docs $DESTDIR/sw/grep
     drop_debug $DESTDIR/sw/grep
+    mkdir $EGREP_DESTDIR/sw/grep-egrep/bin $PERL_DESTDIR/sw/grep-perl/lib
+    mv $DESTDIR/sw/grep/bin/{egrep,fgrep} $EGREP_DESTDIR/sw/grep-egrep/bin
+    cp src/libgrep-perl.so $PERL_DESTDIR/sw/grep-perl/lib
+    drop_debug $PERL_DESTDIR/sw/grep-perl
 }
