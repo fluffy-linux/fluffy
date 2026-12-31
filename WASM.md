@@ -201,7 +201,9 @@ loads a module that gcc has made.
 gcc brings two libraries of its own, `libgcc` and `libstdc++`, made by itself.
 What can't work: `-static`; an exception of C++ that passes through functions of
 the other world; vectors as arguments between the two; more than seven named
-arguments before `...`.  And such code is interpreted: a program that computes
+arguments before `...`.  What isn't made yet: `-fopenmp`, `--coverage` and
+atomics of 16 bytes, whose libraries gcc has elsewhere (libgomp, libgcov,
+libatomic).  And such code is interpreted: a program that computes
 by itself takes 25 to 100 times as long as on the PC, one that lets the
 libraries work hardly longer.
 
