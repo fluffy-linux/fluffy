@@ -2,38 +2,58 @@ source fluffy-build
 
 VERSION=2.30
 
-# A web browser for the terminal, and with pictures.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A web browser for the terminal.  links itself is empty: what BLFS
+# 13.1-systemd has by default, with the libraries that links-core opens when
+# they are wanted: libevent to wait for many connections, the others to
+# decompress pages.
 ARCHIVES=(
-    9d97006b3f76902b69c677dc72274ba41b1f6ff5 https://github.com/fluffy-linux/links.git#refs/heads/fluffy/$VERSION
+    a41b9f365786d2dcf8cfc329fbbd307c7f210a4f https://github.com/fluffy-linux/links.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    bzip2
-    glibc
+    bzip2-core
     libevent
-    openssl
-    xz
+    links-core
+    links-shell
+    xz-core
+    zstd-core
+)
+
+PARTS=(core shell)
+
+CORE_NEEDS=(
+    glibc
+    openssl-core
     zlib
-    zstd
+)
+
+# The library that the core opens to run a program.
+SHELL_NEEDS=(
+    bash
+    glibc
+    links-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    bzip2-core
     coreutils
     diffutils
-    findutils
     gawk
     gcc
+    glibc
     grep
+    libevent
     libgcc
     linux-headers
     make
+    openssl-core
     pkgconf
     sed
+    xz-core
+    zlib
+    zstd-core
 )
 
 source config_shell.common
@@ -41,20 +61,36 @@ source drop.common
 
 MAKE() {
     config_shell
-    $CONFIG_SHELL ./configure \
-        --prefix=/sw/links
+    LDFLAGS=-Wl,--as-needed $CONFIG_SHELL ./configure \
+        --prefix=/sw/links-core
     make -j$(nproc)
 }
 
-CHECK() {
-    config_shell
-    make -j$(nproc) check
-}
+# (It has no tests.)
 
 INSTALL() {
     config_shell
-    make install DESTDIR=$DESTDIR
-    drop_docs $DESTDIR/sw/links
-    drop_debug $DESTDIR/sw/links
-    drop_la $DESTDIR/sw/links
+    local core=$CORE_DESTDIR/sw/links-core shell=$SHELL_DESTDIR/sw/links-shell
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir $shell/lib
+    mv $core/lib/liblinks-shell.so $shell/lib
+    rmdir $core/lib
+    drop_docs $core
+    drop_debug $core
+    drop_debug $shell
+}
+
+CORE_SMOKE() {
+    printf '<p>one<br>two' > a.html
+    [[ $(links -dump a.html) == *one*two* ]]
+}
+
+SHELL_SMOKE() {
+    loads /sw/links-shell/lib/liblinks-shell.so
+}
+
+SMOKE() {
+    printf '\x28\xb5\x2f\xfd\x00\x58\x31\x00\x00<p>one' > a.html.zst
+    [[ $(links -dump a.html.zst) == *one* ]]
+    loads /sw/libevent/lib/libevent_core-2.1.so.7
 }
