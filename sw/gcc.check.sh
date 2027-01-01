@@ -34,6 +34,7 @@ try ./xmain
 # (A relocated one would give C++ the C headers of gcc before libstdc++'s.)
 dirs=$(exec -a /sw/gcc-cxx/bin/g++ $s/gcc-cxx/bin/g++ -print-search-dirs)
 [[ "$dirs" == *install:* && "$dirs" != */gcc-cxx/bin/* ]] || echo "g++ in its package takes itself for a relocated one"
+[[ "$dirs" != *\** ]] || echo "g++ names a pattern among its directories"
 mv gcc-lto $s/
 cc -flto ../../../gcc.check-c.c -o lto -lm
 test "$(./lto)" == "$(./c)" || echo "another program with -flto"
