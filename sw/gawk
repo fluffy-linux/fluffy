@@ -12,16 +12,44 @@ VERSION=5.4.1
 # carries configure and the Makefile.in files; make builds the info
 # manuals the release tarball ships.
 ARCHIVES=(
-    97fe4dc053a836c28b4969491f6b07a1d4b30a78 https://github.com/fluffy-linux/gawk.git#refs/heads/fluffy/gawk-$VERSION
+    22d9f14767cfb20ed2b14dcdfeaa0e592fa51632 https://github.com/fluffy-linux/gawk.git#refs/heads/fluffy/gawk-$VERSION-parts
 )
 
+# gawk-default, empty, is gawk with both its parts:
+#   bug       gawkbug, a script that reports a bug in gawk
+#   debugger  gawk --debug, a library that gawk opens for it
+# (The numbers of any size, -M, stay in gawk: every value it has can be one.)
 NEEDS=(
-    bash
+    bash # runs the commands of system(), print | and | getline
     glibc
-    gmp
+    gmp-core
+    mpfr
+)
+
+PARTS=(bug debugger default lang)
+BUG_NEEDS=(
+    bash
+    coreutils
+    diffutils
+    gawk
+    grep
+    sed
+)
+DEBUGGER_NEEDS=(
+    gawk
+    glibc
+    gmp-core
     mpfr
     readline
 )
+DEFAULT_NEEDS=(
+    gawk
+    gawk-bug
+    gawk-debugger
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -29,13 +57,14 @@ then
         bash
         binutils
         coreutils
+        coreutils-checksum
         diffutils
         findutils-pass1
         gawk-pass1
         gcc
-        gettext
+        gettext-tools
         glibc
-        gmp
+        gmp-core
         grep
         gzip-pass1
         libgcc
@@ -54,16 +83,17 @@ else
         bash
         binutils
         coreutils
+        coreutils-checksum
         diffutils
         findutils
         gawk
         gcc
-        gettext
+        gettext-tools
         glibc
         # its tests' locales but English (el_GR, ...), glibc's build-only
         # part
         glibc-locales
-        gmp
+        gmp-core
         grep
         gzip
         libgcc
@@ -73,16 +103,11 @@ else
         ncurses
         readline
         sed
-        tar
+        tar-core
         texinfo
         xz
     )
 fi
-
-# Its translations but English, in the build-only part gawk-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -123,4 +148,28 @@ INSTALL() {
     drop_docs $DESTDIR/sw/gawk
     drop_debug $DESTDIR/sw/gawk
     drop_la $DESTDIR/sw/gawk
+    mkdir $BUG_DESTDIR/sw/gawk-bug/bin $DEBUGGER_DESTDIR/sw/gawk-debugger/lib
+    mv $DESTDIR/sw/gawk/bin/gawkbug $BUG_DESTDIR/sw/gawk-bug/bin
+    cp libgawk-debugger.so $DEBUGGER_DESTDIR/sw/gawk-debugger/lib
+    drop_debug $DEBUGGER_DESTDIR/sw/gawk-debugger
+}
+
+SMOKE() {
+    [[ $(gawk -M 'BEGIN { "echo hello" | getline x; print x, 2^100 }') == "hello 1267650600228229401496703205376" ]]
+    refuses 'the debugger is not available' gawk --debug 'BEGIN { print 6 * 7 }'
+}
+
+BUG_SMOKE() {
+    gawkbug --version
+}
+
+DEBUGGER_SMOKE() {
+    echo 'BEGIN { print 6 * 7 }' > a.awk
+    [[ $(gawk --debug -f a.awk <<< $'run\nquit') == *42* ]]
+}
+
+DEFAULT_SMOKE() {
+    echo 'BEGIN { print 6 * 7 }' > a.awk
+    [[ $(gawk --debug -f a.awk <<< $'run\nquit') == *42* ]]
+    gawkbug --version
 }

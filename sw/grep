@@ -16,13 +16,25 @@ VERSION=3.12
 # translations are the Translation Project's files, merged as the
 # release's make dist did.
 ARCHIVES=(
-    139334eb3a7f13835a2b7c7b5bb67b42eafdc3fd https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION
+    a13a12bc4e9ac85fd1ca937faaddc50533692e27 https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-NEEDS=(
-    bash
+# grep -P is a library that grep opens for it, the part perl; grep-default,
+# empty, is grep with it.
+NEEDS=(glibc)
+
+PARTS=(default lang perl)
+DEFAULT_NEEDS=(
+    grep
+    grep-perl
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+PERL_NEEDS=(
     glibc
-    pcre2
+    grep
+    pcre2-core
 )
 
 if test -v CROSS
@@ -35,7 +47,7 @@ then
         findutils-pass1
         gawk-pass1
         gcc
-        gettext
+        gettext-tools
         glibc
         grep-pass1
         gzip-pass1
@@ -43,7 +55,7 @@ then
         linux-headers
         make-pass1
         patch-pass1
-        pcre2
+        pcre2-core
         perl-pass1
         pkgconf
         sed-pass1
@@ -60,7 +72,7 @@ else
         findutils
         gawk
         gcc
-        gettext
+        gettext-tools
         glibc
         grep
         gzip
@@ -68,20 +80,15 @@ else
         linux-headers
         make
         patch
-        pcre2
+        pcre2-core
         perl
         pkgconf
         sed
-        tar
+        tar-core
         texinfo
         xz
     )
 fi
-
-# Its translations but English, in the build-only part grep-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 # gettext gives the build xgettext, msgmerge and msgfmt.
 source config_shell.common
@@ -107,6 +114,8 @@ CHECK() {
         gnulib_wasm gnulib-tests
     fi
     make -j$(nproc) check
+    # (Without the module just built the tests of -P would be skipped.)
+    grep "^:test-result: PASS" tests/pcre-module.trs
 }
 
 INSTALL() {
@@ -115,4 +124,24 @@ INSTALL() {
     split_lang $DESTDIR/sw/grep/share/locale $LANG_DESTDIR/sw/grep-lang/share/locale
     drop_docs $DESTDIR/sw/grep
     drop_debug $DESTDIR/sw/grep
+    mkdir $PERL_DESTDIR/sw/grep-perl/lib
+    cp src/libgrep-perl.so $PERL_DESTDIR/sw/grep-perl/lib
+    drop_debug $PERL_DESTDIR/sw/grep-perl
+}
+
+SMOKE() {
+    echo abc > f
+    [[ $(grep -E 'x|b' f) == abc ]]
+    [[ $(egrep 'x|b' f) == abc ]]
+    refuses 'is not available' grep -P b f
+}
+
+PERL_SMOKE() {
+    echo abc > f
+    [[ $(grep -oP 'a(?=b)' f) == a ]]
+}
+
+DEFAULT_SMOKE() {
+    echo abc > f
+    [[ $(grep -oP 'a(?=b)' f) == a ]]
 }
