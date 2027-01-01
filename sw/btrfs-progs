@@ -3,7 +3,7 @@ source fluffy-build
 VERSION=7.1
 
 # Built straight from Fluffy's branch (our commits on upstream's v7.1
-# tag, the last of them the generated files a release tarball has:
+# tag, one of them the generated files a release tarball has:
 # configure, include/config.h.in and the config/ helpers, made by
 # autogen.sh with the autoconf and automake the release tarball was made
 # with (2.73, 1.18.1)): swbuild fetches GitHub's tarball of the pinned
@@ -11,14 +11,13 @@ VERSION=7.1
 # Fluffy doesn't have) aren't on the branch; this recipe never installed
 # them (BLFS does).
 ARCHIVES=(
-    683cc0fd10ee09dfbd83ac42ef8e5e95ce5a2aaa https://github.com/fluffy-linux/btrfs-progs.git#refs/heads/fluffy/v$VERSION
+    0aaf8040ea9595cbc48b5bc518ccf0fc37ffaa9f https://github.com/fluffy-linux/btrfs-progs.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 # btrfs-progs itself is empty: all its parts.
 #   convert   btrfs-convert, which makes a btrfs of an ext file system
-#   core      btrfs, mkfs.btrfs and the others, and the libraries.  (libudev
-#             says which disks are paths to another one, which a scan passes
-#             over; zlib and zstd are btrfs's own compression.)
+#   core      btrfs, mkfs.btrfs and the others, and the libraries.  (zlib
+#             and zstd are btrfs's own compression.)
 #   fsck      fsck.btrfs, a script that fsck runs at boot and that does
 #             nothing, by design
 # (libgcc, which nothing links: glibc opens it for pthread_cancel, by which
@@ -35,13 +34,11 @@ CONVERT_NEEDS=(
     e2fsprogs-core
     glibc
     libgcc
-    udev-core
     util-linux-core
 )
 CORE_NEEDS=(
     glibc
     libgcc
-    udev-core
     util-linux-core
     zlib
     zstd-core
@@ -67,7 +64,6 @@ BUILD_NEEDS=(
     pkgconf
     sed
     tar
-    udev-core
     util-linux-core
     xz
     zlib
@@ -86,6 +82,7 @@ MAKE() {
         --disable-static \
         --disable-documentation \
         --disable-python \
+        --disable-libudev \
         --disable-lzo
     make -j$(nproc)
 }
