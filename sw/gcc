@@ -12,7 +12,7 @@ VERSION=16.2.0
 # the release tarball ships prebuilt that this build uses (gengtype's
 # flex scanner, the info and man pages) the build makes.
 ARCHIVES=(
-    ef663b2e979bd4b6358976dbb69172ab1a257b04 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-parts
+    b5fb50bee02db0468dd1a7dc652a44ad4ef2d014 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-parts
 )
 
 # In the browser's world it makes aarch64 programs, which run in WebAssembly
@@ -22,7 +22,7 @@ ARCHIVES=(
 if test "$HOSTTYPE" = wasm64
 then
     ARCHIVES=(
-        a12de03352cc3a6eed3a13e6b1427724ddc8c734 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-wasm64-parts
+        233a051e6fc61570b0abe52bec1dfe9806fe645e https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-wasm64-parts
         e492e2a35fb4f4b4134290c1da0afc0710429e58f91733a5f0f915d023fb8838 file://gcc.check.sh
         a2651ba074d66fa9e6ac104ee825cb826f0c9fe75cfb746e05bb8855f8157e17 file://gcc.check.out
         9bf269f410390b0e8ff29c3e7f76f32a6c079d7879837dff7d9e20a5fc41155b file://gcc.check-c.c
@@ -400,8 +400,17 @@ END
         test "$(./cxx)" = C++
     done
 
+    # All in one directory of any name.
+    mkdir -p whole/tool
+    for n in gcc-core gcc-cxx libgcc
+    do
+        cp -r sw/$n/. whole/tool/
+    done
+    whole/tool/bin/g++ cxx.cc -o cxx
+    test "$(./cxx)" = C++
+
     # What a driver says of its directories is directories, and no pattern.
-    for n in $gcc $gxx
+    for n in $gcc $gxx whole/tool/bin/gcc
     do
         $n -print-search-dirs > dirs
         $n -v c.c -o c 2>&1 | grep -v '^Configured with: ' >> dirs
