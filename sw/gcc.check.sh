@@ -1,7 +1,7 @@
 # What gcc makes in the browser's world, tried (sw/gcc's CHECK; its output is
 # compared with gcc.check.out).  $1: where gcc's packages are; the rest of
 # the world is at /sw, as this runs in the machine.
-s=$1 PATH=$1/gcc-core/bin:$1/gcc-cxx/bin:/sw/binutils/bin:/sw/coreutils/bin:/sw/bash/bin
+s=$1 PATH=$1/gcc-core/bin:$1/gcc-cxx/bin:/sw/binutils-core/bin:/sw/coreutils/bin:/sw/bash/bin
 flags="-L$s/gcc-libs/lib"
 cxx="-nostdinc++ -isystem $s/gcc-libs/include/c++ -isystem $s/gcc-libs/include/c++/aarch64-unknown-linux-gnu"
 export LD_LIBRARY_PATH=.:$s/gcc-libs/lib

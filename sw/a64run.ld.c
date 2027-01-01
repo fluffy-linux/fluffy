@@ -16,7 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #define HERE "/sw/a64run/"
-#define LD "/sw/binutils/bin/ld"
+#define LD "/sw/binutils-core/bin/ld"
 #define FUNCTIONS (1ul << 32)
 #define ELF_AT 24 // where the ELF file begins in a module
 #define MODULE 0x2000 // where a64_module is in each file, as the doorways know

@@ -23,7 +23,7 @@ if test "$HOSTTYPE" = wasm64
 then
     ARCHIVES=(
         84ae8ef4877917d59984e3a332e11c6bdb0bf967 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-wasm64-parts
-        a121972e983ea06f03560910585efb7445b3aad44fefc5439af59a90b8b62bac file://gcc.check.sh
+        916e5f600f84090dab85880626c0229eddb20716b13109a96cf71ea74a8d3f78 file://gcc.check.sh
         a2651ba074d66fa9e6ac104ee825cb826f0c9fe75cfb746e05bb8855f8157e17 file://gcc.check.out
         9bf269f410390b0e8ff29c3e7f76f32a6c079d7879837dff7d9e20a5fc41155b file://gcc.check-c.c
         33eacb1b1a49011b04d7665be2ba67d025948622df17b9f600af05362b101387 file://gcc.check-sys.c
@@ -57,7 +57,7 @@ NEEDS=(
 )
 PARTS=(core cxx lang lto plugin)
 CORE_NEEDS=(
-    binutils
+    binutils-core
     glibc
     gmp
     libgcc
@@ -67,7 +67,7 @@ CORE_NEEDS=(
     zstd
 )
 CXX_NEEDS=(
-    binutils
+    binutils-core
     gcc-core
     glibc
     gmp
@@ -81,7 +81,7 @@ CXX_NEEDS=(
 # into its packs.
 LANG_NEEDS=(glibc)
 LTO_NEEDS=(
-    binutils
+    binutils-core
     gcc-core
     glibc
     gmp
@@ -163,7 +163,7 @@ then
 else
     BUILD_NEEDS=(
         bash
-        binutils
+        binutils-core
         coreutils
         dejagnu
         diffutils
@@ -201,7 +201,7 @@ fi
 if test "$HOSTTYPE" = wasm64
 then
     BUILD_NEEDS+=(a64run)
-    for n in bash binutils
+    for n in bash binutils-core
     do
         TOOLS=("${TOOLS[@]/%$n/}")
     done
@@ -221,7 +221,7 @@ MAKE() {
         # build runs this world's programs): without them it takes it that
         # they can do nothing, and says no word.  And what the build asks of
         # a gcc for aarch64, the new one answers.
-        local b=/sysroot/sw/binutils/bin
+        local b=/sysroot/sw/binutils-core/bin
         gxx=//sw/gcc-libs/include/c++ # (configure takes the system's root, /, from it)
         target=(
             --target=aarch64-unknown-linux-gnu --program-prefix=
@@ -270,7 +270,7 @@ MAKE() {
 # split, and gcc-libs, by that gcc.  (Both configures link small programs,
 # before there is a library to link them with: hence the empty ones.)
 make_libs() {
-    local t=aarch64-unknown-linux-gnu b=/sysroot/sw/binutils/bin s=$PWD/../stage f
+    local t=aarch64-unknown-linux-gnu b=/sysroot/sw/binutils-core/bin s=$PWD/../stage f
     local core=$s/sw/gcc-core libs=$s/sw/gcc-libs none=$PWD/../none
     local own=lib/gcc/$t/$VERSION # (where gcc looks in every package)
     local -a tools=(AR=$b/ar NM=$b/nm RANLIB=$b/ranlib STRIP=$b/strip OBJCOPY=$b/objcopy OBJDUMP=$b/objdump)
