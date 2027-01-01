@@ -1,0 +1,84 @@
+source fluffy-build
+
+VERSION=1.0.16
+
+# The Athena widgets, of X's own programs, as BLFS 13.1-systemd builds them.
+# Built straight from Fluffy's branch (upstream's tag, the generated files a
+# release tarball has, and Fluffy's changes): swbuild fetches the pinned commit.
+ARCHIVES=(
+    89ffd247c994f1a03cbe9ea385015208eecb4036 https://github.com/fluffy-linux/libxaw.git#refs/heads/fluffy/libXaw-$VERSION-parts
+)
+
+# libxaw itself is empty: the library, and libXpm, which it opens for a
+# widget's XPM pixmap.
+NEEDS=(
+    libxaw-core
+    libxpm-core
+)
+
+PARTS=(core)
+
+CORE_NEEDS=(
+    glibc
+    libx11
+    libxext
+    libxmu
+    libxt
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    glibc
+    grep
+    libgcc
+    libx11
+    libxext
+    libxmu
+    libxpm
+    libxt
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxaw-core \
+        --disable-static \
+        CC='gcc -Wl,--as-needed'
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    local core=$CORE_DESTDIR/sw/libxaw-core
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_la $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    loads /sw/libxaw-core/lib/libXaw7.so
+}
+
+SMOKE() {
+    loads /sw/libxaw-core/lib/libXaw7.so /sw/libxpm-core/lib/libXpm.so.4
+}
