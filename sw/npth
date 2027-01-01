@@ -3,26 +3,38 @@ source fluffy-build
 VERSION=1.8
 
 # GnuPG's threads, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    746339bc9c8596b607ffda24d0deda5b4358a99b https://github.com/fluffy-linux/npth.git#refs/heads/fluffy/npth-$VERSION
+    a186558957fdeda3a3ada2d2b581626ba7919366 https://github.com/fluffy-linux/npth.git#refs/heads/fluffy/npth-$VERSION-parts
 )
 
+# npth itself is empty.  Its core is the library, and libnpth-shell is
+# npth_system, the one function that runs a shell.  The linker takes that
+# library for a program that calls it: so the program's package NEEDS
+# npth-shell, and what is built with npth BUILD_NEEDS npth, which has both.
 NEEDS=(
+    npth-core
+    npth-shell
+)
+
+PARTS=(core shell)
+CORE_NEEDS=(glibc)
+SHELL_NEEDS=(
     glibc
+    glibc-shell
+    npth-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
-    coreutils
+    coreutils-default
     diffutils
     findutils
     gawk
     gcc
-    grep
+    glibc
+    glibc-shell
+    grep-default
     libgcc
     linux-headers
     make
@@ -36,7 +48,7 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/npth
+        --prefix=/sw/npth-core
     make -j$(nproc)
 }
 
@@ -47,8 +59,24 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/npth
-    drop_debug $DESTDIR/sw/npth
-    drop_la $DESTDIR/sw/npth
+    local core=$CORE_DESTDIR/sw/npth-core shell=$SHELL_DESTDIR/sw/npth-shell
+    make install DESTDIR=$CORE_DESTDIR shelllibdir=/sw/npth-shell/lib
+    mkdir -p $shell/lib
+    mv $core/lib/libnpth-shell.so* $shell/lib
+    drop_docs $core
+    drop_debug $core
+    drop_debug $shell
+    drop_la $core
+}
+
+CORE_SMOKE() {
+    loads /sw/npth-core/lib/libnpth.so.0
+}
+
+SHELL_SMOKE() {
+    loads /sw/npth-shell/lib/libnpth-shell.so.0
+}
+
+SMOKE() {
+    loads /sw/npth-core/lib/libnpth.so.0 /sw/npth-shell/lib/libnpth-shell.so.0
 }

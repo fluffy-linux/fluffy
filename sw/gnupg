@@ -2,72 +2,304 @@ source fluffy-build
 
 VERSION=2.5.21
 
-# Encrypts and signs: gpg, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Encrypts and signs: gpg, as BLFS 13.1-systemd builds it, without LDAP.
 ARCHIVES=(
-    0916a25c4e1c85460a088ec2646b5f4959f3fc1f https://github.com/fluffy-linux/gnupg.git#refs/heads/fluffy/gnupg-$VERSION
+    3198b9656bcf3a6a6945c0e15774fc3ca73e8f53 https://github.com/fluffy-linux/gnupg.git#refs/heads/fluffy/gnupg-$VERSION-parts
 )
 
+# gnupg itself is empty.  Its core encrypts, signs and verifies with keys in
+# files: gpg, gpgv, gpg-agent, which has the secret keys, and the tools for
+# these.  The parts:
+#   bzip2     messages compressed with BZIP2, and gpgsplit
+#   dirmngr   the network: key servers, and keys found by a mail address
+#   gpgsm     the same for S/MIME
+#   keyboxd   public keys in a database, for who has very many
+#   readline  line editing where the programs ask for commands
+#   scdaemon  smart cards
+#   scripts   addgnupghome and applygnupgdefaults, for the administrator
+#   shell     /definqprog of gpg-connect-agent, a command that answers inquiries
+#   tofu      trust on first use, a trust model
+# gpg-agent asks for a passphrase with pinentry's programs.
 NEEDS=(
-    bzip2
+    gnupg-bzip2
+    gnupg-core
+    gnupg-dirmngr
+    gnupg-gpgsm
+    gnupg-keyboxd
+    gnupg-readline
+    gnupg-scdaemon
+    gnupg-scripts
+    gnupg-shell
+    gnupg-tofu
+    pinentry
+)
+
+PARTS=(bzip2 core dirmngr gpgsm keyboxd lang readline scdaemon scripts shell tofu)
+BZIP2_NEEDS=(
+    bzip2-core
     glibc
-    gnutls
+    gnupg-core
+    libgcrypt
+    libgpg-error-core
+    zlib
+)
+CORE_NEEDS=(
+    glibc
     libassuan
     libgcrypt
-    libksba
-    npth
-    pinentry
-    readline
-    sqlite
+    libgpg-error-core
+    npth-core
     zlib
+)
+# (The key servers' certificates are checked against ca-certificates', which
+# GnuTLS reads with p11-kit-trust, and dirmngr itself for S/MIME.)
+DIRMNGR_NEEDS=(
+    ca-certificates
+    glibc
+    gnupg-core
+    gnutls-core
+    libassuan
+    libgcrypt
+    libgpg-error-core
+    libksba
+    npth-core
+    p11-kit-trust
+)
+GPGSM_NEEDS=(
+    glibc
+    gnupg-core
+    libassuan
+    libgcrypt
+    libgpg-error-core
+    libksba
+    npth-core
+)
+KEYBOXD_NEEDS=(
+    glibc
+    gnupg-core
+    libassuan
+    libgcrypt
+    libgpg-error-core
+    libksba
+    npth-core
+    sqlite-core
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+READLINE_NEEDS=(
+    libgpg-error-core
+    readline
+)
+SCDAEMON_NEEDS=(
+    glibc
+    gnupg-core
+    libassuan
+    libgcrypt
+    libgpg-error-core
+    libksba
+    npth-core
+)
+# (getent is glibc's, su shadow's.)
+SCRIPTS_NEEDS=(
+    bash
+    coreutils
+    findutils
+    gawk
+    glibc
+    gnupg-core
+    grep
+    shadow
+)
+SHELL_NEEDS=(
+    glibc
+    glibc-shell
+)
+TOFU_NEEDS=(
+    glibc
+    gnupg-core
+    libgcrypt
+    libgpg-error-core
+    sqlite-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
-    coreutils
+    bzip2-core
+    ca-certificates
+    coreutils-default
     diffutils
     findutils
     gawk
     gcc
-    gettext
-    grep
+    gettext-tools
+    glibc
+    glibc-shell
+    gnutls-core
+    grep-default
+    libassuan
     libgcc
+    libgcrypt
+    libgpg-error-config
+    libksba
     linux-headers
     make
+    npth
     pkgconf
+    readline
     sed
+    sqlite-core
+    tar
+    zlib
 )
-
-# Its translations but English, in the build-only part gnupg-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# Each file links what it uses, not all the libraries configure found.
+# Where the parts' programs are, and pinentry: the program `pinentry' of any
+# package, else pinentry's core.  dirmngr trusts the certificates that GnuTLS
+# does: each that has a hash link (sw/ca-certificates, sw/p11-kit).
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
         --disable-doc \
-        --prefix=/sw/gnupg
-    make -j$(nproc)
+        --prefix=/sw/gnupg-core \
+        --sbindir=/sw/gnupg-core/bin \
+        --sysconfdir=/etc \
+        --localstatedir=/var \
+        --with-default-trust-store-path='/etc/ssl/certs:/sw/*/etc/ssl/certs' \
+        --with-dirmngr-pgm=/sw/gnupg-dirmngr/bin/dirmngr \
+        --with-keyboxd-pgm=/sw/gnupg-keyboxd/libexec/keyboxd \
+        --with-pinentry-pgm='/sw/*/bin/pinentry:/sw/*/bin/pinentry-tty' \
+        --with-scdaemon-pgm=/sw/gnupg-scdaemon/libexec/scdaemon \
+        LDFLAGS=-Wl,--as-needed
+    make -j$(nproc) gpgsm_pgm=/sw/gnupg-gpgsm/bin/gpgsm
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    LD_LIBRARY_PATH=$PWD/common:$PWD/g10 make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/gnupg/share/locale $LANG_DESTDIR/sw/gnupg-lang/share/locale
-    drop_docs $DESTDIR/sw/gnupg
-    drop_debug $DESTDIR/sw/gnupg
-    drop_la $DESTDIR/sw/gnupg
+    local core=$CORE_DESTDIR/sw/gnupg-core
+    make install DESTDIR=$CORE_DESTDIR
+
+    move bzip2 bin/gpgsplit lib/libgnupg-bzip2.so
+    move dirmngr bin/dirmngr bin/dirmngr-client
+    move gpgsm bin/gpgsm bin/kbxutil
+    move keyboxd libexec/keyboxd
+    move readline lib/libgnupg-readline.so
+    move scdaemon bin/gpg-card libexec/gpg-auth libexec/scdaemon
+    move scripts bin/addgnupghome bin/applygnupgdefaults
+    move shell lib/libgnupg-shell.so
+    move tofu lib/libgnupg-tofu.so
+
+    # The first signs Windows programs, for GnuPG's release.  The second runs
+    # the tests, and doesn't start without its Scheme files, which aren't
+    # installed.
+    rm $core/bin/{gpg-authcode-sign.sh,gpgscm}
+    # What gpg says to a `?' and pinentry shows, and mail for others, which
+    # --disable-doc leaves out.  (In English.)
+    install -m 644 doc/{help,mail-tube,wks-utils}.txt $core/share/gnupg
+
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gnupg-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+# move PART FILE...: files of the core's that are PART's, stripped.
+move() {
+    local part=$1 dir file
+    dir=${part^^}_DESTDIR
+    dir=${!dir}/sw/gnupg-$part
+    shift
+    for file in "$@"
+    do
+        mkdir -p $dir/${file%/*}
+        mv $core/$file $dir/$file
+    done
+    drop_debug $dir
+}
+
+# Where a part is missing, gpg says so.  (The message `bzip2' has nothing but
+# the word that what follows is compressed so.)
+CORE_SMOKE() {
+    printf text > text
+    printf '\xa3\x03BZh9' > bzip2
+    gpg --batch --passphrase '' --quick-generate-key a@example.org
+    gpg --batch -o secret -r a@example.org -se text
+    [[ $(gpg --batch -d secret) == text ]]
+    gpg --batch --personal-compress-preferences 'bzip2 zip' -o signed -s text
+    refuses libgnupg-bzip2.so gpg --batch --compress-algo bzip2 -o x -s text
+    refuses libgnupg-bzip2.so gpg --batch -d bzip2
+    refuses libgnupg-tofu.so gpg --trust-model tofu --with-tofu-info -k
+    refuses gnupg-dirmngr/bin/dirmngr gpg --recv-keys 0123456789ABCDEF0123456789ABCDEF01234567
+    gpgconf --launch all
+    refuses 'is not installed' gpgconf --launch keyboxd
+    [[ $(gpg-connect-agent '/definqprog KEYPARAM cat' 'GENKEY --no-protection' /bye 2>&1) == *libgnupg-shell.so* ]]
+}
+
+BZIP2_SMOKE() {
+    printf text > text
+    gpg --batch --passphrase x --pinentry-mode loopback --compress-algo bzip2 -o secret -c text
+    [[ $(gpg --batch --passphrase x --pinentry-mode loopback -d secret) == text ]]
+}
+
+# There are roots to trust, for S/MIME and for key servers.  (gpg makes the
+# home directory, which gpg-connect-agent wants.)
+DIRMNGR_SMOKE() {
+    gpg -k
+    [[ $(gpg-connect-agent --dirmngr 'GETINFO version' /bye) == *'D 2.5.21'* ]]
+    gpgconf --kill dirmngr
+    said=$(printf 'KEYSERVER hkps://127.0.0.1\nKS_GET -- 0x0123456789ABCDEF\nBYE\n' | dirmngr --verbose --server 2>&1)
+    [[ $said == *' trusted certificates: '[1-9]*'system provided CAs: '[1-9]* ]]
+}
+
+GPGSM_SMOKE() {
+    printf '%s\n' %no-protection 'Key-Type: RSA' 'Key-Length: 2048' 'Key-Usage: sign' 'Serial: random' 'Name-DN: CN=me' > me
+    gpgsm --batch --generate-key -o certificate me
+    gpgsm --batch --import certificate
+    [[ $(gpgsm -K) == *CN=me* ]]
+}
+
+KEYBOXD_SMOKE() {
+    gpg --batch --passphrase '' --quick-generate-key a@example.org
+    [[ $(gpg -k) == *'[keyboxd]'*a@example.org* ]]
+}
+
+READLINE_SMOKE() {
+    loads /sw/gnupg-readline/lib/libgnupg-readline.so
+}
+
+# (No card here.)
+SCDAEMON_SMOKE() {
+    gpg -k
+    [[ $(gpg-connect-agent 'SCD GETINFO version' /bye) == *'D 2.5.21'* ]]
+}
+
+SCRIPTS_SMOKE() {
+    refuses userids addgnupghome
+    refuses 'does not exist' applygnupgdefaults
+}
+
+SHELL_SMOKE() {
+    loads /sw/gnupg-shell/lib/libgnupg-shell.so
+}
+
+TOFU_SMOKE() {
+    gpg --batch --passphrase '' --quick-generate-key a@example.org
+    [[ $(gpg --trust-model tofu --with-colons --with-tofu-info -k) == *tfs:* ]]
+}
+
+SMOKE() {
+    [[ $(gpgconf --check-programs) == *:/sw/pinentry-curses/bin/pinentry:1:1:* ]]
+    [[ $(gpgconf --check-programs) != *:0:* ]]
+    [[ $(gpg --version) == *BZIP2* ]]
+    printf '(genkey (ecc (curve Ed25519) (flags eddsa)))' > 'the key'
+    [[ $(gpg-connect-agent '/definqprog KEYPARAM cat "the key" | cat' 'GENKEY --no-protection' /bye) == *public-key* ]]
 }
