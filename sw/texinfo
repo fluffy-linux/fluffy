@@ -17,7 +17,7 @@ VERSION=7.3
 # catalogs.  The two gperf tables tta's gnulib needs are committed on
 # the branch (they would need a cycle).
 ARCHIVES=(
-    6ace5e96ab6d81aee8c9ba74bb1d912b04bdacad https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION
+    07cfbb5fda19d064584b07da765e39c6e63658aa https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION-parts
 )
 
 if test "$HOSTTYPE" = wasm64
@@ -30,12 +30,40 @@ then
     done
 fi
 
+# texinfo itself, empty, is its parts:
+#   core  texi2any (makeinfo), which makes info files, HTML and plain text, and
+#         pod2texi
+#   dvi   texi2dvi, texi2pdf and texindex, scripts that print by TeX
+#   info  info, which reads info files, and install-info, which lists them
+# lang is its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
 NEEDS=(
+    texinfo-core
+    texinfo-dvi
+    texinfo-info
+)
+
+PARTS=(core dvi info lang)
+CORE_NEEDS=(
+    bash
+    glibc
+    perl
+)
+DVI_NEEDS=(
+    bash
+    coreutils
+    diffutils
+    gawk
+    grep
+    sed
+    texinfo-core
+)
+INFO_NEEDS=(
     bash
     glibc
     ncurses
-    perl
 )
+LANG_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -89,11 +117,6 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part texinfo-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -111,7 +134,7 @@ MAKE() {
         perl=(PERL=/sysroot/sw/perl/bin/perl PERL_EXT_LDFLAGS=-L$core)
     fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/texinfo \
+        --prefix=/sw/texinfo-core \
         --sysconfdir=/etc \
         "${perl[@]}"
     # (perl by the name that its scripts start with.)
@@ -120,6 +143,18 @@ MAKE() {
 
 # No documentation: the man pages (help2man's and pod2man's) are left out of every make.
 NO_DOCS='man_MANS='
+
+# The core without texinfo-dvi: it says so, and fails.
+check_core() {
+    local -x TEXINFO_DEV_SOURCE=1 t2a_srcdir=$PWD/tta t2a_builddir=$PWD/tta
+    printf '%s\n' '\input texinfo' '@node Top' '@top Hello' '@bye' > core.texi
+    test "$(perl tta/perl/texi2any --plaintext core.texi)" == $'Hello\n*****'
+    if perl tta/perl/texi2any --pdf -c TEXI2DVI=no-texi2dvi core.texi 2> core.err
+    then
+        exit 1
+    fi
+    grep "Can't exec \"no-texi2dvi\"" core.err
+}
 
 # TEXINFO_XS: a module in C that can't be loaded is an error, and not a
 # reason to do its work in Perl.
@@ -131,18 +166,26 @@ CHECK() {
         # run there, from their shell on.
         sed -i 's,^LOG_COMPILE = ,&/sysroot/sw/bash/bin/bash ,' info/Makefile
         export TEXINFO_INFO_TESTS_TIMEOUT=100
+    else
+        check_core
     fi
     TEXINFO_XS=required make -j$(nproc) $NO_DOCS check
 }
 
 INSTALL() {
     config_shell
-    make $NO_DOCS install
+    local core=$CORE_DESTDIR/sw/texinfo-core
+    local dvi=$DVI_DESTDIR/sw/texinfo-dvi info=$INFO_DESTDIR/sw/texinfo-info
+    make $NO_DOCS install DESTDIR=$CORE_DESTDIR
     # configure leaves the modules in C out without an error.
-    local modules=($DESTDIR/sw/texinfo/lib/texi2any/XS_extension/*.so)
+    local modules=($core/lib/texi2any/XS_extension/*.so)
     test ${#modules[@]} = 12
-    split_lang $DESTDIR/sw/texinfo/share/locale $LANG_DESTDIR/sw/texinfo-lang/share/locale
-    drop_docs $DESTDIR/sw/texinfo
-    drop_debug $DESTDIR/sw/texinfo
-    drop_la $DESTDIR/sw/texinfo
+    split_lang $core/share/locale $LANG_DESTDIR/sw/texinfo-lang/share/locale
+    drop_docs $core
+    drop_la $core
+    mkdir -p {$dvi,$info}/bin
+    mv $core/bin/{pdftexi2dvi,texi2dvi,texi2pdf,texindex} $dvi/bin
+    mv $core/bin/{info,install-info} $info/bin
+    drop_debug $core
+    drop_debug $info
 }
