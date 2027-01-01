@@ -2,49 +2,231 @@ source fluffy-build
 
 VERSION=1.28.6
 
-# More of GStreamer: common formats, played.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# More of GStreamer: the common formats, files and the network, as BLFS
+# 13.1-systemd builds it.  What needs no other package's library is
+# gst-plugins-good-core; a plugin that needs one is a part of its own, which
+# GStreamer finds in every package (sw/gstreamer).
 ARCHIVES=(
-    379503ff92d204d2120829114c8bb1653522312c https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-wasm64
+    23a0e897781893575826526c86956c5d48e2f3ef https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# gst-plugins-good itself is empty: what BLFS has by default.
 NEEDS=(
-    cairo
-    flac
+    # Matroska's tracks can be packed with it.
+    bzip2-core
+    # the formats that the part pixbuf reads.
     gdk-pixbuf
+    gst-plugins-good-adaptive
+    gst-plugins-good-cairo
+    gst-plugins-good-core
+    gst-plugins-good-flac
+    gst-plugins-good-jpeg
+    gst-plugins-good-lame
+    gst-plugins-good-mpg123
+    gst-plugins-good-pixbuf
+    gst-plugins-good-png
+    gst-plugins-good-soup
+    gst-plugins-good-v4l2
+    gst-plugins-good-vpx
+    gst-plugins-good-x11
+)
+
+# adaptive: films sent in pieces, as HLS, DASH and Smooth Streaming.
+# gtk: a picture in a window of GTK's.
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# soup: http.
+# taglib: tags written into music.
+# v4l2: cameras.
+# x11: the screen as a source.
+PARTS=(adaptive cairo core flac gtk jpeg lame lang mpg123 pixbuf png soup taglib v4l2 vpx x11)
+
+ADAPTIVE_NEEDS=(
+    glib-core
     glibc
-    gst-plugins-base
-    lame
-    libsoup3
-    libvpx
-    mpg123
+    gst-plugins-base-core
+    gstreamer
+    # opened by name.
+    libsoup3-core
+    libxml2-core
+    nettle
+)
+
+CAIRO_NEEDS=(
+    cairo-core
+    cairo-gobject
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+)
+
+CORE_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    zlib
+)
+
+FLAC_NEEDS=(
+    flac-core
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+)
+
+GTK_NEEDS=(
+    cairo-core
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gst-plugins-base-gl
+    gstreamer
+    gtk3-core
+)
+
+JPEG_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    libjpeg-turbo
+)
+
+LAME_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    lame-core
+)
+
+LANG_NEEDS=(glibc)
+
+MPG123_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    mpg123-core
+)
+
+PIXBUF_NEEDS=(
+    gdk-pixbuf-core
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+)
+
+PNG_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    libpng-core
+)
+
+SOUP_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    # opened by name.
+    libsoup3-core
+)
+
+TAGLIB_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    libgcc
+    libstdcpp
+    taglib-core
+)
+
+V4L2_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    libgudev
+)
+
+VPX_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    libvpx-core
+)
+
+X11_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    libx11
+    libxdamage
+    libxext
+    libxfixes
+    libxtst
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    bzip2-core
+    cairo-core
+    cairo-gobject
     coreutils
     diffutils
+    flac-core
     gcc
+    gdk-pixbuf-core
+    # a test reads a picture.
+    gdk-pixbuf-png
     gettext
+    glib-core
+    glib-devtools
+    glibc
     grep
+    gst-plugins-base-core
+    gst-plugins-base-gl
+    gst-plugins-base-vorbis
+    gstreamer
+    gtk3-core
+    lame-core
     libgcc
+    libgudev
+    libjpeg-turbo
+    libpng-core
+    libsoup3-core
+    libstdcpp
+    libvpx-core
+    libx11
+    libxdamage
+    libxext
+    libxfixes
+    libxml2-core
+    libxtst
     linux-headers
     meson
+    mpg123-core
     nasm
+    nettle
     ninja
     pkgconf
     python
     sed
+    taglib-config
+    taglib-core
     xorgproto
+    zlib
 )
-
-# Its translations but English, in the build-only part gst-plugins-good-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -52,21 +234,145 @@ source lang.common
 
 MAKE() {
     config_shell
+    cd subprojects/gst-plugins-good
     meson setup build \
-        --prefix=/sw/gst-plugins-good \
-        --buildtype=release
+        --prefix=/sw/gst-plugins-good-core \
+        --buildtype=release \
+        --wrap-mode=nodownload \
+        -D adaptivedemux2=enabled \
+        -D bz2=enabled \
+        -D cairo=enabled \
+        -D doc=disabled \
+        -D flac=enabled \
+        -D gdk-pixbuf=enabled \
+        -D gtk3=enabled \
+        -D hls-crypto=nettle \
+        -D jpeg=enabled \
+        -D lame=enabled \
+        -D mpg123=enabled \
+        -D png=enabled \
+        -D soup=enabled \
+        -D taglib=enabled \
+        -D v4l2=enabled \
+        -D vpx=enabled \
+        -D ximagesrc=enabled
     ninja -C build
 }
 
+# (The tests look for plugins below the build directory, too.  The picture that
+# one reads is PNG, for which gdk-pixbuf takes glycin's loader if it is there,
+# and that wants a sandbox, which not every build can make.)
 CHECK() {
     config_shell
-    meson test -C build --print-errorlogs
+    export GDK_PIXBUF_MODULE_FILE=/sw/gdk-pixbuf-png/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache
+    ln -s /sw/gst-plugins-base-vorbis/lib/gstreamer-1.0/*.so subprojects/gst-plugins-good/build
+    meson test -C subprojects/gst-plugins-good/build --print-errorlogs
+}
+
+# move_plugin PART PLUGIN: PLUGIN goes from the core to PART.
+move_plugin() {
+    local dir=${1^^}_DESTDIR plugins=lib/gstreamer-1.0
+    dir=${!dir}/sw/gst-plugins-good-$1
+    mkdir -p $dir/$plugins
+    mv $CORE_DESTDIR/sw/gst-plugins-good-core/$plugins/libgst$2.so $dir/$plugins
+    drop_debug $dir
 }
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    split_lang $DESTDIR/sw/gst-plugins-good/share/locale $LANG_DESTDIR/sw/gst-plugins-good-lang/share/locale
-    drop_docs $DESTDIR/sw/gst-plugins-good
-    drop_debug $DESTDIR/sw/gst-plugins-good
+    local core=$CORE_DESTDIR/sw/gst-plugins-good-core vpx=$VPX_DESTDIR/sw/gst-plugins-good-vpx
+    local presets=share/gstreamer-1.0/presets
+    DESTDIR=$CORE_DESTDIR ninja -C subprojects/gst-plugins-good/build install
+    move_plugin adaptive adaptivedemux2
+    move_plugin cairo cairo
+    move_plugin flac flac
+    move_plugin gtk gtk
+    move_plugin jpeg jpeg
+    move_plugin lame lame
+    move_plugin mpg123 mpg123
+    move_plugin pixbuf gdkpixbuf
+    move_plugin png png
+    move_plugin soup soup
+    move_plugin taglib taglib
+    move_plugin v4l2 video4linux2
+    move_plugin vpx vpx
+    move_plugin x11 ximagesrc
+    mkdir -p $vpx/$presets
+    mv $core/$presets/GstVP8Enc.prs $vpx/$presets
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gst-plugins-good-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+ADAPTIVE_SMOKE() {
+    gst-inspect-1.0 --exists hlsdemux2
+}
+
+CAIRO_SMOKE() {
+    gst-launch-1.0 -q videotestsrc num-buffers=1 ! cairooverlay ! fakesink
+}
+
+CORE_SMOKE() {
+    gst-launch-1.0 -q audiotestsrc num-buffers=9 ! wavenc ! filesink location=a.wav
+    gst-launch-1.0 -q filesrc location=a.wav ! wavparse ! fakesink
+    refuses 'no element "flacenc"' gst-launch-1.0 audiotestsrc ! flacenc ! fakesink
+}
+
+FLAC_SMOKE() {
+    gst-launch-1.0 -q audiotestsrc num-buffers=9 ! flacenc ! flacdec ! fakesink
+}
+
+GTK_SMOKE() {
+    gst-inspect-1.0 --exists gtksink
+}
+
+JPEG_SMOKE() {
+    gst-launch-1.0 -q videotestsrc num-buffers=1 ! jpegenc ! jpegdec ! fakesink
+}
+
+LAME_SMOKE() {
+    gst-launch-1.0 -q audiotestsrc num-buffers=9 ! lamemp3enc ! filesink location=a.mp3
+}
+
+MPG123_SMOKE() {
+    gst-inspect-1.0 --exists mpg123audiodec
+}
+
+PIXBUF_SMOKE() {
+    gst-inspect-1.0 --exists gdkpixbufdec
+}
+
+PNG_SMOKE() {
+    gst-launch-1.0 -q videotestsrc num-buffers=1 ! pngenc ! pngdec ! fakesink
+}
+
+# Nobody answers, but it is libsoup that asks.
+SOUP_SMOKE() {
+    refuses GstSoupSession gst-launch-1.0 souphttpsrc location=http://127.0.0.1:1/ ! fakesink
+}
+
+TAGLIB_SMOKE() {
+    gst-launch-1.0 -q fakesrc num-buffers=1 sizetype=fixed ! audio/mpeg,mpegversion=1,layer=3 ! id3v2mux ! fakesink
+}
+
+# (gst-launch-1.0 ends with -1, which refuses takes for a crash.)
+V4L2_SMOKE() {
+    [[ $(gst-launch-1.0 v4l2src device=/dev/video77 ! fakesink 2>&1 || true) == *"Cannot identify device"* ]]
+}
+
+VPX_SMOKE() {
+    gst-launch-1.0 -q videotestsrc num-buffers=2 ! vp8enc ! vp8dec ! fakesink
+    [[ $(gst-inspect-1.0 vp8enc) == *"Profile Realtime"* ]]
+}
+
+X11_SMOKE() {
+    gst-inspect-1.0 --exists ximagesrc
+}
+
+# Written and read by the plugins of two packages.
+SMOKE() {
+    gst-launch-1.0 -q videotestsrc num-buffers=5 ! vp9enc ! webmmux ! filesink location=a.webm
+    [[ $(gst-discoverer-1.0 a.webm) == *VP9* ]]
+    gst-launch-1.0 -q audiotestsrc num-buffers=99 ! lamemp3enc ! filesink location=a.mp3
+    [[ $(gst-discoverer-1.0 a.mp3) == *"Layer 3"* ]]
 }
