@@ -1,0 +1,102 @@
+source fluffy-build
+
+VERSION=3.5.19
+
+# XPM pictures, as BLFS 13.1-systemd builds it.  Built straight from Fluffy's
+# branch (upstream's tag and the generated files a release tarball has):
+# swbuild fetches the pinned commit.
+ARCHIVES=(
+    d6c508f04b7e86eea00fc1cd2c1c8a117c955d8a https://github.com/fluffy-linux/libxpm.git#refs/heads/fluffy/libXpm-$VERSION
+)
+
+# libxpm itself is empty: the library and cxpm, which checks a file, are
+# libxpm-core; sxpm, which shows one in a window, is libxpm-sxpm.
+NEEDS=(
+    libxpm-core
+    libxpm-sxpm
+)
+
+PARTS=(core sxpm)
+
+CORE_NEEDS=(
+    glibc
+    libx11
+)
+
+SXPM_NEEDS=(
+    glibc
+    libx11
+    libxext
+    libxpm-core
+    libxt
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    # the tests' framework
+    glib
+    glibc
+    grep
+    libgcc
+    libx11
+    libxext
+    libxt
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libxpm-core \
+        --disable-static \
+        --disable-open-zfile \
+        CC='gcc -Wl,--as-needed'
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    local core=$CORE_DESTDIR/sw/libxpm-core sxpm=$SXPM_DESTDIR/sw/libxpm-sxpm
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $sxpm/bin
+    mv $core/bin/sxpm $sxpm/bin
+    drop_docs $core
+    drop_la $core
+    drop_debug $core
+    drop_debug $sxpm
+}
+
+CORE_SMOKE() {
+    printf '/* XPM */\nstatic char *a[] = {\n"1 1 1 1",\n"a c red",\n"a"};\n' > a.xpm
+    cxpm a.xpm
+}
+
+# Without a display, all it can do is to turn one file into another.
+SXPM_SMOKE() {
+    refuses "Can't open display" sxpm -display :9 a.xpm
+}
+
+SMOKE() {
+    printf '/* XPM */\nstatic char *a[] = {\n"1 1 1 1",\n"a c red",\n"a"};\n' > a.xpm
+    cxpm a.xpm
+    refuses "Can't open display" sxpm -display :9 a.xpm
+}
