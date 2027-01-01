@@ -3,31 +3,58 @@ source fluffy-build
 VERSION=2.80.1
 
 # TLS for GLib's network code, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
     1417a8dd98c46c208853c5ed95de61c384acea21 https://github.com/fluffy-linux/glib-networking.git#refs/heads/fluffy/$VERSION
 )
 
+# glib-networking itself is empty: the modules, and the roots that gnutls
+# trusts by default, which p11-kit's trust module reads.
 NEEDS=(
-    glib
+    ca-certificates
+    glib-networking-core
+    glib-networking-proxy
+    p11-kit-trust
+)
+
+# core: the module for TLS.
+# proxy: the module that asks GNOME's settings for a proxy.
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core lang proxy)
+
+CORE_NEEDS=(
+    glib-core
     glibc
-    gnutls
+    gnutls-core
+)
+
+LANG_NEEDS=(glibc)
+
+PROXY_NEEDS=(
+    glib-core
+    glibc
     gsettings-desktop-schemas
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    ca-certificates
     coreutils
     diffutils
     gcc
+    gettext
+    glib-core
+    glib-devtools
+    glibc
+    gnutls-core
     grep
+    gsettings-desktop-schemas
     libgcc
     linux-headers
     meson
     ninja
+    p11-kit-trust
     pkgconf
     python
     sed
@@ -35,11 +62,14 @@ BUILD_NEEDS=(
 
 source config_shell.common
 source drop.common
+source lang.common
+
+MODULES=lib/gio/modules
 
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/glib-networking \
+        --prefix=/sw/glib-networking-core \
         --buildtype=release \
         -D libproxy=disabled
     ninja -C build
@@ -52,7 +82,24 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/glib-networking
-    drop_debug $DESTDIR/sw/glib-networking
+    local core=$CORE_DESTDIR/sw/glib-networking-core proxy=$PROXY_DESTDIR/sw/glib-networking-proxy
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $proxy/$MODULES
+    mv $core/$MODULES/libgiognomeproxy.so $proxy/$MODULES
+    split_lang $core/share/locale $LANG_DESTDIR/sw/glib-networking-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $proxy
+}
+
+CORE_SMOKE() {
+    loads /sw/glib-networking-core/lib/gio/modules/libgiognutls.so
+}
+
+PROXY_SMOKE() {
+    loads /sw/glib-networking-proxy/lib/gio/modules/libgiognomeproxy.so
+}
+
+SMOKE() {
+    loads /sw/glib-networking-*/lib/gio/modules/*.so
 }
