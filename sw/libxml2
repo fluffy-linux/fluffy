@@ -7,15 +7,39 @@ VERSION=2.15.3
 # pinned commit with git.  As BLFS 13.1-systemd builds it, with meson,
 # history and ICU.  Fluffy's commits expand wildcards in the default
 # catalog list, which is /etc/xml/catalog and then every package's
-# /sw/<pkg>/etc/xml/catalog: the first that knows a name wins.
+# /sw/<pkg>/etc/xml/catalog: the first that knows a name wins.  And ICU is in
+# a library of its own, which libxml2 opens for an encoding that neither it
+# nor glibc's iconv has.
 ARCHIVES=(
-    433208a4180a5ae0fd6f1b0b5048124b563a15b5 https://github.com/fluffy-linux/libxml2.git#refs/heads/fluffy/v$VERSION-wasm64
+    e991a9b2f99ecdba3aa1585567dd21a12a6fb6f2 https://github.com/fluffy-linux/libxml2.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# libxml2 itself is empty: the library, which needs nothing, and what alone
+# wants something more.
 NEEDS=(
+    libxml2-config
+    libxml2-core
+    libxml2-icu
+    libxml2-tools
+)
+
+PARTS=(config core icu tools)
+# xml2-config, a shell script that asks pkg-config.
+CONFIG_NEEDS=(
     bash
+    libxml2-core
+    pkgconf
+)
+CORE_NEEDS=(glibc)
+ICU_NEEDS=(
     glibc
     icu
+    libxml2-core
+)
+# xmllint and xmlcatalog, whose shells have a history.
+TOOLS_NEEDS=(
+    glibc
+    libxml2-core
     readline
 )
 
@@ -49,7 +73,7 @@ MAKE() {
     cd build
     CFLAGS="-DXML_XML_DEFAULT_CATALOG='\"file:///etc/xml/catalog file:///sw/*/etc/xml/catalog\"' ${CFLAGS:-}" \
     meson setup .. \
-        --prefix=/sw/libxml2 \
+        --prefix=/sw/libxml2-core \
         --sysconfdir=/etc \
         --buildtype=release \
         -D history=enabled \
@@ -57,14 +81,40 @@ MAKE() {
     ninja
 }
 
+# The library without the one that has ICU, then with it: SCSU is an encoding
+# that glibc's iconv doesn't have.
+check_icu() {
+    mkdir check-{core,icu}
+    cp build/{libxml2.so.16,xmllint} check-core
+    cp build/libxml2-icu.so check-icu
+    printf '<?xml version="1.0" encoding="SCSU"?><a>\xe9</a>' > scsu.xml
+    if LD_LIBRARY_PATH=$PWD/check-core check-core/xmllint scsu.xml 2> scsu.err
+    then
+        echo "SCSU was read without ICU"
+        exit 1
+    fi
+    cat scsu.err
+    grep -q "Unsupported encoding: SCSU" scsu.err
+    test "$(LD_LIBRARY_PATH=$PWD/check-core:$PWD/check-icu check-core/xmllint --xpath 'string(/a)' scsu.xml)" == é
+}
+
 CHECK() {
     config_shell
+    check_icu
     meson test -C build --print-errorlogs
 }
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/libxml2
-    drop_debug $DESTDIR/sw/libxml2
+    local core=$CORE_DESTDIR/sw/libxml2-core config=$CONFIG_DESTDIR/sw/libxml2-config
+    local icu=$ICU_DESTDIR/sw/libxml2-icu tools=$TOOLS_DESTDIR/sw/libxml2-tools
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $config/bin $icu/lib $tools
+    mv $core/bin/xml2-config $config/bin
+    mv $core/lib/libxml2-icu.so $icu/lib
+    mv $core/bin $tools
+    drop_docs $core
+    drop_debug $core
+    drop_debug $icu
+    drop_debug $tools
 }
