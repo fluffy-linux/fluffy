@@ -15,9 +15,12 @@
 # each package it makes, but for the translations (a part lang, and the
 # packs of sw/lang).  It runs under errexit, as an ordinary user in an
 # empty /tmp, without network but for 127.0.0.1, and has the package's
-# programs, bash's builtins and two words: refuses and loads (below).  Its
-# shell is out of /sw by then, so that a bash the package forgot to NEED
-# is missing.
+# programs, bash's builtins and two words: refuses and loads (below); not
+# the recipe's other functions.  Its shell is out of /sw by then, so that
+# a bash the package forgot to NEED is missing.
+#
+# One command a line, and none in the background: bash ignores the failure
+# of a && in a && b, and of a job.
 #
 # Every test runs, one after another, whichever fail; what a failed one
 # said is shown, and the failures are listed at the end (exit status 1).
@@ -27,33 +30,46 @@ source "$here/common.sh"
 
 # refuses TEXT COMMAND...: for a test, COMMAND fails, by itself (126 and
 # above is a signal, or a program or library that isn't there), and says
-# TEXT.
+# TEXT: words of the message, not of the COMMAND, which many a program
+# repeats whatever its fault (python, the line it stopped at).
 refuses() {
     local said status=0
+    if [[ "${*:2}" == *"$1"* ]]
+    then
+        echo "'$1' is in the command itself: whatever fails may say it" >&2
+        exit 1
+    fi
     said="$("${@:2}" 2>&1)" || status=$?
     if (( status < 1 || status > 125 )) || [[ "$said" != *"$1"* ]]
     then
         echo "no refusal that says '$1', but status $status and: $said" >&2
-        return 1
+        exit 1
     fi
 }
 
-# loads FILE: for a test, the library FILE loads, with every function it
-# calls (LD_BIND_NOW, in room): bash opens it, and finds no builtin in it.
+# loads FILE...: for a test, each library FILE loads, with every function
+# it calls (LD_BIND_NOW, in room): bash opens it, and finds no builtin in
+# it.
 loads() {
-    refuses 'cannot find x_struct' enable -f "$1" x
+    local file
+    for file
+    do
+        refuses 'cannot find x_struct' enable -f "$file" x
+    done
 }
 
 # inside: the room's shell, before the test: it says that it is there and
 # waits for its /sw to be replaced; then each command is said before it
-# runs, so that the last one said is the one that failed.
+# runs, so that the last one said is the one that failed.  What fails in
+# $( ) or < <( ), whose status errexit seldom sees, ends the test itself.
 inside() {
     unset LD_BIND_NOW
     cd /tmp
     echo ready
     read -r
     exec < /dev/null >&2
-    set -euo pipefail
+    set -Eeuo pipefail
+    trap 'if (( BASH_SUBSHELL )); then echo "failed inside: $BASH_COMMAND" >&2; kill -TERM $$; fi' ERR
     trap '(( BASH_SUBSHELL )) || echo "+ ${BASH_COMMAND%%$'\''\n'\''*}" >&2' DEBUG
 }
 
