@@ -7,7 +7,7 @@ VERSION=14.3.1
 # for gigabytes), hb-glib.h's functions in a library of their own, and
 # Graphite's library opened only when a font needs it.
 ARCHIVES=(
-    1417d53a5b853889fa3fb2c0bfb184617d7050ec https://github.com/fluffy-linux/harfbuzz.git#refs/heads/fluffy/$VERSION-parts
+    de0e4dc1388c62e3efc5f503d5d510474eb32d19 https://github.com/fluffy-linux/harfbuzz.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
@@ -133,6 +133,8 @@ INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/harfbuzz-core part
     DESTDIR=$CORE_DESTDIR ninja -C build install
+    # (Meson names graphite2 there, which isn't linked.)
+    sed -i 's/, graphite2 [>= 0-9.]*//' $core/lib/pkgconfig/harfbuzz.pc
     move_library glib glib
     move_library gobject glib
     move_library icu icu
