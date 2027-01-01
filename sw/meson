@@ -7,15 +7,35 @@ fi
 
 VERSION=1.12.0
 
+# Meson itself is meson-core, with what configuring, building, testing and
+# installing take.  meson is empty: meson-core, and the parts of Python that
+# a few of its features import when they are used.
+
 # Built straight from Fluffy's branch (our commits on upstream's 1.12.0
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
     ec9be745b4b3ce91c8cc9739fad4ba973dca313d https://github.com/fluffy-linux/meson.git#refs/heads/fluffy/$VERSION
 )
 
+# python-bz2, python-lzma: meson dist, its archives.  python-expat: the qt
+# modules, which read .qrc files.  python-ssl: meson wrap, which downloads
+# over https.
 NEEDS=(
+    meson-core
+    python-bz2
+    python-expat
+    python-lzma
+    python-ssl
+)
+
+PARTS=(core)
+# bash: meson devenv's shell where $SHELL isn't set.  python-zlib: every
+# start of meson imports gzip.
+CORE_NEEDS=(
+    bash
     ninja
     python
+    python-zlib
 )
 
 if test -v CROSS
@@ -31,6 +51,8 @@ then
         ninja
         packaging
         python
+        python-pip
+        python-zlib
         setuptools
         wheel
     )
@@ -46,6 +68,7 @@ else
         ninja
         packaging
         python
+        python-default
         setuptools
         wheel
     )
@@ -59,8 +82,38 @@ MAKE() {
     pip_wheel "$PWD"
 }
 
+# meson.py with only the Python that meson-core NEEDS: it configures,
+# builds and tests a C program, and says what it lacks for a download.
+check_core() {
+    local t=$PWD/check-core m
+    mkdir -p $t/p/subprojects
+    printf '%s\n' "project('p', 'c')" "test('t', executable('p', 'p.c'))" > $t/p/meson.build
+    echo 'int main(void) { return 0; }' > $t/p/p.c
+    cat > $t/core.py << 'END'
+import runpy, sys
+for name in ('_bz2', '_lzma', '_ssl', 'pyexpat'):
+    sys.modules[name] = None
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name='__main__')
+END
+    m="python3 -B $t/core.py $PWD/meson.py"
+    (
+        cd $t/p
+        $m setup b
+        $m compile -C b
+        $m test -C b
+        if $m wrap install zlib > $t/out 2>&1
+        then
+            exit 1
+        fi
+        cat $t/out
+        grep "SSL module not available" $t/out
+    )
+}
+
 CHECK() {
     config_shell
+    check_core
     python3 -B -m unittest \
         unittests/internaltests.py \
         unittests/optiontests.py \
@@ -77,9 +130,9 @@ fi
 
 INSTALL() {
     config_shell
-    pip_install /sw/meson meson
-    install -vDm644 data/shell-completions/bash/meson "$DESTDIR/sw/meson/share/bash-completion/completions/meson"
-    install -vDm644 data/shell-completions/zsh/_meson "$DESTDIR/sw/meson/share/zsh/site-functions/_meson"
-    drop_docs $DESTDIR/sw/meson
-    drop_debug $DESTDIR/sw/meson
+    DESTDIR=$CORE_DESTDIR pip_install /sw/meson-core meson
+    install -vDm644 data/shell-completions/bash/meson "$CORE_DESTDIR/sw/meson-core/share/bash-completion/completions/meson"
+    install -vDm644 data/shell-completions/zsh/_meson "$CORE_DESTDIR/sw/meson-core/share/zsh/site-functions/_meson"
+    drop_docs $CORE_DESTDIR/sw/meson-core
+    drop_debug $CORE_DESTDIR/sw/meson-core
 }
