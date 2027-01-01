@@ -90,7 +90,7 @@ MAKE() {
 # The core's programs alone: they work, and groff says which part's program
 # isn't there.
 check_core() {
-    local f device
+    local f device line
     mkdir core
     for f in groff troff grops grotty tbl eqn nroff
     do
@@ -99,7 +99,9 @@ check_core() {
     local -x GROFF_BIN_PATH=$PWD/core PATH=$PWD/core:/sw/coreutils/bin:/sw/glibc/bin
     local -x GROFF_FONT_PATH=$PWD/font GROFF_TMAC_PATH=$PWD/tmac
     printf '%s\n' .TS l. cell .TE '.EQ' 'x sup 2' .EN > core.roff
-    test "$(nroff -t -Tascii core.roff | { read -r line; echo "$line"; })" == cell
+    nroff -t -Tascii core.roff > core.txt
+    read -r line < core.txt
+    test "$line" == cell
     groff -t -e -Tps core.roff > core.ps
     test "$(head -c 4 core.ps)" == %!PS
     for device in gropdf:-Tpdf chem:-j
