@@ -4,16 +4,18 @@ VERSION=6.15
 
 # What the screen shows when nobody is there.  As BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    ce6b94b259df716c2ca6d2b4cdb41d7893a84611 https://github.com/fluffy-linux/xscreensaver.git#refs/heads/fluffy/$VERSION-parts
+    75fe055b0fb85d3390d3ab9a3ddb4c940fcdd3f1 https://github.com/fluffy-linux/xscreensaver.git#refs/heads/fluffy/$VERSION-parts
 )
 
 # xscreensaver itself is empty: what BLFS has by default.  xscreensaver-core is
 # what blanks and locks the screen, and the demos that draw with X alone; the
 # others are parts, by what they want:
-#   gl        demos by OpenGL, and a smoother fade to them (a library that the
-#             core opens)
+#   gl        demos by OpenGL, and the fade by OpenGL, a library that the core
+#             opens
 #   perl      scripts, which find pictures and texts for the demos
-#   pictures  demos that show pictures, and the program that loads them
+#   pictures  reads picture files: the program that loads them for the demos,
+#             and a library for those that read one themselves (PNG files,
+#             they read without it)
 #   settings  the window for its settings
 NEEDS=(
     xscreensaver-core
@@ -31,6 +33,7 @@ CORE_NEEDS=(
     bash
     fontconfig
     glibc
+    libpng-core
     libx11
     libxcrypt
     libxext
@@ -45,10 +48,9 @@ CORE_NEEDS=(
 GL_NEEDS=(
     bash
     fontconfig
-    gdk-pixbuf-core
-    glib-core
     glibc
     glu
+    libpng-core
     libx11
     libxext
     libxft
@@ -65,15 +67,12 @@ PERL_NEEDS=(
 )
 
 PICTURES_NEEDS=(
-    bash
-    fontconfig
     gdk-pixbuf-core
+    gdk-pixbuf-glycin
     glib-core
     glibc
     libjpeg-turbo
     libx11
-    libxext
-    libxft
     libxt
     xscreensaver-core
 )
@@ -158,7 +157,7 @@ MAKE() {
 
 INSTALL() {
     config_shell
-    local core=$CORE_DESTDIR/sw/xscreensaver-core gl=$GL_DESTDIR/sw/xscreensaver-gl settings=$SETTINGS_DESTDIR/sw/xscreensaver-settings f part dir
+    local core=$CORE_DESTDIR/sw/xscreensaver-core settings=$SETTINGS_DESTDIR/sw/xscreensaver-settings f part dir
     make_xscreensaver install DESTDIR=$CORE_DESTDIR
     split_lang $core/share/locale $LANG_DESTDIR/sw/xscreensaver-lang/share/locale
     mkdir -p ${settings%/*}
@@ -166,12 +165,10 @@ INSTALL() {
     mkdir -p $settings/{bin,share/applications}
     mv $core/bin/xscreensaver-{demo,settings} $settings/bin
     mv $core/share/applications/xscreensaver-settings.desktop $settings/share/applications
-    mkdir -p $gl
-    mv $core/lib $gl
     drop_docs $core
-    # A demo belongs to what it links, a script to what runs it: a shell
+    # A file belongs to what it links, a script to what runs it: a shell
     # script gives a program to one of OpenGL's demos.
-    for f in $core/libexec/xscreensaver/*
+    for f in $core/{lib,libexec/xscreensaver}/*
     do
         case "$(readelf -d $f 2> /dev/null || head -n 1 $f)" in
             *'[libGL'* | *'[libEGL'* | '#!'*bash*) part=gl ;;
@@ -180,10 +177,11 @@ INSTALL() {
             *) continue ;;
         esac
         dir=${part^^}_DESTDIR
-        dir=${!dir}/sw/xscreensaver-$part/libexec/xscreensaver
-        mkdir -p $dir
+        dir=${!dir}/sw/xscreensaver-$part/${f#$core/}
+        mkdir -p ${dir%/*}
         mv $f $dir
     done
+    rmdir $core/lib
     for part in core gl pictures settings
     do
         dir=${part^^}_DESTDIR
@@ -193,7 +191,7 @@ INSTALL() {
 
 CORE_SMOKE() {
     refuses "open display" xscreensaver-command -time
-    refuses "open display" /sw/xscreensaver-core/libexec/xscreensaver/attraction
+    refuses "open display" /sw/xscreensaver-core/libexec/xscreensaver/maze
 }
 
 GL_SMOKE() {
@@ -205,7 +203,8 @@ PERL_SMOKE() {
 }
 
 PICTURES_SMOKE() {
-    refuses "open display" /sw/xscreensaver-pictures/libexec/xscreensaver/maze
+    /sw/xscreensaver-pictures/libexec/xscreensaver/webcollage-helper red 8 8 a.jpg
+    loads /sw/xscreensaver-pictures/lib/libxscreensaver-pixbuf.so
 }
 
 SETTINGS_SMOKE() {
