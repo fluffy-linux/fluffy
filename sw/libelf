@@ -13,21 +13,26 @@ VERSION=0.195
 # of them the generated files a release tarball has: configure,
 # Makefile.in and gettext's files, made with autoreconf, as upstream
 # makes its release tarball, with autoconf 2.72 and automake 1.18.1, from
-# their Fluffy branches, and gettext's autopoint; and after them a fix
-# to configure, by which libelf links zstd alone, and not bzip2 and xz
-# too, which only libdw uses): swbuild fetches
+# their Fluffy branches, and gettext's autopoint; and after them
+# libelf opens zlib and zstd by itself, when it meets a compressed
+# section): swbuild fetches
 # GitHub's tarball of the pinned commit.  The branch has no generated
 # disassembler tables: MAKE configures in maintainer mode, in which make
 # generates them with bison and flex.
 ARCHIVES=(
-    926f0a07ad8c5246301b9348ff185ddc62097ef3 https://github.com/fluffy-linux/elfutils.git#refs/heads/fluffy/elfutils-$VERSION-needs
+    1b8ba3ee38e39ed9b7b3cb49c2ba3a1c34e6a21f https://github.com/fluffy-linux/elfutils.git#refs/heads/fluffy/elfutils-$VERSION-parts
 )
 
+# libelf itself is empty: the library, and those it opens for compressed
+# sections.
 NEEDS=(
-    glibc
+    libelf-core
     zlib
     zstd
 )
+
+PARTS=(core)
+CORE_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -96,7 +101,7 @@ source drop.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/libelf \
+        --prefix=/sw/libelf-core \
         --enable-maintainer-mode \
         --disable-debuginfod \
         --enable-libdebuginfod=dummy \
@@ -116,9 +121,21 @@ fi
 
 INSTALL() {
     config_shell
-    make -C libelf install
-    install -vDm644 config/libelf.pc $DESTDIR/sw/libelf/lib/pkgconfig/libelf.pc
-    rm -v $DESTDIR/sw/libelf/lib/libelf.a
-    drop_docs $DESTDIR/sw/libelf
-    drop_debug $DESTDIR/sw/libelf
+    local core=$CORE_DESTDIR/sw/libelf-core
+    make -C libelf DESTDIR=$CORE_DESTDIR install
+    install -vDm644 config/libelf.pc $core/lib/pkgconfig/libelf.pc
+    rm -v $core/lib/libelf.a
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    loads /sw/libelf-core/lib/libelf.so.1
+}
+
+# Where the loader finds the two that libelf opens by name.
+SMOKE() {
+    loads /sw/libelf-core/lib/libelf.so.1
+    loads /sw/*/lib/libz.so.1
+    loads /sw/*/lib/libzstd.so.1
 }
