@@ -17,9 +17,24 @@ ARCHIVES=(
     eef6c2ca301c2fe84d1e1b245853625e949dc47e https://github.com/fluffy-linux/gzip.git#refs/heads/fluffy/v$VERSION
 )
 
+# gzip itself is empty: the program, and the scripts around it, by what they
+# run (gunzip and zcat are two of them: gzip -d, gzip -cd).
 NEEDS=(
+    gzip-core
+    gzip-scripts
+)
+
+PARTS=(core scripts)
+CORE_NEEDS=(glibc)
+SCRIPTS_NEEDS=(
     bash
-    glibc
+    coreutils
+    diffutils
+    grep
+    gzip-core
+    less
+    sed
+    util-linux-ncurses
 )
 
 if test -v CROSS
@@ -73,7 +88,7 @@ source drop.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/gzip
+        --prefix=/sw/gzip-core
     make -j$(nproc)
 }
 
@@ -84,7 +99,10 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/gzip
-    drop_debug $DESTDIR/sw/gzip
+    local core=$CORE_DESTDIR/sw/gzip-core scripts=$SCRIPTS_DESTDIR/sw/gzip-scripts
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $scripts/bin
+    mv $core/bin/{gunzip,gzexe,uncompress,zcat,zcmp,zdiff,zegrep,zfgrep,zforce,zgrep,zless,zmore,znew} $scripts/bin
+    drop_docs $core
+    drop_debug $core
 }
