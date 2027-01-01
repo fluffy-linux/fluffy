@@ -14,28 +14,54 @@ ARCHIVES=(
 )
 
 NEEDS=(
+    glycin-core
+    glycin-svg
+)
+
+# core: the library, and the loader for the formats that Rust code reads.
+# svg: the loader for SVG pictures.
+PARTS=(core svg)
+
+CORE_NEEDS=(
     # The sandbox.
     bubblewrap
-    cairo
     fontconfig
-    glib
+    glib-core
     glibc
     lcms2
     libgcc
-    librsvg
     libseccomp
+    # Which loader a picture is for.
+    shared-mime-info
+)
+
+SVG_NEEDS=(
+    cairo-core
+    glib-core
+    glibc
+    glycin-core
+    libgcc
+    librsvg-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    cairo-core
     coreutils
     diffutils
+    fontconfig
     gcc
     gettext
+    glib-core
+    glib-devtools
+    glibc
     gobject-introspection
     grep
+    lcms2
+    libgcc
+    librsvg-core
+    libseccomp
     linux-headers
     meson
     ninja
@@ -44,7 +70,8 @@ BUILD_NEEDS=(
     rust
     sccache
     sed
-    vala
+    shared-mime-info
+    vala-core
     # What cairo's and librsvg's .pc files name.
     xorgproto
 )
@@ -65,7 +92,7 @@ MAKE() {
         triplet=(-D triplet=$CHOST)
     fi
     meson setup build \
-        --prefix=/sw/glycin \
+        --prefix=/sw/glycin-core \
         "${triplet[@]}" \
         --buildtype=release \
         --wrap-mode=nofallback \
@@ -75,13 +102,54 @@ MAKE() {
     ninja -C build
 }
 
-# Its tests need GTK 4; gdk-pixbuf's read pictures with it.
+# Its tests need GTK 4; gdk-pixbuf's read pictures with it.  Here, that a
+# picture is read without the SVG loader there, that an SVG picture isn't
+# and why is said, and that it is with the loader.
+CHECK() {
+    config_shell
+    DESTDIR=$PWD/check meson install -C build --no-rebuild --quiet
+    local installed=$PWD/check/sw/glycin-core
+    local conf=$installed/share/glycin-loaders/2+/conf.d
+    sed -i "s|/sw/glycin-core|$installed|" $conf/*.conf
+    mv $conf/glycin-svg.conf check
+    export GLYCIN_DATA_DIR=$installed/share
+    export LD_LIBRARY_PATH=$installed/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+    thumbnail() {
+        $installed/bin/glycin-thumbnailer --input file://$PWD/$1 --output $PWD/$2 --size 16
+        # (Its status is 0 always.)
+        test -s $PWD/$2
+    }
+
+    printf 'P3 2 2 255\n255 0 0 0 255 0\n0 0 255 255 255 255\n' > check/a.ppm
+    thumbnail check/a.ppm check/a.png
+    thumbnail check/a.png check/b.png
+
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><circle r="9"/></svg>' > check/a.svg
+    if thumbnail check/a.svg check/svg.png 2> check/err
+    then
+        echo "SVG was read without its loader"
+        exit 1
+    fi
+    cat check/err
+    grep -q 'image/svg+xml' check/err
+
+    mv check/glycin-svg.conf $conf
+    thumbnail check/a.svg check/svg.png
+}
 
 INSTALL() {
     config_shell
+    local core=$CORE_DESTDIR/sw/glycin-core svg=$SVG_DESTDIR/sw/glycin-svg
     # ninja's install runs cargo again, and MAKE's environment is gone.
-    meson install -C build --no-rebuild
-    rust_notices $DESTDIR/sw/glycin
-    drop_docs $DESTDIR/sw/glycin
-    drop_debug $DESTDIR/sw/glycin
+    DESTDIR=$CORE_DESTDIR meson install -C build --no-rebuild
+    mkdir -p $svg/{libexec/glycin-loaders/2+,share/{glycin-loaders/2+/conf.d,thumbnailers}}
+    mv $core/libexec/glycin-loaders/2+/glycin-svg $svg/libexec/glycin-loaders/2+
+    mv $core/share/glycin-loaders/2+/conf.d/glycin-svg.conf $svg/share/glycin-loaders/2+/conf.d
+    mv $core/share/thumbnailers/glycin-svg.thumbnailer $svg/share/thumbnailers
+    sed -i 's|/sw/glycin-core|/sw/glycin-svg|' $svg/share/glycin-loaders/2+/conf.d/glycin-svg.conf
+    rust_notices $core
+    rust_notices $svg
+    drop_docs $core
+    drop_debug $core
+    drop_debug $svg
 }
