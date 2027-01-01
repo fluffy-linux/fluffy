@@ -14,7 +14,7 @@ VERSION=1.0
 # tarball was made with): swbuild fetches GitHub's tarball of the pinned
 # commit.
 ARCHIVES=(
-    649f621123837018207b4ca0bd1eee96c46ef143 https://github.com/fluffy-linux/gettext.git#refs/heads/fluffy/v$VERSION-parts
+    383298743f93eaeef89c983eade8cb6e657ec39d https://github.com/fluffy-linux/gettext.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 # gettext itself, empty, is its parts but spit:
@@ -27,7 +27,8 @@ ARCHIVES=(
 #   autopoint  what puts gettext into a package: autopoint, gettextize,
 #              po-fetch and the files they copy
 #   asprintf, textstyle
-#              libraries for others: C++ formatted output, styled text
+#              libraries for others: C++ formatted output, styled text, for
+#              whose colors on a terminal textstyle opens ncurses
 #   spit       translates by a language model
 # lang is its translations but English, build-only, which sw/lang sorts by
 # language into its packs.
@@ -39,6 +40,7 @@ NEEDS=(
     gettext-sh
     gettext-textstyle
     gettext-tools
+    ncurses-core
 )
 
 PARTS=(asprintf autopoint core lang msginit sh spit textstyle tools)
@@ -56,14 +58,12 @@ AUTOPOINT_NEEDS=(
     findutils-core
     grep
     sed
-    tar
+    tar-core
     xz
 )
 CORE_NEEDS=(glibc)
 LANG_NEEDS=(glibc)
 MSGINIT_NEEDS=(
-    acl
-    attr
     bash
     coreutils
     gcc-gomp
@@ -73,7 +73,6 @@ MSGINIT_NEEDS=(
     gettext-tools
     glibc
     grep
-    ncurses
     sed
 )
 SH_NEEDS=(
@@ -81,17 +80,12 @@ SH_NEEDS=(
     gettext-core
 )
 SPIT_NEEDS=(python)
-TEXTSTYLE_NEEDS=(
-    glibc
-    ncurses
-)
+TEXTSTYLE_NEEDS=(glibc)
 TOOLS_NEEDS=(
-    acl
-    attr
+    bash # runs the user's $JAVAC and $JAVA, for msgfmt --java and the like
     gcc-gomp
     gettext-textstyle
     glibc
-    ncurses
 )
 if test "$HOSTTYPE" = wasm64
 then
@@ -100,11 +94,12 @@ then
     TOOLS_NEEDS=(${TOOLS_NEEDS[@]/#gcc-gomp})
 fi
 
+# acl: by it configure sees that there are ACLs, and gnulib's tests look
+# whether they were copied; msgmerge and msginit do that by glibc.
 if test -v CROSS
 then
     BUILD_NEEDS=(
         acl
-        attr
         bash-pass1
         binutils
         bison-pass1
@@ -134,11 +129,10 @@ then
 else
     BUILD_NEEDS=(
         acl
-        attr
         bash
         binutils
         bison
-        coreutils-default
+        coreutils
         diffutils
         findutils
         gawk
@@ -146,7 +140,7 @@ else
         gettext-tools
         glibc
         gperf
-        grep-default
+        grep
         gzip
         libgcc
         libstdcpp
@@ -157,7 +151,7 @@ else
         perl
         python
         sed
-        tar
+        tar-core
         texinfo
         xz
     )
@@ -236,4 +230,53 @@ part() {
         mkdir -p $dir/$(dirname $file)
         mv $file $dir/$file
     done
+}
+
+ASPRINTF_SMOKE() {
+    loads /sw/gettext-asprintf/lib/libasprintf.so
+}
+
+AUTOPOINT_SMOKE() {
+    printf '%s\n' 'AC_INIT([a], [1])' 'AM_GNU_GETTEXT_VERSION([1.0])' 'AM_GNU_GETTEXT([external])' > configure.ac
+    autopoint
+    [[ $(< m4/gettext.m4) == *AM_GNU_GETTEXT* ]]
+}
+
+CORE_SMOKE() {
+    [[ $(ngettext file files 2) == files ]]
+    [[ $(x=hello envsubst <<< '$x') == hello ]]
+}
+
+MSGINIT_SMOKE() {
+    printf '%s\n' 'msgid ""' 'msgstr "Content-Type: text/plain; charset=UTF-8\n"' 'msgid "hello"' 'msgstr ""' > a.pot
+    msginit -l de -i a.pot -o de.po
+    [[ $(< de.po) == *'Language-Team: German <'* ]]
+}
+
+SH_SMOKE() {
+    source gettext.sh
+    x=hello
+    [[ $(eval_gettext '$x') == hello ]]
+}
+
+SPIT_SMOKE() {
+    spit --version
+}
+
+TEXTSTYLE_SMOKE() {
+    loads /sw/gettext-textstyle/lib/libtextstyle.so
+}
+
+TOOLS_SMOKE() {
+    echo 'puts (_("hello"));' > a.c
+    xgettext -k_ -o a.po a.c
+    msgfmt -o a.mo a.po
+    [[ $(TERM=xterm msgcat --color=yes a.po) == *hello* ]]
+}
+
+SMOKE() {
+    printf '%s\n' 'msgid "hello"' 'msgstr "hallo"' > de.po
+    [[ $(TERM=xterm msgcat --color=yes de.po) == *$'\e['*hallo* ]]
+    msgfmt -o a.mo de.po
+    [[ $(msgunfmt a.mo) == *hallo* ]]
 }
