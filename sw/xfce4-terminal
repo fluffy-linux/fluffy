@@ -2,51 +2,76 @@ source fluffy-build
 
 VERSION=1.2.0
 
-# Xfce's terminal, as BLFS 13.1-systemd builds it.  From Fluffy's branch:
-# upstream's tag and Fluffy's changes.
+# Xfce's terminal, as BLFS 13.1-systemd builds it: xfce4-terminal-core.
+# xfce4-terminal itself is empty: that, and encodings other than UTF-8.  From
+# Fluffy's branch: upstream's tag and Fluffy's changes.
 ARCHIVES=(
     571a2b2da1f1f51e47abed9e04528f6019798109 https://github.com/fluffy-linux/xfce4-terminal.git#refs/heads/fluffy/xfce4-terminal-$VERSION-wasm64
 )
 
 NEEDS=(
+    # its icons and its text.
+    adwaita-icon-theme
+    dejavu-fonts
+    vte-icu
+    xfce4-terminal-core
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core lang)
+
+CORE_NEEDS=(
     at-spi2-core
+    # the shell of a user who has none of their own.
+    bash
     cairo
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    pango
+    gtk3-core
     libx11
     libxfce4ui
     libxfce4util
+    pango
     pcre2
-    vte
+    vte-core
     xfconf
 )
 
+LANG_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
+    cairo
     coreutils
     diffutils
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     grep
+    gtk3-core
+    harfbuzz
     libgcc
+    libx11
+    libxfce4ui
+    libxfce4util
     linux-headers
     meson
     ninja
+    pango
+    pcre2
     pkgconf
     python
     sed
+    vte-core
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part xfce4-terminal-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -55,7 +80,7 @@ source lang.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/xfce4-terminal \
+        --prefix=/sw/xfce4-terminal-core \
         --buildtype=release \
         -D doc=false
     ninja -C build
@@ -63,8 +88,8 @@ MAKE() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    split_lang $DESTDIR/sw/xfce4-terminal/share/locale $LANG_DESTDIR/sw/xfce4-terminal-lang/share/locale
-    drop_docs $DESTDIR/sw/xfce4-terminal
-    drop_debug $DESTDIR/sw/xfce4-terminal
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    split_lang $CORE_DESTDIR/sw/xfce4-terminal-core/share/locale $LANG_DESTDIR/sw/xfce4-terminal-lang/share/locale
+    drop_docs $CORE_DESTDIR/sw/xfce4-terminal-core
+    drop_debug $CORE_DESTDIR/sw/xfce4-terminal-core
 }
