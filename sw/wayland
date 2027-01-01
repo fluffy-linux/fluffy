@@ -12,29 +12,42 @@ ARCHIVES=(
     87cc8a8728a923fc57938faa81ba0e74f34ecdc7 https://github.com/fluffy-linux/wayland.git#refs/heads/fluffy/$VERSION
 )
 
-# Each NEED says why.
+# wayland itself is empty: the libraries, and wayland-scanner, which only
+# builds use.
 NEEDS=(
-    # wayland-scanner's XML parser.
-    expat
+    wayland-core
+    wayland-scanner
+)
+
+# Each NEED says why.
+PARTS=(core scanner)
+CORE_NEEDS=(
     glibc
     # the libraries' marshalling of requests and events.
     libffi
-    # wayland-scanner's check of a protocol against its DTD (BLFS:
-    # required).
-    libxml2
+)
+SCANNER_NEEDS=(
+    # its XML parser.
+    expat
+    glibc
+    # its check of a protocol against its DTD (BLFS: required).
+    libxml2-core
 )
 
 # gawk: a test's reading of nm's output.
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
+    expat
     gawk
     gcc
+    glibc
     grep
+    libffi
     libgcc
+    libxml2-core
     linux-headers
     meson
     ninja
@@ -45,7 +58,7 @@ BUILD_NEEDS=(
 if test "$HOSTTYPE" = wasm64
 then
     # x86_64's wayland-scanner, which a cross build asks for.
-    BUILD_NEEDS+=(wayland)
+    BUILD_NEEDS+=(wayland-scanner)
 fi
 
 source config_shell.common
@@ -56,7 +69,7 @@ MAKE() {
     mkdir -p build
     cd build
     meson setup .. \
-        --prefix=/sw/wayland \
+        --prefix=/sw/wayland-core \
         --buildtype=release \
         -D documentation=false
     ninja
@@ -77,7 +90,17 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/wayland
-    drop_debug $DESTDIR/sw/wayland
+    local core=$CORE_DESTDIR/sw/wayland-core scanner=$SCANNER_DESTDIR/sw/wayland-scanner
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $scanner/lib/pkgconfig
+    mv $core/{bin,share} $scanner
+    mv $core/lib/pkgconfig/wayland-scanner.pc $scanner/lib/pkgconfig
+    # (Where the program and wayland.xml are now.)
+    sed -i 's|^prefix=/sw/wayland-core$|prefix=/sw/wayland-scanner|' $scanner/lib/pkgconfig/wayland-scanner.pc
+    sed -i 's|^datarootdir=.*|datarootdir=/sw/wayland-scanner/share|' $core/lib/pkgconfig/wayland-{client,server}.pc
+    grep -q '^prefix=/sw/wayland-scanner$' $scanner/lib/pkgconfig/wayland-scanner.pc
+    drop_docs $core
+    drop_debug $core
+    drop_docs $scanner
+    drop_debug $scanner
 }
