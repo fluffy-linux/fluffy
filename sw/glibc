@@ -22,7 +22,7 @@ TZDATA_VERSION=2026c
 # tarball's; the tarball's leapseconds is generated, and INSTALL makes
 # it as the release's Makefile does.
 ARCHIVES=(
-    ca8c33f9b5da838f95f3068d5a32cac9f032f73a https://github.com/fluffy-linux/glibc.git#refs/heads/fluffy/glibc-$VERSION-wasm64
+    1fb5e127353d00d3fd1374b9c028f9fed89fdd3d https://github.com/fluffy-linux/glibc.git#refs/heads/fluffy/$VERSION-parts
     71f28b9ab3b67c0f9466803f6151812d4fc8e357 https://github.com/fluffy-linux/tz.git#refs/heads/fluffy/$TZDATA_VERSION
     0d0ebdf6c6a81658e352a96e703815779105a3489a52bc3c74746e07d368dda0 file://glibc.passwd
     b2b74131611f9116dfbae38c97575816812fe6273ccf795582bb12a5c21e2fea file://glibc.group
@@ -30,18 +30,9 @@ ARCHIVES=(
     39f82ee81fc29be4a2b5644ade0c9a810076c25591367a25fb26650c5f4f7b68 file://glibc.config.site
 )
 
-if test -v CROSS
-then
-    NEEDS=(
-        bash-pass1
-        libgcc
-    )
-else
-    NEEDS=(
-        bash
-        libgcc
-    )
-fi
+# (Nothing of bash's: its five scripts are the part scripts, and programs that
+# call system(), popen() or wordexp() need the part shell.)
+NEEDS=(libgcc)
 
 # gettext (-pass1): msgfmt, which makes glibc's own catalogs (po/*.mo,
 # libc.mo); without it the po install makes their directories and
@@ -108,7 +99,26 @@ fi
 # localedef finds the sources in every /sw/*/share/i18n (the branch's
 # default search lists; I18NPATH is looked in first), and reads the
 # charmaps, which glibc installs gzipped, through gzip (posix_spawnp).
-PARTS=(locales i18n)
+# scripts: ldd, mtrace, sotruss, tzselect and xtrace, which are bash's, and
+# what they run (perl: mtrace, which addr2line of binutils serves too).  The
+# package itself keeps its name, not glibc-core: every program has
+# /sw/glibc/lib/ld-linux-x86-64.so.2 in it by that name.
+# shell: libglibc-shell.so.1, with system, popen and wordexp, which run bash.
+# The linker makes it a library that a program needs, by its name in libc.so,
+# if the program calls one of them: so the program's package NEEDS glibc-shell,
+# as with any library, and what links programs (gcc) NEEDS it too.  (A
+# program linked elsewhere finds them in libc.so.6, and has to have bash.)
+# default: all that glibc has for who runs programs.
+if test -v CROSS
+then
+    SCRIPTS_NEEDS=(bash-pass1 binutils-pass2 coreutils-pass1 gawk-pass1 glibc perl-pass1 sed-pass1)
+    SHELL_NEEDS=(bash-pass1 glibc)
+else
+    SCRIPTS_NEEDS=(bash binutils coreutils gawk glibc perl sed)
+    SHELL_NEEDS=(bash glibc)
+fi
+PARTS=(locales i18n scripts shell default)
+DEFAULT_NEEDS=(glibc glibc-scripts glibc-shell)
 LOCALES_NEEDS=(glibc)
 I18N_NEEDS=(glibc gzip)
 
@@ -127,6 +137,7 @@ rootsbindir=/sw/glibc/bin
 sbindir=/sw/glibc/bin
 user-defined-trusted-dirs=/sw/*/lib
 localtime-file=/etc/localtime
+glibc-shell-libdir=/sw/glibc-shell/lib
 EOF
 
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ../configure \
@@ -279,6 +290,16 @@ INSTALL() {
     # The sources, into glibc-i18n (PARTS, above).
     mkdir -p $I18N_DESTDIR/sw/glibc-i18n/share
     mv $DESTDIR/sw/glibc/share/i18n $I18N_DESTDIR/sw/glibc-i18n/share
+    mkdir -p $SCRIPTS_DESTDIR/sw/glibc-scripts/bin
+    mv $DESTDIR/sw/glibc/bin/{ldd,mtrace,sotruss,tzselect,xtrace} $SCRIPTS_DESTDIR/sw/glibc-scripts/bin/
+    mkdir -p $SHELL_DESTDIR/sw/glibc-shell/lib
+    mv $DESTDIR/sw/glibc/lib/libglibc-shell.so.1 $SHELL_DESTDIR/sw/glibc-shell/lib/
+    # No other script stays, or it would want bash.
+    if grep -rlI '^#!' $DESTDIR/sw/glibc/bin $DESTDIR/sw/glibc/libexec
+    then
+        echo "glibc: scripts (above) that belong in glibc-scripts" >&2
+        return 1
+    fi
 
     mkdir -p $DESTDIR/sw/glibc/etc
     install -m 644 ../../glibc.passwd $DESTDIR/sw/glibc/etc/passwd
@@ -309,4 +330,42 @@ INSTALL() {
     unset ZONEINFO
     drop_docs $DESTDIR/sw/glibc
     drop_debug $DESTDIR/sw/glibc
+    drop_debug $SHELL_DESTDIR/sw/glibc-shell
+}
+
+# The package alone: its programs run with no shell, and a program that needs
+# glibc-shell hears its name.
+SMOKE() {
+    [[ "$(getent passwd root)" == root:* ]]
+    printf 'caf\xe9' > latin1
+    [[ "$(iconv -f ISO-8859-1 -t UTF-8 latin1)" == $'caf\u00e9' ]]
+    [[ "$(LD_PRELOAD=libglibc-shell.so.1 getconf PATH 2>&1)" == *'cannot open shared object file'* ]]
+}
+
+I18N_SMOKE() {
+    localedef -i de_DE -f ISO-8859-15 ./de_DE
+    [[ "$(LOCPATH=$PWD LC_ALL=de_DE locale day)" == Sonntag* ]]
+}
+
+LOCALES_SMOKE() {
+    [[ "$(LC_ALL=de_DE.UTF-8 locale day)" == Sonntag* ]]
+}
+
+# (Not xtrace: it opens an xterm.)
+SCRIPTS_SMOKE() {
+    [[ "$(ldd /sw/glibc/bin/locale)" == *'libc.so.6 => '* ]]
+    printf '= Start\n@ ./x:[0x1] + 0x55 0x10\n= End\n' > trace
+    refuses 'Memory not freed' mtrace trace
+    [[ "$(sotruss /sw/glibc/bin/getconf PATH 2>&1)" == *confstr* ]]
+}
+
+# It is found by its name, and libc.so.6 has all that it calls.
+SHELL_SMOKE() {
+    [[ "$(LD_PRELOAD=libglibc-shell.so.1 LD_TRACE_LOADED_OBJECTS=1 getconf)" == */sw/glibc-shell/lib/libglibc-shell.so.1* ]]
+    loads /sw/glibc-shell/lib/libglibc-shell.so.1
+}
+
+DEFAULT_SMOKE() {
+    [[ "$(ldd /sw/glibc/bin/locale)" == *'libc.so.6 => '* ]]
+    loads /sw/glibc-shell/lib/libglibc-shell.so.1
 }
