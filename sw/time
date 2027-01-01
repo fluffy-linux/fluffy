@@ -3,18 +3,13 @@ source fluffy-build
 VERSION=1.10
 
 # How long a program took, and with how much memory.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    4205ec7db08ed0f5919f8e166e9db07bed88c9b5 https://github.com/fluffy-linux/time.git#refs/heads/fluffy/v$VERSION
+    414a158dfb46f82f7fe5cb119f86c4879ae88736 https://github.com/fluffy-linux/time.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-NEEDS=(
-    glibc
-)
+NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -22,13 +17,12 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
     make
-    pkgconf
     sed
-    texinfo
 )
 
 source config_shell.common
@@ -36,8 +30,9 @@ source drop.common
 
 MAKE() {
     config_shell
-    $CONFIG_SHELL ./configure \
-        --prefix=/sw/time
+    # (Its manual isn't made: that wants makeinfo, and no documentation is
+    # packaged.)
+    $CONFIG_SHELL ./configure --prefix=/sw/time MAKEINFO=true
     make -j$(nproc)
 }
 
@@ -51,5 +46,8 @@ INSTALL() {
     make install
     drop_docs $DESTDIR/sw/time
     drop_debug $DESTDIR/sw/time
-    drop_la $DESTDIR/sw/time
+}
+
+SMOKE() {
+    [[ $(/sw/time/bin/time -f 'status %x' /sw/time/bin/time --version 2>&1) == *'status 0' ]]
 }
