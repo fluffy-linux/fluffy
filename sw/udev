@@ -17,42 +17,45 @@ VERSION=261.2
 # for udev alone: the rule that runs systemd-sysctl commented out,
 # network link files read from udev/network).
 ARCHIVES=(
-    11aace42fa23dc044a1d9285276769aa7d4f5480 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-wasm64
+    8adbc0ed7e0910e631c72f532a2763b189253383 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-parts-journald
     060b7bb710021c239fd03775d5b508417aa21c377aff254641d643ca1bd20e81 file://udev.group
     b5d204ef92d1caeed20d75b300693b6ae0afd990c56cc913039273a4460885bc file://udev.nitro-udevd
     e8401f244238e2feaf355ed1a216755e897ae3454fd13bade0bf80c93e034263 file://udev.nitro-coldplug
 )
 
-# udev NEEDS util-linux (libblkid, for its blkid builtin) and util-linux
-# NEEDS udev (libudev, for lsblk and findmnt): in a cross build, udev
-# NEEDS (and builds with) util-linux-pass1, so the two don't loop;
-# natively, the final util-linux, as a native build mounts the last
-# worlds' images (NOTES, "Native builds and dependency cycles").  wasm64
-# has no last world's to take, and does as a cross build.
-if test -v CROSS || test "$HOSTTYPE" = wasm64
-then
-    NEEDS=(
-        acl
-        glibc
-        kmod
-        libcap
-        libxcrypt
-        openssl
-        util-linux-pass1
-    )
-else
-    NEEDS=(
-        acl
-        bash
-        glibc
-        kmod
-        libcap
-        libxcrypt
-        openssl
-        util-linux
-    )
-fi
+# udev itself is empty: the library, the daemon, and kmod, whose libkmod the
+# daemon opens when it is there, to load the modules of the devices found (a
+# machine whose kernel has all it needs built in does without).  Of the others
+# that it opens, by its .note.dlopen notes, the daemon NEEDS libblkid, by which
+# a disk has its label's and its UUID's name in /dev/disk, and libmount, both
+# util-linux's; and nothing here NEEDS libacl, which gives devices to the user
+# at the seat that logind says is active: Fluffy has no logind.
+#   core      libudev: all that a program links with to list devices and wait
+#             for new ones
+#   daemon    udevd and udevadm, the rules, their helpers, the hardware
+#             database, and nitro's services
+NEEDS=(
+    kmod
+    udev-core
+    udev-daemon
+)
 
+PARTS=(core daemon)
+
+CORE_NEEDS=(glibc)
+
+DAEMON_NEEDS=(
+    bash
+    coreutils
+    glibc
+    util-linux-core
+)
+
+# udev builds with util-linux's libblkid, and util-linux with udev's libudev
+# (for lsblk and findmnt): in a cross build udev builds with util-linux-pass1,
+# so the two don't loop; natively, with the final util-linux, as a native
+# build mounts the last worlds' images (NOTES, "Native builds and dependency
+# cycles").  wasm64 has no last world's to take, and does as a cross build.
 if test -v CROSS || test "$HOSTTYPE" = wasm64
 then
     BUILD_NEEDS=(
@@ -69,14 +72,11 @@ then
         grep
         jinja2
         kmod
-        libcap
         libgcc
-        libxcrypt
         linux-headers
         markupsafe
         meson
         ninja
-        openssl
         pkgconf
         python
         sed
@@ -97,18 +97,15 @@ else
         grep
         jinja2
         kmod
-        libcap
         libgcc
-        libxcrypt
         linux-headers
         markupsafe
         meson
         ninja
-        openssl
         pkgconf
         python
         sed
-        util-linux
+        util-linux-core
     )
 fi
 
@@ -133,11 +130,11 @@ MAKE() {
     # (vendor-pkg-prefix), and the nobody group's name.  The rest of the
     # systemd package's (paths of programs, the kernel modules' directory
     # and so on) are for programs udev doesn't build.  The libraries
-    # udevadm loads (dlopen) are named, as the systemd package names them:
-    # acl, blkid, kmod and libmount for its builtins, and libcrypto and
-    # libcrypt for code it shares with systemd.
+    # udevadm loads (dlopen) are named: acl, blkid, kmod and libmount.  Not
+    # libcrypto and libcrypt: nothing udev does gets to the code, shared with
+    # systemd, that calls them.
     meson setup .. \
-        --prefix=/sw/udev \
+        --prefix=/sw/udev-daemon \
         --buildtype=release \
         -Dmode=release \
         -Ddev-kvm-mode=0660 \
@@ -147,9 +144,9 @@ MAKE() {
         -Dacl=enabled \
         -Dblkid=enabled \
         -Dkmod=enabled \
-        -Dlibcrypt=enabled \
+        -Dlibcrypt=disabled \
         -Dlibmount=enabled \
-        -Dopenssl=enabled \
+        -Dopenssl=disabled \
         -Dman=disabled \
         -Dnobody-group=nogroup \
         -Dsplit-bin=false \
@@ -164,6 +161,15 @@ MAKE() {
         $(ninja -n | grep -Eo '(src/(lib)?udev|rules.d|hwdb.d)/[^ ]*') \
         libudev \
         $(udev_helpers)
+}
+
+# What udevadm opens when it needs it, by its notes: what udev NEEDS, and what
+# it does without.
+check_opened() {
+    local opened
+    opened=$(grep -aoE '"soname":\["[^]]*' build/udevadm | grep -oE 'lib[^"]*' | sort -u | tr '\n' ' ')
+    echo "udevadm opens: $opened"
+    test "$opened" = "libacl.so.1 libblkid.so.1 libkmod.so.2 libmount.so.1 "
 }
 
 # The unit tests of udev's own code, and of Fluffy's commits that udev
@@ -189,30 +195,36 @@ CHECK() {
         test-glob-util
         test-path-util
     )
+    if test "$HOSTTYPE" != wasm64 # (whose programs have no notes)
+    then
+        check_opened
+    fi
     ninja -C build "${tests[@]}"
     meson test -C build --no-rebuild --print-errorlogs "${tests[@]}"
 }
 
-# LFS's install list, under /sw/udev: udevd beside udevadm in bin (Fluffy
-# has no sbin), the hardware database built into the image (LFS makes
-# /etc/udev/hwdb.bin; /etc is the administrator's), and udev.conf as the
-# package's default (read before /etc's).  Not LFS's: no README files
-# (no documentation), no empty /etc/udev directories, and not LFS's
-# udev-lfs rules, which serve its bootscripts.
+# LFS's install list, libudev in the core and the rest in the daemon:
+# udevd beside udevadm in bin (Fluffy has no sbin), the hardware database
+# built into the image (LFS makes /etc/udev/hwdb.bin; /etc is the
+# administrator's), and udev.conf as the package's default (read before
+# /etc's).  Not LFS's: no README files (no documentation), no empty /etc/udev
+# directories, and not LFS's udev-lfs rules, which serve its bootscripts.
 INSTALL() {
     config_shell
     cd build
-    local d=$DESTDIR/sw/udev
+    local core=$CORE_DESTDIR/sw/udev-core d=$DAEMON_DESTDIR/sw/udev-daemon
 
-    install -vdm755 $d/{bin,include,etc/udev} \
-        $d/lib/{pkgconfig,udev/{hwdb.d,rules.d,network}} $d/share/pkgconfig
+    install -vdm755 $core/{include,lib/pkgconfig,share/pkgconfig} \
+        $d/{bin,etc/udev} $d/lib/udev/{hwdb.d,rules.d,network}
     install -vm755 udevadm                         $d/bin/
     install -vm755 systemd-hwdb                    $d/bin/udev-hwdb
     ln      -svfn  udevadm                         $d/bin/udevd
-    cp      -av    libudev.so{,*[0-9]}             $d/lib/
-    install -vm644 ../src/libudev/libudev.h        $d/include/
-    install -vm644 src/libudev/*.pc                $d/lib/pkgconfig/
-    install -vm644 src/udev/*.pc                   $d/share/pkgconfig/
+    cp      -av    libudev.so{,*[0-9]}             $core/lib/
+    install -vm644 ../src/libudev/libudev.h        $core/include/
+    install -vm644 src/libudev/*.pc                $core/lib/pkgconfig/
+    install -vm644 src/udev/*.pc                   $core/share/pkgconfig/
+    # (The build has one prefix, the daemon's.)
+    sed -i 's,/sw/udev-daemon,/sw/udev-core,' $core/lib/pkgconfig/libudev.pc
     install -vm644 ../src/udev/udev.conf           $d/etc/udev/
     install -vm644 rules.d/*                       $d/lib/udev/rules.d/
     install -vm644 $(find ../rules.d/*.rules \
@@ -225,11 +237,11 @@ INSTALL() {
     # it can't read (--strict ends with an error), and only warns about a line
     # that it doesn't understand.  Then it is asked for one entry each of
     # three sources: USB's names, PCI's, and the keys of keyboards.
-    ./systemd-hwdb --strict --usr --root=$DESTDIR update 2>&1 | tee hwdb.log
+    ./systemd-hwdb --strict --usr --root=$DAEMON_DESTDIR update 2>&1 | tee hwdb.log
     test ! -s hwdb.log
-    ./systemd-hwdb --root=$DESTDIR query usb:v046D | grep Logitech
-    ./systemd-hwdb --root=$DESTDIR query pci:v00008086 | grep Intel
-    ./systemd-hwdb --root=$DESTDIR query evdev:atkbd:dmi:bvn:bvr:bd:svnDell:pn: | grep playpause
+    ./systemd-hwdb --root=$DAEMON_DESTDIR query usb:v046D | grep Logitech
+    ./systemd-hwdb --root=$DAEMON_DESTDIR query pci:v00008086 | grep Intel
+    ./systemd-hwdb --root=$DAEMON_DESTDIR query evdev:atkbd:dmi:bvn:bvr:bd:svnDell:pn: | grep playpause
 
     # The groups of LFS's /etc/group that device nodes are given (udev's
     # rules name most), with the IDs the systemd package gave them.
@@ -243,4 +255,19 @@ INSTALL() {
     install -Dm0755 ../../udev.nitro-coldplug $d/etc/nitro/udev-coldplug/setup
     drop_docs $d
     drop_debug $d
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    loads /sw/udev-core/lib/libudev.so.1
+}
+
+DAEMON_SMOKE() {
+    udevadm verify
+    [[ $(udev-hwdb query usb:v046D) == *Logitech* ]]
+}
+
+SMOKE() {
+    udevadm verify
+    loads /sw/*/lib/lib{blkid.so.1,kmod.so.2,mount.so.1}
 }
