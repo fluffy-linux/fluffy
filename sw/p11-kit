@@ -13,9 +13,10 @@ ARCHIVES=(
     6d56219d6cd640f3629fb621b01068d7e768efc6 https://github.com/fluffy-linux/pkcs11-json.git pkcs11-json
 )
 
-# p11-kit itself is empty: the library, the programs, and the trusted
-# certificates.
+# p11-kit itself is empty: the library, the programs, the module with the
+# certificates to trust, and the certificates (BLFS recommends them).
 NEEDS=(
+    ca-certificates
     p11-kit-core
     p11-kit-tools
     p11-kit-trust
@@ -159,4 +160,25 @@ INSTALL() {
     drop_debug $tools
     drop_debug $trust
     drop_la $core
+}
+
+CORE_SMOKE() {
+    loads /sw/p11-kit-core/lib/libp11-kit.so.0 /sw/p11-kit-core/lib/pkcs11/p11-kit-client.so
+}
+
+TOOLS_SMOKE() {
+    [[ -z $(p11-kit list-modules) ]]
+    refuses "couldn't run trust tool" p11-kit extract
+}
+
+TRUST_SMOKE() {
+    loads /sw/p11-kit-trust/lib/pkcs11/p11-kit-trust.so
+    trust list
+}
+
+# The certificates of ca-certificates.
+SMOKE() {
+    p11-kit extract --format=pem-bundle --filter=ca-anchors anchors.pem
+    [[ $(< anchors.pem) == *"BEGIN CERTIFICATE"* ]]
+    [[ $(trust list) == *"type: certificate"* ]]
 }
