@@ -85,8 +85,27 @@ MAKE() {
     make -j$(nproc)
 }
 
+# The library with no roots but those it is given: a key and a certificate
+# made, which verifies against itself, and not against the roots that it
+# trusts by default, if there are any.
+check_core() {
+    local t=$PWD/check-core
+    mkdir -p $t
+    printf '%s\n' "cn = localhost" ca cert_signing_key > $t/template
+    src/certtool --generate-privkey --key-type ed25519 --outfile $t/key
+    src/certtool --generate-self-signed --load-privkey $t/key --template $t/template --outfile $t/certificate
+    src/certtool --verify --load-ca-certificate $t/certificate --infile $t/certificate
+    if src/certtool --verify --infile $t/certificate > $t/log
+    then
+        echo "a certificate that nobody vouches for was trusted"
+        exit 1
+    fi
+    grep "The certificate issuer is unknown" $t/log
+}
+
 CHECK() {
     config_shell
+    check_core
     make -j$(nproc) check
 }
 
