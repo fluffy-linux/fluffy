@@ -17,14 +17,23 @@ VERSION=1.35
 # commit.  The translations are the Translation Project's files, merged
 # as the release's make dist did.
 ARCHIVES=(
-    2df89f0cc3bd8853f56e750eccf11f1d5e52d99f https://github.com/fluffy-linux/tar.git#refs/heads/fluffy/v$VERSION
+    4d739bbb7b8925c8ba45692839ff6f0bedc98f2b https://github.com/fluffy-linux/tar.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# tar itself is empty: tar-core, and libacl, which tar opens for --acls.
 NEEDS=(
     acl
+    tar-core
+)
+
+PARTS=(core lang)
+CORE_NEEDS=(
     bash # runs gzip and the like, and the user's own commands
     glibc
 )
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -34,14 +43,15 @@ then
         binutils
         bison
         bzip2
-        coreutils-default
+        coreutils
+        coreutils-checksum
         diffutils
         findutils
         gawk
         gcc
         gettext-tools
         glibc
-        grep-default
+        grep
         gzip
         libgcc
         linux-headers
@@ -57,18 +67,20 @@ then
 else
     BUILD_NEEDS=(
         acl
+        attr
         bash
         binutils
         bison
         bzip2
-        coreutils-default
+        coreutils
+        coreutils-checksum
         diffutils
         findutils
         gawk
         gcc
         gettext-tools
         glibc
-        grep-default
+        grep
         gzip
         libgcc
         linux-headers
@@ -76,17 +88,12 @@ else
         patch
         perl
         sed
-        tar
+        tar-core
         texinfo
         xz
         zstd
     )
 fi
-
-# Its translations but English, in the build-only part tar-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 # gettext gives the build xgettext, msgmerge and msgfmt; bison writes
 # gnulib's parse-datetime.c, which the release tarball ships made.
@@ -97,7 +104,7 @@ source lang.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site FORCE_UNSAFE_CONFIGURE=1 $CONFIG_SHELL ./configure \
-        --prefix=/sw/tar
+        --prefix=/sw/tar-core
     # The translations as make dist merges them with tar.pot.
     make -j$(nproc) -C po update-po
     make -j$(nproc)
@@ -119,8 +126,21 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/tar/share/locale $LANG_DESTDIR/sw/tar-lang/share/locale
-    drop_docs $DESTDIR/sw/tar
-    drop_debug $DESTDIR/sw/tar
+    make install DESTDIR=$CORE_DESTDIR
+    split_lang $CORE_DESTDIR/sw/tar-core/share/locale $LANG_DESTDIR/sw/tar-lang/share/locale
+    drop_docs $CORE_DESTDIR/sw/tar-core
+    drop_debug $CORE_DESTDIR/sw/tar-core
+}
+
+CORE_SMOKE() {
+    echo hello > f
+    tar -cf a.tar f
+    [[ $(tar -xOf a.tar) == hello ]]
+    refuses 'is not available' tar --acls -cf b.tar f
+}
+
+SMOKE() {
+    echo hello > f
+    tar --acls -cf a.tar f
+    [[ $(tar --acls -xOf a.tar) == hello ]]
 }
