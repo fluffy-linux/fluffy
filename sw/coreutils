@@ -17,38 +17,29 @@ VERSION=9.11
 # own, where TP's no longer give them), merged as the release's make
 # dist did.
 ARCHIVES=(
-    b4b9c0d197d226edbfe8a774977532fe8eddf6b2 https://github.com/fluffy-linux/coreutils.git#refs/heads/fluffy/v$VERSION-parts
+    56e712204c0d142d0f225eb28bfb2b1d808d19cc https://github.com/fluffy-linux/coreutils.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-# The programs that alone want a library are parts:
-#   bignum    those that calculate with big numbers by GMP (expr does it
-#             itself: every configure script wants it)
-#   checksum  those that hash by OpenSSL (b2sum and sum do it themselves)
-# coreutils-default, empty, is all of them, and what two programs of
+# The programs that hash by OpenSSL are the part checksum (b2sum and sum do
+# it themselves).  coreutils-default, empty, has it, and what programs of
 # coreutils want for one option each: sort -R opens libcrypto, and split
-# --filter runs a shell if SHELL names none.
+# --filter, as chroot without a command, runs /sw/bash/bin/sh if SHELL names
+# no shell.
 NEEDS=(
-    acl
     attr
     glibc
-    libcap
 )
 
-PARTS=(bignum checksum default lang)
-BIGNUM_NEEDS=(
-    glibc
-    gmp
-)
+PARTS=(checksum default lang)
 CHECKSUM_NEEDS=(
     glibc
-    openssl
+    openssl-core
 )
 DEFAULT_NEEDS=(
     bash
     coreutils
-    coreutils-bignum
     coreutils-checksum
-    openssl
+    openssl-core
 )
 # Its translations but English, build-only, which sw/lang sorts by language
 # into its packs.
@@ -70,11 +61,9 @@ then
         gcc
         gettext-tools
         glibc
-        gmp
         gperf
-        grep-default
+        grep
         gzip-pass1
-        libcap
         libgcc
         linux-headers
         m4
@@ -96,18 +85,16 @@ else
         binutils
         bison
         bzip2
-        coreutils-default
+        coreutils
         diffutils
         findutils
         gawk
         gcc
         gettext-tools
         glibc
-        gmp
         gperf
-        grep-default
+        grep
         gzip
-        libcap
         libgcc
         linux-headers
         m4
@@ -117,7 +104,7 @@ else
         perl
         python
         sed
-        tar
+        tar-core
         texinfo
         xz
     )
@@ -129,48 +116,23 @@ source config_shell.common
 source drop.common
 source lang.common
 
-BIGNUM=(basenc factor)
 CHECKSUM=(cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum)
 
+# --without-libgmp: expr, factor and basenc have GMP's own small replacement
+# in them, mini-gmp.  Every configure script runs expr, and big numbers, where
+# mini-gmp is the slower one, are rare.
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/coreutils
+        --prefix=/sw/coreutils \
+        --without-libgmp
     # The translations as make dist merges them with coreutils.pot.
     make -j$(nproc) -C po update-po
     make -j$(nproc)
 }
 
-# Of coreutils' own programs none links a part's library, and sort without
-# libcrypto (one that can't be opened, before the real one) sorts, and says
-# what sort -R lacks.
-check_core() {
-    local program part parts=" ${BIGNUM[*]} ${CHECKSUM[*]} " dir=$PWD/check-core
-    for program in $(make -s -f Makefile -f - programs <<< 'programs:; @echo $(bin_PROGRAMS)')
-    do
-        part=${program#src/}
-        if test "${parts/ $part /}" == "$parts" &&
-            readelf -d $program | grep -E 'NEEDED.*lib(gmp|crypto)'
-        then
-            echo "$program is in no part"
-            exit 1
-        fi
-    done
-
-    mkdir $dir
-    : > $dir/$(sed -n 's/^#define LIBCRYPTO_SONAME "\(.*\)"/\1/p' lib/config.h)
-    test "$(printf 'b\na\n' | LD_LIBRARY_PATH=$dir src/sort)" == $'a\nb'
-    if LD_LIBRARY_PATH=$dir src/sort -R /dev/null 2> $dir/err
-    then
-        echo "sort -R worked without libcrypto"
-        exit 1
-    fi
-    grep "libcrypto" $dir/err
-}
-
 CHECK() {
     config_shell
-    check_core
     make -j$(nproc) RUN_EXPENSIVE_TESTS=yes check < /dev/null
 }
 if test "$HOSTTYPE" = wasm64
@@ -185,7 +147,30 @@ INSTALL() {
     drop_docs $DESTDIR/sw/coreutils
     drop_debug $DESTDIR/sw/coreutils
     drop_la $DESTDIR/sw/coreutils
-    mkdir $BIGNUM_DESTDIR/sw/coreutils-bignum/bin $CHECKSUM_DESTDIR/sw/coreutils-checksum/bin
-    mv ${BIGNUM[@]/#/$DESTDIR/sw/coreutils/bin/} $BIGNUM_DESTDIR/sw/coreutils-bignum/bin
+    mkdir $CHECKSUM_DESTDIR/sw/coreutils-checksum/bin
     mv ${CHECKSUM[@]/#/$DESTDIR/sw/coreutils/bin/} $CHECKSUM_DESTDIR/sw/coreutils-checksum/bin
+}
+
+SMOKE() {
+    echo hello > a
+    cp -p a b
+    [[ $(cat b) == hello ]]
+    install -m 0600 a c
+    [[ $(stat -c %a c) == 600 ]]
+    [[ $(expr 99999999999999999999 + 1) == 100000000000000000000 ]]
+    [[ $(printf 'b\na\n' | sort) == $'a\nb' ]]
+    [[ $(factor 680564733841876926926749214863536423014) == *": 2 340282366920938463463374607431768211507" ]]
+    refuses libcrypto sort -R a
+}
+
+CHECKSUM_SMOKE() {
+    [[ $(sha256sum <<< hello) == 5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03* ]]
+}
+
+DEFAULT_SMOKE() {
+    echo hello > a
+    [[ $(sort -R a) == hello ]]
+    split --filter='cat > $FILE' a
+    [[ $(< xaa) == hello ]]
+    [[ $(md5sum < a) == b1946ac92492d2347c6235b4d2611184* ]]
 }
