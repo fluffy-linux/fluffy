@@ -3,21 +3,38 @@ source fluffy-build
 VERSION=1.6.0
 
 # WebP pictures, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
     a4baeae0aad2457a78626464ea6cbf79cb6f14b7 https://github.com/fluffy-linux/libwebp.git#refs/heads/fluffy/v$VERSION
 )
 
+# libwebp itself is empty: what BLFS has by default.  The libraries, and the
+# programs that read nothing but WebP, are libwebp-core; cwebp, dwebp and
+# img2webp, which turn pictures of other formats into WebP and back, are
+# libwebp-tools; gif2webp is libwebp-gif.
 NEEDS=(
+    libwebp-core
+    libwebp-tools
+)
+
+PARTS=(core gif tools)
+
+CORE_NEEDS=(glibc)
+
+GIF_NEEDS=(
+    giflib
+    glibc
+    libwebp-core
+)
+
+TOOLS_NEEDS=(
     glibc
     libjpeg-turbo
-    libpng
-    tiff
+    libpng-core
+    libwebp-core
+    tiff-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -25,12 +42,18 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    giflib
+    glibc
     grep
     libgcc
+    libjpeg-turbo
+    libpng
     linux-headers
     make
     pkgconf
     sed
+    tiff
+    zlib
 )
 
 source config_shell.common
@@ -39,13 +62,14 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/libwebp \
+        --prefix=/sw/libwebp-core \
         --enable-libwebpmux \
         --enable-libwebpdemux \
         --enable-libwebpdecoder \
         --enable-libwebpextras \
         --enable-swap-16bit-csp \
-        --disable-static
+        --disable-static \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
@@ -56,8 +80,38 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/libwebp
-    drop_debug $DESTDIR/sw/libwebp
-    drop_la $DESTDIR/sw/libwebp
+    local core=$CORE_DESTDIR/sw/libwebp-core gif=$GIF_DESTDIR/sw/libwebp-gif tools=$TOOLS_DESTDIR/sw/libwebp-tools dir
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p {$gif,$tools}/bin
+    mv $core/bin/gif2webp $gif/bin
+    mv $core/bin/{cwebp,dwebp,img2webp} $tools/bin
+    drop_docs $core
+    drop_la $core
+    for dir in $core $gif $tools
+    do
+        drop_debug $dir
+    done
+}
+
+# (Its programs read WebP alone, and there is no picture to read.)
+CORE_SMOKE() {
+    loads /sw/libwebp-core/lib/{libwebp,libwebpdecoder,libwebpdemux,libwebpmux}.so
+}
+
+GIF_SMOKE() {
+    printf 'GIF89a\1\0\1\0\200\0\0\377\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;' > a.gif
+    gif2webp a.gif -o a.webp
+}
+
+TOOLS_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    cwebp a.ppm -o a.webp
+    dwebp a.webp -o a.png
+    cwebp a.png -o b.webp
+}
+
+SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    cwebp a.ppm -o a.webp
+    webpinfo a.webp
 }
