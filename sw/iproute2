@@ -54,32 +54,8 @@ MAKE() {
         NETNS_RUN_DIR=/run/netns
 }
 
-# libelf is asked for when an object file is to be read, and not before.
-check_core() (
-    local t=$PWD/check-core
-    mkdir -p $t/none
-    : > $t/none/libelf.so.1
-    export LD_LIBRARY_PATH=$t/none
-    ip/ip -br link | grep '^lo '
-    if ip/ip link set lo xdp obj $t/none/libelf.so.1 2> $t/err
-    then
-        exit 1
-    fi
-    grep "Cannot read BPF object files: .*libelf.so.1" $t/err
-    LD_LIBRARY_PATH=
-    if ip/ip link set lo xdp obj $t/none/libelf.so.1 2> $t/err
-    then
-        exit 1
-    fi
-    if grep "Cannot read" $t/err
-    then
-        exit 1
-    fi
-)
-
 CHECK() {
     config_shell
-    check_core
     make -j$(nproc) check-unit
 }
 
@@ -99,4 +75,19 @@ INSTALL() {
     # packaged: the system's iproute2 needs no python (user, 2026-12-12:
     # "Drop them"), and ip route shows the same routes.
     rm $CORE_DESTDIR/sw/iproute2-core/bin/routel
+}
+
+CORE_SMOKE() {
+    [[ "$(ip -br link)" == "lo "* ]]
+    echo "not BPF" > a
+    # (Its status is 255, which refuses takes for a crash.)
+    [[ "$(ip link set lo xdp obj a 2>&1 || true)" == *"Cannot read BPF object files: libelf.so.1"* ]]
+}
+
+SMOKE() {
+    echo "not BPF" > a
+    local said
+    said="$(ip link set lo xdp obj a 2>&1 || true)"
+    [[ "$said" == *"Cannot initialize ELF context"* ]]
+    [[ "$said" != *"Cannot read"* ]]
 }
