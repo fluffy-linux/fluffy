@@ -10,28 +10,71 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    cairo
+    # Fonts with Graphite's tables: harfbuzz-core opens it.
+    graphite
+    pango-core
+    pango-tools
+    pango-xft
+)
+
+# xft: libpangoxft, which draws with Xft; GTK uses cairo.
+# tools: pango-view, pango-list and pango-segmentation.
+PARTS=(core tools xft)
+
+CORE_NEEDS=(
+    cairo-core
     fontconfig
     freetype
     fribidi
-    glib
+    glib-core
     glibc
-    harfbuzz
+    harfbuzz-core
+)
+
+TOOLS_NEEDS=(
+    cairo-core
+    fontconfig
+    glib-core
+    glibc
+    harfbuzz-core
+    libx11
+    libxft
+    pango-core
+    pango-xft
+)
+
+XFT_NEEDS=(
+    fontconfig
+    glib-core
+    glibc
     libx11
     libxft
     libxrender
+    pango-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    cairo-core
+    cairo-gobject
     coreutils
     diffutils
+    fontconfig
+    freetype
+    fribidi
     gcc
+    glib-core
+    glib-devtools
+    glibc
     gobject-introspection
     grep
+    harfbuzz-core
+    harfbuzz-glib
     libgcc
+    libx11
+    libxft
+    libxrender
     linux-headers
     meson
     ninja
@@ -47,7 +90,7 @@ source drop.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/pango \
+        --prefix=/sw/pango-core \
         --buildtype=release \
         --wrap-mode=nofallback \
         -D introspection=enabled
@@ -61,7 +104,19 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/pango
-    drop_debug $DESTDIR/sw/pango
+    local core=$CORE_DESTDIR/sw/pango-core tools=$TOOLS_DESTDIR/sw/pango-tools
+    local xft=$XFT_DESTDIR/sw/pango-xft
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $tools $xft/{include/pango-1.0/pango,lib/{girepository-1.0,pkgconfig},share/gir-1.0}
+    mv $core/bin $tools
+    mv $core/include/pango-1.0/pango/pangoxft*.h $xft/include/pango-1.0/pango
+    mv $core/lib/libpangoxft-1.0.so* $xft/lib
+    mv $core/lib/girepository-1.0/PangoXft-1.0.typelib $xft/lib/girepository-1.0
+    mv $core/lib/pkgconfig/pangoxft.pc $xft/lib/pkgconfig
+    mv $core/share/gir-1.0/PangoXft-1.0.gir $xft/share/gir-1.0
+    sed -i 's|^prefix=.*|prefix=/sw/pango-xft|' $xft/lib/pkgconfig/pangoxft.pc
+    drop_docs $core
+    drop_debug $core
+    drop_debug $tools
+    drop_debug $xft
 }
