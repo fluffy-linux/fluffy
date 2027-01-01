@@ -6,12 +6,14 @@ VERSION=3.5.19
 # branch (upstream's tag and the generated files a release tarball has):
 # swbuild fetches the pinned commit.
 ARCHIVES=(
-    d6c508f04b7e86eea00fc1cd2c1c8a117c955d8a https://github.com/fluffy-linux/libxpm.git#refs/heads/fluffy/libXpm-$VERSION
+    2cb837561b2b9c8ebb72cf8f531c5999d00c2295 https://github.com/fluffy-linux/libxpm.git#refs/heads/fluffy/libXpm-$VERSION-parts
 )
 
 # libxpm itself is empty: the library and cxpm, which checks a file, are
-# libxpm-core; sxpm, which shows one in a window, is libxpm-sxpm.
+# libxpm-core; sxpm, which shows one in a window, is libxpm-sxpm.  The library
+# runs gzip for a .xpm.gz file.
 NEEDS=(
+    gzip-core
     libxpm-core
     libxpm-sxpm
 )
@@ -44,6 +46,7 @@ BUILD_NEEDS=(
     glib
     glibc
     grep
+    gzip-core
     libgcc
     libx11
     libxext
@@ -63,7 +66,6 @@ MAKE() {
     $CONFIG_SHELL ./configure \
         --prefix=/sw/libxpm-core \
         --disable-static \
-        --disable-open-zfile \
         CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
@@ -88,6 +90,8 @@ INSTALL() {
 CORE_SMOKE() {
     printf '/* XPM */\nstatic char *a[] = {\n"1 1 1 1",\n"a c red",\n"a"};\n' > a.xpm
     cxpm a.xpm
+    > b.xpm.gz
+    refuses "No such file" cxpm b.xpm.gz
 }
 
 # Without a display, all it can do is to turn one file into another.
@@ -97,6 +101,7 @@ SXPM_SMOKE() {
 
 SMOKE() {
     printf '/* XPM */\nstatic char *a[] = {\n"1 1 1 1",\n"a c red",\n"a"};\n' > a.xpm
-    cxpm a.xpm
+    gzip a.xpm
+    cxpm a.xpm.gz
     refuses "Can't open display" sxpm -display :9 a.xpm
 }
