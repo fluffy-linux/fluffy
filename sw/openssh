@@ -2,22 +2,57 @@ source fluffy-build
 
 VERSION=10.5p1
 
-# A shell and files on another computer, encrypted.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A shell and files on another computer, encrypted.  As BLFS 13.1-systemd
+# builds it.
 ARCHIVES=(
-    b3f7344209832eea8ece447d871ea748767c444b https://github.com/fluffy-linux/openssh-portable.git#refs/heads/fluffy/V_10_5_P1
+    19b3d6dcdc89b97277b14d76727e49e5982733e9 https://github.com/fluffy-linux/openssh-portable.git#refs/heads/fluffy/V_10_5_P1-parts
+    d7106ff6a937792d6034bceeb74d0dfba5ec4f8d2fb5d5578c388fa7da158532 file://openssh.nitro-sshd
+    e3fa9736db43847ba412afbc0ed03b18edce2b17f3a703180f14b62f4baa02db file://openssh.passwd
+    05220d032cff73e867ef8257ced2583f011b5723f19ea23fb1208d279aafacfe file://openssh.group
 )
 
+# openssh itself is empty: what BLFS's has.
+#   core      ssh, scp, sftp, and the keys' programs
+#   copy-id   ssh-copy-id, a script
+#   server    sshd, and its end of sftp; bash runs a user's ~/.ssh/rc
+#   service   starts sshd with the machine: who wants that, installs it
+# zlib is opened when a connection is to be compressed (ssh -C), and bash
+# runs the commands of ssh's configuration (ProxyCommand) and of sftp (!) for
+# who has no $SHELL: without them the rest works.
 NEEDS=(
-    glibc
-    libxcrypt
-    openssl
+    bash
+    openssh-copy-id
+    openssh-core
+    openssh-server
     zlib
 )
 
+PARTS=(copy-id core server service)
+COPY_ID_NEEDS=(
+    bash
+    coreutils
+    grep
+    openssh-core
+    sed
+)
+CORE_NEEDS=(
+    glibc
+    openssl-core
+)
+SERVER_NEEDS=(
+    bash
+    glibc
+    libxcrypt
+    openssl-core
+)
+SERVICE_NEEDS=(
+    bash
+    coreutils
+    openssh-core
+    openssh-server
+)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -25,40 +60,105 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
+    libxcrypt
     linux-headers
     make
+    openssl-core
     pkgconf
     sed
-    xorgproto
+    zlib
 )
 
 source config_shell.common
 source drop.common
 
+# The server's programs, in its part.
+server=/sw/openssh-server
+paths=(
+    SFTP_SERVER=$server/libexec/sftp-server
+    SSHD_AUTH=$server/libexec/sshd-auth
+    SSHD_SESSION=$server/libexec/sshd-session
+)
+
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/openssh \
+        --prefix=/sw/openssh-core \
+        --sbindir=$server/bin \
+        --sysconfdir=/etc/ssh \
         --with-privsep-path=/var/lib/sshd \
-        --with-default-path=/usr/bin \
-        --with-superuser-path=/usr/sbin:/usr/bin \
+        --with-default-path='/sw/*/bin' \
+        --with-superuser-path='/sw/*/bin' \
         --with-pid-dir=/run
-    make -j$(nproc)
+    make -j$(nproc) "${paths[@]}"
 }
 
 CHECK() {
     config_shell
-    # (The rest starts sshd, which wants its own user and a login.)
-    make -j$(nproc) unit file-tests
+    # sshd takes no key from a directory that others may write to.
+    chmod go-w . regress
+    make -j$(nproc) "${paths[@]}" unit file-tests
+    # (Some tests log in as $LOGNAME.)
+    LOGNAME=$(whoami) make "${paths[@]}" t-exec
 }
 
 INSTALL() {
     config_shell
-    # (The empty directory that sshd wants is made when the machine runs.)
-    make install PRIVSEP_PATH=/sw/openssh/share/empty
-    drop_docs $DESTDIR/sw/openssh
-    drop_debug $DESTDIR/sw/openssh
-    drop_la $DESTDIR/sw/openssh
+    local core=$CORE_DESTDIR/sw/openssh-core part=$SERVER_DESTDIR$server
+    local service=$SERVICE_DESTDIR/sw/openssh-service/etc/nitro/sshd
+    mkdir -p $CORE_DESTDIR$server/libexec
+    # (The empty directory that sshd wants is made when the service starts.)
+    make "${paths[@]}" DESTDIR=$CORE_DESTDIR PRIVSEP_PATH=$server/empty install-nosysconf
+    rmdir $CORE_DESTDIR$server/empty
+    mkdir -p $part
+    mv $CORE_DESTDIR$server/* $part
+    rmdir $CORE_DESTDIR$server
+    # The configuration of a machine that has none in /etc/ssh.
+    mkdir -p $part/etc/ssh
+    install -m 644 moduli.out $part/etc/ssh/moduli
+    # (make changes this path for the manual alone.)
+    sed "s,^Subsystem.*,Subsystem sftp $server/libexec/sftp-server," sshd_config.out > $part/etc/ssh/sshd_config
+    printf '\n%s\n' "ModuliFile $server/etc/ssh/moduli" >> $part/etc/ssh/sshd_config
+    install -m 644 ../openssh.passwd $part/etc/passwd
+    install -m 644 ../openssh.group $part/etc/group
+    install -Dm755 ../openssh.nitro-sshd $service/run
+    install -Dm755 contrib/ssh-copy-id $COPY_ID_DESTDIR/sw/openssh-copy-id/bin/ssh-copy-id
+    drop_docs $core
+    drop_debug $core
+    drop_debug $part
+}
+
+CORE_SMOKE() {
+    ssh-keygen -q -t ed25519 -N '' -f key
+    [[ $(ssh-keygen -yf key) == "ssh-ed25519 "* ]]
+    [[ $(ssh -G -p 2222 localhost) == *"port 2222"* ]]
+}
+
+COPY_ID_SMOKE() {
+    mkdir .ssh
+    ssh-keygen -q -t ed25519 -N '' -f key
+    refuses "Connection refused" ssh-copy-id -i key.pub 127.0.0.1
+}
+
+SERVER_SMOKE() {
+    [[ $(sshd -G -f /sw/openssh-server/etc/ssh/sshd_config) == *"Subsystem sftp /sw/openssh-server/libexec/sftp-server"* ]]
+    refuses "no hostkeys available" sshd -t -f /sw/openssh-server/etc/ssh/sshd_config
+}
+
+SERVICE_SMOKE() {
+    bash -n /sw/openssh-service/etc/nitro/sshd/run
+    install -d ssh
+    ssh-keygen -q -t rsa -N '' -f ssh/key
+    sshd -G -f /sw/openssh-server/etc/ssh/sshd_config -h ssh/key
+}
+
+# A login to a server of this user's own.
+SMOKE() {
+    ssh-keygen -q -t ed25519 -N '' -f key
+    printf '%s\n' "#!/sw/bash/bin/bash" "exec /sw/openssh-server/bin/sshd -i -f /sw/openssh-server/etc/ssh/sshd_config -h /tmp/key -o AuthorizedKeysFile=/tmp/key.pub -o StrictModes=no" > server
+    chmod +x server
+    [[ $(ssh -C -i key -o StrictHostKeyChecking=no -o ProxyCommand=/tmp/server localhost "echo hello") == hello ]]
 }

@@ -3,19 +3,21 @@ source fluffy-build
 VERSION=4.99.7
 
 # Which process has which file open, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    d21a3fef43bb5bdd8ddfe8a6345d9737a2941b0a https://github.com/fluffy-linux/lsof.git#refs/heads/fluffy/$VERSION
+    6e5030f263ce4cd12aca8a88bb80a656494bfe49 https://github.com/fluffy-linux/lsof.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# lsof itself is empty: lsof-core, and the library that it opens to name the
+# ports of the portmapper (+M).
 NEEDS=(
-    glibc
     libtirpc
+    lsof-core
 )
+
+PARTS=(core)
+CORE_NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -23,13 +25,17 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     groff
     libgcc
+    libtirpc
     linux-headers
     make
     pkgconf
+    procps-ng
     sed
+    util-linux
 )
 
 source config_shell.common
@@ -38,20 +44,32 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/lsof \
+        --prefix=/sw/lsof-core \
         --disable-static
     make -j$(nproc)
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) check VERBOSE=1
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/lsof
-    drop_debug $DESTDIR/sw/lsof
-    drop_la $DESTDIR/sw/lsof
+    local core=$CORE_DESTDIR/sw/lsof-core
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+CORE_SMOKE() {
+    echo hello > file
+    exec 3< file
+    [[ $(lsof -a -p $$ -d 3 -Fn) == *n/tmp/file ]]
+    refuses "libtirpc.so.3: cannot open shared object file" lsof +M -p $$
+}
+
+SMOKE() {
+    [[ $(lsof +M -p $$) == *cwd* ]]
 }

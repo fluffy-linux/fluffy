@@ -3,18 +3,25 @@ source fluffy-build
 VERSION=1.10.6
 
 # Network packets captured, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    3d00eb223ed949fb9401fa2bba823bbfb0d7f96c https://github.com/fluffy-linux/libpcap.git#refs/heads/fluffy/libpcap-$VERSION
+    7a15c0b73a14eaeb419708972254aef821a6c440 https://github.com/fluffy-linux/libpcap.git#refs/heads/fluffy/libpcap-$VERSION-parts
 )
 
+# libpcap itself is empty.
 NEEDS=(
-    glibc
+    libpcap-config
+    libpcap-core
 )
+
+PARTS=(config core)
+# pcap-config, a shell script.
+CONFIG_NEEDS=(
+    bash
+    libpcap-core
+)
+CORE_NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     bison
@@ -24,6 +31,7 @@ BUILD_NEEDS=(
     flex
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
@@ -38,7 +46,7 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/libpcap
+        --prefix=/sw/libpcap-core
     make -j$(nproc)
 }
 
@@ -46,8 +54,26 @@ MAKE() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/libpcap
-    drop_debug $DESTDIR/sw/libpcap
-    drop_la $DESTDIR/sw/libpcap
+    local core=$CORE_DESTDIR/sw/libpcap-core config=$CONFIG_DESTDIR/sw/libpcap-config
+    make install DESTDIR=$CORE_DESTDIR
+    # (It has no option for the shared library alone.)
+    rm $core/lib/libpcap.a
+    mkdir -p $config/bin
+    mv $core/bin/pcap-config $config/bin
+    rmdir $core/bin
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    loads /sw/libpcap-core/lib/libpcap.so
+}
+
+CONFIG_SMOKE() {
+    [[ $(pcap-config --cflags) == -I/sw/libpcap-core/include* ]]
+}
+
+SMOKE() {
+    [[ $(pcap-config --libs) == *-lpcap* ]]
+    loads /sw/libpcap-core/lib/libpcap.so
 }

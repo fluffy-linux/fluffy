@@ -3,20 +3,26 @@ source fluffy-build
 VERSION=3.22.0
 
 # Log files put aside before they grow too large.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    f1546ca6f7a603b1d05203aadde51dc5923d390c https://github.com/fluffy-linux/logrotate.git#refs/heads/fluffy/$VERSION
+    135807599c4f5b0034135269e72665060dd69cf1 https://github.com/fluffy-linux/logrotate.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# logrotate itself is empty: logrotate-core, and what it runs by default: bash
+# the scripts of its configuration, gzip what it is to compress.
 NEEDS=(
-    acl
+    bash
+    gzip-core
+    logrotate-core
+)
+
+PARTS=(core)
+CORE_NEEDS=(
     glibc
     popt
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    acl
     bash
     binutils
     coreutils
@@ -24,11 +30,14 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
+    gzip
     libgcc
     linux-headers
     make
     pkgconf
+    popt
     sed
 )
 
@@ -38,19 +47,47 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/logrotate
+        --prefix=/sw/logrotate-core \
+        --sbindir=/sw/logrotate-core/bin \
+        --with-default-mail-command=mail \
+        --with-compress-command=gzip \
+        --with-uncompress-command=gzip
     make -j$(nproc)
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) check VERBOSE=1
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/logrotate
-    drop_debug $DESTDIR/sw/logrotate
-    drop_la $DESTDIR/sw/logrotate
+    local core=$CORE_DESTDIR/sw/logrotate-core
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    umask 022
+    echo hello > log
+    printf '%s\n' "/tmp/log {" "rotate 1" "}" > conf
+    logrotate -f -s state conf
+    [[ $(< log.1) == hello ]]
+    echo hello > log
+    printf '%s\n' "/tmp/log {" "rotate 1" compress "}" > conf
+    refuses "cannot execute compress command" logrotate -f -s state conf
+}
+
+SMOKE() {
+    umask 022
+    printf '%s\n' "/tmp/log {" "rotate 1" compress maillast "mail root" postrotate "echo done > ran" endscript "}" > conf
+    echo "echo mailed > sent" > log
+    logrotate -f -s state conf
+    [[ $(< ran) == done ]]
+    [[ $(gzip -dc log.1.gz) == "echo mailed > sent" ]]
+    # The old log is mailed uncompressed: to bash, whose script it is.
+    echo hello > log
+    logrotate -f -m bash -s state conf
+    [[ $(< sent) == mailed ]]
 }
