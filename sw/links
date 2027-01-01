@@ -7,7 +7,7 @@ VERSION=2.30
 # they are wanted: libevent to wait for many connections, the others to
 # decompress pages.
 ARCHIVES=(
-    a41b9f365786d2dcf8cfc329fbbd307c7f210a4f https://github.com/fluffy-linux/links.git#refs/heads/fluffy/$VERSION-parts
+    ba2edfc9f3eebc15dc7daf80fb62a341c21a13fe https://github.com/fluffy-linux/links.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
@@ -83,6 +83,8 @@ INSTALL() {
 CORE_SMOKE() {
     printf '<p>one<br>two' > a.html
     [[ $(links -dump a.html) == *one*two* ]]
+    printf '\x28\xb5\x2f\xfd\x00\x58\x31\x00\x00<p>one' > a.html.zst
+    [[ $(links -dump a.html.zst 2>&1) == *libzstd.so.1* ]]
 }
 
 SHELL_SMOKE() {
@@ -91,6 +93,7 @@ SHELL_SMOKE() {
 
 SMOKE() {
     printf '\x28\xb5\x2f\xfd\x00\x58\x31\x00\x00<p>one' > a.html.zst
-    [[ $(links -dump a.html.zst) == *one* ]]
+    text=$(links -dump a.html.zst)
+    [[ ${text//[[:space:]]} == one ]]
     loads /sw/libevent/lib/libevent_core-2.1.so.7
 }
