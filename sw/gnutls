@@ -10,23 +10,25 @@ ARCHIVES=(
 )
 
 # gnutls itself is empty: the library, its C++ interface, the programs, and
-# the roots that it trusts by default, through p11-kit.  (Who uses the
-# library for its ciphers, as the terminal does, needs no roots.)
+# the roots that it trusts by default, which p11-kit's trust module reads.
+# (Who uses the library for its ciphers, as the terminal does, needs no
+# roots.)
 NEEDS=(
     ca-certificates
     gnutls-core
     gnutls-cxx
     gnutls-tools
+    p11-kit-trust
 )
 
 PARTS=(core cxx lang tools)
 CORE_NEEDS=(
     glibc
-    gmp
+    gmp-core
     libtasn1
     libunistring
     nettle
-    p11-kit
+    p11-kit-core
 )
 CXX_NEEDS=(
     "${CORE_NEEDS[@]}"
@@ -59,6 +61,7 @@ BUILD_NEEDS=(
     libstdcpp
     linux-headers
     make
+    p11-kit-trust
     pkgconf
     procps-ng
     python
@@ -106,7 +109,10 @@ check_core() {
 CHECK() {
     config_shell
     check_core
-    make -j$(nproc) check
+    # p11-kit-trust.sh asks pkg-config for the directory of the module that it
+    # tests: p11-kit's answer is a wildcard.
+    PKG_CONFIG_P11_KIT_1_P11_MODULE_PATH=/sw/p11-kit-trust/lib/pkcs11 \
+        make -j$(nproc) check
 }
 
 INSTALL() {
