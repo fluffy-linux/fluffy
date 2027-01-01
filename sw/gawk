@@ -12,28 +12,56 @@ VERSION=5.4.1
 # carries configure and the Makefile.in files; make builds the info
 # manuals the release tarball ships.
 ARCHIVES=(
-    97fe4dc053a836c28b4969491f6b07a1d4b30a78 https://github.com/fluffy-linux/gawk.git#refs/heads/fluffy/gawk-$VERSION
+    f7da7e71d5301fe00c844f61a625351e621ec7fb https://github.com/fluffy-linux/gawk.git#refs/heads/fluffy/gawk-$VERSION-parts
 )
 
+# gawk-default, empty, is gawk with both its parts:
+#   bug       gawkbug, a script that reports a bug in gawk
+#   debugger  gawk --debug, a library that gawk opens for it
+# (The numbers of any size, -M, stay in gawk: every value it has can be one.)
 NEEDS=(
+    bash # runs the commands of system(), print | and | getline
+    glibc
+    gmp
+    mpfr
+)
+
+PARTS=(bug debugger default lang)
+BUG_NEEDS=(
     bash
+    coreutils
+    diffutils
+    gawk
+    grep
+    sed
+)
+DEBUGGER_NEEDS=(
+    gawk
     glibc
     gmp
     mpfr
     readline
 )
+DEFAULT_NEEDS=(
+    gawk
+    gawk-bug
+    gawk-debugger
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
 
 if test -v CROSS
 then
     BUILD_NEEDS=(
         bash
         binutils
-        coreutils
+        coreutils-default
         diffutils
         findutils-pass1
         gawk-pass1
         gcc
-        gettext
+        gettext-tools
         glibc
         gmp
         grep
@@ -53,12 +81,12 @@ else
     BUILD_NEEDS=(
         bash
         binutils
-        coreutils
+        coreutils-default
         diffutils
         findutils
         gawk
         gcc
-        gettext
+        gettext-tools
         glibc
         # its tests' locales but English (el_GR, ...), glibc's build-only
         # part
@@ -78,11 +106,6 @@ else
         xz
     )
 fi
-
-# Its translations but English, in the build-only part gawk-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -104,8 +127,23 @@ MAKE() {
     make -j$(nproc)
 }
 
+# gawk with a debugger that can't be opened, before the one just built.
+check_core() {
+    local dir=$PWD/check-core
+    mkdir $dir
+    : > $dir/libgawk-debugger.so
+    test "$(LD_LIBRARY_PATH=$dir ./gawk 'BEGIN { print 6 * 7 }')" == 42
+    if LD_LIBRARY_PATH=$dir ./gawk --debug 'BEGIN { print }' < /dev/null 2> $dir/err
+    then
+        echo "gawk --debug worked without the debugger"
+        exit 1
+    fi
+    grep "the debugger is not available: .*libgawk-debugger" $dir/err
+}
+
 CHECK() {
     config_shell
+    check_core
     if test "$HOSTTYPE" = wasm64
     then
         # A program of this PC has no terminal from the machine beside, is no
@@ -123,4 +161,8 @@ INSTALL() {
     drop_docs $DESTDIR/sw/gawk
     drop_debug $DESTDIR/sw/gawk
     drop_la $DESTDIR/sw/gawk
+    mkdir $BUG_DESTDIR/sw/gawk-bug/bin $DEBUGGER_DESTDIR/sw/gawk-debugger/lib
+    mv $DESTDIR/sw/gawk/bin/gawkbug $BUG_DESTDIR/sw/gawk-bug/bin
+    cp libgawk-debugger.so $DEBUGGER_DESTDIR/sw/gawk-debugger/lib
+    drop_debug $DEBUGGER_DESTDIR/sw/gawk-debugger
 }
