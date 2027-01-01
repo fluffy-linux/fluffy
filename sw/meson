@@ -14,7 +14,7 @@ VERSION=1.12.0
 # Built straight from Fluffy's branch (our commits on upstream's 1.12.0
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    ec9be745b4b3ce91c8cc9739fad4ba973dca313d https://github.com/fluffy-linux/meson.git#refs/heads/fluffy/$VERSION
+    de5bb2ce76141d1cbce8977364a2475b07c2b702 https://github.com/fluffy-linux/meson.git#refs/heads/fluffy/$VERSION-parts
 )
 
 # python-bz2, python-lzma: meson dist, its archives.  python-expat: the qt
@@ -83,7 +83,8 @@ MAKE() {
 }
 
 # meson.py with only the Python that meson-core NEEDS: it configures,
-# builds and tests a C program, and says what it lacks for a download.
+# builds and tests a C program, and says what it lacks for a download, for
+# meson dist's archives and for a Qt resource file.
 check_core() {
     local t=$PWD/check-core m
     mkdir -p $t/p/subprojects
@@ -96,19 +97,34 @@ for name in ('_bz2', '_lzma', '_ssl', 'pyexpat'):
 sys.argv.pop(0)
 runpy.run_path(sys.argv[0], run_name='__main__')
 END
+    printf '%s\n' \
+        'from types import SimpleNamespace as N' \
+        'from mesonbuild.modules._qt import QtBaseModule' \
+        "QtBaseModule._qrc_nodes(N(environment=N(source_dir=''), subdir=''), '$t/p/p.qrc')" > $t/qrc.py
+    echo '<RCC><qresource><file>p.c</file></qresource></RCC>' > $t/p/p.qrc
     m="python3 -B $t/core.py $PWD/meson.py"
     (
+        export PYTHONPATH=$PWD
         cd $t/p
         $m setup b
         $m compile -C b
         $m test -C b
-        if $m wrap install zlib > $t/out 2>&1
-        then
-            exit 1
-        fi
-        cat $t/out
-        grep "SSL module not available" $t/out
+        fails "SSL module not available" $m wrap install zlib
+        fails "Cannot make a .tar.xz archive: .*_lzma" $m dist -C b
+        fails "Cannot make a .tar.bz2 archive: .*_bz2" $m dist -C b --formats bztar
+        fails "Unable to parse resource file .*expat" python3 -B $t/core.py $t/qrc.py
     )
+}
+
+# fails TEXT COMMAND...: it fails, and says TEXT.
+fails() {
+    if "${@:2}" > out 2>&1
+    then
+        cat out
+        return 1
+    fi
+    cat out
+    grep "$1" out
 }
 
 CHECK() {
