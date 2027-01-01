@@ -4,35 +4,67 @@ VERSION=2.60.6
 
 # Accessibility: tells screen readers what programs show, with ATK, the
 # interface GTK 3 is built on, as BLFS 13.1-systemd builds it.  From Fluffy's
-# branch: upstream's tag, and its files for a session left in the package:
-# /etc is the administrator's, whose at-spi2/accessibility.conf it reads.
+# branch: upstream's tag, its files for a session left in the package (/etc is
+# the administrator's, whose at-spi2/accessibility.conf it reads), and libXRes
+# opened when it is wanted.
 ARCHIVES=(
-    26917fe81fe7b576f025a30a0b81dd060114e1eb https://github.com/fluffy-linux/at-spi2-core.git#refs/heads/fluffy/$VERSION
+    5019bbcc09d93e986c9d94490513f8b7b744e38e https://github.com/fluffy-linux/at-spi2-core.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# at-spi2-core itself is empty: the libraries that programs use, and the bus
+# between them and a screen reader, which D-Bus starts with the first program.
 NEEDS=(
-    dbus
-    glib
+    at-spi2-core-bus
+    at-spi2-core-core
+    # a screen reader that follows the pointer.
+    libxres
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(bus core lang)
+# The bus's launcher, which runs a D-Bus daemon, and the registry of what is on
+# it.
+BUS_NEEDS=(
+    at-spi2-core-core
+    dbus-core
+    dbus-daemon
+    glib-core
     glibc
     gsettings-desktop-schemas
     libx11
-    libxi
-    libxres
     libxtst
 )
+# ATK, the library of screen readers (X11's keyboard and mouse are in it), and
+# the bridge between them, which GTK 3 links.
+CORE_NEEDS=(
+    dbus-core
+    glib-core
+    glibc
+    libx11
+    libxi
+)
+LANG_NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
+    dbus
     diffutils
     gcc
     gettext
+    glib
+    glibc
     gobject-introspection
     grep
+    gsettings-desktop-schemas
     libgcc
-    libxml2
+    libx11
+    libxi
+    libxml2-core
+    libxres
+    libxtst
     linux-headers
     meson
     ninja
@@ -42,11 +74,6 @@ BUILD_NEEDS=(
     xorgproto
 )
 
-# Its translations but English, in the build-only part at-spi2-core-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -55,10 +82,12 @@ MAKE() {
     config_shell
     # Fluffy has no systemd: the bus is D-Bus's own daemon.
     meson setup build \
-        --prefix=/sw/at-spi2-core \
+        --prefix=/sw/at-spi2-core-core \
+        --libexecdir=/sw/at-spi2-core-bus/libexec \
         --sysconfdir=/etc \
         --buildtype=release \
-        -D dbus_daemon=/sw/dbus/bin/dbus-daemon \
+        -D dbus_daemon=/sw/dbus-daemon/bin/dbus-daemon \
+        -D dbus_services_dir=/sw/at-spi2-core-bus/share/dbus-1/services \
         -D default_bus=dbus-daemon \
         -D gtk2_atk_adaptor=false \
         -D introspection=enabled \
@@ -71,7 +100,7 @@ MAKE() {
 CHECK() {
     config_shell
     # (The bus runs where its clients do: for wasm64, the world's own.)
-    PATH=/sysroot/sw/dbus/bin:$PATH dbus-run-session --config-file=$PWD/build/bus/accessibility.conf -- \
+    PATH=/sysroot/sw/dbus-daemon/bin:$PATH dbus-run-session --config-file=$PWD/build/bus/accessibility.conf -- \
         $CONFIG_SHELL -c '
             export AT_SPI_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
             build/registryd/at-spi2-registryd &
@@ -81,12 +110,35 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
+    local bus=$BUS_DESTDIR/sw/at-spi2-core-bus core=$CORE_DESTDIR/sw/at-spi2-core-core
+    DESTDIR=$CORE_DESTDIR ninja -C build install
     # (Meson leaves it out of some builds without a word.)
-    test -e $DESTDIR/sw/at-spi2-core/lib/girepository-1.0/Atspi-2.0.typelib
+    test -e $core/lib/girepository-1.0/Atspi-2.0.typelib
     # Copies the bus's address to Xwayland with systemd's busctl.
-    rm -r $DESTDIR/sw/at-spi2-core/etc/xdg/Xwayland-session.d
-    split_lang $DESTDIR/sw/at-spi2-core/share/locale $LANG_DESTDIR/sw/at-spi2-core-lang/share/locale
-    drop_docs $DESTDIR/sw/at-spi2-core
-    drop_debug $DESTDIR/sw/at-spi2-core
+    rm -r $core/etc/xdg/Xwayland-session.d
+    # (The bus's two files below share stay, where its launcher looks for them.)
+    mkdir -p $bus
+    mv $CORE_DESTDIR/sw/at-spi2-core-bus/* $bus
+    rmdir $CORE_DESTDIR/sw/at-spi2-core-bus
+    mv $core/etc $bus
+    split_lang $core/share/locale $LANG_DESTDIR/sw/at-spi2-core-lang/share/locale
+    drop_docs $core
+    drop_debug $bus
+    drop_debug $core
+}
+
+BUS_SMOKE() {
+    [[ $(dbus-run-session -- dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress) == *unix:* ]]
+}
+
+CORE_SMOKE() {
+    loads /sw/at-spi2-core-core/lib/lib{atk-1.0,atk-bridge-2.0,atspi}.so.0
+    # What a GTK program's build asks pkg-config for: not what only the bus NEEDS.
+    [[ $(< /sw/at-spi2-core-core/lib/pkgconfig/atspi-2.pc) != *@(xres|xtst)* ]]
+}
+
+SMOKE() {
+    [[ $(dbus-run-session -- dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress) == *unix:* ]]
+    # Where the loader finds what libatspi opens by name.
+    loads /sw/*/lib/libXRes.so.1
 }

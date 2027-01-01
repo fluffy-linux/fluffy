@@ -3,26 +3,52 @@ source fluffy-build
 VERSION=1.4.357.0
 
 # SPIR-V's assembler, validator and optimizer, as BLFS 13.1-systemd builds
-# it.  From Fluffy's branch: upstream's tag, and Fluffy's shell in
-# spirv-lesspipe.sh.
+# it.  From Fluffy's branch: upstream's tag, Fluffy's shell in
+# spirv-lesspipe.sh, and spirv-reduce left out of the programs that CMake
+# looks for together.
 ARCHIVES=(
-    a4102ee4c21e892e83e9c1a87f656fc5b6dd0bb3 https://github.com/fluffy-linux/spirv-tools.git#refs/heads/fluffy/vulkan-sdk-$VERSION
+    80f499006c0dcc328a5e8609a48765b59fd5e08d https://github.com/fluffy-linux/spirv-tools.git#refs/heads/fluffy/vulkan-sdk-$VERSION-parts
 )
 
+# spirv-tools itself is empty: the libraries and programs, and the two that
+# want a shell.
 NEEDS=(
-    # spirv-lesspipe.sh
-    bash
+    spirv-tools-core
+    spirv-tools-lesspipe
+    spirv-tools-reduce
+)
+
+PARTS=(core lesspipe reduce)
+CORE_NEEDS=(
     glibc
     libgcc
     libstdcpp
 )
+# A shell script that shows less a .spv file as text.
+LESSPIPE_NEEDS=(
+    bash
+    spirv-tools-core
+)
+# spirv-reduce, which makes a module smaller for as long as the user's command
+# says that it still shows the fault, and its library.
+REDUCE_NEEDS=(
+    # the command is the shell's.
+    bash
+    glibc
+    libgcc
+    libstdcpp
+    spirv-tools-core
+)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    bash
     binutils
     cmake
     coreutils
     gcc
+    glibc
+    libgcc
+    libstdcpp
     linux-headers
     ninja
     python
@@ -35,7 +61,7 @@ source drop.common
 MAKE() {
     config_shell
     cmake -B build -G Ninja \
-        -D CMAKE_INSTALL_PREFIX=/sw/spirv-tools \
+        -D CMAKE_INSTALL_PREFIX=/sw/spirv-tools-core \
         -D CMAKE_BUILD_TYPE=Release \
         -D CMAKE_SKIP_INSTALL_RPATH=ON \
         -D SPIRV_WERROR=OFF \
@@ -45,9 +71,66 @@ MAKE() {
     ninja -C build
 }
 
+# (Upstream's tests want googletest.)  A module to SPIR-V and back, and one
+# that isn't valid.
+CHECK() {
+    config_shell
+    local module=$'OpCapability Linkage\nOpCapability Shader\nOpMemoryModel Logical Simple'
+    build/tools/spirv-as -o check.spv - <<< "$module"
+    build/tools/spirv-val check.spv
+    test "$(build/tools/spirv-dis --no-header --no-indent check.spv)" == "$module"
+    build/tools/spirv-opt -O -o opt.spv check.spv
+    build/tools/spirv-val opt.spv
+    build/tools/spirv-as -o bad.spv - <<< "OpCapability Shader"
+    if build/tools/spirv-val bad.spv
+    then
+        echo "spirv-val took a module without a memory model"
+        exit 1
+    fi
+    # What the command, spirv-val, doesn't miss goes.
+    build/tools/spirv-as -o more.spv - <<< "$module"$'\n%void = OpTypeVoid'
+    build/tools/spirv-reduce more.spv -o less.spv -- build/tools/spirv-val
+    test "$(build/tools/spirv-dis --no-header --no-indent less.spv)" == "$module"
+}
+
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/spirv-tools
-    drop_debug $DESTDIR/sw/spirv-tools
+    local core=$CORE_DESTDIR/sw/spirv-tools-core lesspipe=$LESSPIPE_DESTDIR/sw/spirv-tools-lesspipe
+    local reduce=$REDUCE_DESTDIR/sw/spirv-tools-reduce
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $lesspipe/bin
+    mv $core/bin/spirv-lesspipe.sh $lesspipe/bin
+    mkdir -p $reduce/{bin,lib/cmake}
+    mv $core/bin/spirv-reduce $reduce/bin
+    mv $core/lib/libSPIRV-Tools-reduce.so $reduce/lib
+    mv $core/lib/cmake/SPIRV-Tools-reduce $reduce/lib/cmake
+    drop_docs $core
+    drop_debug $core
+    drop_debug $reduce
+}
+
+CORE_SMOKE() {
+    spirv-as -o a.spv - <<< $'OpCapability Linkage\nOpCapability Shader\nOpMemoryModel Logical Simple'
+    spirv-opt -O -o b.spv a.spv
+    spirv-val b.spv
+    [[ $(spirv-dis b.spv) == *"OpMemoryModel Logical Simple"* ]]
+}
+
+LESSPIPE_SMOKE() {
+    spirv-as -o a.spv - <<< $'OpCapability Shader\nOpMemoryModel Logical Simple'
+    [[ $(spirv-lesspipe.sh a.spv) == *OpMemoryModel* ]]
+}
+
+# What the command, spirv-val, doesn't miss goes.
+REDUCE_SMOKE() {
+    spirv-as -o a.spv - <<< $'OpCapability Linkage\nOpCapability Shader\nOpMemoryModel Logical Simple\n%void = OpTypeVoid'
+    spirv-reduce a.spv -o b.spv -- spirv-val
+    [[ $(spirv-dis b.spv) == *OpMemoryModel* ]]
+    [[ $(spirv-dis b.spv) != *OpTypeVoid* ]]
+}
+
+SMOKE() {
+    spirv-as -o a.spv - <<< $'OpCapability Linkage\nOpCapability Shader\nOpMemoryModel Logical Simple\n%void = OpTypeVoid'
+    spirv-reduce a.spv -o b.spv -- spirv-val
+    [[ $(spirv-lesspipe.sh b.spv) == *OpMemoryModel* ]]
 }

@@ -9,33 +9,67 @@ ARCHIVES=(
     b3758e8e336ed08f4b9d4fe4b06d50226f039a7a https://github.com/fluffy-linux/libxkbcommon.git#refs/heads/fluffy/xkbcommon-$VERSION
 )
 
+# libxkbcommon itself is empty: the library, and what alone wants something
+# more.
 NEEDS=(
-    glibc
-    # the Compose tables, share/X11/locale
+    # the Compose tables, share/X11/locale, which the library reads if they
+    # are there
     libx11
-    libxcb
-    # libxkbregistry
-    libxml2
-    # xkbcli's Wayland window
-    wayland
+    libxkbcommon-core
+    libxkbcommon-registry
+    libxkbcommon-tools
+    libxkbcommon-x11
+)
+
+PARTS=(core registry tools x11)
+CORE_NEEDS=(
+    glibc
     xkeyboard-config
+)
+# libxkbregistry, the list of the layouts there are.
+REGISTRY_NEEDS=(
+    glibc
+    libxml2-core
+    xkeyboard-config
+)
+# xkbcli, which has a window on X11 and on Wayland.
+TOOLS_NEEDS=(
+    glibc
+    libxcb
+    libxkbcommon-core
+    libxkbcommon-registry
+    libxkbcommon-x11
+    wayland-core
+)
+# libxkbcommon-x11, an X server's keyboard.
+X11_NEEDS=(
+    glibc
+    libxcb
+    libxkbcommon-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     bison
     coreutils
     diffutils
     gcc
+    glibc
     libgcc
+    libx11
+    libxcb
+    libxml2-core
     linux-headers
     meson
     ninja
     pkgconf
     python
+    sed
+    wayland-core
     wayland-protocols
+    wayland-scanner
+    xkeyboard-config
     xorgproto
 )
 
@@ -45,7 +79,9 @@ source drop.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/libxkbcommon \
+        --prefix=/sw/libxkbcommon-core \
+        --bindir=/sw/libxkbcommon-tools/bin \
+        --libexecdir=/sw/libxkbcommon-tools/libexec \
         --sysconfdir=/etc \
         --buildtype=release \
         -D x-locale-root=/sw/libx11/share/X11/locale \
@@ -61,7 +97,48 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/libxkbcommon
-    drop_debug $DESTDIR/sw/libxkbcommon
+    local core=$CORE_DESTDIR/sw/libxkbcommon-core tools=$TOOLS_DESTDIR/sw/libxkbcommon-tools
+    local registry=$REGISTRY_DESTDIR/sw/libxkbcommon-registry x11=$X11_DESTDIR/sw/libxkbcommon-x11
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p {$registry,$x11}/{include/xkbcommon,lib/pkgconfig} $tools
+    mv $CORE_DESTDIR/sw/libxkbcommon-tools/{bin,libexec} $tools
+    rmdir $CORE_DESTDIR/sw/libxkbcommon-tools
+    drop_docs $core
+    # (Left in it: xkbcli's completions.)
+    mv $core/share $tools
+    mv $core/include/xkbcommon/xkbregistry.h $registry/include/xkbcommon
+    mv $core/include/xkbcommon/xkbcommon-x11.h $x11/include/xkbcommon
+    mv $core/lib/libxkbregistry.* $registry/lib
+    mv $core/lib/libxkbcommon-x11.* $x11/lib
+    mv $core/lib/pkgconfig/xkbregistry.pc $registry/lib/pkgconfig
+    mv $core/lib/pkgconfig/xkbcommon-x11.pc $x11/lib/pkgconfig
+    sed -i 's|^prefix=.*|prefix=/sw/libxkbcommon-registry|' $registry/lib/pkgconfig/xkbregistry.pc
+    sed -i 's|^prefix=.*|prefix=/sw/libxkbcommon-x11|' $x11/lib/pkgconfig/xkbcommon-x11.pc
+    drop_debug $core
+    drop_debug $registry
+    drop_debug $tools
+    drop_debug $x11
+}
+
+CORE_SMOKE() {
+    loads /sw/libxkbcommon-core/lib/libxkbcommon.so.0
+}
+
+REGISTRY_SMOKE() {
+    loads /sw/libxkbcommon-registry/lib/libxkbregistry.so.0
+}
+
+# (Without libx11's Compose tables.)
+TOOLS_SMOKE() {
+    [[ $(xkbcli compile-keymap --layout de) == *ssharp* ]]
+    [[ $(xkbcli list) == *German* ]]
+    refuses "Couldn't create compose" xkbcli compile-compose --locale en_US.UTF-8
+}
+
+X11_SMOKE() {
+    loads /sw/libxkbcommon-x11/lib/libxkbcommon-x11.so.0
+}
+
+SMOKE() {
+    [[ $(xkbcli compile-compose --locale en_US.UTF-8) == *dead_acute* ]]
 }
