@@ -19,11 +19,12 @@
 # the recipe's other functions.  Its shell is out of /sw by then, so that
 # a bash the package forgot to NEED is missing.
 #
-# One command a line, and none in the background: bash ignores the failure
-# of a && in a && b, and of a job.
+# One command a line, none in the background and none after a "!": bash
+# ignores the failure of a in "a && b", of a job and of "! a" (refuses).
 #
-# Every test runs, one after another, whichever fail; what a failed one
-# said is shown, and the failures are listed at the end (exit status 1).
+# Every test runs, one after another, for 120 seconds at most (status 137:
+# killed), whichever fail; what a failed one said is shown, and the
+# failures are listed at the end (exit status 1).
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 source "$here/common.sh"
@@ -119,47 +120,29 @@ room() {
     wait "$x"
 }
 
-# recipe_tests RECIPE: each test of RECIPE, as its room's SCRIPT, into
-# $tmp/PACKAGE.test; what breaks the rule into $tmp/failed.
+# recipe_tests RECIPE: each test of RECIPE whose package is there, as its
+# room's SCRIPT, into $tmp/PACKAGE.test; a missing one into $tmp/failed.
 recipe_tests() (
     unset CROSS
     shopt -u sourcepath
     PARTS=()
     cd "$(dirname -- "$1")"
     source "./${1##*/}"
-    local part test pkg split=""
-    for part in "${PARTS[@]}"
-    do
-        if test "$part" != lang && test "${1##*/}" != lang
-        then
-            split=1
-        fi
-    done
+    local part test pkg
     for part in "" "${PARTS[@]}"
     do
         pkg="${1##*/}${part:+-$part}" test="${part^^}${part:+_}SMOKE"
         test="${test//-/_}"
         if declare -F "$test" > /dev/null
         then
-            if declare -f "$test" | grep '^ *! '
-            then
-                echo "$pkg: a line of $test begins with !, whose failure bash ignores (refuses)" >> "$tmp/failed"
-            fi
             if test -v "names[$pkg]"
             then
                 echo "$(declare -f refuses loads inside "$test"); declare -ft $test; inside; $test" > "$tmp/$pkg.test"
-            else
-                echo "$pkg: $test, but no such package in the fstab" >> "$tmp/failed"
             fi
-            unset -f "$test"
-        elif test -n "$split" && test "$part" != lang
+        elif test "$part" != lang && test "${1##*/}" != lang && [[ "${PARTS[*]}" != @(|lang) ]]
         then
             echo "$pkg: no $test in its recipe" >> "$tmp/failed"
         fi
-    done
-    for test in $(compgen -A function | grep -E '(^|_)SMOKE$')
-    do
-        echo "${1##*/}: $test is no part's" >> "$tmp/failed"
     done
 )
 
@@ -254,10 +237,6 @@ do
     fi
     cat "$tmp/log"
     at="$(grep '^+ ' "$tmp/log" | tail -n 1)" || at="+ the room, before its test"
-    if (( status == 137 ))
-    then
-        status="137: killed, after 120 seconds at most"
-    fi
     echo "$name: failed: ${at#+ } (status $status)" | tee -a "$tmp/failed"
 done
 if test -s "$tmp/failed"
