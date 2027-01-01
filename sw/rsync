@@ -4,7 +4,7 @@ VERSION=3.5.0
 
 # Copies only what differs, as BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    da18be67e7013317f5c6e3e78d0f1dd5b7b55f80 https://github.com/fluffy-linux/rsync.git#refs/heads/fluffy/v$VERSION-parts
+    fb7c50da66f9667ab46b685289d95da385d0f887 https://github.com/fluffy-linux/rsync.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 # rsync itself is empty: rsync-core, the libraries that it opens when a
@@ -89,6 +89,8 @@ CORE_SMOKE() {
     rsync -a file copy
     [[ $(< copy) == hello ]]
     refuses "libz.so.1: cannot open shared object file" rsync -az file copy2
+    refuses "libacl.so.1: cannot open shared object file" rsync -aA file copy2
+    refuses "libcrypto.so.4: cannot open shared object file" rsync -a --checksum-choice=sha1 file copy2
 }
 
 # (A server of TLS would need more than the script: that it finds openssl.)
