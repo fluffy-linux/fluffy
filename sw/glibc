@@ -332,3 +332,40 @@ INSTALL() {
     drop_debug $DESTDIR/sw/glibc
     drop_debug $SHELL_DESTDIR/sw/glibc-shell
 }
+
+# The package alone: its programs run with no shell, and a program that needs
+# glibc-shell hears its name.
+SMOKE() {
+    [[ "$(getent passwd root)" == root:* ]]
+    printf 'caf\xe9' > latin1
+    [[ "$(iconv -f ISO-8859-1 -t UTF-8 latin1)" == $'caf\u00e9' ]]
+    [[ "$(LD_PRELOAD=libglibc-shell.so.1 getconf PATH 2>&1)" == *'cannot open shared object file'* ]]
+}
+
+I18N_SMOKE() {
+    localedef -i de_DE -f ISO-8859-15 ./de_DE
+    [[ "$(LOCPATH=$PWD LC_ALL=de_DE locale day)" == Sonntag* ]]
+}
+
+LOCALES_SMOKE() {
+    [[ "$(LC_ALL=de_DE.UTF-8 locale day)" == Sonntag* ]]
+}
+
+# (Not xtrace: it opens an xterm.)
+SCRIPTS_SMOKE() {
+    [[ "$(ldd /sw/glibc/bin/locale)" == *'libc.so.6 => '* ]]
+    printf '= Start\n@ ./x:[0x1] + 0x55 0x10\n= End\n' > trace
+    refuses 'Memory not freed' mtrace trace
+    [[ "$(sotruss /sw/glibc/bin/getconf PATH 2>&1)" == *confstr* ]]
+}
+
+# It is found by its name, and libc.so.6 has all that it calls.
+SHELL_SMOKE() {
+    [[ "$(LD_PRELOAD=libglibc-shell.so.1 LD_TRACE_LOADED_OBJECTS=1 getconf)" == */sw/glibc-shell/lib/libglibc-shell.so.1* ]]
+    loads /sw/glibc-shell/lib/libglibc-shell.so.1
+}
+
+DEFAULT_SMOKE() {
+    [[ "$(ldd /sw/glibc/bin/locale)" == *'libc.so.6 => '* ]]
+    loads /sw/glibc-shell/lib/libglibc-shell.so.1
+}
