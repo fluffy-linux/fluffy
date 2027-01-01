@@ -3,14 +3,18 @@ source fluffy-build
 VERSION=7.1.0
 
 ARCHIVES=(
-    9a99fd6a38c3dd19c31cc5b0202a0b56ca20f898 https://github.com/fluffy-linux/iproute2.git#refs/heads/fluffy/v$VERSION
+    83203678d1fb439422bdb4be5f41b980e5c0f347 https://github.com/fluffy-linux/iproute2.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# iproute2 itself is empty: iproute2-core, all the programs, and libelf, which
+# they open to load a BPF program from an object file.
 NEEDS=(
-    glibc
-    libcap
+    iproute2-core
     libelf
 )
+
+PARTS=(core)
+CORE_NEEDS=(glibc)
 
 BUILD_NEEDS=(
     bash
@@ -25,7 +29,6 @@ BUILD_NEEDS=(
     glibc
     grep
     gzip
-    libcap
     libelf
     libgcc
     linux-headers
@@ -41,34 +44,59 @@ source drop.common
 MAKE() {
 
     config_shell
-    $CONFIG_SHELL ./configure --prefix /sw/iproute2
+    $CONFIG_SHELL ./configure --prefix /sw/iproute2-core
     CFLAGS='-DCONF_VENDOR_DIR="\"/sw/*/etc/iproute2\""' \
     make -j$(nproc) \
-        PREFIX=/sw/iproute2 \
-        SBINDIR=/sw/iproute2/bin \
-        CONF_USR_DIR=/sw/iproute2/etc/iproute2 \
+        PREFIX=/sw/iproute2-core \
+        SBINDIR=/sw/iproute2-core/bin \
+        CONF_USR_DIR=/sw/iproute2-core/etc/iproute2 \
         CONF_ETC_DIR=/etc/iproute2 \
         NETNS_RUN_DIR=/run/netns
 }
 
+# libelf is asked for when an object file is to be read, and not before.
+check_core() (
+    local t=$PWD/check-core
+    mkdir -p $t/none
+    : > $t/none/libelf.so.1
+    export LD_LIBRARY_PATH=$t/none
+    ip/ip -br link | grep '^lo '
+    if ip/ip link set lo xdp obj $t/none/libelf.so.1 2> $t/err
+    then
+        exit 1
+    fi
+    grep "Cannot read BPF object files: .*libelf.so.1" $t/err
+    LD_LIBRARY_PATH=
+    if ip/ip link set lo xdp obj $t/none/libelf.so.1 2> $t/err
+    then
+        exit 1
+    fi
+    if grep "Cannot read" $t/err
+    then
+        exit 1
+    fi
+)
+
 CHECK() {
     config_shell
+    check_core
     make -j$(nproc) check-unit
 }
 
 INSTALL() {
     config_shell
     make \
-        PREFIX=/sw/iproute2 \
-        SBINDIR=/sw/iproute2/bin \
-        CONF_USR_DIR=/sw/iproute2/etc/iproute2 \
+        PREFIX=/sw/iproute2-core \
+        SBINDIR=/sw/iproute2-core/bin \
+        CONF_USR_DIR=/sw/iproute2-core/etc/iproute2 \
         CONF_ETC_DIR=/etc/iproute2 \
         NETNS_RUN_DIR=/run/netns \
+        DESTDIR=$CORE_DESTDIR \
         install
-    drop_docs $DESTDIR/sw/iproute2
-    drop_debug $DESTDIR/sw/iproute2
+    drop_docs $CORE_DESTDIR/sw/iproute2-core
+    drop_debug $CORE_DESTDIR/sw/iproute2-core
     # Not LFS's: routel, ip route's table as a python script, isn't
     # packaged: the system's iproute2 needs no python (user, 2026-12-12:
     # "Drop them"), and ip route shows the same routes.
-    rm $DESTDIR/sw/iproute2/bin/routel
+    rm $CORE_DESTDIR/sw/iproute2-core/bin/routel
 }
