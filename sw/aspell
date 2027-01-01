@@ -9,7 +9,7 @@ VERSION=0.60.8.2
 # 13.1-systemd has by default, but for a dictionary.  A dictionary is
 # found in every package's DICTIONARIES.
 ARCHIVES=(
-    881d1a6e3c0f737a2de73b7c5e99206ce7459e82 https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION-parts
+    72d1762bf78900408b9753faca8564c6f35602f1 https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION-parts
 )
 
 NEEDS=(
@@ -128,6 +128,11 @@ CHECK() (
     test "$(echo 'hello wrold' | aspell "$path" -d en_US list)" == wrold
     echo wrold | aspell "$path" -d en_US -a | grep '^& wrold .* world'
     test "$(echo hello | aspell "$path" --lang=en munch)" == hello
+
+    # The same for a program with the library.
+    gcc -o $t/list-dicts examples/list-dicts.c -Iinterfaces/cc -L.libs -laspell
+    LD_LIBRARY_PATH=.libs ASPELL_CONF="word-list-path $d" $t/list-dicts | tee $t/dicts
+    grep en_US $t/dicts
 
     # A word list, compressed by a script and back.
     PATH=$PWD:$PATH
