@@ -3,67 +3,156 @@ source fluffy-build
 VERSION=4.20.0
 
 # Xfce's player for films and music, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    d3af86ed693bb75f9edec8c8d4a1cc87cbc21647 https://github.com/fluffy-linux/parole.git#refs/heads/fluffy/parole-$VERSION
+    ba95717d2f2a651077d2c0c98ff8ed86e7c7acb8 https://github.com/fluffy-linux/parole.git#refs/heads/fluffy/parole-$VERSION-parts
 )
 
+# parole itself is empty: the player, its parts, and the formats that it
+# plays, which are GStreamer's plugins.
 NEEDS=(
-    dbus-glib
-    glibc
     gst-plugins-base
     gst-plugins-good
-    libnotify
+    parole-core
+    parole-notify
+    parole-taglib
+)
+
+# lang: its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# notify: the plugin that says which track is played.
+# taglib: titles and lengths in the playlist.
+PARTS=(core lang notify taglib)
+
+CORE_NEEDS=(
+    cairo-core
+    dbus-core
+    dbus-glib
+    gdk-pixbuf-core
+    glib-core
+    glibc
+    gst-plugins-base-core
+    # ximagesink and autoaudiosink, without which it doesn't start.
+    gst-plugins-base-x11
+    gst-plugins-good-core
+    gstreamer
+    gtk3-core
+    libx11
     libxfce4ui
-    taglib
+    libxfce4util
+    xfconf
+)
+
+LANG_NEEDS=(glibc)
+
+NOTIFY_NEEDS=(
+    gdk-pixbuf-core
+    glib-core
+    glibc
+    gtk3-core
+    libnotify
+    libxfce4util
+    parole-core
+)
+
+TAGLIB_NEEDS=(
+    glib-core
+    glibc
+    taglib-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    cairo-core
     coreutils
+    dbus-core
+    dbus-glib
     diffutils
     gcc
+    gdk-pixbuf-core
     gettext
+    glib-core
+    glib-devtools
+    glibc
     grep
+    gst-plugins-base-core
+    gstreamer
+    gtk3-core
     libgcc
+    libnotify
+    libx11
+    libxfce4ui
+    libxfce4util
     linux-headers
     meson
     ninja
     pkgconf
     python
     sed
+    taglib-core
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part parole-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# Where a package has its plugins, and their descriptions, below its own
+# directory.
+PLUGINS=lib/parole-0
+PLUGINS_DATA=share/parole/parole-plugins-0
+
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/parole \
-        --buildtype=release
+        --prefix=/sw/parole-core \
+        --buildtype=release \
+        -D plugins-dirs="/sw/*/$PLUGINS" \
+        -D plugins-data-dirs="/sw/*/$PLUGINS_DATA" \
+        -D notify-plugin=enabled \
+        -D taglib=enabled \
+        -D wayland=enabled \
+        -D x11=enabled
     ninja -C build
 }
 
-CHECK() {
-    config_shell
-    meson test -C build --print-errorlogs
-}
+# (It comes without tests.)
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    split_lang $DESTDIR/sw/parole/share/locale $LANG_DESTDIR/sw/parole-lang/share/locale
-    drop_docs $DESTDIR/sw/parole
-    drop_debug $DESTDIR/sw/parole
+    local core=$CORE_DESTDIR/sw/parole-core notify=$NOTIFY_DESTDIR/sw/parole-notify
+    local taglib=$TAGLIB_DESTDIR/sw/parole-taglib
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $notify/{$PLUGINS,$PLUGINS_DATA} $taglib/lib
+    mv $core/$PLUGINS/parole-notify.so $notify/$PLUGINS
+    mv $core/$PLUGINS_DATA/notify.desktop $notify/$PLUGINS_DATA
+    mv $core/lib/libparole-taglib.so $taglib/lib
+    split_lang $core/share/locale $LANG_DESTDIR/sw/parole-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $notify
+    drop_debug $taglib
+}
+
+# (It wants a session to start in, which has xfconf and a display.)
+CORE_SMOKE() {
+    refuses 'Failed to initialize Xfconf' parole --version
+    gst-inspect-1.0 --exists ximagesink
+    gst-inspect-1.0 --exists autoaudiosink
+}
+
+NOTIFY_SMOKE() {
+    loads /sw/parole-notify/lib/parole-0/parole-notify.so
+}
+
+TAGLIB_SMOKE() {
+    loads /sw/parole-taglib/lib/libparole-taglib.so
+}
+
+SMOKE() {
+    refuses 'Failed to initialize Xfconf' parole --version
+    loads /sw/parole-*/lib/libparole-taglib.so /sw/parole-*/lib/parole-0/parole-notify.so
+    gst-inspect-1.0 --exists mpg123audiodec
+    gst-inspect-1.0 --exists vp9dec
 }
