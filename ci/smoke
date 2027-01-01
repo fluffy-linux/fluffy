@@ -14,9 +14,10 @@
 # SMOKE, and the part core's CORE_SMOKE.  A recipe with PARTS has one for
 # each package it makes, but for the translations (a part lang, and the
 # packs of sw/lang).  It runs under errexit, as an ordinary user in an
-# empty /tmp, without network, and has the package's programs, bash's
-# builtins and two words: refuses and loads (below).  Its shell is out of
-# /sw by then, so that a bash the package forgot to NEED is missing.
+# empty /tmp, without network but for 127.0.0.1, and has the package's
+# programs, bash's builtins and two words: refuses and loads (below).  Its
+# shell is out of /sw by then, so that a bash the package forgot to NEED
+# is missing.
 #
 # Every test runs, one after another, whichever fail; what a failed one
 # said is shown, and the failures are listed at the end (exit status 1).
@@ -87,6 +88,7 @@ room() {
     ln -s fd/2 dev/stderr
     printf '%s\n' root:x:0:0:root:/root:/sw/bash/bin/bash user:x:1000:1000::/tmp:/sw/bash/bin/bash > etc/passwd
     printf '%s\n' root:x:0: user:x:1000: > etc/group
+    ip link set lo up
     user=("$(type -P chroot)" --userspec=1000:1000 --groups= .)
 
     cp "$1.swmount" swmount
@@ -146,7 +148,16 @@ recipe_tests() (
 )
 
 tmp="$(mktemp -d)"
-trap 'rm -rf --one-file-system "$tmp"' EXIT
+# What ends ci/smoke ends its room: timeout takes ALRM for its time being up.
+cleanup() {
+    trap '' INT TERM HUP
+    kill -ALRM $(jobs -p) 2> /dev/null || true
+    wait
+    rm -rf --one-file-system "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 mkdir "$tmp/root"
 true > "$tmp/failed"
 store="$here/work/sw"
@@ -205,15 +216,20 @@ room_fstab() {
     system_fstab "$1" groups lines
 }
 room_fstab "$tmp/shell" bash
+true > "$tmp/log"
+chmod 666 "$tmp/log" # a test opens /dev/stdout and /dev/stderr too
 for name in "${pkgs[@]}"
 do
     room_fstab "$tmp/fstab" "$name"
     status=0
-    # (2> /dev/null: bash's own word on a timeout that was killed too.)
+    # (setsid: no /dev/tty here either, as in CI.  In the background, since
+    # a trap waits for a command, but not for wait.  2> /dev/null: bash's
+    # own word on a timeout that was killed too.)
     {
-        timeout -s KILL 120 unshare -m -p -f --kill-child=KILL -n -u -i --propagation private \
+        timeout -s KILL 120 setsid unshare -m -p -f --kill-child=KILL -n -u -i --propagation private \
             bash -c "$(declare -f room); room \"\$@\"" room "$tmp/root" "$store" "$tmp/shell" "$tmp/fstab" \
-            "$(< "$tmp/$name.test")" > "$tmp/log" 2>&1 < /dev/null || status=$?
+            "$(< "$tmp/$name.test")" > "$tmp/log" 2>&1 < /dev/null &
+        wait $! || status=$?
     } 2> /dev/null
     if (( status == 0 ))
     then
