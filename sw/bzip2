@@ -10,21 +10,29 @@ VERSION=1.0.8
 # Built straight from Fluffy's branch (our commits on upstream's
 # bzip2-1.0.8 tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    d59a992df949e3c9344a34f8a59c02ebed8ebae0 https://github.com/fluffy-linux/bzip2.git#refs/heads/fluffy/bzip2-$VERSION
+    06b64a4b77e54eeb8ee3ddba33c5735490bb759f https://github.com/fluffy-linux/bzip2.git#refs/heads/fluffy/bzip2-$VERSION-parts
 )
 
-if test -v CROSS
-then
-    NEEDS=(
-        bash-pass1
-        glibc
-    )
-else
-    NEEDS=(
-        bash
-        glibc
-    )
-fi
+# bzip2 itself is empty: the library and the programs, and the scripts,
+# which alone want a shell and other packages' programs.
+NEEDS=(
+    bzip2-core
+    bzip2-scripts
+)
+
+PARTS=(core scripts)
+CORE_NEEDS=(glibc)
+# bzdiff, bzgrep, bzmore, bzless, by what they run.
+SCRIPTS_NEEDS=(
+    bash
+    bzip2-core
+    coreutils
+    diffutils
+    grep
+    less
+    sed
+    util-linux
+)
 
 if test -v CROSS
 then
@@ -47,9 +55,11 @@ else
         diffutils
         gcc
         glibc
+        grep
         libgcc
         linux-headers
         make
+        sed
     )
 fi
 
@@ -70,16 +80,42 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make PREFIX=$DESTDIR/sw/bzip2 install
-    cp -av libbz2.so.* $DESTDIR/sw/bzip2/lib
-    ln -sfv libbz2.so.$VERSION $DESTDIR/sw/bzip2/lib/libbz2.so
-    ln -sfv libbz2.so.$VERSION $DESTDIR/sw/bzip2/lib/libbz2.so.1
-    cp -v bzip2-shared $DESTDIR/sw/bzip2/bin/bzip2
-    for i in $DESTDIR/sw/bzip2/bin/{bzcat,bunzip2}
+    local core=$CORE_DESTDIR/sw/bzip2-core scripts=$SCRIPTS_DESTDIR/sw/bzip2-scripts i
+    make PREFIX=$core install
+    cp -av libbz2.so.* $core/lib
+    ln -sfv libbz2.so.$VERSION $core/lib/libbz2.so
+    ln -sfv libbz2.so.$VERSION $core/lib/libbz2.so.1
+    cp -v bzip2-shared $core/bin/bzip2
+    for i in $core/bin/{bzcat,bunzip2}
     do
         ln -sfv bzip2 "$i"
     done
-    rm -fv $DESTDIR/sw/bzip2/lib/libbz2.a
-    drop_docs $DESTDIR/sw/bzip2
-    drop_debug $DESTDIR/sw/bzip2
+    rm -fv $core/lib/libbz2.a
+    mkdir -p $scripts/bin
+    mv $core/bin/bz{cmp,diff,egrep,fgrep,grep,less,more} $scripts/bin
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    echo hello > f
+    bzip2 f
+    [[ $(bzcat f.bz2) == hello ]]
+}
+
+SCRIPTS_SMOKE() {
+    echo hello > f
+    bzip2 -k f
+    [[ $(bzgrep hell f.bz2) == hello ]]
+    bzdiff f.bz2 f.bz2
+    [[ $(bzless f.bz2) == *hello* ]]
+    [[ $(bzmore f.bz2) == *hello* ]]
+    # (bzdiff leaves nothing behind.)
+    [[ $(echo *) == "f f.bz2" ]]
+}
+
+SMOKE() {
+    echo hello > f
+    bzip2 f
+    [[ $(bzgrep hell f.bz2) == hello ]]
 }

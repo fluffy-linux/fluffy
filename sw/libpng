@@ -10,26 +10,38 @@ ARCHIVES=(
     7d410b0cfe2b9361c4b5f9a0dfd9e7f17a5a3108 https://github.com/fluffy-linux/libpng.git#refs/heads/fluffy/v$VERSION
 )
 
+# libpng itself is empty.
 NEEDS=(
-    # libpng-config, a shell script.
+    libpng-config
+    libpng-core
+)
+
+PARTS=(config core)
+# libpng-config, a shell script.
+CONFIG_NEEDS=(
     bash
+    libpng-core
+)
+CORE_NEEDS=(
     glibc
     zlib
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    bash
     binutils
     coreutils
     diffutils
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
     make
     sed
+    zlib
 )
 
 source config_shell.common
@@ -38,7 +50,7 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/libpng \
+        --prefix=/sw/libpng-core \
         --disable-static
     make -j$(nproc)
 }
@@ -61,8 +73,26 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/libpng
-    drop_debug $DESTDIR/sw/libpng
-    drop_la $DESTDIR/sw/libpng
+    local core=$CORE_DESTDIR/sw/libpng-core config=$CONFIG_DESTDIR/sw/libpng-config
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $config/bin
+    mv $core/bin/libpng*-config $config/bin
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+CONFIG_SMOKE() {
+    [[ $(libpng-config --libs) == *-lpng16* ]]
+}
+
+CORE_SMOKE() {
+    loads /sw/libpng-core/lib/libpng16.so.16
+    echo hello > f
+    refuses not_a_PNG pngfix f
+}
+
+SMOKE() {
+    [[ $(libpng-config --libs) == *-lpng16* ]]
+    loads /sw/libpng-core/lib/libpng16.so.16
 }

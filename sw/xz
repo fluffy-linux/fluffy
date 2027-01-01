@@ -18,18 +18,12 @@ ARCHIVES=(
     4753604cd07cffc3f38f58f7082680a310b53ff3 https://github.com/fluffy-linux/xz.git#refs/heads/fluffy/v$VERSION
 )
 
-if test -v CROSS
-then
-    NEEDS=(
-        bash-pass1
-        glibc
-    )
-else
-    NEEDS=(
-        bash
-        glibc
-    )
-fi
+# xz itself is empty: the library and the programs, and the scripts, which
+# alone want a shell and other packages' programs.
+NEEDS=(
+    xz-core
+    xz-scripts
+)
 
 if test -v CROSS
 then
@@ -70,14 +64,26 @@ else
         patch
         sed
         tar
-        xz
+        xz-core
     )
 fi
 
-# Its translations but English, in the build-only part xz-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
+PARTS=(core lang scripts)
+CORE_NEEDS=(glibc)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
 LANG_NEEDS=(glibc)
+# xzdiff, xzgrep, xzless, xzmore, by what they run.
+SCRIPTS_NEEDS=(
+    bash
+    coreutils
+    diffutils
+    grep
+    less
+    sed
+    util-linux
+    xz-core
+)
 
 source config_shell.common
 source drop.common
@@ -86,9 +92,8 @@ source lang.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/xz \
-        --disable-static \
-        --docdir=/sw/xz/share/doc/xz-$VERSION
+        --prefix=/sw/xz-core \
+        --disable-static
     make -j$(nproc)
 }
 
@@ -99,9 +104,33 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/xz/share/locale $LANG_DESTDIR/sw/xz-lang/share/locale
-    drop_docs $DESTDIR/sw/xz
-    drop_debug $DESTDIR/sw/xz
-    drop_la $DESTDIR/sw/xz
+    local core=$CORE_DESTDIR/sw/xz-core scripts=$SCRIPTS_DESTDIR/sw/xz-scripts
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $scripts/bin
+    mv $core/bin/{lz,xz}{cmp,diff,egrep,fgrep,grep,less,more} $scripts/bin
+    split_lang $core/share/locale $LANG_DESTDIR/sw/xz-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+CORE_SMOKE() {
+    echo hello > f
+    xz f
+    [[ $(xzcat f.xz) == hello ]]
+}
+
+SCRIPTS_SMOKE() {
+    echo hello > f
+    xz -k f
+    [[ $(xzgrep hell f.xz) == hello ]]
+    xzdiff f f.xz
+    [[ $(xzless f.xz) == hello ]]
+    [[ $(xzmore f.xz) == *hello* ]]
+}
+
+SMOKE() {
+    echo hello > f
+    xz f
+    [[ $(xzgrep hell f.xz) == hello ]]
 }

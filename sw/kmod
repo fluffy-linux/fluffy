@@ -11,15 +11,35 @@ VERSION=34.2
 # tag): swbuild fetches the pinned commit with git.  kmod builds with meson,
 # so the release tarball's autotools files are not needed.
 ARCHIVES=(
-    f3d61884cd90624fe4f4515877f3d59c190d3151 https://github.com/fluffy-linux/kmod.git#refs/heads/fluffy/v$VERSION
+    b616a0cff0e9442b91c9069c8dd51ed551768d78 https://github.com/fluffy-linux/kmod.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-NEEDS=(
-    glibc
-    openssl
-    xz
+# kmod keeps its name, since the kernel calls its modprobe by path
+# (CONFIG_MODPROBE_PATH).  It needs nothing: it opens what else it can use
+# when it meets a module or a command for it, and kmod-default is all of that:
+# compressed modules (Fluffy's aren't), and the parts, plugins of kmod's.
+NEEDS=(glibc)
+
+PARTS=(default pkcs7 shell)
+DEFAULT_NEEDS=(
+    kmod
+    kmod-pkcs7
+    kmod-shell
+    xz-core
     zlib
-    zstd
+    zstd-core
+)
+# Who signed a module, for modinfo.
+PKCS7_NEEDS=(
+    glibc
+    kmod
+    openssl
+)
+# modprobe.d's install and remove commands.
+SHELL_NEEDS=(
+    bash
+    glibc
+    kmod
 )
 
 if test -v CROSS
@@ -44,9 +64,9 @@ then
         pkgconf
         python
         sed
-        xz
+        xz-core
         zlib
-        zstd
+        zstd-core
     )
 else
     BUILD_NEEDS=(
@@ -69,9 +89,9 @@ else
         pkgconf
         python
         sed
-        xz
+        xz-core
         zlib
-        zstd
+        zstd-core
     )
 fi
 
@@ -96,6 +116,7 @@ MAKE() {
         --libdir=/sw/kmod/lib \
         -Dmoduledir=/run/kernel/modules \
         -Dmanpages=false \
+        -Ddlopen=all \
         -Dbuild-tests=true \
         ..
     ninja
@@ -117,7 +138,64 @@ CHECK() {
 
 INSTALL() {
     config_shell
+    local part dir
     ninja -C build install
+    for part in pkcs7 shell
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/kmod-$part/lib
+        mkdir -p $dir
+        mv $DESTDIR/sw/kmod/lib/libkmod-$part.so* $dir
+        drop_debug ${dir%/lib}
+    done
     drop_docs $DESTDIR/sw/kmod
     drop_debug $DESTDIR/sw/kmod
+}
+
+# kmod alone says what it can't open.
+SMOKE() {
+    echo 'install x echo hello' > x.conf
+    refuses "Can not access a needed shared library" modprobe -C x.conf x
+    printf '\x28\xb5\x2f\xfd%099d' 0 > x.ko
+    refuses "zstd: can't load" modinfo x.ko
+    # (A module of nothing but a signature of one letter.)
+    printf %b '\x7fELF\x01\x01\x01\0\0\0\0\0\0\0\0\0\x01\0\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0\x34\0\0\0\0\0\0' \
+        '\0\x34\0\0\0\0\0(\0\x02\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' \
+        '\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\x84\0\0\0\n\0\0\0\0\0\0\0\0\0\0\0' \
+        '\x01\0\0\0\0\0\0\0\0.modinfo\0x\0\0\x02\0\0\0\0\0\0\0\0\x01~Module signature appended~\n' > x.ko
+    [[ $(modinfo x.ko 2>&1) == *"can't open libkmod-pkcs7.so"* ]]
+}
+
+DEFAULT_SMOKE() {
+    echo 'install x echo hello' > x.conf
+    [[ $(modprobe -C x.conf x) == hello ]]
+    loads /sw/kmod-pkcs7/lib/libkmod-pkcs7.so
+    printf '\x28\xb5\x2f\xfd%099d' 0 > x.ko
+    refuses "Src size is incorrect" modinfo x.ko
+    printf '\xfd7zXZ\0%099d' 0 > x.ko
+    refuses "File is corrupt" modinfo x.ko
+    # (A line of text, which zlib unpacks, and is no module.)
+    printf '\x1f\x8b\x08\0\0\0\0\0\x02\x03\xcbH\xcd\xc9\xc9\xe7\x02\0 0:6\x06\0\0\0' > x.ko
+    refuses "Exec format error" modinfo x.ko
+}
+
+PKCS7_SMOKE() {
+    # A module of nothing but the signature of somebody called me.
+    printf %b '\x7fELF\x01\x01\x01\0\0\0\0\0\0\0\0\0\x01\0\x03\0\x01\0\0\0\0\0\0\0\0\0\0\0\x34\0\0\0\0\0\0' \
+        '\0\x34\0\0\0\0\0(\0\x02\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' \
+        '\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\x84\0\0\0\n\0\0\0\0\0\0\0\0\0\0\0' \
+        '\x01\0\0\0\0\0\0\0\0.modinfo\0\x30\x81\x86\x06\x09*\x86H\x86\xf7\x0d\x01\x07\x02\xa0y0w\x02' \
+        '\x01\x011\x0d0\x0b\x06\x09`\x86H\x01e\x03\x04\x02\x010\x0b\x06\x09*\x86H\x86\xf7\x0d\x01\x07' \
+        '\x011V0T\x02\x01\x010\x120\x0d1\x0b0\x09\x06\x03U\x04\x03\x0c\x02me\x02\x01\x010\x0b\x06\x09' \
+        '`\x86H\x01e\x03\x04\x02\x010\n\x06\x08*\x86H\xce=\x04\x03\x02\x04"0 \x02\x0eN%<\xdfY\x8f\xe8' \
+        '\xc2\x02-\xb1b\xdd"\x02\x0eFz\x06w\x16\xba\xa1f\xe2\x93\xd1\xb4\xbd\xae\0\0\x02\0\0\0\0\0\0' \
+        '\0\0\x89~Module signature appended~\n' > x.ko
+    [[ $(modinfo -F signer x.ko) == me ]]
+}
+
+SHELL_SMOKE() {
+    echo 'install x echo hello' > x.conf
+    echo 'remove x echo bye' >> x.conf
+    [[ $(modprobe -C x.conf x) == hello ]]
+    [[ $(modprobe -r -C x.conf x) == bye ]]
 }

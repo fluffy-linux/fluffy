@@ -16,7 +16,18 @@ ARCHIVES=(
     5d2fe2a6a0395eaaeb9cc196d7607197450420cb https://github.com/fluffy-linux/sqlite.git#refs/heads/fluffy/version-3.53.4
 )
 
+# sqlite itself is empty: the library, which needs nothing, and the program,
+# sqlite3, which has its own copy of it.
 NEEDS=(
+    sqlite-core
+    sqlite-shell
+)
+
+PARTS=(core shell)
+CORE_NEEDS=(glibc)
+# (bash runs what .shell, .once | and .edit say.)
+SHELL_NEEDS=(
+    bash
     glibc
     zlib
 )
@@ -41,7 +52,7 @@ then
         sed
         tar-pass1
         tcl
-        xz
+        xz-core
         zlib
     )
 else
@@ -63,7 +74,7 @@ else
         sed
         tar
         tcl
-        xz
+        xz-core
         zlib
     )
 fi
@@ -87,7 +98,7 @@ MAKE() {
         --strip-components=1
     cd autoconf-package
     ./configure \
-        --prefix=/sw/sqlite \
+        --prefix=/sw/sqlite-core \
         --disable-static \
         --enable-fts4 \
         --enable-fts5 \
@@ -97,7 +108,8 @@ MAKE() {
                   -D SQLITE_ENABLE_UNLOCK_NOTIFY=1   \
                   -D SQLITE_ENABLE_DBSTAT_VTAB=1     \
                   -D SQLITE_SECURE_DELETE=1 $shared"
-    make -j$(nproc) LDFLAGS.rpath=""
+    # Only sqlite3 uses zlib, but the library would be linked to it too.
+    make -j$(nproc) LDFLAGS.rpath="" LDFLAGS=-Wl,--as-needed
 }
 
 CHECK() {
@@ -107,7 +119,25 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make -C autoconf-package install
-    drop_docs $DESTDIR/sw/sqlite
-    drop_debug $DESTDIR/sw/sqlite
+    local core=$CORE_DESTDIR/sw/sqlite-core shell=$SHELL_DESTDIR/sw/sqlite-shell
+    make -C autoconf-package install DESTDIR=$CORE_DESTDIR
+    mkdir -p $shell
+    mv $core/bin $shell
+    drop_docs $core
+    drop_debug $core
+    drop_debug $shell
+}
+
+CORE_SMOKE() {
+    loads /sw/sqlite-core/lib/libsqlite3.so.0
+}
+
+SHELL_SMOKE() {
+    [[ $(sqlite3 a.db 'create table t(a); insert into t values (42); select a from t') == 42 ]]
+    [[ $(sqlite3 a.db '.shell echo hello') == hello ]]
+}
+
+SMOKE() {
+    [[ $(sqlite3 a.db 'select 6 * 7') == 42 ]]
+    loads /sw/sqlite-core/lib/libsqlite3.so.0
 }
