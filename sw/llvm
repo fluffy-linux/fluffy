@@ -49,6 +49,7 @@ LIB_NEEDS=(
 
 OPT_VIEWER_NEEDS=(
     python
+    python-ctypes
     pyyaml
 )
 
@@ -230,4 +231,45 @@ INSTALL() {
     ln -s clang_rt.crtbegin.o $d/crtbeginT.o
     ln -s clang_rt.crtend.o $d/crtend.o
     ln -s clang_rt.crtend.o $d/crtendS.o
+}
+
+SMOKE() {
+    echo "int f(void) { return 1; }" > a.c
+    clang -c a.c -o x86_64.o
+    clang --target=wasm64-unknown-linux-gnu -c a.c -o wasm64.o
+    [[ "$(llvm-nm x86_64.o wasm64.o)" == *"T f"*"T f"* ]]
+}
+
+LIB_SMOKE() {
+    loads /sw/llvm-lib/lib/libLLVM.so.*
+}
+
+OPT_VIEWER_SMOKE() {
+    local viewer=/sw/llvm-opt-viewer/share/opt-viewer
+    printf '%s\n' "--- !Missed" "Pass: inline" "Name: NoDefinition" "Function: f" "Args:" "  - Callee: g" ... > a.opt.yaml
+    [[ "$($viewer/opt-stats.py a.opt.yaml)" == *"Total number of remarks"* ]]
+    refuses "No module named 'pygments'" $viewer/opt-viewer.py a.opt.yaml
+}
+
+PYTHON_SMOKE() {
+    git config --global user.name A
+    git config --global user.email a@example.org
+    git init -q a
+    cd a
+    git commit -q --allow-empty -m "first commit"
+    echo "int  a;" > a.c
+    git add a.c
+    refuses "+int a;" git clang-format --staged --diff
+    [[ "$(scan-build-py --help)" == *"usage: scan-build-py"* ]]
+}
+
+SCAN_BUILD_SMOKE() {
+    echo "int f(int *p) { if (p) return 1; return *p; }" > a.c
+    [[ "$(scan-build clang -c a.c 2>&1)" == *"Dereference of null pointer"*"1 bug found"* ]]
+}
+
+DEFAULT_SMOKE() {
+    clang --version
+    scan-build --help-checkers
+    git clang-format -h
 }
