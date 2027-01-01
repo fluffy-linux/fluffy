@@ -11,15 +11,35 @@ VERSION=34.2
 # tag): swbuild fetches the pinned commit with git.  kmod builds with meson,
 # so the release tarball's autotools files are not needed.
 ARCHIVES=(
-    f3d61884cd90624fe4f4515877f3d59c190d3151 https://github.com/fluffy-linux/kmod.git#refs/heads/fluffy/v$VERSION
+    50211d603a3b7357bc9058c476c6f423e4c32a8b https://github.com/fluffy-linux/kmod.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-NEEDS=(
-    glibc
-    openssl
-    xz
+# kmod keeps its name, since the kernel calls its modprobe by path
+# (CONFIG_MODPROBE_PATH).  It needs nothing: it opens what else it can use
+# when it meets a module or a command for it, and kmod-default is all of that:
+# compressed modules (Fluffy's aren't), and the parts, plugins of kmod's.
+NEEDS=(glibc)
+
+PARTS=(default pkcs7 shell)
+DEFAULT_NEEDS=(
+    kmod
+    kmod-pkcs7
+    kmod-shell
+    xz-core
     zlib
-    zstd
+    zstd-core
+)
+# Who signed a module, for modinfo.
+PKCS7_NEEDS=(
+    glibc
+    kmod
+    openssl
+)
+# modprobe.d's install and remove commands.
+SHELL_NEEDS=(
+    bash
+    glibc
+    kmod
 )
 
 if test -v CROSS
@@ -44,9 +64,9 @@ then
         pkgconf
         python
         sed
-        xz
+        xz-core
         zlib
-        zstd
+        zstd-core
     )
 else
     BUILD_NEEDS=(
@@ -69,9 +89,9 @@ else
         pkgconf
         python
         sed
-        xz
+        xz-core
         zlib
-        zstd
+        zstd-core
     )
 fi
 
@@ -96,9 +116,42 @@ MAKE() {
         --libdir=/sw/kmod/lib \
         -Dmoduledir=/run/kernel/modules \
         -Dmanpages=false \
+        -Ddlopen=all \
         -Dbuild-tests=true \
         ..
     ninja
+}
+
+# kmod alone, then with each plugin.
+check_parts() {
+    local t=$PWD/check-parts signed=$PWD/build/testsuite/rootfs/test-modinfo/mod-simple-pkcs7.ko
+    mkdir -p $t/pkcs7 $t/shell $t/modprobe.d
+    cp -a build/libkmod-pkcs7.so* $t/pkcs7
+    cp -a build/libkmod-shell.so* $t/shell
+    cat > $t/modprobe.d/x.conf <<END
+install fluffy_x echo installed \$MODPROBE_MODULE
+remove fluffy_x echo removed \$MODPROBE_MODULE
+END
+
+    test "$(build/modinfo -F sig_hashalgo $signed)" == unknown
+    test "$(LD_LIBRARY_PATH=$t/pkcs7 build/modinfo -F sig_hashalgo $signed)" == sha256
+
+    if build/modprobe -C $t/modprobe.d fluffy_x > $t/out 2>&1
+    then
+        echo "an install command ran without a shell"
+        exit 1
+    fi
+    cat $t/out
+    grep -q "Could not run install command .*: Can not access a needed shared library" $t/out
+    if build/modprobe -r -C $t/modprobe.d fluffy_x > $t/out 2>&1
+    then
+        echo "a remove command ran without a shell"
+        exit 1
+    fi
+    cat $t/out
+    grep -q "Could not run remove command .*: Can not access a needed shared library" $t/out
+    test "$(LD_LIBRARY_PATH=$t/shell build/modprobe -C $t/modprobe.d fluffy_x)" == "installed fluffy_x"
+    test "$(LD_LIBRARY_PATH=$t/shell build/modprobe -r -C $t/modprobe.d fluffy_x)" == "removed fluffy_x"
 }
 
 CHECK() {
@@ -113,11 +166,21 @@ CHECK() {
         sed -i 's/\(define TEST_TIMEOUT_USEC\) 2 /\1 60 /' testsuite/testsuite.c
     fi
     meson test -C build --print-errorlogs
+    check_parts
 }
 
 INSTALL() {
     config_shell
+    local part dir
     ninja -C build install
+    for part in pkcs7 shell
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/kmod-$part/lib
+        mkdir -p $dir
+        mv $DESTDIR/sw/kmod/lib/libkmod-$part.so* $dir
+        drop_debug ${dir%/lib}
+    done
     drop_docs $DESTDIR/sw/kmod
     drop_debug $DESTDIR/sw/kmod
 }
