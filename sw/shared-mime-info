@@ -9,7 +9,21 @@ ARCHIVES=(
     9e316ccdfb52cc0deb20b144b3c48b6dedae4992 https://github.com/fluffy-linux/shared-mime-info.git#refs/heads/fluffy/$VERSION
 )
 
+# shared-mime-info itself is empty: the compiled database, which needs
+# nothing, and the program.
 NEEDS=(
+    shared-mime-info-core
+    shared-mime-info-tools
+)
+
+# Its translations but English are in the build-only part
+# shared-mime-info-lang, which sw/lang sorts by language into its packs.
+PARTS=(core lang tools)
+CORE_NEEDS=()
+LANG_NEEDS=(glibc)
+# update-mime-database, which a user's own file types want, and the
+# database's source, from which it compiled the core's.
+TOOLS_NEEDS=(
     glib
     glibc
     libgcc
@@ -18,7 +32,7 @@ NEEDS=(
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    "${TOOLS_NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -34,11 +48,6 @@ BUILD_NEEDS=(
     sed
 )
 
-# Its translations but English, in the build-only part shared-mime-info-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -46,7 +55,7 @@ source lang.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/shared-mime-info \
+        --prefix=/sw/shared-mime-info-core \
         --buildtype=release \
         -D build-spec=false \
         -D build-tests=false \
@@ -56,11 +65,40 @@ MAKE() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
+    local core=$CORE_DESTDIR/sw/shared-mime-info-core tools=$TOOLS_DESTDIR/sw/shared-mime-info-tools
+    DESTDIR=$CORE_DESTDIR ninja -C build install
     # A package's file types are compiled in its own share/mime: GLib reads
     # every package's.
-    build/src/update-mime-database $DESTDIR/sw/shared-mime-info/share/mime
-    split_lang $DESTDIR/sw/shared-mime-info/share/locale $LANG_DESTDIR/sw/shared-mime-info-lang/share/locale
-    drop_docs $DESTDIR/sw/shared-mime-info
-    drop_debug $DESTDIR/sw/shared-mime-info
+    build/src/update-mime-database $core/share/mime
+    mkdir -p $tools/share/mime
+    mv $core/bin $tools
+    mv $core/share/mime/packages $tools/share/mime
+    # How gettext translates such files: only builds read it.
+    mv $core/share/gettext $tools/share
+    split_lang $core/share/locale $LANG_DESTDIR/sw/shared-mime-info-lang/share/locale
+    drop_docs $core
+    drop_debug $tools
+}
+
+CORE_SMOKE() {
+    [[ $(< /sw/shared-mime-info-core/share/mime/globs2) == *:application/vnd.oasis.opendocument.text:*.odt* ]]
+    [[ -s /sw/shared-mime-info-core/share/mime/mime.cache ]]
+}
+
+# The file types of a user's own, compiled.  (gio is GLib's.)
+TOOLS_SMOKE() {
+    gio mkdir -p mime/packages
+    printf '%s\n' '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">' \
+        '<mime-type type="text/x-smoke"><glob pattern="*.smoke"/></mime-type></mime-info>' > mime/packages/smoke.xml
+    update-mime-database mime
+    [[ $(< mime/globs2) == *:text/x-smoke:*.smoke* ]]
+}
+
+# GLib tells from the core's database what a file is, by its name and by what
+# is in it.
+SMOKE() {
+    echo a > a.odt
+    printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > b
+    [[ $(gio info -a standard::content-type a.odt) == *application/vnd.oasis.opendocument.text* ]]
+    [[ $(gio info -a standard::content-type b) == *image/png* ]]
 }
