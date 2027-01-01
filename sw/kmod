@@ -14,32 +14,33 @@ ARCHIVES=(
     b616a0cff0e9442b91c9069c8dd51ed551768d78 https://github.com/fluffy-linux/kmod.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-# kmod keeps its name, since the kernel calls its modprobe by path
-# (CONFIG_MODPROBE_PATH).  It needs nothing: it opens what else it can use
-# when it meets a module or a command for it, and kmod-default is all of that:
-# compressed modules (Fluffy's aren't), and the parts, plugins of kmod's.
-NEEDS=(glibc)
-
-PARTS=(default pkcs7 shell)
-DEFAULT_NEEDS=(
-    kmod
+# kmod itself is empty.  kmod-core, the programs and the library, whose
+# modprobe the kernel calls by path (CONFIG_MODPROBE_PATH), needs nothing: it
+# opens what else it can use when it meets a module or a command for it, and
+# kmod is all of that: compressed modules (Fluffy's aren't), and the parts,
+# plugins of kmod's.
+NEEDS=(
+    kmod-core
     kmod-pkcs7
     kmod-shell
     xz-core
     zlib
     zstd-core
 )
+
+PARTS=(core pkcs7 shell)
+CORE_NEEDS=(glibc)
 # Who signed a module, for modinfo.
 PKCS7_NEEDS=(
     glibc
-    kmod
+    kmod-core
     openssl
 )
 # modprobe.d's install and remove commands.
 SHELL_NEEDS=(
     bash
     glibc
-    kmod
+    kmod-core
 )
 
 if test -v CROSS
@@ -109,11 +110,11 @@ MAKE() {
     # linux's build names its own (its depmod.sh: -b INSTALL_MOD_PATH
     # -m /lib/modules).
     CFLAGS="-DVENDOR_PKG_PREFIX=\\\"/sw\\\" ${CFLAGS:-}" \
-    meson setup --prefix=/sw/kmod \
+    meson setup --prefix=/sw/kmod-core \
         --buildtype=release \
         --sysconfdir=/etc \
-        --sbindir=/sw/kmod/bin \
-        --libdir=/sw/kmod/lib \
+        --sbindir=/sw/kmod-core/bin \
+        --libdir=/sw/kmod-core/lib \
         -Dmoduledir=/run/kernel/modules \
         -Dmanpages=false \
         -Ddlopen=all \
@@ -138,22 +139,22 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    local part dir
-    ninja -C build install
+    local core=$CORE_DESTDIR/sw/kmod-core part dir
+    DESTDIR=$CORE_DESTDIR ninja -C build install
     for part in pkcs7 shell
     do
         dir=${part^^}_DESTDIR
         dir=${!dir}/sw/kmod-$part/lib
         mkdir -p $dir
-        mv $DESTDIR/sw/kmod/lib/libkmod-$part.so* $dir
+        mv $core/lib/libkmod-$part.so* $dir
         drop_debug ${dir%/lib}
     done
-    drop_docs $DESTDIR/sw/kmod
-    drop_debug $DESTDIR/sw/kmod
+    drop_docs $core
+    drop_debug $core
 }
 
-# kmod alone says what it can't open.
-SMOKE() {
+# kmod-core alone says what it can't open.
+CORE_SMOKE() {
     echo 'install x echo hello' > x.conf
     refuses "Can not access a needed shared library" modprobe -C x.conf x
     printf '\x28\xb5\x2f\xfd%099d' 0 > x.ko
@@ -166,7 +167,7 @@ SMOKE() {
     [[ $(modinfo x.ko 2>&1) == *"can't open libkmod-pkcs7.so"* ]]
 }
 
-DEFAULT_SMOKE() {
+SMOKE() {
     echo 'install x echo hello' > x.conf
     [[ $(modprobe -C x.conf x) == hello ]]
     loads /sw/kmod-pkcs7/lib/libkmod-pkcs7.so
