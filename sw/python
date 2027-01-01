@@ -10,14 +10,15 @@ VERSION=3.14.7
 # Built straight from Fluffy's branch (our commits on upstream's v3.14.7
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    5877f24542492259c625a451948351689a14e755 https://github.com/fluffy-linux/cpython.git#refs/heads/fluffy/v$VERSION-parts
+    a84b9ea67d4408017bc2127dc28ab2f18fbfa96e https://github.com/fluffy-linux/cpython.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 # python is what needs no library but glibc: the interpreter and all of the
 # standard library but the modules that link one.  Each of those is a part, in
 # a directory that Python finds in every package (--with-dynload-path, below),
 # and to import a missing one says which part has it.  Without some of them
-# Python does the same by itself, slower: decimal, hashlib and uuid.
+# Python does the same by itself: decimal and uuid, slower, and hashlib its
+# own algorithms, but for pbkdf2_hmac, scrypt and OpenSSL's others.
 #   default   empty: all the parts
 #   shell     os.system and subprocess's shell=True
 #   pip       pip, as a program and as a module
@@ -99,6 +100,8 @@ LZMA_NEEDS=(
 PIP_NEEDS=(
     python
     python-expat
+    # "pip config edit" starts the editor by it.
+    python-shell
     python-ssl
     python-zlib
 )
@@ -231,14 +234,14 @@ fi
 source config_shell.common
 source drop.common
 
-# part_modules PART: the extension modules that it has.
+# part_modules PART: the modules that it has, for which Python asks by name.
 part_modules() {
     case $1 in
         bz2|ctypes|decimal|lzma|shell|sqlite3|uuid|zstd) echo _$1 ;;
         curses) echo _curses _curses_panel ;;
         dbm) echo _dbm _gdbm ;;
         expat) echo pyexpat _elementtree ;;
-        readline|zlib) echo $1 ;;
+        readline|test|zlib) echo $1 ;;
         ssl) echo _hashlib _ssl ;;
     esac
 }
@@ -246,7 +249,8 @@ part_modules() {
 MAKE() {
     config_shell
     local cross=() part m sep='{'
-    # What an import of a missing module says.
+    # What Python says of a missing module, and of a name that one of its own
+    # modules has only with python-ssl.
     for part in "${PARTS[@]}"
     do
         for m in $(part_modules $part)
@@ -255,7 +259,13 @@ MAKE() {
             sep=,
         done
     done > missing.json
-    echo '}' >> missing.json
+    for m in ftplib.FTP_TLS hashlib.{pbkdf2_hmac,scrypt} http.client.HTTPSConnection \
+        imaplib.IMAP4_SSL poplib.POP3_SSL smtplib.SMTP_SSL urllib.request.HTTPSHandler
+    do
+        echo ",\"$m\": \"'$m' needs the package python-ssl\""
+    done >> missing.json
+    # A virtual environment has a pip of its own, or none.
+    echo ",\"pip\": \"No module named 'pip': it is in the package python-pip, or for a virtual environment: python3 -m ensurepip\"}" >> missing.json
     if test "$HOSTTYPE" = wasm64
     then
         # It is built by a Python of the same version, x86_64's, without
@@ -279,61 +289,6 @@ MAKE() {
     make -j$(nproc) SHELL=/sw/bash/bin/bash MODULE_BINASCII_CFLAGS= MODULE_BINASCII_LDFLAGS=
 }
 
-# Python in a build directory of its own, first without the parts' modules,
-# then with each part's added.
-check_parts() {
-    local t=$PWD/check-parts f part m
-    export LD_LIBRARY_PATH=$PWD
-    mkdir -p $t/lib $t/parts
-    cp python $t
-    ln -s ../Lib $t/Lib
-    echo lib > $t/pybuilddir.txt
-    cp -L build/lib.*/*.{py,json,so} $t/lib
-    for part in "${PARTS[@]}"
-    do
-        for m in $(part_modules $part)
-        do
-            mv $t/lib/$m.*.so $t/parts
-        done
-    done
-    $t/python - <<'E'
-import asyncio, binascii, decimal, email.message, ensurepip, hashlib, hmac
-import http.client, io, json, os, socket, subprocess, sys, uuid, venv, zipfile
-
-assert hashlib.sha256(b"abc").hexdigest().startswith("ba7816bf8f01cfea")
-assert hmac.digest(b"k", b"m", "sha512") == hmac.new(b"k", b"m", "sha512").digest()
-assert decimal.Decimal(1) / 8 == decimal.Decimal("0.125")
-assert uuid.uuid1().version == 1
-assert binascii.crc32(b"123456789") == 0xcbf43926
-assert subprocess.check_output([sys.executable, "-c", "print(6 * 7)"]) == b"42\n"
-with zipfile.ZipFile("check-parts/z.zip", "w") as z:
-    z.writestr("zipped.py", "x = 42")
-sys.path.insert(0, "check-parts/z.zip")
-import zipped
-assert zipped.x == 42
-E
-    for part in "${PARTS[@]}"
-    do
-        for m in $(part_modules $part)
-        do
-            if $t/python -c "import $m" 2> $t/err
-            then
-                echo "$m was imported without its part"
-                return 1
-            fi
-            grep "'$m': it is in the package python-$part\$" $t/err
-        done
-        for m in $(part_modules $part)
-        do
-            mv $t/parts/$m.*.so $t/lib
-        done
-        for m in $(part_modules $part)
-        do
-            $t/python -c "import $m"
-        done
-    done
-}
-
 # Not every test, but by name and with the reason:
 # - SOURCE_DATE_EPOCH, 1 in every phase, is unset: zipfile takes it as
 #   the date of the members it writes, and can't put a date before 1980
@@ -345,7 +300,6 @@ E
 CHECK() {
     config_shell
     unset SOURCE_DATE_EPOCH
-    ( check_parts )
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
 if test "$HOSTTYPE" = wasm64
@@ -423,4 +377,74 @@ EOF
     done
     drop_docs $core
     drop_debug $core
+}
+
+SMOKE() {
+    python3 -c 'import asyncio, decimal, hashlib, json, subprocess, sys, uuid, zipfile; subprocess.check_call([sys.executable, "-c", "print(6 * 7)"])'
+    python3 -m venv --without-pip v
+    v/bin/python -c 'import sys; assert sys.prefix == "/tmp/v"'
+    refuses "No module named 'zlib': it is in the package python-zlib" python3 -c 'import zlib'
+    refuses 'it is in the package python-shell' python3 -c 'import os; os.system("exit 0")'
+    refuses 'needs the package python-ssl' python3 -c 'from hashlib import scrypt'
+    refuses 'it is in the package python-expat' python3 -m venv w
+    refuses 'it is in the package python-pip' python3 -m pip list
+}
+BZ2_SMOKE() {
+    python3 -c 'import bz2; assert bz2.decompress(bz2.compress(b"a" * 9999)) == b"a" * 9999'
+}
+CTYPES_SMOKE() {
+    python3 -c 'import ctypes; assert ctypes.CDLL(None).abs(-42) == 42'
+}
+CURSES_SMOKE() {
+    python3 -c 'import curses.panel; curses.setupterm("linux", 1); assert curses.tigetnum("colors") == 8'
+}
+DBM_SMOKE() {
+    python3 -c 'import dbm.gnu; dbm.gnu.open("g", "c")["k"] = "v"'
+    python3 -c 'import dbm.ndbm; dbm.ndbm.open("n", "c")["k"] = "v"'
+    python3 -c 'import dbm.gnu, dbm.ndbm; assert dbm.gnu.open("g")["k"] == dbm.ndbm.open("n")["k"] == b"v"'
+}
+# (Python's own stands in for a _decimal or a _uuid that is missing.)
+DECIMAL_SMOKE() {
+    python3 -c 'import _decimal, decimal; assert decimal.Decimal is _decimal.Decimal; assert decimal.Decimal(1) / 8 == decimal.Decimal("0.125")'
+}
+DEFAULT_SMOKE() {
+    python3 -c 'import bz2, ctypes, curses.panel, dbm.gnu, _decimal, _hashlib, lzma, os, readline, sqlite3, ssl, test.support, _uuid, xml.etree.ElementTree, zlib; from compression import zstd; os.system("exit 0")'
+    pip3 list
+}
+EXPAT_SMOKE() {
+    python3 -c 'import _elementtree, xml.etree.ElementTree as e; assert e.fromstring("<a><b>c</b></a>").findtext("b") == "c"'
+}
+LZMA_SMOKE() {
+    python3 -c 'import lzma; assert lzma.decompress(lzma.compress(b"a" * 9999)) == b"a" * 9999'
+}
+PIP_SMOKE() {
+    [[ "$(pip3 config list)" == *"disable-pip-version-check='true'"* ]]
+    EDITOR=true pip3 config edit
+    python3 -m venv v
+    v/bin/pip list
+}
+READLINE_SMOKE() {
+    python3 -c 'import readline; readline.add_history("a"); assert readline.get_history_item(1) == "a"'
+}
+SHELL_SMOKE() {
+    python3 -c 'import os; assert os.waitstatus_to_exitcode(os.system("exit 3")) == 3'
+    [[ "$(python3 -c 'import subprocess; subprocess.check_call("echo $((6 * 7))", shell=True)')" == 42 ]]
+}
+SQLITE3_SMOKE() {
+    python3 -c 'import sqlite3; assert sqlite3.connect("d").execute("select 6 * 7").fetchone() == (42,)'
+}
+SSL_SMOKE() {
+    python3 -c 'import hashlib, http.client, ssl; ssl.create_default_context(); http.client.HTTPSConnection("localhost"); hashlib.scrypt(b"a", salt=b"b", n=2, r=8, p=1)'
+}
+TEST_SMOKE() {
+    python3 -m test test_capi.test_list test_shlex
+}
+UUID_SMOKE() {
+    python3 -c 'import _uuid, uuid; assert uuid.uuid1().version == 1'
+}
+ZLIB_SMOKE() {
+    python3 -c 'import zlib; assert zlib.decompress(zlib.compress(b"a" * 9999)) == b"a" * 9999'
+}
+ZSTD_SMOKE() {
+    python3 -c 'from compression import zstd; assert zstd.decompress(zstd.compress(b"a" * 9999)) == b"a" * 9999'
 }
