@@ -16,32 +16,42 @@ ARCHIVES=(
     67a03e86da0636c02cac2390ee2f0d5d981875a8 https://github.com/fluffy-linux/gobject-introspection-tests.git gobject-introspection-tests
 )
 
+NEEDS=(
+    gobject-introspection-core
+    gobject-introspection-scanner
+)
+
+# core: libgirepository, g-ir-compiler and the libraries' descriptions.
+# scanner: g-ir-scanner, which makes such a description, in Python.
+PARTS=(core scanner)
+
 if test -v CROSS
 then
-    NEEDS=(
-        # glib's own build needs this package.
-        glib-pass1
-        glibc
-        libffi
-        python
-        # giscanner uses distutils, which setuptools has.
-        setuptools
-    )
+    # glib's own build needs this package.
+    GLIB=glib-pass1
 else
-    NEEDS=(
-        glib
-        glibc
-        libffi
-        python
-        # giscanner uses distutils, which setuptools has.
-        setuptools
-    )
+    GLIB=glib-core
 fi
+
+CORE_NEEDS=(
+    $GLIB
+    glibc
+    libffi
+)
+
+SCANNER_NEEDS=(
+    $GLIB
+    glibc
+    gobject-introspection-core
+    python
+    # giscanner uses distutils, which setuptools has.
+    setuptools
+)
 
 # The same finals in both modes: nothing the bootstrap builds needs this
 # package.
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    $GLIB
     bash
     binutils
     bison
@@ -49,7 +59,9 @@ BUILD_NEEDS=(
     diffutils
     flex
     gcc
+    glibc
     grep
+    libffi
     libgcc
     linux-headers
     meson
@@ -57,7 +69,12 @@ BUILD_NEEDS=(
     pkgconf
     python
     sed
+    setuptools
 )
+if ! test -v CROSS
+then
+    BUILD_NEEDS+=(glib-devtools)
+fi
 
 source config_shell.common
 source drop.common
@@ -69,7 +86,7 @@ MAKE() {
     # Its library looks for typelibs in every package.
     CPPFLAGS='-DGI_TYPELIB_DIRS="\"/sw/*/lib/girepository-1.0\""' \
     meson setup build \
-        --prefix=/sw/gobject-introspection \
+        --prefix=/sw/gobject-introspection-core \
         --buildtype=release \
         --wrap-mode=nofallback \
         -D cairo=disabled \
@@ -84,7 +101,15 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/gobject-introspection
-    drop_debug $DESTDIR/sw/gobject-introspection
+    local core=$CORE_DESTDIR/sw/gobject-introspection-core
+    local scanner=$SCANNER_DESTDIR/sw/gobject-introspection-scanner
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $scanner/{bin,lib}
+    mv $core/bin/g-ir-{annotation-tool,scanner} $scanner/bin
+    mv $core/lib/gobject-introspection $scanner/lib
+    sed -i "s|=\${bindir}/g-ir-scanner\$|=/sw/gobject-introspection-scanner/bin/g-ir-scanner|" \
+        $core/lib/pkgconfig/*.pc
+    drop_docs $core
+    drop_debug $core
+    drop_debug $scanner
 }
