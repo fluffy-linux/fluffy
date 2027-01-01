@@ -14,23 +14,91 @@ VERSION=1.0
 # tarball was made with): swbuild fetches GitHub's tarball of the pinned
 # commit.
 ARCHIVES=(
-    8ffe94a0996b371445e8bd44b39c356bc3ffdde8 https://github.com/fluffy-linux/gettext.git#refs/heads/fluffy/v$VERSION
+    649f621123837018207b4ca0bd1eee96c46ef143 https://github.com/fluffy-linux/gettext.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# gettext itself, empty, is its parts but spit:
+#   core       what a program that speaks many languages runs: gettext,
+#              ngettext, envsubst
+#   sh         gettext.sh, the same for shell scripts
+#   tools      what the translations are made with: xgettext, msgmerge,
+#              msgfmt and the like, and the libraries they are written with
+#   msginit    msginit, which runs shell scripts to find who translates
+#   autopoint  what puts gettext into a package: autopoint, gettextize,
+#              po-fetch and the files they copy
+#   asprintf, textstyle
+#              libraries for others: C++ formatted output, styled text
+#   spit       translates by a language model
+# lang is its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
 NEEDS=(
-    acl
-    attr
-    bash
-    gcc
+    gettext-asprintf
+    gettext-autopoint
+    gettext-core
+    gettext-msginit
+    gettext-sh
+    gettext-textstyle
+    gettext-tools
+)
+
+PARTS=(asprintf autopoint core lang msginit sh spit textstyle tools)
+ASPRINTF_NEEDS=(
     glibc
     libgcc
     libstdcpp
+)
+# (autopoint and gettextize run autom4te and aclocal too, of the package's
+# author, whose configure.ac they read.)
+AUTOPOINT_NEEDS=(
+    bash
+    coreutils
+    diffutils
+    findutils-core
+    grep
+    sed
+    tar
+    xz
+)
+CORE_NEEDS=(glibc)
+LANG_NEEDS=(glibc)
+MSGINIT_NEEDS=(
+    acl
+    attr
+    bash
+    coreutils
+    coreutils-bignum
+    gcc-gomp
+    gettext-core
+    gettext-sh
+    gettext-textstyle
+    gettext-tools
+    glibc
+    grep
+    ncurses
+    sed
+)
+SH_NEEDS=(
+    bash
+    gettext-core
+)
+SPIT_NEEDS=(python)
+TEXTSTYLE_NEEDS=(
+    glibc
+    ncurses
+)
+TOOLS_NEEDS=(
+    acl
+    attr
+    gcc-gomp
+    gettext-textstyle
+    glibc
     ncurses
 )
 if test "$HOSTTYPE" = wasm64
 then
     # Without gcc's libgomp: msgmerge works in one thread there.
-    NEEDS=("${NEEDS[@]/#gcc/glibc}")
+    MSGINIT_NEEDS=(${MSGINIT_NEEDS[@]/#gcc-gomp})
+    TOOLS_NEEDS=(${TOOLS_NEEDS[@]/#gcc-gomp})
 fi
 
 if test -v CROSS
@@ -71,12 +139,12 @@ else
         bash
         binutils
         bison
-        coreutils
+        coreutils-default
         diffutils
         findutils
         gawk
         gcc
-        gettext
+        gettext-tools
         glibc
         gperf
         grep
@@ -96,11 +164,6 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part gettext-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 # From Fluffy's branch the build also runs bison (the grammars), gperf
 # (gnulib's lookup tables) and makeinfo (the manuals), which the release
 # tarball ships made.  In cross-build gperf, python and texinfo come
@@ -109,13 +172,16 @@ source config_shell.common
 source drop.common
 source lang.common
 
+# Most files are gettext-tools'.  What msginit alone runs is in libexecdir,
+# and what its scripts read in PROJECTSDIR.
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/gettext \
+        --prefix=/sw/gettext-tools \
+        --libexecdir=/sw/gettext-msginit/libexec \
         --disable-static \
-        --docdir=/sw/gettext/share/doc/gettext-$VERSION
-    make -j$(nproc) $NO_DOCS
+        --docdir=/sw/gettext-tools/share/doc/gettext-$VERSION
+    make -j$(nproc) $NO_DOCS $PROJECTSDIR
     # The examples' translations, installed with them, as make dist
     # writes them from the release's templates.
     make -j$(nproc) -C gettext-tools/examples/po update-po
@@ -124,6 +190,7 @@ MAKE() {
 # No documentation: the man pages (help2man's, from the programs) and
 # their HTML (groff's) are left out of every make.
 NO_DOCS='man_MANS= notrans_man_MANS= man_HTML='
+PROJECTSDIR='projectsdir_c_make=\"/sw/gettext-msginit/share/gettext/projects\"'
 
 CHECK() {
     config_shell
@@ -136,15 +203,38 @@ CHECK() {
     make -j$(nproc) $NO_DOCS check
 }
 
-# Beyond LFS: spit, a Python script, is left out; it is sw/gettext-spit,
-# which NEEDS python (gettext can't: see there).
 INSTALL() {
     config_shell
-    make $NO_DOCS install
-    chmod -v 0755 $DESTDIR/sw/gettext/lib/preloadable_libintl.so
-    rm -v $DESTDIR/sw/gettext/bin/spit
-    split_lang $DESTDIR/sw/gettext/share/locale $LANG_DESTDIR/sw/gettext-lang/share/locale
-    drop_docs $DESTDIR/sw/gettext
-    drop_debug $DESTDIR/sw/gettext
-    drop_la $DESTDIR/sw/gettext
+    local tools=$TOOLS_DESTDIR/sw/gettext-tools
+    make $NO_DOCS install DESTDIR=$TOOLS_DESTDIR libexecdir=/sw/gettext-tools/libexec
+    chmod -v 0755 $tools/lib/preloadable_libintl.so
+    split_lang $tools/share/locale $LANG_DESTDIR/sw/gettext-lang/share/locale
+    drop_docs $tools
+    drop_debug $tools
+    drop_la $tools
+
+    cd $tools
+    part $ASPRINTF_DESTDIR/sw/gettext-asprintf lib/libasprintf.so* include/autosprintf.h
+    part $AUTOPOINT_DESTDIR/sw/gettext-autopoint bin/{autopoint,gettextize,po-fetch} \
+        share/aclocal \
+        share/gettext/{ABOUT-NLS,archive.dir.tar.xz,config.rpath,disclaim-translations.txt,gettext.h,m4,po}
+    sed -i 's,^prefix="/sw/gettext-tools"$,prefix="/sw/gettext-autopoint",' \
+        $AUTOPOINT_DESTDIR/sw/gettext-autopoint/bin/{autopoint,gettextize}
+    part $CORE_DESTDIR/sw/gettext-core lib/preloadable_libintl.so \
+        bin/{envsubst,gettext,ngettext,printf_gettext,printf_ngettext}
+    part $MSGINIT_DESTDIR/sw/gettext-msginit bin/msginit libexec share/gettext/projects
+    part $SH_DESTDIR/sw/gettext-sh bin/gettext.sh
+    part $SPIT_DESTDIR/sw/gettext-spit bin/spit
+    part $TEXTSTYLE_DESTDIR/sw/gettext-textstyle lib/libtextstyle.so* include/textstyle*
+}
+
+# part DIR FILE...: FILEs, here, moved to the same places in DIR, a part's.
+part() {
+    local dir=$1 file
+    shift
+    for file
+    do
+        mkdir -p $dir/$(dirname $file)
+        mv $file $dir/$file
+    done
 }
