@@ -8,20 +8,24 @@ ARCHIVES=(
     38e6f15f839fba2c49982e7ad61cde681fd5d4d6 https://github.com/fluffy-linux/libpciaccess.git#refs/heads/fluffy/libpciaccess-$VERSION
 )
 
+# libpciaccess itself is empty: the library, and the devices' names, whose
+# file it opens when it is asked for one.
 NEEDS=(
-    glibc
-    # the names of the devices
     hwdata
-    # hwdata's files may be compressed
-    zlib
+    libpciaccess-core
 )
 
+PARTS=(core)
+CORE_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     gcc
+    glibc
+    grep
+    hwdata
     libgcc
     linux-headers
     meson
@@ -36,16 +40,46 @@ source drop.common
 
 MAKE() {
     config_shell
+    # No zlib: hwdata's files aren't compressed.
     meson setup build \
-        --prefix=/sw/libpciaccess \
+        --prefix=/sw/libpciaccess-core \
         --buildtype=release \
-        -D pci-ids=/sw/hwdata/share/hwdata
+        -D pci-ids=/sw/hwdata/share/hwdata \
+        -D zlib=disabled
     ninja -C build
+}
+
+# The names of a maker and a device, with hwdata and, built for a directory
+# that isn't there, without.
+CHECK() {
+    config_shell
+    cat > check-names.c <<'EOF'
+#include <pciaccess.h>
+#include <stdio.h>
+
+int
+main(void)
+{
+    struct pci_id_match match = { 0x8086, 0x1237, PCI_MATCH_ANY, PCI_MATCH_ANY, 0, 0, 0 };
+    const char *device, *vendor;
+
+    pci_get_strings(&match, &device, &vendor, NULL, NULL);
+    printf("%s, %s\n", vendor ? vendor : "none", device ? device : "none");
+    return 0;
+}
+EOF
+    meson setup check-none --buildtype=release -D pci-ids=$PWD/none -D zlib=disabled
+    ninja -C check-none
+    gcc -Iinclude check-names.c build/src/libpciaccess.so -o check-names
+    LD_LIBRARY_PATH=$PWD/build/src ./check-names | tee check-names.log
+    grep "^Intel Corporation, 440FX" check-names.log
+    test "$(LD_LIBRARY_PATH=$PWD/check-none/src ./check-names)" == "none, none"
 }
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/libpciaccess
-    drop_debug $DESTDIR/sw/libpciaccess
+    local core=$CORE_DESTDIR/sw/libpciaccess-core
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    drop_docs $core
+    drop_debug $core
 }
