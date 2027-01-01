@@ -2,65 +2,143 @@ source fluffy-build
 
 VERSION=0.7.0
 
-# Xfce's text editor, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Xfce's text editor.  The editor is mousepad-core; its two plugins, which
+# need a library each, are parts, found in every package's plugin directory
+# (PLUGINS): gspell checks spelling, shortcuts changes the keys.  mousepad
+# itself is empty: what BLFS 13.1-systemd has by default.
 ARCHIVES=(
-    e9b6bebf91bfcf20a5c3a4d23a476471c98ee456 https://github.com/fluffy-linux/mousepad.git#refs/heads/fluffy/mousepad-$VERSION
+    2dc25a941b379663992e142cef56286af3a40cc3 https://github.com/fluffy-linux/mousepad.git#refs/heads/fluffy/mousepad-$VERSION-parts
 )
 
 NEEDS=(
+    mousepad-core
+    mousepad-gspell
+    mousepad-shortcuts
+)
+
+# lang: its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core gspell lang shortcuts)
+
+CORE_NEEDS=(
+    glib-core
     glibc
-    gspell
+    gtk3-core
     gtksourceview4
+    pango-core
+)
+
+# The provider: gspell checks by enchant, which knows no words itself.
+GSPELL_NEEDS=(
+    enchant-aspell
+    glib-core
+    glibc
+    gspell-core
+    gspell-icu
+    gtk3-core
+    mousepad-core
+)
+
+LANG_NEEDS=(glibc)
+
+SHORTCUTS_NEEDS=(
+    glib-core
+    glibc
+    gtk3-core
     libxfce4ui
+    mousepad-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
     gcc
     gettext
+    glib
+    glibc
     grep
+    gspell
+    gtk3
+    gtksourceview4
     libgcc
+    libxfce4ui
     linux-headers
     meson
     ninja
+    pango
     pkgconf
     python
     sed
     xorgproto
 )
 
-# Its translations but English, in the build-only part mousepad-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
 
+# Where a package has its plugins, below its own directory.
+PLUGINS=lib/mousepad/plugins
+
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/mousepad \
-        --buildtype=release
+        --prefix=/sw/mousepad-core \
+        --buildtype=release \
+        -D plugin-path="/sw/*/$PLUGINS"
     ninja -C build
 }
 
-CHECK() {
+# Which plugins the editor opens, as the loader tells it, without them and
+# with them from a second directory of a `*'.  --quit starts it, on GTK's
+# display for a web browser, to find that no other one runs.  (Its own
+# tests need an X server and a person's programs.)
+CHECK() (
     config_shell
-    meson test -C build --print-errorlogs
-}
+    t=$PWD/check-parts
+    mkdir -p $t/{core,part,schemas}
+    cp build/plugins/libmousepad-plugin-*.so $t/part
+    cp mousepad/*.gschema.xml plugins/gspell-plugin/*.gschema.xml $t/schemas
+    glib-compile-schemas $t/schemas
+    broadwayd :9 &
+    display=$!
+    export GDK_BACKEND=broadway BROADWAY_DISPLAY=:9
+    export GSETTINGS_BACKEND=memory GSETTINGS_SCHEMA_DIR=$t/schemas
+
+    plugins() {
+        ! MOUSEPAD_PLUGIN_PATH=$1 LD_DEBUG=files build/mousepad/mousepad --quit 2> $t/log
+        grep "Failed to find a running Mousepad" $t/log
+        sed -n 's,.*calling init: .*/libmousepad-plugin-\(.*\)\.so,\1,p' $t/log | sort > $t/plugins
+    }
+    plugins $t/core
+    test "$(< $t/plugins)" == ""
+    plugins "$t/*"
+    test "$(< $t/plugins)" == $'gspell\nshortcuts'
+    kill $display
+)
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    split_lang $DESTDIR/sw/mousepad/share/locale $LANG_DESTDIR/sw/mousepad-lang/share/locale
-    drop_docs $DESTDIR/sw/mousepad
-    drop_debug $DESTDIR/sw/mousepad
+    local core=$CORE_DESTDIR/sw/mousepad-core part dir
+    local schemas=share/glib-2.0/schemas
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    for part in gspell shortcuts
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/mousepad-$part
+        mkdir -p $dir/$PLUGINS
+        mv $core/$PLUGINS/libmousepad-plugin-$part.so $dir/$PLUGINS
+        drop_debug $dir
+    done
+    # A package's settings are compiled in its own share: GLib reads every
+    # package's.
+    dir=$GSPELL_DESTDIR/sw/mousepad-gspell/$schemas
+    mkdir -p $dir
+    mv $core/$schemas/org.xfce.mousepad.plugins.gspell.gschema.xml $dir
+    glib-compile-schemas $dir
+    glib-compile-schemas $core/$schemas
+    split_lang $core/share/locale $LANG_DESTDIR/sw/mousepad-lang/share/locale
+    drop_docs $core
+    drop_debug $core
 }
