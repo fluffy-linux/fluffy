@@ -2,64 +2,235 @@ source fluffy-build
 
 VERSION=1.12.6
 
-# Pictures loaded, scaled and drawn, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Pictures loaded, scaled and drawn.  The library and the loaders of the
+# formats that need no other library are imlib2-core; a loader that needs
+# one is a part of its own, found in every package's loader directory
+# (LOADERS); the programs are imlib2-tools.  imlib2 itself is empty: what
+# BLFS 13.1-systemd has by default.
 ARCHIVES=(
-    8d06e4e48f72ccd08513954e150ca318c1c66074 https://github.com/fluffy-linux/legacy-imlib2.git#refs/heads/fluffy/v$VERSION
+    05eec7e462d5f61c57f195b0efdb4e1e21f6f7b5 https://github.com/fluffy-linux/legacy-imlib2.git#refs/heads/fluffy/v$VERSION-parts
+    e2239ee6043f73722e7aa812a459f54a28552929 https://github.com/fluffy-linux/googletest.git googletest
 )
 
 NEEDS=(
-    bzip2
-    freetype
+    imlib2-core
+    imlib2-gif
+    imlib2-svg
+    imlib2-tools
+)
+
+PARTS=(bz2 core gif j2k lzma png svg tiff tools webp zlib)
+
+BZ2_NEEDS=(
+    bzip2-core
+    glibc
+    imlib2-core
+)
+
+CORE_NEEDS=(
+    freetype-core
+    glibc
+    libx11
+    libxcb
+    libxext
+)
+
+GIF_NEEDS=(
     giflib
     glibc
-    libpng
-    librsvg
+    imlib2-core
+)
+
+J2K_NEEDS=(
+    glibc
+    imlib2-core
+    openjpeg
+)
+
+LZMA_NEEDS=(
+    glibc
+    imlib2-core
+    xz-core
+)
+
+PNG_NEEDS=(
+    glibc
+    imlib2-core
+    libpng-core
+)
+
+SVG_NEEDS=(
+    cairo-core
+    glib-core
+    glibc
+    imlib2-core
+    librsvg-core
+)
+
+TIFF_NEEDS=(
+    glibc
+    imlib2-core
+    tiff
+)
+
+TOOLS_NEEDS=(
+    glibc
+    imlib2-core
     libx11
-    libxext
-    xz
+    zlib
+)
+
+WEBP_NEEDS=(
+    glibc
+    imlib2-core
+    libwebp
+)
+
+ZLIB_NEEDS=(
+    glibc
+    imlib2-core
     zlib
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    bzip2
+    cairo
     coreutils
     diffutils
     findutils
+    freetype
     gawk
     gcc
+    giflib
+    glib
+    glibc
     grep
     libgcc
+    libpng
+    librsvg
+    libstdcpp
+    libwebp
+    libx11
+    libxcb
+    libxext
     linux-headers
     make
+    openjpeg
     pkgconf
     sed
+    tiff
     xorgproto
+    xz
+    zlib
 )
 
 source config_shell.common
 source drop.common
 
+# Where a package has its loaders, below its own directory.
+LOADERS=lib/imlib2/loaders
+
+# The loaders that are parts.
+LIBRARY_LOADERS=(bz2 gif j2k lzma png svg tiff webp zlib)
+
 MAKE() {
     config_shell
+    # Each file links what it uses, not all that libImlib2 does.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/imlib2 \
-        --disable-static
-    make -j$(nproc)
+        --prefix=/sw/imlib2-core \
+        --disable-static \
+        CC='gcc -Wl,--as-needed'
+    # Only the library's own search reads pkglibdir.
+    make -j$(nproc) pkglibdir='/sw/*/lib/imlib2'
 }
 
+# The core with no part's loader there, then with each from a second
+# directory of a `*'.
+check_parts() (
+    t=$PWD/check-parts
+    conv=src/bin/imlib2_conv
+    load=src/bin/imlib2_load
+    mkdir -p $t/{core,part}/loaders
+    cp src/modules/loaders/.libs/*.so $t/core/loaders
+    for part in "${LIBRARY_LOADERS[@]}"
+    do
+        rm $t/core/loaders/$part.so
+    done
+
+    # a picture: red, green; blue, white
+    printf 'P3 2 2 255 255 0 0 0 255 0 0 0 255 255 255 255\n' > $t/a.ppm
+
+    export IMLIB2_LOADER_PATH=$t/core/loaders
+    # saved_in FORMAT: the picture saved in FORMAT and read again is the same.
+    saved_in() {
+        local pixels saved
+        $conv $t/a.ppm $t/a.$1
+        read -r pixels _ < <($load -C $t/a.ppm)
+        read -r saved _ < <($load -C $t/a.$1)
+        echo "$1: $pixels $saved"
+        test "$pixels" == "$saved"
+    }
+    for format in argb bmp ff qoi tga
+    do
+        saved_in $format
+    done
+
+    # A loader that isn't there, with another one open.
+    $load $t/a.bmp test/images/image-noalp-64.png | tee $t/out
+    grep "No loader for file format" $t/out
+    if $conv $t/a.bmp $t/a.png 2> $t/err
+    then
+        echo "PNG was written without its loader"
+        exit 1
+    fi
+    cat $t/err
+    grep "No saver for file format" $t/err
+
+    export IMLIB2_LOADER_PATH="$t/*/loaders"
+    for format in png tiff
+    do
+        cp src/modules/loaders/.libs/$format.so $t/part/loaders
+        saved_in $format
+    done
+)
+
+# imlib2's own tests, in googletest, from its ARCHIVES entry; all but
+# test_grab, which needs an X server.  The XPM loader reads the names of
+# colours where imlib2 is installed: for the tests, in the source.
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    check_parts
+    xpm_loader() {
+        rm src/modules/loaders/{xpm.la,loader_xpm.lo}
+        make -C src/modules/loaders xpm.la "$@"
+    }
+    xpm_loader pkgdatadir=$PWD/data
+    g++ -I../googletest/googletest{,/include} -c ../googletest/googletest/src/gtest-all.cc
+    ar rc libgtest.a gtest-all.o
+    make -C test \
+        CPPFLAGS="-I$PWD/../googletest/googletest/include" \
+        LDFLAGS="-L$PWD" \
+        GTESTS='test_misc test_string test_file test_context test_load test_load_2 test_save test_scale test_scale_2 test_rotate'
+    xpm_loader
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/imlib2
-    drop_debug $DESTDIR/sw/imlib2
-    drop_la $DESTDIR/sw/imlib2
+    local part dir
+    make install DESTDIR=$CORE_DESTDIR
+    for part in "${LIBRARY_LOADERS[@]}"
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/imlib2-$part/$LOADERS
+        mkdir -p $dir
+        mv $CORE_DESTDIR/sw/imlib2-core/$LOADERS/$part.so $dir
+        drop_debug ${dir%/lib/*}
+    done
+    mv $CORE_DESTDIR/sw/imlib2-core/bin $TOOLS_DESTDIR/sw/imlib2-tools
+    drop_debug $TOOLS_DESTDIR/sw/imlib2-tools
+    drop_docs $CORE_DESTDIR/sw/imlib2-core
+    drop_debug $CORE_DESTDIR/sw/imlib2-core
+    drop_la $CORE_DESTDIR/sw/imlib2-core
 }
