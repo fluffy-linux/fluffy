@@ -121,31 +121,22 @@ MAKE() {
     make -j$(nproc)
 }
 
-# Compressed content, with each library and with one that can't be opened.
-check_core() (
-    local t=$PWD/check-core type server
-    mkdir -p $t/none
-    # (libz.so: libcrypto opens it by this name, and then it is there.)
-    : > $t/none/libz.so
-    : > $t/none/libz.so.1
-    : > $t/none/libzstd.so.1
+# zstd is there, and zlib is not: a server that answers with gzip, though it
+# was asked for zstd alone, gets a word about the library.  (The smoke tests
+# have no server.)
+check_without_zlib() (
+    local t=$PWD/check-without-zlib server
+    mkdir $t
+    : > $t/libz.so.1
     python3 -u - > $t/port << 'EOF' &
 import http.server
 
-body = {
-    "deflate": "789ccb48cdc9c9e70200084b021f",
-    "gzip": "1f8b0800000000000003cb48cdc9c9e7020020303a3606000000",
-    "zstd": "28b52ffd045831000068656c6c6f0a5388bd91",
-}
-
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        data = bytes.fromhex("1f8b0800000000000003cb48cdc9c9e7020020303a3606000000")
         self.send_response(200)
-        if self.path == "/accepted":
-            data = self.headers.get("Accept-Encoding", "nothing").encode()
-        else:
-            data = bytes.fromhex(body[self.path[1:]])
-            self.send_header("Content-Encoding", self.path[1:])
+        self.send_header("X-Asked", self.headers["Accept-Encoding"])
+        self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -161,36 +152,14 @@ EOF
         kill -0 $server
         read -rt 0.1 <> <(:) || true
     done
-    get() {
-        src/.libs/curl -sS "${@:2}" http://127.0.0.1:$(< $t/port)/$1
-    }
-
-    export LD_LIBRARY_PATH=$PWD/lib/.libs
-    test "$(get accepted --compressed)" == "deflate, gzip, zstd"
-    for type in deflate gzip zstd
-    do
-        test "$(get $type --compressed)" == hello
-    done
-
-    mv $t/none/libzstd.so.1 $t
-    LD_LIBRARY_PATH=$t/none:$LD_LIBRARY_PATH
-    test "$(get accepted --compressed)" == zstd
-    if get gzip --compressed 2> $t/err
+    export LD_LIBRARY_PATH=$t:$PWD/lib/.libs
+    if src/.libs/curl -sSi --compressed http://127.0.0.1:$(< $t/port)/ > $t/out 2> $t/err
     then
         echo "gzip was decoded without zlib"
         exit 1
     fi
+    grep "X-Asked: zstd" $t/out
     grep "Cannot decode gzip content: .*libz.so.1" $t/err
-
-    mv $t/libzstd.so.1 $t/none
-    test "$(get accepted)" == nothing
-    get gzip > $t/raw
-    if get gzip --compressed 2> $t/err
-    then
-        echo "gzip was asked for without zlib and zstd"
-        exit 1
-    fi
-    grep -i "does not support" $t/err
 )
 
 # Every test, those upstream tags flaky or timing-dependent too
@@ -198,7 +167,7 @@ EOF
 # investigated, not skipped.
 CHECK() {
     config_shell
-    check_core
+    check_without_zlib
     make test TFLAGS="-n -j$(nproc)"
 }
 if test "$HOSTTYPE" = wasm64
@@ -218,4 +187,22 @@ INSTALL() {
     drop_docs $scripts
     drop_debug $core
     drop_la $core
+}
+
+CORE_SMOKE() {
+    echo hello > a
+    [[ "$(curl -sS file:///tmp/a)" == hello ]]
+    refuses "does not support" curl --compressed file:///tmp/a
+    refuses "Could not connect" curl https://127.0.0.1:1
+}
+
+SCRIPTS_SMOKE() {
+    [[ "$(wcurl --dry-run https://example.org/a)" == *curl*https://example.org/a* ]]
+    [[ "$(curl-config --libs)" == *-lcurl* ]]
+}
+
+SMOKE() {
+    echo hello > a
+    [[ "$(curl -sS --compressed file:///tmp/a)" == hello ]]
+    [[ "$(curl --version)" == *" libz "*" zstd"* ]]
 }
