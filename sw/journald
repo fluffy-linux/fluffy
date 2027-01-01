@@ -8,23 +8,31 @@ VERSION=261.2
 # systemd).  The branch's commits it relies on: journald.conf read from
 # every package's etc (/sw/*/etc/systemd/journald.conf), /etc's last.
 ARCHIVES=(
-    11aace42fa23dc044a1d9285276769aa7d4f5480 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-wasm64
+    77470c78cfa3a0904ab1d71207de811c27200b74 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-parts-journald
     2b3122b19b2b95ed98195effe6fda453e9d54d85fc9ebf5612fa5d89c298ad21 file://journald.conf
     ef4e479fd76a74899ee41a8db8eb9f8ad174f28b940deed04445f7918deb35b9 file://journald.nitro-journald
 )
 
-# What the programs load: libsystemd-shared links glibc alone and loads
-# the rest by dlopen when it needs them: zstd, which journald compresses
-# the journal's files with, and acl, with which it lets each user read
-# their own journal.  The service's run script: bash, coreutils' mkdir
-# and ctypes.sh (/var/log/journal made without copy-on-write).
+# journald itself is empty: journald-core, and the libraries that it opens
+# when they are there, by libsystemd-shared's .note.dlopen notes:
+#   acl         lets each user read their own journal
+#   zstd-core   compresses what is long in the journal's files; a journal
+#               written with it is read with it
 NEEDS=(
     acl
+    journald-core
+    zstd-core
+)
+
+PARTS=(core)
+# libsystemd-shared links glibc alone.  The service's run script: bash,
+# coreutils' mkdir and ctypes.sh (/var/log/journal made without
+# copy-on-write).
+CORE_NEEDS=(
     bash
     coreutils
     ctypes-sh
     glibc
-    zstd
 )
 
 BUILD_NEEDS=(
@@ -52,8 +60,8 @@ BUILD_NEEDS=(
     pkgconf
     python
     sed
-    util-linux
-    zstd
+    util-linux-core
+    zstd-core
 )
 
 source config_shell.common
@@ -69,7 +77,7 @@ MAKE() {
     # nor xz, which journald only reads; journalctl linked to
     # libsystemd-shared as journald and systemd-cat must be.
     meson setup .. \
-        --prefix=/sw/journald \
+        --prefix=/sw/journald-core \
         --buildtype=release \
         -Dmode=release \
         -Dlogind=false \
@@ -93,6 +101,25 @@ MAKE() {
     ninja systemd-journald journalctl systemd-cat
 }
 
+# journald without the two libraries: the journal's own test, with them and
+# with ones that can't be opened; and the notes name both.
+check_core() {
+    local t=$PWD/check-core library
+    mkdir -p $t
+    for library in libacl.so.1 libzstd.so.1
+    do
+        : > $t/$library
+        if test "$HOSTTYPE" != wasm64 # (whose programs have no notes)
+        then
+            grep -aqF "\"soname\":[\"$library\"]" src/shared/libsystemd-shared-${VERSION%%.*}.so
+        fi
+    done
+    ninja test-journal
+    ./test-journal
+    LD_LIBRARY_PATH=$t ./test-journal 2>&1 | tee $t/log
+    grep "Shared library 'libzstd.so.1' is not available" $t/log
+}
+
 # The fork's test of the stream it keeps in its socket until each line is
 # in the journal (test-journald-stream: killed with SIGKILL again and
 # again, it loses no line), what install-test's kill -9 of journald
@@ -100,6 +127,7 @@ MAKE() {
 CHECK() {
     config_shell
     cd build
+    check_core
     ninja test-journald-stream
     ./test-journald-stream
 }
@@ -112,7 +140,7 @@ CHECK() {
 INSTALL() {
     config_shell
     cd build
-    local d=$DESTDIR/sw/journald
+    local d=$CORE_DESTDIR/sw/journald-core
     install -vdm755 $d/{bin,lib,etc/systemd}
     install -vm755 systemd-journald journalctl systemd-cat $d/bin/
     install -vm755 src/shared/libsystemd-shared-${VERSION%%.*}.so $d/lib/
