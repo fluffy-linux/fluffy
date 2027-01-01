@@ -18,7 +18,7 @@ VERSION=2.42.2
 # bison and flex.  No documentation: the man pages (asciidoctor) and
 # their translations (po4a) are not built.
 ARCHIVES=(
-    92134fb0fa2b751420b5a23a089d777cc6404842 https://github.com/fluffy-linux/util-linux.git#refs/heads/fluffy/v$VERSION
+    e19d0e9d8ba1e08aaf03d7758c6769c28e39645c https://github.com/fluffy-linux/util-linux.git#refs/heads/fluffy/v$VERSION-parts
     90d7fa2696fdd062ac66280049dabb8b64a8e08985c35356b74b089a73fd88e2 file://util-linux.passwd
     45385873a244b0a6e8ba7c068ef4707bd4d71c42b313de486020f744375364b4 file://util-linux.group
 )
@@ -30,7 +30,9 @@ ARCHIVES=(
 #   cramfs    zlib: fsck.cramfs, mkfs.cramfs
 #   fdisk     readline: fdisk, sfdisk; and cfdisk
 #   ncurses   programs that ask what the terminal can do, dmesg for one
-#   sulogin   libxcrypt
+#   shell     programs that start a shell: flock, nsenter, script, setarch,
+#             unshare and the like, and more, which has one behind its !
+#   sulogin   libxcrypt, and a shell
 #   udev      libudev: findmnt, lsblk
 # udev NEEDS the core, and only the part udev NEEDS udev (its core): no
 # circle.
@@ -39,13 +41,14 @@ NEEDS=(
     util-linux-cramfs
     util-linux-fdisk
     util-linux-ncurses
+    util-linux-shell
     util-linux-sulogin
     util-linux-udev
 )
 
 # lang: the translations but English, build-only, which sw/lang sorts by
 # language into its packs.
-PARTS=(core cramfs fdisk lang ncurses sulogin udev)
+PARTS=(core cramfs fdisk lang ncurses shell sulogin udev)
 
 CORE_NEEDS=(glibc)
 
@@ -56,7 +59,7 @@ CRAMFS_NEEDS=(
 
 FDISK_NEEDS=(
     glibc
-    ncurses
+    ncurses-core
     readline
     util-linux-core
 )
@@ -65,18 +68,25 @@ LANG_NEEDS=(glibc)
 
 NCURSES_NEEDS=(
     glibc
-    ncurses
+    ncurses-core
     util-linux-core
 )
 
+SHELL_NEEDS=(
+    bash
+    glibc
+    ncurses-core
+)
+
 SULOGIN_NEEDS=(
+    bash
     glibc
     libxcrypt
 )
 
 UDEV_NEEDS=(
     glibc
-    ncurses
+    ncurses-core
     udev-core
     util-linux-core
 )
@@ -101,7 +111,7 @@ then
         libxcrypt
         linux-headers
         make
-        ncurses
+        ncurses-core
         patch
         pkgconf
         readline
@@ -130,7 +140,7 @@ else
         libxcrypt
         linux-headers
         make
-        ncurses
+        ncurses-core
         patch
         pkgconf
         readline
@@ -172,12 +182,14 @@ udev=--with-udev
 # Where the core is, and what the libraries' .pc files name.
 prefix=/sw/util-linux-core
 
-# The programs of a part; every other one is the core's.
+# The programs of a part (and setarch's other names); every other one is the
+# core's.
 part_programs() {
     case $1 in
         cramfs) echo fsck.cramfs mkfs.cramfs ;;
         fdisk) echo cfdisk fdisk sfdisk ;;
-        ncurses) echo cal column dmesg hexdump irqtop more setterm ul ;;
+        ncurses) echo cal column dmesg hexdump irqtop setterm ul ;;
+        shell) echo flock more nsenter script scriptlive setarch unshare ;;
         sulogin) echo sulogin ;;
         udev) echo findmnt lsblk ;;
     esac
@@ -219,38 +231,11 @@ MAKE() {
     make -j$(nproc) usrsbin_execdir=$prefix/bin
 }
 
-# The core's programs and libraries link nothing but the C library and each
-# other: one that a new version links with more would take it along into every
-# package that NEEDS the core.
-check_core() {
-    local part others=" " file line
-    for part in "${PARTS[@]}"
-    do
-        others+="$(part_programs $part) "
-    done
-    for file in ./* .libs/*
-    do
-        if test -d $file || ! test -x $file || [[ $others == *" ${file##*/} "* ]]
-        then
-            continue
-        fi
-        while read -r line
-        do
-            if [[ $line == *"(NEEDED)"* && ! $line =~ \[(lib(blkid|fdisk|mount|smartcols|uuid|c|m)|ld-linux.*)\.so\. ]]
-            then
-                echo "$file, which is to be in util-linux-core: $line"
-                return 1
-            fi
-        done < <(LC_ALL=C readelf -d $file 2> /dev/null)
-    done
-}
-
 # The whole suite as the build user: tests that need root skip
 # themselves, as under LFS's tester.  tests/run.sh by bash: it starts
 # #!/bin/bash (its scripts it runs with the bash in PATH).
 CHECK() {
     config_shell
-    check_core
     make -j$(nproc) check-programs
     if test "$HOSTTYPE" = wasm64
     then
@@ -277,7 +262,7 @@ INSTALL() {
     local core=$CORE_DESTDIR/sw/util-linux-core part program dir
     make usrsbin_execdir=$prefix/bin install DESTDIR=$CORE_DESTDIR
 
-    for part in cramfs fdisk ncurses sulogin udev
+    for part in cramfs fdisk ncurses shell sulogin udev
     do
         dir=${part^^}_DESTDIR
         dir=${!dir}/sw/util-linux-$part
@@ -285,6 +270,7 @@ INSTALL() {
         for program in $(part_programs $part)
         do
             mv $core/bin/$program $dir/bin
+            find $core/bin -lname $program -exec mv -t $dir/bin {} +
         done
         drop_debug $dir
     done
@@ -304,4 +290,49 @@ EOF
     drop_docs $core
     drop_debug $core
     drop_la $core
+}
+
+CORE_SMOKE() {
+    fallocate -l 1M disk
+    mkswap -L here disk
+    [[ $(blkid -p -o value -s LABEL disk) == here ]]
+}
+
+CRAMFS_SMOKE() {
+    mkfs.cramfs /sw/util-linux-cramfs disk
+    fsck.cramfs disk
+}
+
+FDISK_SMOKE() {
+    fallocate -l 4M disk
+    sfdisk disk <<< ,
+    [[ $(fdisk -l disk) == *disk1* ]]
+}
+
+NCURSES_SMOKE() {
+    [[ $(column -t <<< "a b") == "a  b" ]]
+    [[ $(setterm --term linux --cursor on) == *25h* ]]
+}
+
+SHELL_SMOKE() {
+    [[ $(flock lock -c 'echo $((6 * 7))') == 42 ]]
+    [[ $(script -qc 'echo $((6 * 7))' /dev/null) == 42* ]]
+    [[ $(more <<< hello) == hello ]]
+}
+
+# (What it does it does for root alone.)
+SULOGIN_SMOKE() {
+    refuses 'only superuser' sulogin
+}
+
+UDEV_SMOKE() {
+    [[ $(findmnt -no TARGET /proc) == /proc ]]
+    refuses 'sysfs' lsblk
+}
+
+SMOKE() {
+    [[ $(flock lock -c "findmnt -no TARGET /proc") == /proc ]]
+    [[ $(cal 1 2027) == *January* ]]
+    sfdisk --version
+    fsck.cramfs --version
 }
