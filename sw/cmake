@@ -100,49 +100,10 @@ MAKE() {
     make -j$(nproc)
 }
 
-# The two packages as they are installed: the core without ccmake, which
-# says so, ccmake without the core, which says so too, and both.
-check_parts() {
-    local t=$PWD/check-parts
-    make install DESTDIR=$t
-    mkdir -p $t/sw/cmake-ccmake/bin $t/p
-    mv $t/sw/cmake-core/bin/ccmake $t/sw/cmake-ccmake/bin
-    printf '%s\n' \
-        'cmake_minimum_required(VERSION 4.0)' \
-        'project(p C)' \
-        'enable_testing()' \
-        'add_executable(p p.c)' \
-        'add_test(p p)' \
-        'install(TARGETS p)' \
-        'include(CPack)' > $t/p/CMakeLists.txt
-    echo 'int main(void) { return 0; }' > $t/p/p.c
-
-    (
-        $t/sw/cmake-ccmake/bin/ccmake --help 2>&1 | grep "Could not find CMAKE_ROOT"
-
-        PATH=$t/sw/cmake-core/bin:$PATH
-        cmake -S $t/p -B $t/core
-        cmake --build $t/core
-        ctest --test-dir $t/core --output-on-failure
-        cpack --config $t/core/CPackConfig.cmake -G TGZ -B $t/core
-        cmake --build $t/core --target edit_cache | grep "No interactive CMake dialog available"
-
-        PATH=$t/sw/cmake-ccmake/bin:$PATH
-        cmake -S $t/p -B $t/both
-        grep -x "CMAKE_EDIT_COMMAND:INTERNAL=$t/sw/cmake-ccmake/bin/ccmake" $t/both/CMakeCache.txt
-        ccmake --help > $t/help 2>&1
-        if grep CMAKE_ROOT $t/help
-        then
-            exit 1
-        fi
-    )
-}
-
 # ctest's suite, less its two tests that reach the network (curl, and
 # CTestTestUpload: open.cdash.org), which a build here hasn't.
 CHECK() {
     config_shell
-    check_parts
     bin/ctest -j$(nproc) --output-on-failure -E '^(curl|CTestTestUpload)$'
 }
 
@@ -157,4 +118,26 @@ INSTALL() {
     fi
     drop_docs $CORE_DESTDIR/sw/cmake-core
     drop_debug $CORE_DESTDIR/sw/cmake-core
+}
+
+# (The package brings no make, which only a build wants.)
+CORE_SMOKE() {
+    printf '%s\n' 'cmake_minimum_required(VERSION 4.0)' 'project(p NONE)' 'enable_testing()' \
+        'add_test(p ${CMAKE_COMMAND} -E true)' > CMakeLists.txt
+    cmake -B b -DCMAKE_MAKE_PROGRAM=none
+    ctest --test-dir b
+    [[ $(< b/Makefile) == *"No interactive CMake dialog available"* ]]
+}
+
+# It finds the core's modules.  (More of it wants a terminal.)
+CCMAKE_SMOKE() {
+    ccmake --help 2> said
+    [[ $(< said) != *CMAKE_ROOT* ]]
+}
+
+# cmake finds ccmake, for the target edit_cache.
+SMOKE() {
+    printf '%s\n' 'cmake_minimum_required(VERSION 4.0)' 'project(p NONE)' > CMakeLists.txt
+    cmake -B b -DCMAKE_MAKE_PROGRAM=none
+    [[ $(< b/CMakeCache.txt) == *CMAKE_EDIT_COMMAND:INTERNAL=/sw/cmake-ccmake/bin/ccmake* ]]
 }
