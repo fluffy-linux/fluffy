@@ -2,32 +2,75 @@ source fluffy-build
 
 VERSION=3.12.4
 
-# A small picture viewer, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A small picture viewer.  What needs a library, or a shell, that looking
+# at a picture doesn't is a plugin, each a part of its own, found in every
+# package's plugin directory (PLUGINS).  feh itself is empty: what BLFS
+# 13.1-systemd has by default, and the commands a user can give it
+# (--action, --info).
 ARCHIVES=(
-    52cb7b96360809693557a9f5fc99c147942c9bd3 https://github.com/fluffy-linux/feh.git#refs/heads/fluffy/$VERSION
+    a68aecf2199dd5301ef0667dda2c98e3f6f1e2bc https://github.com/fluffy-linux/feh.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# BLFS has giflib and libpng, and imlib2 with its default librsvg, for
+# imlib2's pictures.
 NEEDS=(
-    curl
-    giflib
+    feh-core
+    feh-curl
+    feh-png
+    feh-shell
+    imlib2-gif
+    imlib2-svg
+)
+
+PARTS=(core curl png shell)
+
+CORE_NEEDS=(
     glibc
-    imlib2
-    libpng
+    imlib2-core
+    libx11
+    libxinerama
+)
+
+CURL_NEEDS=(
+    curl-core
+    feh-core
+    glibc
+)
+
+# The background of feh's menus is a PNG picture too.
+PNG_NEEDS=(
+    feh-core
+    glibc
+    imlib2-core
+    imlib2-png
+    libpng-core
+)
+
+# feh runs the user's commands by system() and popen().
+SHELL_NEEDS=(
+    bash
+    feh-core
+    glibc
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
+    curl
     diffutils
     findutils
     gawk
     gcc
+    glibc
     grep
+    imlib2-core
+    imlib2-png
     libgcc
+    libpng
+    libx11
+    libxinerama
+    libxt
     linux-headers
     make
     pkgconf
@@ -38,19 +81,69 @@ BUILD_NEEDS=(
 source config_shell.common
 source drop.common
 
+# Where a package has its plugins, below its own directory.
+PLUGINS=lib/feh
+
 MAKE() {
     config_shell
-    make -j$(nproc) PREFIX=/sw/feh
+    make -j$(nproc) VERSION=$VERSION PREFIX=/sw/feh-core PLUGIN_PATH="/sw/*/$PLUGINS"
 }
 
-CHECK() {
+# feh in a list mode loads pictures without a display.  (test/feh.t, which
+# tests that, needs perl's Test::Command.)  Its plugins are found in any
+# directory of a list.
+CHECK() (
     config_shell
-    make test
-}
+    test "$(src/feh --customlist '%t %w %h' test/ok/pnm test/ok/png)" == $'pnm 16 16\npng 16 16'
+    # (Its status is 1: a picture was loadable.)
+    test "$(src/feh --unloadable test/ok/pnm test/fail/pnm || true)" == test/fail/pnm
+    export FEH_PLUGIN_PATH="$PWD/test:$PWD/src:$PWD/share"
+    src/feh --loadable --action 'echo it ran: %F' test/ok/pnm | grep "it ran: test/ok/pnm"
+)
 
 INSTALL() {
     config_shell
-    make PREFIX=/sw/feh install
-    drop_docs $DESTDIR/sw/feh
-    drop_debug $DESTDIR/sw/feh
+    local part dir
+    make install VERSION=$VERSION DESTDIR=$CORE_DESTDIR PREFIX=/sw/feh-core PLUGIN_PATH="/sw/*/$PLUGINS"
+    for part in curl png shell
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/feh-$part/$PLUGINS
+        mkdir -p $dir
+        mv $CORE_DESTDIR/sw/feh-core/$PLUGINS/$part.so $dir
+        drop_debug ${dir%/lib/*}
+    done
+    rmdir $CORE_DESTDIR/sw/feh-core/$PLUGINS $CORE_DESTDIR/sw/feh-core/lib
+    drop_docs $CORE_DESTDIR/sw/feh-core
+    drop_debug $CORE_DESTDIR/sw/feh-core
+}
+
+CORE_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    [[ $(feh --customlist '%t %w %h' a.ppm) == "pnm 2 2" ]]
+    refuses "feh's plugin curl, which is not installed" feh --loadable file:///tmp/a.ppm
+    [[ $(feh --loadable --action 'echo it ran' a.ppm 2>&1) == *"feh's plugin shell, which is not installed"* ]]
+}
+
+CURL_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    feh --loadable file:///tmp/a.ppm
+}
+
+# Without a window, which needs an X server, feh doesn't open this plugin:
+# its libraries are there, and the first thing it lacks is feh itself.
+PNG_SMOKE() {
+    printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\1\0\0\0\1\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\xdac`\0\0\0\2\0\1\xe5\x27\xde\xfc\0\0\0\0IEND\xaeB`\x82' > a.png
+    feh --loadable a.png
+    refuses "undefined symbol: gib_" enable -f /sw/feh-png/lib/feh/png.so x
+}
+
+SHELL_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    [[ $(feh --loadable --action 'echo it ran: %F' a.ppm) == *"it ran: a.ppm"* ]]
+}
+
+# An SVG picture by URL, and a command.
+SMOKE() {
+    [[ $(feh --loadable --action 'echo it ran' file:///sw/feh-core/share/feh/images/feh.svg) == *"it ran"* ]]
 }

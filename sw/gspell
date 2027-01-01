@@ -2,44 +2,68 @@ source fluffy-build
 
 VERSION=1.14.4
 
-# Spelling checked in GTK's text widgets, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Spelling checked in GTK's text widgets.  The library is gspell-core; the
+# names of languages in its dialogs, which are all that it uses the large
+# ICU library for, are the plugin libgspell-icu.so, in gspell-icu: without
+# it a language is called by its code.  gspell itself is empty: what BLFS
+# 13.1-systemd has by default.
 ARCHIVES=(
-    e8f304370d1230691422ddb46b340003d5e6a9b2 https://github.com/fluffy-linux/gspell.git#refs/heads/fluffy/$VERSION
+    69ca9052b5ff3b5bfd622e8d8606f36edbc7cfe8 https://github.com/fluffy-linux/gspell.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    enchant
-    glibc
-    gtk3
-    icu
+    enchant-aspell
+    gspell-core
+    gspell-icu
 )
 
+# lang: its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core icu lang)
+
+CORE_NEEDS=(
+    enchant-core
+    glib-core
+    glibc
+    gtk3-core
+    pango-core
+)
+
+ICU_NEEDS=(
+    glib-core
+    glibc
+    gspell-core
+    icu-core
+)
+
+LANG_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    aspell
     bash
     binutils
     coreutils
     diffutils
+    enchant
     gcc
     gettext
+    glib
+    glibc
     gobject-introspection
     grep
+    gtk3
+    icu
     libgcc
     linux-headers
     meson
     ninja
+    pango
     pkgconf
     python
     sed
+    vala
     xorgproto
 )
-
-# Its translations but English, in the build-only part gspell-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -48,26 +72,91 @@ source lang.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/gspell \
+        --prefix=/sw/gspell-core \
         --buildtype=release \
-        -D gtk_doc=false
+        -D gtk_doc=false \
+        -D install_tests=false
     ninja -C build
 }
 
+# The names of two languages, without the plugin and with it, by a program
+# made for it: none of gspell's prints them.
+check_parts() (
+    t=$PWD/check-parts
+    mkdir -p $t/{core,icu}
+    cp -P build/gspell/libgspell-1.so{,.3} $t/core
+    cp build/gspell/libgspell-icu.so $t/icu
+    cat > $t/names.c <<'EOF'
+#include <enchant.h>
+#include <gspell/gspell.h>
+
+/* In place of enchant's own: no dictionary is here. */
+void enchant_broker_list_dicts (EnchantBroker *broker, EnchantDictDescribeFn describe, void *data)
+{
+    describe ("en", "", "", "", data);
+    describe ("en_US", "", "", "", data);
+}
+
+int main (void)
+{
+    const GList *l;
+
+    for (l = gspell_language_get_available (); l != NULL; l = l->next)
+        g_print ("%s: %s\n", gspell_language_get_code (l->data), gspell_language_get_name (l->data));
+    return 0;
+}
+EOF
+    gcc -o $t/names $t/names.c -I. -Ibuild $(pkgconf --cflags gtk+-3.0 enchant-2) -L$t/core -lgspell-1 -lenchant-2 -lglib-2.0
+    test "$(LD_LIBRARY_PATH=$t/core $t/names)" == $'en: en\nen_US: en_US'
+    test "$(LD_LIBRARY_PATH=$t/core:$t/icu $t/names)" == $'en: English\nen_US: English (United States)'
+)
+
 CHECK() {
     config_shell
-    # Its tests open windows: on GTK's display for a web browser, with none
+    check_parts
+    # Its tests check English: by a dictionary of the words in them, one
+    # with a dash (which hunspell, that upstream tests with, splits there).
+    local dictionary=$PWD/check-parts/en display
+    mkdir $dictionary
+    printf '%s\n' 'name en' 'charset iso8859-1' "special ' -*- - -*-" 'soundslike none' > $dictionary/en.dat
+    printf '%s\n' again "doesn't" hello no not really spell-checking test today |
+        aspell --local-data-dir=$dictionary --lang=en create master $dictionary/en-words.rws
+    echo 'add en-words.rws' > $dictionary/en_US.multi
+    # They open windows: on GTK's display for a web browser, with none
     # there.
     broadwayd :9 &
-    local display=$!
-    GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 meson test -C build --print-errorlogs
+    display=$!
+    ASPELL_CONF="word-list-path $dictionary" GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 \
+        meson test -C build --print-errorlogs
     kill $display
 }
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    split_lang $DESTDIR/sw/gspell/share/locale $LANG_DESTDIR/sw/gspell-lang/share/locale
-    drop_docs $DESTDIR/sw/gspell
-    drop_debug $DESTDIR/sw/gspell
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $ICU_DESTDIR/sw/gspell-icu/lib
+    mv $CORE_DESTDIR/sw/gspell-core/lib/libgspell-icu.so $ICU_DESTDIR/sw/gspell-icu/lib
+    drop_debug $ICU_DESTDIR/sw/gspell-icu
+    split_lang $CORE_DESTDIR/sw/gspell-core/share/locale $LANG_DESTDIR/sw/gspell-lang/share/locale
+    drop_docs $CORE_DESTDIR/sw/gspell-core
+    drop_debug $CORE_DESTDIR/sw/gspell-core
+}
+
+# Its example program needs no dictionary to start.
+CORE_SMOKE() {
+    refuses "annot open display" gspell-app1
+}
+
+ICU_SMOKE() {
+    loads /sw/gspell-icu/lib/libgspell-icu.so
+}
+
+# A language that aspell has a dictionary of, and its name by ICU.
+SMOKE() {
+    printf 'name en\ncharset iso8859-1\n' > en.dat
+    printf 'personal_ws-1.1 en 1\nhello\n' > en.pws
+    echo 'add en.pws' > en.multi
+    export ASPELL_CONF='word-list-path /tmp'
+    [[ $(gspell-app1 2>&1 || true) == *"language codes: en"* ]]
+    [[ $(LD_DEBUG=files gspell-app1 2>&1 || true) == *"init: /sw/gspell-icu/"* ]]
 }

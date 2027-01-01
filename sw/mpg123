@@ -2,20 +2,33 @@ source fluffy-build
 
 VERSION=1.33.7
 
-# MP3 sound played, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# MP3 sound played.  The libraries and the programs are mpg123-core; an
+# output module that needs a library is a part of its own, found in every
+# package's module directory (MODULES).  mpg123 itself is empty: what BLFS
+# 13.1-systemd has by default.
 ARCHIVES=(
-    f9e65a23b02357ca4a381400152f0cbf58dedaae https://github.com/fluffy-linux/mpg123.git#refs/heads/fluffy/$VERSION
+    7a2652243779a2824a22a176f6274f2171135a13 https://github.com/fluffy-linux/mpg123.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    alsa-lib
+    mpg123-alsa
+    mpg123-core
+)
+
+PARTS=(alsa core)
+
+ALSA_NEEDS=(
+    alsa-lib-core
+    glibc
+    mpg123-core
+)
+
+CORE_NEEDS=(
     glibc
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    alsa-lib
     bash
     binutils
     coreutils
@@ -23,6 +36,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
@@ -34,22 +48,49 @@ BUILD_NEEDS=(
 source config_shell.common
 source drop.common
 
+# Where a package has its output modules, below its own directory.
+MODULES=lib/mpg123
+
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/mpg123
-    make -j$(nproc)
+        --prefix=/sw/mpg123-core
+    make -j$(nproc) moduledirs="/sw/*/$MODULES"
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) moduledirs="/sw/*/$MODULES" check
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/mpg123
-    drop_debug $DESTDIR/sw/mpg123
-    drop_la $DESTDIR/sw/mpg123
+    make install DESTDIR=$CORE_DESTDIR moduledirs="/sw/*/$MODULES"
+    mkdir -p $ALSA_DESTDIR/sw/mpg123-alsa/$MODULES
+    mv $CORE_DESTDIR/sw/mpg123-core/$MODULES/output_alsa.so $ALSA_DESTDIR/sw/mpg123-alsa/$MODULES
+    drop_debug $ALSA_DESTDIR/sw/mpg123-alsa
+    drop_docs $CORE_DESTDIR/sw/mpg123-core
+    drop_debug $CORE_DESTDIR/sw/mpg123-core
+    drop_la $CORE_DESTDIR/sw/mpg123-core
+}
+
+# a.mp3: 20 frames of silence.
+CORE_SMOKE() {
+    for i in {1..20}
+    do
+        printf '\xff\xfb\x90\xc4'
+        printf '\0%.0s' {1..413}
+    done > a.mp3
+    mpg123 -q -w a.wav a.mp3
+    [[ $(out123 --list-modules) != *alsa* ]]
+    # (It ends with -1, which refuses takes for a crash.)
+    [[ $(mpg123 -q -o alsa a.mp3 2>&1 || true) == *"Failed to open module alsa"* ]]
+}
+
+ALSA_SMOKE() {
+    [[ $(out123 --list-modules) == *alsa* ]]
+}
+
+SMOKE() {
+    [[ $(out123 --list-modules) == *alsa* ]]
 }

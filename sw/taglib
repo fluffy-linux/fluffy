@@ -2,33 +2,57 @@ source fluffy-build
 
 VERSION=2.3.1
 
-# Who and what a sound file is by, read and written.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Who and what a sound file is by, read and written.  The library is
+# taglib-core; what it uses zlib for is the plugin libtag_zlib.so, in
+# taglib-zlib, which it opens at a file's first compressed frame.  taglib
+# itself is empty: what BLFS 13.1-systemd has by default.
 ARCHIVES=(
-    9414809fc522b3313123f760f96a76482c3cf723 https://github.com/fluffy-linux/taglib.git#refs/heads/fluffy/v$VERSION
+    6d9b54114b124aeb72827858f34401736d298400 https://github.com/fluffy-linux/taglib.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 NEEDS=(
+    taglib-config
+    taglib-core
+    taglib-zlib
+)
+
+PARTS=(config core zlib)
+
+CONFIG_NEEDS=(
+    bash
+    taglib-core
+)
+
+CORE_NEEDS=(
     glibc
     libgcc
     libstdcpp
-    utfcpp
+)
+
+ZLIB_NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    taglib-core
     zlib
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     cmake
     coreutils
     diffutils
     gcc
+    glibc
     grep
+    libgcc
+    libstdcpp
     linux-headers
     ninja
     sed
+    utfcpp
+    zlib
 )
 
 source config_shell.common
@@ -37,20 +61,74 @@ source drop.common
 MAKE() {
     config_shell
     cmake -G Ninja -B build \
-        -D CMAKE_INSTALL_PREFIX=/sw/taglib \
+        -D CMAKE_INSTALL_PREFIX=/sw/taglib-core \
         -D CMAKE_BUILD_TYPE=Release \
-        -D BUILD_SHARED_LIBS=ON
+        -D BUILD_SHARED_LIBS=ON \
+        -D BUILD_TESTING=OFF
     ninja -C build
 }
 
-CHECK() {
+# A file with a compressed frame, without the plugin and with it, by a
+# program made for it: taglib installs none.  (The tests of taglib's own
+# need CppUnit.)
+CHECK() (
     config_shell
-    ctest --test-dir build --output-on-failure -j$(nproc)
+    t=$PWD/check-parts
+    mkdir -p $t/{core,zlib}
+    cp -P build/taglib/libtag.so* $t/core
+    cp build/taglib/libtag_zlib.so $t/zlib
+    cat > $t/frame.cpp <<'EOF'
+#include <iostream>
+#include <attachedpictureframe.h>
+#include <id3v2tag.h>
+#include <mpegfile.h>
+
+// What kind of frame a file's picture is, and its size.
+int main(int, char **argv)
+{
+  using namespace TagLib;
+  MPEG::File file(argv[1], false);
+  const auto frame = file.ID3v2Tag()->frameListMap()["APIC"].front();
+  if(const auto picture = dynamic_cast<ID3v2::AttachedPictureFrame *>(frame))
+    std::cout << picture->mimeType() << " " << picture->picture().size() << "\n";
+  else
+    std::cout << "unknown " << frame->size() << "\n";
 }
+EOF
+    g++ -o $t/frame $t/frame.cpp -Itaglib{,/toolkit,/mpeg{,/id3v2{,/frames}}} -L$t/core -ltag
+    frame() {
+        LD_LIBRARY_PATH="$1" $t/frame tests/data/compressed_id3_frame.mp3
+    }
+    frame $t/core
+    frame $t/core | grep '^unknown '
+    frame "$t/core:$t/zlib"
+    test "$(frame "$t/core:$t/zlib")" == "image/bmp 86414"
+)
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/taglib
-    drop_debug $DESTDIR/sw/taglib
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $ZLIB_DESTDIR/sw/taglib-zlib/lib
+    mv $CORE_DESTDIR/sw/taglib-core/lib/libtag_zlib.so $ZLIB_DESTDIR/sw/taglib-zlib/lib
+    mv $CORE_DESTDIR/sw/taglib-core/bin $CONFIG_DESTDIR/sw/taglib-config
+    drop_debug $ZLIB_DESTDIR/sw/taglib-zlib
+    drop_docs $CORE_DESTDIR/sw/taglib-core
+    drop_debug $CORE_DESTDIR/sw/taglib-core
+}
+
+CORE_SMOKE() {
+    loads /sw/taglib-core/lib/libtag.so
+}
+
+CONFIG_SMOKE() {
+    [[ $(taglib-config --libs) == "-L/sw/taglib-core/lib -ltag" ]]
+}
+
+ZLIB_SMOKE() {
+    loads /sw/taglib-zlib/lib/libtag_zlib.so
+}
+
+SMOKE() {
+    taglib-config --version
+    loads /sw/*/lib/libtag.so /sw/*/lib/libtag_zlib.so
 }
