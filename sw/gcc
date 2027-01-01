@@ -16,13 +16,14 @@ ARCHIVES=(
 )
 
 # In the browser's world it makes aarch64 programs, which run in WebAssembly
-# processes and call this world's libraries (sw/a64run).  Three commits more
-# on a branch of its own: how it calls, and what a function's address is.
+# processes and call this world's libraries (sw/a64run).  Four commits more
+# on a branch of its own: how it calls, what a function's address is, and
+# that a cross-compiler knows a driver in any package.
 if test "$HOSTTYPE" = wasm64
 then
     ARCHIVES=(
-        ff65663bded83960953e34a58eca59ca6b11b600 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-wasm64
-        7d40119d7bd378423cb420b146a32038729d5f1971fb19450f5baa9a9d5cd5ba file://gcc.check.sh
+        5ad7398e24486bcd6df58a983a266d6b156f89d9 https://github.com/fluffy-linux/gcc.git#refs/heads/fluffy/releases/gcc-$VERSION-wasm64-parts
+        a121972e983ea06f03560910585efb7445b3aad44fefc5439af59a90b8b62bac file://gcc.check.sh
         a2651ba074d66fa9e6ac104ee825cb826f0c9fe75cfb746e05bb8855f8157e17 file://gcc.check.out
         9bf269f410390b0e8ff29c3e7f76f32a6c079d7879837dff7d9e20a5fc41155b file://gcc.check-c.c
         33eacb1b1a49011b04d7665be2ba67d025948622df17b9f600af05362b101387 file://gcc.check-sys.c
@@ -45,22 +46,17 @@ fi
 #   plugin    what a plugin of gcc is built with; gdb's libcc1
 #   atomic, gomp, quadmath
 #             libraries that programs link to, with their headers
+#   libs      in the browser's world: libgcc and libstdc++, for aarch64, made
+#             by the new gcc itself
 NEEDS=(
-    gcc-atomic
     gcc-core
     gcc-cxx
-    gcc-gcov
-    gcc-gomp
     gcc-lto
     gcc-plugin
-    gcc-quadmath
 )
-PARTS=(atomic core cxx gcov gomp lang lto plugin quadmath)
-ATOMIC_NEEDS=(glibc)
-# (gcc links every program with libatomic, as needed: without it none.)
+PARTS=(core cxx lang lto plugin)
 CORE_NEEDS=(
     binutils
-    gcc-atomic
     glibc
     gmp
     libgcc
@@ -70,6 +66,7 @@ CORE_NEEDS=(
     zstd
 )
 CXX_NEEDS=(
+    binutils
     gcc-core
     glibc
     gmp
@@ -79,11 +76,6 @@ CXX_NEEDS=(
     zlib
     zstd
 )
-GCOV_NEEDS=(
-    glibc
-    zlib
-)
-GOMP_NEEDS=(glibc)
 # Its translations but English, build-only, which sw/lang sorts by language
 # into its packs.
 LANG_NEEDS=(glibc)
@@ -102,7 +94,42 @@ PLUGIN_NEEDS=(
     libgcc
     libstdcpp
 )
-QUADMATH_NEEDS=(glibc)
+if test "$HOSTTYPE" = wasm64
+then
+    # What gcc makes there runs with a64run and gcc-libs, and without gcc.
+    # (gcc's own programs want libstdcpp: elsewhere it is linked into them.)
+    PARTS+=(libs)
+    CORE_NEEDS+=(
+        a64run
+        gcc-libs
+        libstdcpp
+        linux-headers
+    )
+    CXX_NEEDS+=(gcc-libs)
+    LTO_NEEDS+=(libstdcpp)
+    LIBS_NEEDS=(
+        a64run
+        glibc
+    )
+else
+    NEEDS+=(
+        gcc-atomic
+        gcc-gcov
+        gcc-gomp
+        gcc-quadmath
+    )
+    PARTS+=(atomic gcov gomp quadmath)
+    ATOMIC_NEEDS=(glibc)
+    # (gcc links every program with libatomic, as needed: without it none.)
+    CORE_NEEDS+=(gcc-atomic)
+    GCOV_NEEDS=(
+        glibc
+        zlib
+    )
+    GOMP_NEEDS=(glibc)
+    QUADMATH_NEEDS=(glibc)
+fi
+
 if test -v CROSS
 then
     BUILD_NEEDS=(
@@ -166,22 +193,12 @@ else
     )
 fi
 
-# In the browser's world, gcc-libs too: libgcc and libstdc++ for aarch64,
-# which the new gcc makes itself.  What it has made needs them to run, and
-# not gcc.  Of the world's own tools the build wants bash, for a test, and
-# the assembler and the linker, which configure asks what they can do.
+# In the browser's world the new gcc makes its libraries, so the build runs
+# what it makes (a64run).  Of the world's own tools the build wants bash, for
+# a test, and the assembler and the linker, which configure asks what they
+# can do.
 if test "$HOSTTYPE" = wasm64
 then
-    PARTS+=(libs)
-    LIBS_NEEDS=(
-        a64run
-        glibc
-    )
-    NEEDS+=(
-        a64run
-        gcc-libs
-        linux-headers
-    )
     BUILD_NEEDS+=(a64run)
     for n in bash binutils
     do
@@ -248,37 +265,30 @@ MAKE() {
     fi
 }
 
-# own_files DIR: what gcc finds beside itself at DIR/sw/gcc: how programs
-# begin, its settings, the linker (a64run's), and gcc-libs'.
-own_files() {
-    local f d=gcc/aarch64-unknown-linux-gnu/$VERSION
-    for f in specs crt1.o
-    do
-        ln -s /sw/a64run/lib/$f $1/sw/gcc/lib/$d/$f
-    done
-    ln -s /sw/a64run/libexec/ld $1/sw/gcc/libexec/$d/ld
-    ln -s /sw/gcc-libs/lib/libgcc.a $1/sw/gcc/lib/$d/libgcc.a
-    # (Before LLVM's, which this world has too.)
-    ln -s /sw/gcc-libs/lib/unwind.h $1/sw/gcc/lib/$d/include/unwind.h
-}
-
-# make_libs: libgcc and libstdc++ by the gcc just made, which lies in stage
-# as if installed.  (Both configures link small programs, before there is a
-# library to link them with: hence the empty ones in none.)
+# make_libs: into stage, gcc-core, the gcc just made, as it is before it is
+# split, and gcc-libs, by that gcc.  (Both configures link small programs,
+# before there is a library to link them with: hence the empty ones.)
 make_libs() {
-    local t=aarch64-unknown-linux-gnu b=/sysroot/sw/binutils/bin s=$PWD/../stage
+    local t=aarch64-unknown-linux-gnu b=/sysroot/sw/binutils/bin s=$PWD/../stage f
+    local core=$s/sw/gcc-core libs=$s/sw/gcc-libs none=$PWD/../none
+    local own=lib/gcc/$t/$VERSION # (where gcc looks in every package)
     local -a tools=(AR=$b/ar NM=$b/nm RANLIB=$b/ranlib STRIP=$b/strip OBJCOPY=$b/objcopy OBJDUMP=$b/objdump)
     local -a config=(--build=x86_64-pc-linux-gnu --host=$t --target=$t --prefix=/sw/gcc-libs --disable-multilib)
     make install-host "GCC_FOR_TARGET=./xgcc -B./" DESTDIR=$s
-    own_files $s
-    mkdir -p ../libgcc-build/gcc/include ../none/include
-    $b/ar rc ../none/libgcc.a
-    $b/ar rc ../none/libstdc++.a
+    # How programs begin, gcc's settings, and the linker: a64run's.
+    for f in specs crt1.o
+    do
+        ln -s /sw/a64run/lib/$f $core/$own/$f
+    done
+    ln -s /sw/a64run/libexec/ld $core/libexec/gcc/$t/$VERSION/ld
+    mkdir -p ../libgcc-build/gcc/include $libs/$own $none
+    $b/ar rc $libs/$own/libgcc.a
+    $b/ar rc $none/libstdc++.a
 
     # What libgcc's Makefile wants of gcc's build directory (as sw/libgcc).
     cd ../libgcc-build
     sed 's|^gcc_objdir =.*|gcc_objdir = ./gcc|' -i ../libgcc/Makefile.in
-    ln -s $s/sw/gcc/lib/gcc/$t/$VERSION/plugin/include/* gcc/
+    ln -s $core/$own/plugin/include/* gcc/
     cat > gcc/tconfig.h << 'END'
 #ifndef GCC_TCONFIG_H
 #define GCC_TCONFIG_H
@@ -295,29 +305,24 @@ END
 GCC_CFLAGS = -g0 -O2 -DIN_GCC -isystem ./include
 INHIBIT_LIBC_CFLAGS =
 END
-    env CONFIG_SITE= CC="$s/sw/gcc/bin/gcc -B$PWD/../none/" "${tools[@]}" \
+    env CONFIG_SITE= CC=$core/bin/gcc "${tools[@]}" \
         $CONFIG_SHELL ../libgcc/configure "${config[@]}" --enable-shared
     make -j$(nproc)
+    cp libgcc.a libgcc_eh.a $libs/$own/
+    cp -L unwind.h $core/$own/include/ # (found before LLVM's, which this world has too)
     ln -sf libgcc_s.so.1 libgcc_s.so
-    cp -d libgcc.a libgcc_eh.a libgcc_s.so.1 libgcc_s.so ../none/
-    cp -L unwind.h ../none/include/
 
     mkdir ../libstdc++-build
     cd ../libstdc++-build
     ln -sf gthr-posix.h ../libgcc/gthr-default.h
-    local f="-B$PWD/../none/ -L$PWD/../none -isystem $PWD/../none/include"
-    env CONFIG_SITE= CC="$s/sw/gcc/bin/gcc $f" CXX="$s/sw/gcc/bin/g++ -nostdinc++ $f" CFLAGS='-O2 -g0' CXXFLAGS='-O2 -g0' \
+    f="-L$none -L$PWD/../libgcc-build"
+    env CONFIG_SITE= CC="$core/bin/gcc $f" CXX="$core/bin/g++ -nostdinc++ $f" CFLAGS='-O2 -g0' CXXFLAGS='-O2 -g0' \
         LD=/sysroot/sw/a64run/libexec/ld "${tools[@]}" \
         $CONFIG_SHELL ../libstdc++-v3/configure "${config[@]}" \
         --disable-libstdcxx-pch --disable-nls --with-gxx-include-dir=/sw/gcc-libs/include/c++
     make -j$(nproc)
-    install_libs $s
-}
-
-# install_libs DIR: both at DIR/sw/gcc-libs, from the build's directory.
-install_libs() {
-    make -C ../libstdc++-build install DESTDIR=$1
-    cp -d ../none/libgcc.a ../none/libgcc_eh.a ../none/libgcc_s.so* ../none/include/unwind.h $1/sw/gcc-libs/lib/
+    make install DESTDIR=$s
+    cp -d ../libgcc-build/libgcc_s.so{,.1} $libs/lib/
 }
 
 # In thirteen pieces, each its own CI step (CHECK PIECE): gcc's C
@@ -378,14 +383,22 @@ CHECK() {
 # In the browser's world gcc's own testsuite isn't run yet: it wants a file's
 # format to be plain ELF.  Tried instead is what is of our own there: calls
 # both ways between the two kinds of code, shared libraries both ways,
-# exceptions, threads, signals, processes.
+# exceptions, threads, signals, processes; by gcc as it is installed, its
+# packages below check-parts.
 if test "$HOSTTYPE" = wasm64
 then
     CHECKS=()
     CHECK() {
+        local n r=$PWD/check-parts
+        for n in "${PARTS[@]}"
+        do
+            local ${n^^}_DESTDIR=$r
+            mkdir -p $r/sw/gcc-$n
+        done
+        (INSTALL)
         mkdir build/check
         cd build/check
-        /sysroot/sw/bash/bin/bash ../../../gcc.check.sh $PWD/../../stage/sw > out 2>&1 || true
+        /sysroot/sw/bash/bin/bash ../../../gcc.check.sh $r/sw > out 2>&1 || true
         diff -u ../../../gcc.check.out out
     }
 fi
@@ -408,7 +421,12 @@ INSTALL() {
     config_shell
     cd build
     local core=$CORE_DESTDIR/sw/gcc-core m n
-    make install DESTDIR=$CORE_DESTDIR
+    if test "$HOSTTYPE" = wasm64
+    then
+        cp -a ../stage/sw/gcc-core/. $core/
+    else
+        make install DESTDIR=$CORE_DESTDIR
+    fi
     ln -svr $core/bin/cpp $core/lib
     ln -sv gcc $core/bin/cc
     m=$(cd $core/lib && echo gcc/*/$VERSION)
@@ -423,22 +441,37 @@ INSTALL() {
     set -f # (part expands the patterns, in the core's directory)
     part cxx bin/{,*-}{c++,g++} libexec/$m/{cc1plus,g++-mapper-server}
     part lto bin/lto-dump libexec/$m/{lto1,lto-wrapper}
-    part gcov bin/{gcov,gcov-dump,gcov-tool}
-    rm $core/lib/$m/libgcov.a # (libgcc has it)
-    part plugin lib/$m/plugin lib/libcc1.so*
-    part atomic lib/libatomic*
-    part gomp lib/libgomp*
-    part quadmath lib/libquadmath*
+    part plugin {lib,libexec}/$m/plugin lib/libcc1.so*
+    if test "$HOSTTYPE" = wasm64
+    then
+        rm $core/bin/gcov{,-dump,-tool} # (libgcov isn't made)
+    else
+        part gcov bin/{gcov,gcov-dump,gcov-tool}
+        rm $core/lib/$m/libgcov.a # (libgcc has it)
+        part atomic lib/libatomic*
+        part gomp lib/libgomp*
+        part quadmath lib/libquadmath*
+        # (Their headers where every package has its own.)
+        mkdir -p {$GCOV_DESTDIR/sw/gcc-gcov,$GOMP_DESTDIR/sw/gcc-gomp,$QUADMATH_DESTDIR/sw/gcc-quadmath}/include
+        mv $core/lib/$m/include/gcov.h $GCOV_DESTDIR/sw/gcc-gcov/include/
+        mv $core/lib/$m/include/{omp,openacc,acc_prof}.h $GOMP_DESTDIR/sw/gcc-gomp/include/
+        mv $core/lib/$m/include/quadmath*.h $QUADMATH_DESTDIR/sw/gcc-quadmath/include/
+    fi
     set +f
-    # (Their headers where every package has its own.)
-    mkdir -p {$GCOV_DESTDIR/sw/gcc-gcov,$GOMP_DESTDIR/sw/gcc-gomp,$QUADMATH_DESTDIR/sw/gcc-quadmath}/include
-    mv $core/lib/$m/include/gcov.h $GCOV_DESTDIR/sw/gcc-gcov/include/
-    mv $core/lib/$m/include/{omp,openacc,acc_prof}.h $GOMP_DESTDIR/sw/gcc-gomp/include/
-    mv $core/lib/$m/include/quadmath*.h $QUADMATH_DESTDIR/sw/gcc-quadmath/include/
 
-    for n in atomic core cxx gcov gomp lto plugin quadmath
+    for n in "${PARTS[@]}"
     do
         m=${n^^}_DESTDIR
         drop_debug ${!m}/sw/gcc-$n
     done
+    # (After drop_debug: libstdc++.so is a module that a64run's ld put
+    # together, and stays as it is.)
+    if test "$HOSTTYPE" = wasm64
+    then
+        local libs=$LIBS_DESTDIR/sw/gcc-libs
+        cp -a ../stage/sw/gcc-libs/. $libs/
+        drop_docs $libs
+        drop_la $libs
+        rm $libs/lib/*-gdb.py
+    fi
 }
