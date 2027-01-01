@@ -7,7 +7,7 @@ VERSION=1.28.6
 # gst-plugins-good-core; a plugin that needs one is a part of its own, which
 # GStreamer finds in every package (sw/gstreamer).
 ARCHIVES=(
-    9d258a4821c93f3570d34c49accedaeed9265b1a https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-parts
+    2e4765649b7aa02dd7c9c83d1b573435aefa9256 https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-parts
 )
 
 # gst-plugins-good itself is empty: what BLFS has by default.
@@ -16,6 +16,8 @@ NEEDS=(
     bzip2-core
     # the formats that the part pixbuf reads.
     gdk-pixbuf
+    # https, for the parts adaptive and soup.
+    glib-networking
     gst-plugins-good-adaptive
     gst-plugins-good-cairo
     gst-plugins-good-core
@@ -346,9 +348,9 @@ PNG_SMOKE() {
     gst-launch-1.0 -q videotestsrc num-buffers=1 ! pngenc ! pngdec ! fakesink
 }
 
-# Nobody answers, but it is libsoup that asks.
+# Nobody answers, which it is libsoup that says.
 SOUP_SMOKE() {
-    refuses GstSoupSession gst-launch-1.0 souphttpsrc location=http://127.0.0.1:1/ ! fakesink
+    refuses 'Connection refused' gst-launch-1.0 souphttpsrc location=http://127.0.0.1:1/ ! fakesink
 }
 
 TAGLIB_SMOKE() {
@@ -369,8 +371,9 @@ X11_SMOKE() {
     gst-inspect-1.0 --exists ximagesrc
 }
 
-# Written and read by the plugins of two packages.
+# Written and read by the plugins of two packages, and TLS, which GLib finds.
 SMOKE() {
+    loads /sw/glib-networking-core/lib/gio/modules/libgiognutls.so
     gst-launch-1.0 -q videotestsrc num-buffers=5 ! vp9enc ! webmmux ! filesink location=a.webm
     [[ $(gst-discoverer-1.0 a.webm) == *VP9* ]]
     gst-launch-1.0 -q audiotestsrc num-buffers=99 ! lamemp3enc ! filesink location=a.mp3
