@@ -2,23 +2,46 @@ source fluffy-build
 
 VERSION=5.9.2
 
-# A shell, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A shell.  zsh-core is the shell, its line editor and its functions; the
+# modules that want a library are parts, found in every package.  zsh itself
+# is empty: what BLFS 13.1-systemd has by default.
 ARCHIVES=(
-    ac76d2280bb794f263a494b2ae1786e08aa0a3cf https://github.com/fluffy-linux/zsh.git#refs/heads/fluffy/zsh-$VERSION
+    df58642960dfe04b9cbbeea7c36aa5e18cb60c20 https://github.com/fluffy-linux/zsh.git#refs/heads/fluffy/zsh-$VERSION-parts
 )
 
 NEEDS=(
-    gdbm
+    zsh-cap
+    zsh-core
+    zsh-gdbm
+    zsh-pcre
+)
+
+PARTS=(cap core gdbm pcre)
+
+CAP_NEEDS=(
     glibc
     libcap
-    ncurses
-    pcre2
+    zsh-core
+)
+
+CORE_NEEDS=(
+    glibc
+    ncurses-core
+)
+
+GDBM_NEEDS=(
+    gdbm-core
+    glibc
+    zsh-core
+)
+
+PCRE_NEEDS=(
+    glibc
+    pcre2-core
+    zsh-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -26,10 +49,16 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gdbm-core
+    glibc
     grep
+    libcap
     libgcc
     linux-headers
     make
+    ncurses-core
+    pcre2-config
+    pcre2-core
     pkgconf
     sed
 )
@@ -37,26 +66,68 @@ BUILD_NEEDS=(
 source config_shell.common
 source drop.common
 
+# Where a package has its modules, below its directory.
+MODULES=lib/zsh/$VERSION
+
+zsh_make() {
+    make SHELL=$CONFIG_SHELL modsearchdir="/sw/*/$MODULES" "$@"
+}
+
 MAKE() {
     config_shell
-    $CONFIG_SHELL ./configure \
-        --prefix=/sw/zsh \
+    # A package's functions for zsh are in its share/zsh/site-functions.
+    # Each file links what it uses, not all the libraries configure found.
+    zsh_cv_cs_path='/sw/*/bin' $CONFIG_SHELL ./configure \
+        --prefix=/sw/zsh-core \
         --enable-etcdir=/etc/zsh \
+        --disable-site-fndir \
+        --enable-additional-fpath='/sw/*/share/zsh/site-functions' \
         --enable-cap \
         --enable-gdbm \
-        --enable-pcre
-    make -j$(nproc) SHELL=$CONFIG_SHELL
+        --enable-pcre \
+        LDFLAGS=-Wl,--as-needed
+    zsh_make -j$(nproc)
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check SHELL=$CONFIG_SHELL
+    zsh_make check
 }
 
 INSTALL() {
     config_shell
-    make install SHELL=$CONFIG_SHELL
-    drop_docs $DESTDIR/sw/zsh
-    drop_debug $DESTDIR/sw/zsh
-    drop_la $DESTDIR/sw/zsh
+    zsh_make install.bin install.modules install.fns DESTDIR=$CORE_DESTDIR
+    local core=$CORE_DESTDIR/sw/zsh-core cap=$CAP_DESTDIR/sw/zsh-cap gdbm=$GDBM_DESTDIR/sw/zsh-gdbm pcre=$PCRE_DESTDIR/sw/zsh-pcre
+    mkdir -p $cap/$MODULES/zsh $gdbm/$MODULES/zsh $pcre/$MODULES/zsh
+    mv $core/$MODULES/zsh/cap.so $cap/$MODULES/zsh
+    mv $core/$MODULES/zsh/db $gdbm/$MODULES/zsh
+    mv $core/$MODULES/zsh/pcre.so $pcre/$MODULES/zsh
+    drop_docs $core
+    drop_debug $core
+    drop_debug $cap
+    drop_debug $gdbm
+    drop_debug $pcre
+}
+
+CAP_SMOKE() {
+    zsh -fc 'zmodload zsh/cap; cap'
+}
+
+CORE_SMOKE() {
+    [[ $(zsh -fc 'autoload -U zmv; whence -p zsh; print ${${(s: :)1}[2]}' - 'a b') == /sw/zsh-core/bin/zsh*b ]]
+    refuses "failed to load module \`zsh/pcre'" zsh -fc 'setopt rematchpcre; [[ abc =~ "b(.)" ]]'
+    refuses "failed to load module \`zsh/db/gdbm'" zsh -fc 'zmodload zsh/db/gdbm'
+}
+
+GDBM_SMOKE() {
+    zsh -fc 'zmodload zsh/db/gdbm; ztie -d db/gdbm -f a.db x; x[a]=b'
+    [[ $(zsh -fc 'zmodload zsh/db/gdbm; ztie -r -d db/gdbm -f a.db x; print $x[a]') == b ]]
+}
+
+PCRE_SMOKE() {
+    [[ $(zsh -fc 'setopt rematchpcre; [[ abc =~ "b(.)" ]]; print $match') == c ]]
+}
+
+SMOKE() {
+    zsh -fc 'zmodload zsh/cap zsh/db/gdbm zsh/pcre'
 }
