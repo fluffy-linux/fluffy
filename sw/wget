@@ -8,7 +8,7 @@ VERSION=1.25.0
 # pcre2 for --regex-type=pcre, util-linux for --warc-file, zlib for that and
 # for --compression; and whom to trust.
 ARCHIVES=(
-    22dd60c14e19f338529028450057c9413475c66c https://github.com/fluffy-linux/wget.git#refs/heads/fluffy/v$VERSION-parts
+    fb6cff9181e20d1cf47c72d428039b1ccf09b963 https://github.com/fluffy-linux/wget.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 NEEDS=(
@@ -96,6 +96,10 @@ CORE_SMOKE() {
     refuses 'unable to resolve' wget https://localhost.invalid/a
     refuses 'a library is missing: libpcre2' wget --regex-type=pcre --accept-regex=a http://127.0.0.1/
     refuses 'a library is missing: libz' wget --compression=gzip --warc-file=a http://127.0.0.1/
+    refuses libidn2.so.0 wget http://é.invalid/
+    # Such a host doesn't keep wget from the others.
+    printf 'http://é.invalid/\nhttp://127.0.0.1:1/\n' > list
+    refuses 'Connecting to 127.0.0.1:1' wget -t 1 -i list
 }
 
 SMOKE() {
