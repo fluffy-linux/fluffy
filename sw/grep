@@ -16,23 +16,17 @@ VERSION=3.12
 # translations are the Translation Project's files, merged as the
 # release's make dist did.
 ARCHIVES=(
-    7169b2a869d668323a0708222552c2c1f4cebdd5 https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION-parts
+    a13a12bc4e9ac85fd1ca937faaddc50533692e27 https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-# grep-default, empty, is grep with both its parts:
-#   egrep  egrep and fgrep, scripts that run grep -E and grep -F
-#   perl   grep -P, a library that grep opens for it
+# grep -P is a library that grep opens for it, the part perl; grep-default,
+# empty, is grep with it.
 NEEDS=(glibc)
 
-PARTS=(default egrep lang perl)
+PARTS=(default lang perl)
 DEFAULT_NEEDS=(
     grep
-    grep-egrep
     grep-perl
-)
-EGREP_NEEDS=(
-    bash
-    grep
 )
 # Its translations but English, build-only, which sw/lang sorts by language
 # into its packs.
@@ -40,7 +34,7 @@ LANG_NEEDS=(glibc)
 PERL_NEEDS=(
     glibc
     grep
-    pcre2
+    pcre2-core
 )
 
 if test -v CROSS
@@ -61,7 +55,7 @@ then
         linux-headers
         make-pass1
         patch-pass1
-        pcre2
+        pcre2-core
         perl-pass1
         pkgconf
         sed-pass1
@@ -73,24 +67,24 @@ else
     BUILD_NEEDS=(
         bash
         binutils
-        coreutils-default
+        coreutils
         diffutils
         findutils
         gawk
         gcc
         gettext-tools
         glibc
-        grep-default
+        grep
         gzip
         libgcc
         linux-headers
         make
         patch
-        pcre2
+        pcre2-core
         perl
         pkgconf
         sed
-        tar
+        tar-core
         texinfo
         xz
     )
@@ -130,8 +124,24 @@ INSTALL() {
     split_lang $DESTDIR/sw/grep/share/locale $LANG_DESTDIR/sw/grep-lang/share/locale
     drop_docs $DESTDIR/sw/grep
     drop_debug $DESTDIR/sw/grep
-    mkdir $EGREP_DESTDIR/sw/grep-egrep/bin $PERL_DESTDIR/sw/grep-perl/lib
-    mv $DESTDIR/sw/grep/bin/{egrep,fgrep} $EGREP_DESTDIR/sw/grep-egrep/bin
+    mkdir $PERL_DESTDIR/sw/grep-perl/lib
     cp src/libgrep-perl.so $PERL_DESTDIR/sw/grep-perl/lib
     drop_debug $PERL_DESTDIR/sw/grep-perl
+}
+
+SMOKE() {
+    echo abc > f
+    [[ $(grep -E 'x|b' f) == abc ]]
+    [[ $(egrep 'x|b' f) == abc ]]
+    refuses 'is not available' grep -P b f
+}
+
+PERL_SMOKE() {
+    echo abc > f
+    [[ $(grep -oP 'a(?=b)' f) == a ]]
+}
+
+DEFAULT_SMOKE() {
+    echo abc > f
+    [[ $(grep -oP 'a(?=b)' f) == a ]]
 }
