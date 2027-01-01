@@ -9,13 +9,19 @@ VERSION=1.0
 # deploy).  It replaced the recipes' KEEP=system: each NEED says why
 # system has it.  base (sw/base) is the least Fluffy swctl works on, which
 # Unkernel boots too (unkernel-system); system is base and what a machine
-# adds.
+# adds.  Packages NEED only the parts they use; people use a system, so it
+# names the whole sets.
 NEEDS=(
     # the least Fluffy on which swctl works.
     base
+    # the basic commands, sha256sum and its like among them.
+    coreutils-default
     # a system reaches its worlds' registry with it (swctl upgrade):
     # its interfaces' addresses, routes and DNS servers from DHCP.
     dhcpcd
+    # awk and grep, whole (grub's scripts bring their cores).
+    gawk-default
+    grep-default
     # a disk boots with it, and kernel upgrades need it.
     grub
     # its ip shows and repairs a machine's network when dhcpcd can't.
@@ -27,6 +33,8 @@ NEEDS=(
     # them (the user, 2026-12-17: "I think that's reasonable? It's not
     # too big?").
     kbd
+    # lsmod, modprobe and the like: the kernel's modules, by hand.
+    kmod
     # the system's log, every service's output (nitro connects it to
     # journald's stream socket) and syslog(3)'s (/dev/log), from the
     # boot on.
