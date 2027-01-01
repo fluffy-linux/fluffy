@@ -99,9 +99,19 @@ check_core() {
     grep "zlib: can't load and resolve symbols" $t/err
 }
 
+# The scripts find tty, and leave alone what is no console.
+check_unicode() {
+    local script
+    for script in unicode_start unicode_stop
+    do
+        src/$script < /dev/null 2>&1 | grep "$script skipped on not a tty"
+    done
+}
+
 CHECK() {
     config_shell
     check_core
+    check_unicode
     make -j$(nproc) check TESTSUITEFLAGS=-j$(nproc)
 }
 
