@@ -18,11 +18,35 @@ ARCHIVES=(
     57a3b63bc7bfac2454bada13f00de3a34e340bc4 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v$VERSION
 )
 
+# libtool itself is empty: libtool and libtoolize, which packages are built
+# with, are libtool-core, scripts; libltdl, the library by which a program
+# opens its plugins, is libtool-ltdl.
 NEEDS=(
-    bash
-    glibc
-    sed
+    libtool-core
+    libtool-ltdl
 )
+
+PARTS=(core ltdl)
+# binutils, grep, sed: libtool has the paths of their programs in it.
+if test -v CROSS
+then
+    CORE_NEEDS=(
+        bash
+        binutils
+        coreutils-pass1
+        grep
+        sed
+    )
+else
+    CORE_NEEDS=(
+        bash
+        binutils
+        coreutils
+        grep
+        sed
+    )
+fi
+LTDL_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -89,7 +113,7 @@ source drop.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/libtool
+        --prefix=/sw/libtool-core
     make -j$(nproc) $NO_DOCS
 }
 
@@ -111,9 +135,13 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make $NO_DOCS install
-    rm -fv $DESTDIR/sw/libtool/lib/libltdl.a
-    drop_docs $DESTDIR/sw/libtool
-    drop_debug $DESTDIR/sw/libtool
-    drop_la $DESTDIR/sw/libtool
+    local core=$CORE_DESTDIR/sw/libtool-core ltdl=$LTDL_DESTDIR/sw/libtool-ltdl
+    make $NO_DOCS install DESTDIR=$CORE_DESTDIR
+    rm -fv $core/lib/libltdl.a
+    drop_docs $core
+    drop_la $core
+    # (What libtoolize copies, libltdl's source too, stays with it.)
+    mkdir -p $ltdl
+    mv $core/{include,lib} $ltdl
+    drop_debug $ltdl
 }
