@@ -14,26 +14,22 @@ ARCHIVES=(
     323e0149fb1f4859c76af295e4f80b51e0d43c47 https://github.com/fluffy-linux/expect.git#refs/heads/fluffy/expect-${VERSION//./-}
 )
 
-if test "$HOSTTYPE" = wasm64
-then
-    # tcl is no mere tool here: it is the library that this one adds to.
-    TOOLS=("${TOOLS[@]/tcl/}")
-fi
-
+# bash, coreutils: each terminal that spawn makes is set by stty, started
+# through a shell; the scripts beside expect need no more.
 if test -v CROSS
 then
     NEEDS=(
         bash-pass1
         coreutils-pass1
         glibc
-        tcl
+        tcl-core
     )
 else
     NEEDS=(
         bash
         coreutils
         glibc
-        tcl
+        tcl-core
     )
 fi
 
@@ -55,7 +51,7 @@ then
         make-pass1
         sed-pass1
         tar-pass1
-        tcl
+        tcl-core
     )
 else
     BUILD_NEEDS=(
@@ -74,7 +70,7 @@ else
         make
         sed
         tar
-        tcl
+        tcl-core
     )
 fi
 
@@ -91,8 +87,8 @@ MAKE() {
         export configure_runs=yes
         # Tcl's settings, but with the directories of the world's.
         mkdir tcl
-        sed 's,/sw/tcl,/sysroot&,g' /sysroot/sw/tcl/lib/tclConfig.sh > tcl/tclConfig.sh
-        tcl=(--with-tcl=$PWD/tcl --with-tclinclude=/sysroot/sw/tcl/include)
+        sed 's,/sw/tcl-core,/sysroot&,g' /sysroot/sw/tcl-core/lib/tclConfig.sh > tcl/tclConfig.sh
+        tcl=(--with-tcl=$PWD/tcl --with-tclinclude=/sysroot/sw/tcl-core/include)
     fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         "${tcl[@]}" \

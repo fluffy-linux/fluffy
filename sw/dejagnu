@@ -13,26 +13,55 @@ ARCHIVES=(
     98bd1664309439c1ff1e1cece8809e3c2469a880 https://github.com/fluffy-linux/dejagnu.git#refs/heads/fluffy/dejagnu-$VERSION-release
 )
 
+# dejagnu itself is empty.  runtest and its library, by which test suites run,
+# are dejagnu-core; dejagnu-report is the program dejagnu, which makes a table
+# of the results of a run (dejagnu report-card), by awk.
+NEEDS=(
+    dejagnu-core
+    dejagnu-report
+)
+
+PARTS=(core report)
+# (diffutils: the library's cmp, of a program with the one it ran before.  grep:
+# config.guess, by which runtest names the machine if nobody does.)
 if test -v CROSS
 then
-    NEEDS=(
+    CORE_NEEDS=(
         bash-pass1
         coreutils-pass1
+        diffutils-pass1
         expect
+        grep-pass1
+        sed-pass1
+        tcl-core
+    )
+    REPORT_NEEDS=(
+        bash-pass1
+        coreutils-pass1
+        dejagnu-core
         gawk-pass1
         grep-pass1
         sed-pass1
-        tcl
     )
 else
-    NEEDS=(
+    CORE_NEEDS=(
         bash
         coreutils
+        coreutils-bignum
+        diffutils
         expect
+        grep
+        sed
+        tcl-core
+    )
+    REPORT_NEEDS=(
+        bash
+        coreutils
+        coreutils-bignum
+        dejagnu-core
         gawk
         grep
         sed
-        tcl
     )
 fi
 
@@ -55,7 +84,7 @@ then
         make-pass1
         sed-pass1
         tar-pass1
-        tcl
+        tcl-core
         texinfo-pass1
     )
 else
@@ -63,6 +92,7 @@ else
         bash
         binutils
         coreutils
+        coreutils-bignum
         diffutils
         expect
         findutils
@@ -76,8 +106,8 @@ else
         make
         sed
         tar
-        tcl
-        texinfo
+        tcl-core
+        texinfo-core
     )
 fi
 
@@ -90,7 +120,7 @@ MAKE() {
 
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ../configure \
-        --prefix=/sw/dejagnu
+        --prefix=/sw/dejagnu-core
     # The release tarball ships doc/dejagnu.info; git has only the
     # Texinfo source, so build it here.
     make -j$(nproc)
@@ -109,8 +139,39 @@ fi
 
 INSTALL() {
     config_shell
+    local core=$CORE_DESTDIR/sw/dejagnu-core report=$REPORT_DESTDIR/sw/dejagnu-report
     cd build
-    make install
-    drop_docs $DESTDIR/sw/dejagnu
-    drop_debug $DESTDIR/sw/dejagnu
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    mkdir -p $report/{bin,share/dejagnu}
+    mv $core/share/dejagnu/commands $report/share/dejagnu
+    # (It reads its version in runtest's file.)
+    sed 's|"${datadir}/runtest.exp"|/sw/dejagnu-core/share/dejagnu/runtest.exp|' \
+        $core/bin/dejagnu > $report/bin/dejagnu
+    chmod +x $report/bin/dejagnu
+    rm $core/bin/dejagnu
+    drop_debug $core
+}
+
+# (runtest gives a script to the user's shell, as a login sets it.)
+CORE_SMOKE() {
+    export SHELL=/sw/bash/bin/bash
+    mkdir hello.all
+    printf '%s\n' 'pass one' 'fail two' > hello.all/hello.exp
+    refuses '# of unexpected failures' runtest --tool hello
+    [[ "$(< hello.sum)" == *'PASS: one'*'FAIL: two'*'# of expected passes'* ]]
+}
+
+REPORT_SMOKE() {
+    printf '%s\n' 'PASS: one' 'PASS: three' 'FAIL: two' > hello.sum
+    [[ "$(dejagnu report-card)" == *'hello  |       2      1 '* ]]
+    [[ "$(dejagnu --version)" == *1.6* ]]
+}
+
+SMOKE() {
+    export SHELL=/sw/bash/bin/bash
+    mkdir hello.all
+    echo 'pass one' > hello.all/hello.exp
+    runtest --tool hello
+    [[ "$(dejagnu report-card)" == *'hello  |       1      0 '* ]]
 }

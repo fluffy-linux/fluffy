@@ -17,7 +17,7 @@ VERSION=7.3
 # catalogs.  The two gperf tables tta's gnulib needs are committed on
 # the branch (they would need a cycle).
 ARCHIVES=(
-    6ace5e96ab6d81aee8c9ba74bb1d912b04bdacad https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION
+    07cfbb5fda19d064584b07da765e39c6e63658aa https://github.com/fluffy-linux/texinfo.git#refs/heads/fluffy/texinfo-$VERSION-parts
 )
 
 if test "$HOSTTYPE" = wasm64
@@ -30,12 +30,67 @@ then
     done
 fi
 
+# texinfo itself, empty, is its parts:
+#   core  texi2any (makeinfo), which makes info files, HTML and plain text, and
+#         pod2texi
+#   dvi   texi2dvi, texi2pdf and texindex, scripts that print by TeX
+#   hooks what info runs for a manual that isn't there, a script: it gives the
+#         web address, if it is one of GNU's
+#   info  info, which reads info files, and install-info, which lists them
+# lang is its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
 NEEDS=(
+    texinfo-core
+    texinfo-dvi
+    texinfo-hooks
+    texinfo-info
+)
+
+PARTS=(core dvi hooks info lang)
+CORE_NEEDS=(
+    bash
+    glibc
+    perl
+)
+if test -v CROSS
+then
+    # (The world's tar is built with texinfo.)
+    DVI_NEEDS=(
+        bash
+        coreutils
+        coreutils-bignum
+        diffutils
+        gawk
+        grep
+        sed
+        tar-pass1
+        texinfo-core
+    )
+else
+    DVI_NEEDS=(
+        bash
+        coreutils
+        coreutils-bignum
+        diffutils
+        gawk
+        grep
+        sed
+        tar
+        texinfo-core
+    )
+fi
+HOOKS_NEEDS=(
+    bash
+    coreutils
+    gawk
+    texinfo-info
+)
+INFO_NEEDS=(
     bash
     glibc
     ncurses
-    perl
 )
+LANG_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -89,11 +144,6 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part texinfo-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -111,9 +161,11 @@ MAKE() {
         perl=(PERL=/sysroot/sw/perl/bin/perl PERL_EXT_LDFLAGS=-L$core)
     fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/texinfo \
+        --prefix=/sw/texinfo-core \
         --sysconfdir=/etc \
         "${perl[@]}"
+    # Where info looks for its hooks (and for nothing else that we install).
+    sed -i 's|^pkgdatadir = .*|pkgdatadir = /sw/texinfo-hooks/share/texinfo|' info/Makefile
     # (perl by the name that its scripts start with.)
     make -j$(nproc) $NO_DOCS PERL=/sw/perl/bin/perl
 }
@@ -121,8 +173,6 @@ MAKE() {
 # No documentation: the man pages (help2man's and pod2man's) are left out of every make.
 NO_DOCS='man_MANS='
 
-# TEXINFO_XS: a module in C that can't be loaded is an error, and not a
-# reason to do its work in Perl.
 CHECK() {
     config_shell
     if test "$HOSTTYPE" = wasm64
@@ -132,17 +182,67 @@ CHECK() {
         sed -i 's,^LOG_COMPILE = ,&/sysroot/sw/bash/bin/bash ,' info/Makefile
         export TEXINFO_INFO_TESTS_TIMEOUT=100
     fi
+    # (TEXINFO_XS: a module in C that can't be loaded is an error, and not a
+    # reason to do its work in Perl.)
     TEXINFO_XS=required make -j$(nproc) $NO_DOCS check
 }
 
 INSTALL() {
     config_shell
-    make $NO_DOCS install
+    local core=$CORE_DESTDIR/sw/texinfo-core
+    local dvi=$DVI_DESTDIR/sw/texinfo-dvi info=$INFO_DESTDIR/sw/texinfo-info
+    local hooks=$HOOKS_DESTDIR/sw/texinfo-hooks
+    make $NO_DOCS install DESTDIR=$CORE_DESTDIR
     # configure leaves the modules in C out without an error.
-    local modules=($DESTDIR/sw/texinfo/lib/texi2any/XS_extension/*.so)
+    local modules=($core/lib/texi2any/XS_extension/*.so)
     test ${#modules[@]} = 12
-    split_lang $DESTDIR/sw/texinfo/share/locale $LANG_DESTDIR/sw/texinfo-lang/share/locale
-    drop_docs $DESTDIR/sw/texinfo
-    drop_debug $DESTDIR/sw/texinfo
-    drop_la $DESTDIR/sw/texinfo
+    split_lang $core/share/locale $LANG_DESTDIR/sw/texinfo-lang/share/locale
+    drop_docs $core
+    drop_la $core
+    mkdir -p {$dvi,$info}/bin $hooks/share/texinfo
+    mv $core/share/texinfo/info-hooks $hooks/share/texinfo
+    mv $core/bin/{pdftexi2dvi,texi2dvi,texi2pdf,texindex} $dvi/bin
+    mv $core/bin/{info,install-info} $info/bin
+    drop_debug $core
+    drop_debug $info
+}
+
+CORE_SMOKE() {
+    export TEXINFO_XS=required
+    printf '%s\n' '\input texinfo' '@node Top' '@top Hello' '@bye' > hello.texi
+    [[ "$(makeinfo --plaintext hello.texi)" == Hello* ]]
+    makeinfo --html --no-split hello.texi
+    test -s hello.html
+    refuses "Can't exec" makeinfo --pdf hello.texi
+}
+
+# (Fluffy has no TeX.)
+DVI_SMOKE() {
+    printf '%s\n' '@entry{b}{2}{b}' '@entry{a}{1}{a}' > hello.cp
+    texindex hello.cp
+    [[ "$(< hello.cps)" == *'@entry{a}'*'@entry{b}'* ]]
+    printf '%s\n' '\input texinfo' '@bye' > hello.texi
+    refuses "don't have a working TeX binary" texi2dvi hello.texi
+}
+
+INFO_SMOKE() {
+    printf '%s\n' 'INFO-DIR-SECTION Tests' START-INFO-DIR-ENTRY '* Hello: (hello).  A test.' \
+        END-INFO-DIR-ENTRY '' $'\x1f' 'File: hello.info,  Node: Top,  Up: (dir)' '' 'Good morning.' > hello.info
+    install-info hello.info dir
+    [[ "$(< dir)" == *'* Hello: (hello).'* ]]
+    [[ "$(info -f ./hello.info)" == *'Good morning.'* ]]
+    XDG_CONFIG_DIRS=/etc/xdg refuses 'No menu item' info bash
+}
+
+# (info looks for a hook only where XDG_CONFIG_DIRS is set, as the desktop's.)
+HOOKS_SMOKE() {
+    [[ "$(XDG_CONFIG_DIRS=/etc/xdg info bash)" == *https://www.gnu.org/software/bash/manual* ]]
+}
+
+SMOKE() {
+    printf '%s\n' '\input texinfo' '@node Top' '@top Hello' '@bye' > hello.texi
+    makeinfo hello.texi
+    [[ "$(info -f ./hello.info)" == *Hello* ]]
+    refuses "don't have a working TeX binary" makeinfo --pdf hello.texi
+    [[ "$(XDG_CONFIG_DIRS=/etc/xdg info bash)" == *https://www.gnu.org/software/bash/manual* ]]
 }

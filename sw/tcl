@@ -24,20 +24,44 @@ ARCHIVES=(
     fc08b35fae353816eec2350d7592396cfcba5fab https://github.com/fluffy-linux/thread.git thread2.8.13
 )
 
+# tcl itself is empty: the interpreter is tcl-core, and two of the packages
+# that the release bundles are parts, found by their pkgIndex.tcl in every
+# package's lib (TCL_PACKAGE_PATH, below):
+#   sqlite  SQLite, and sqlite3_analyzer, a script
+#   tdbc    databases by one interface: SQLite's, and MySQL's, ODBC's and
+#           PostgreSQL's, whose libraries it opens when asked for
+# The two others, itcl and thread, are small and need no more than Tcl does;
+# and itcl looks for its own files beside Tcl's.
+NEEDS=(
+    tcl-core
+    tcl-sqlite
+    tcl-tdbc
+)
+
+PARTS=(core sqlite tdbc)
+CORE_NEEDS=(
+    glibc
+    zlib
+)
 if test -v CROSS
 then
-    NEEDS=(
+    SQLITE_NEEDS=(
         bash-pass1
         glibc
-        zlib
+        tcl-core
     )
 else
-    NEEDS=(
+    SQLITE_NEEDS=(
         bash
         glibc
-        zlib
+        tcl-core
     )
 fi
+TDBC_NEEDS=(
+    glibc
+    tcl-core
+    tcl-sqlite
+)
 
 if test -v CROSS
 then
@@ -118,8 +142,8 @@ MAKE() {
         export CPPFLAGS="-D SQLITE_OMIT_WAL=1"
     fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/tcl \
-        --mandir=/sw/tcl/share/man \
+        --prefix=/sw/tcl-core \
+        --mandir=/sw/tcl-core/share/man \
         --disable-rpath \
         TCL_PACKAGE_PATH="/sw/*/lib"
     make -j$(nproc) SHELL=/sw/bash/bin/bash
@@ -132,21 +156,23 @@ MAKE() {
     # Tcl is installed instead.  They stay seds here: the templates mean
     # the build tree, so the only fix upstream's files allow is the same
     # rewrite at install time, in three Makefiles.
-    sed -e "s|$SRCDIR/unix|/sw/tcl/lib|" \
-        -e "s|$SRCDIR|/sw/tcl/include|"  \
+    sed -e "s|$SRCDIR/unix|/sw/tcl-core/lib|" \
+        -e "s|$SRCDIR|/sw/tcl-core/include|"  \
         -i tclConfig.sh
     touch -r Makefile tclConfig.sh
 
-    sed -e "s|$SRCDIR/unix/pkgs/tdbc1.1.13|/sw/tcl/lib/tdbc1.1.13|" \
-        -e "s|$SRCDIR/pkgs/tdbc1.1.13/generic|/sw/tcl/include|"    \
-        -e "s|$SRCDIR/pkgs/tdbc1.1.13/library|/sw/tcl/lib/tcl8.6|" \
-        -e "s|$SRCDIR/pkgs/tdbc1.1.13|/sw/tcl/include|"            \
+    # (Configured for tcl-core, it is installed in tcl-tdbc.)
+    sed -e "s|$SRCDIR/unix/pkgs/tdbc1.1.13|/sw/tcl-tdbc/lib/tdbc1.1.13|" \
+        -e "s|$SRCDIR/pkgs/tdbc1.1.13/generic|/sw/tcl-tdbc/include|"    \
+        -e "s|$SRCDIR/pkgs/tdbc1.1.13/library|/sw/tcl-tdbc/lib/tdbc1.1.13|" \
+        -e "s|$SRCDIR/pkgs/tdbc1.1.13|/sw/tcl-tdbc/include|"            \
+        -e "s|/sw/tcl-core/|/sw/tcl-tdbc/|" \
         -i pkgs/tdbc1.1.13/tdbcConfig.sh
 
-    sed -e "s|$SRCDIR/unix/pkgs/itcl4.3.7|/sw/tcl/lib/itcl4.3.7|" \
-        -e "s|$SRCDIR/pkgs/itcl4.3.7/generic|/sw/tcl/include|"    \
-        -e "s|$SRCDIR/pkgs/itcl4.3.7/library|/sw/tcl/lib/tcl8.6|" \
-        -e "s|$SRCDIR/pkgs/itcl4.3.7|/sw/tcl/include|"            \
+    sed -e "s|$SRCDIR/unix/pkgs/itcl4.3.7|/sw/tcl-core/lib/itcl4.3.7|" \
+        -e "s|$SRCDIR/pkgs/itcl4.3.7/generic|/sw/tcl-core/include|"    \
+        -e "s|$SRCDIR/pkgs/itcl4.3.7/library|/sw/tcl-core/lib/tcl8.6|" \
+        -e "s|$SRCDIR/pkgs/itcl4.3.7|/sw/tcl-core/include|"            \
         -i pkgs/itcl4.3.7/itclConfig.sh
 
     unset SRCDIR
@@ -163,12 +189,59 @@ CHECK() {
 
 INSTALL() {
     config_shell
+    local core=$CORE_DESTDIR/sw/tcl-core
+    local sqlite=$SQLITE_DESTDIR/sw/tcl-sqlite tdbc=$TDBC_DESTDIR/sw/tcl-tdbc
+    local dir=$tdbc/lib/tdbcsqlite3-1.1.13
     cd unix
-    make SHELL=/sw/bash/bin/bash install
-    chmod 644 $DESTDIR/sw/tcl/lib/libtclstub8.6.a
-    chmod -v u+w $DESTDIR/sw/tcl/lib/libtcl8.6.so
-    make SHELL=/sw/bash/bin/bash install-private-headers
-    ln -sfv tclsh8.6 $DESTDIR/sw/tcl/bin/tclsh
-    drop_docs $DESTDIR/sw/tcl
-    drop_debug $DESTDIR/sw/tcl
+    make SHELL=/sw/bash/bin/bash install DESTDIR=$CORE_DESTDIR
+    make SHELL=/sw/bash/bin/bash install-private-headers DESTDIR=$CORE_DESTDIR
+    chmod 644 $core/lib/libtclstub8.6.a
+    chmod -v u+w $core/lib/libtcl8.6.so
+    ln -sfv tclsh8.6 $core/bin/tclsh
+    drop_docs $core
+
+    mkdir -p $sqlite/{bin,lib} $tdbc/{include,lib}
+    mv $core/bin/sqlite3_analyzer $sqlite/bin
+    mv $core/lib/sqlite* $sqlite/lib
+    mv $core/include/{fake{mysql,pq,sql},mysqlStubs,odbcStubs,pqStubs,tdbc*}.h $tdbc/include
+    mv $core/lib/tdbc* $tdbc/lib
+    # TDBC's driver for SQLite is installed as a module (.tm), which Tcl looks
+    # for beside its own library alone: a package here, as the other drivers.
+    mkdir $dir
+    mv $core/lib/tcl8/8.6/tdbc/sqlite3-1.1.13.tm $dir/tdbcsqlite3.tcl
+    sed 's/ \.\. library / /' pkgs/tdbcsqlite3-1.1.13/pkgIndex.tcl > $dir/pkgIndex.tcl
+    grep -F '[file join $dir tdbcsqlite3.tcl]' $dir/pkgIndex.tcl
+    rm -r $core/lib/tcl8/8.6/tdbc
+
+    drop_debug $core
+    drop_debug $sqlite
+    drop_debug $tdbc
+}
+
+CORE_SMOKE() {
+    printf '%s\n' 'puts [zlib inflate [zlib deflate squeezed]]' \
+        'package require itcl' 'package require Thread' > core.tcl
+    test "$(tclsh core.tcl)" == squeezed
+    echo 'package require tdbc::sqlite3' > tdbc.tcl
+    refuses "can't find package" tclsh tdbc.tcl
+    echo 'package require sqlite3' > sqlite.tcl
+    refuses "can't find package" tclsh sqlite.tcl
+}
+
+SQLITE_SMOKE() {
+    printf '%s\n' 'package require sqlite3' 'sqlite3 db test.db' \
+        'puts [db eval {create table t(x); select 6 * 7}]' > sqlite.tcl
+    test "$(tclsh sqlite.tcl)" == 42
+    [[ "$(sqlite3_analyzer test.db)" == *'Disk-Space Utilization Report'* ]]
+}
+
+TDBC_SMOKE() {
+    printf '%s\n' 'package require tdbc::sqlite3' 'tdbc::sqlite3::connection create db :memory:' \
+        'puts [db allrows -as lists {select 6 * 7}]' > tdbc.tcl
+    test "$(tclsh tdbc.tcl)" == 42
+}
+
+SMOKE() {
+    printf '%s\n' 'package require sqlite3' 'package require tdbc::sqlite3' 'puts found' > all.tcl
+    test "$(tclsh all.tcl)" == found
 }

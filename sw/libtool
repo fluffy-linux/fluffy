@@ -18,11 +18,45 @@ ARCHIVES=(
     57a3b63bc7bfac2454bada13f00de3a34e340bc4 https://github.com/fluffy-linux/libtool.git#refs/heads/fluffy/v$VERSION
 )
 
+# libtool itself is empty: libtool and libtoolize, which packages are built
+# with, are libtool-core, scripts; libltdl, the library by which a program
+# opens its plugins, is libtool-ltdl.
 NEEDS=(
-    bash
-    glibc
-    sed
+    libtool-core
+    libtool-ltdl
 )
+
+PARTS=(core ltdl)
+# What the scripts run: binutils, grep and sed, whose paths libtool has in
+# it; find, without which a static library silently lacks the objects of the
+# convenience libraries in it; m4, by which libtoolize reads configure.ac; and
+# diffutils, by which libtool-next-version compares two libraries.
+if test -v CROSS
+then
+    CORE_NEEDS=(
+        bash
+        binutils
+        coreutils-pass1
+        diffutils-pass1
+        findutils-pass1
+        grep
+        m4
+        sed
+    )
+else
+    CORE_NEEDS=(
+        bash
+        binutils
+        coreutils
+        coreutils-bignum
+        diffutils
+        findutils-core
+        grep
+        m4
+        sed
+    )
+fi
+LTDL_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -57,8 +91,9 @@ else
         bash
         binutils
         coreutils
+        coreutils-bignum
         diffutils
-        findutils
+        findutils-core
         gawk
         gcc
         glibc
@@ -72,7 +107,7 @@ else
         perl
         sed
         tar
-        texinfo
+        texinfo-core
         xz
     )
 fi
@@ -89,12 +124,40 @@ source drop.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/libtool
+        --prefix=/sw/libtool-core
     make -j$(nproc) $NO_DOCS
 }
 
 # No documentation: the man pages (help2man's) are left out of every make.
 NO_DOCS='dist_man1_MANS='
+
+# With the programs of CORE_NEEDS and the compiler alone, which the installed
+# package's test hasn't: libtool makes a shared and a static library with a
+# convenience library in both.
+check_needs() {
+    local f gcc=$(type -P gcc)
+    local -x PATH
+    printf -v PATH '/sw/%s/bin:' "${CORE_NEEDS[@]}"
+    PATH+=${gcc%/*}
+    mkdir needs
+    cd needs
+    echo 'int six(void) { return 6; }' > six.c
+    echo 'int six(void); int answer(void) { return six() * 7; }' > answer.c
+    echo 'int answer(void); int main(void) { return answer() != 42; }' > main.c
+    for f in six answer main
+    do
+        ../libtool --tag=CC --mode=compile gcc -c $f.c
+    done
+    ../libtool --tag=CC --mode=link gcc -o libsix.la six.lo
+    ../libtool --tag=CC --mode=link gcc -o libanswer.la answer.lo libsix.la -rpath $PWD/lib
+    ../libtool --tag=CC --mode=link gcc -o main main.lo libanswer.la
+    ./main
+    gcc -o main-static main.o .libs/libanswer.a
+    ./main-static
+    mkdir lib
+    ../libtool --mode=install install libanswer.la $PWD/lib
+    ls lib/libanswer.{a,so}
+}
 
 CHECK() {
     config_shell
@@ -105,15 +168,41 @@ CHECK() {
         # __original_main, by which clang calls main.
         sed -i -E '/^AT_SETUP\(\[(build and dynamically load .*|hardcoding .*|lt_dlopenext .*|.*\<ltdl\>.*)\]\)/a AT_SKIP_IF([:])' \
             tests/{demo,lt_dlopenext,mdemo}.at
+    else
+        (check_needs)
     fi
     make -j$(nproc) $NO_DOCS check TESTSUITEFLAGS=-j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    make $NO_DOCS install
-    rm -fv $DESTDIR/sw/libtool/lib/libltdl.a
-    drop_docs $DESTDIR/sw/libtool
-    drop_debug $DESTDIR/sw/libtool
-    drop_la $DESTDIR/sw/libtool
+    local core=$CORE_DESTDIR/sw/libtool-core ltdl=$LTDL_DESTDIR/sw/libtool-ltdl
+    make $NO_DOCS install DESTDIR=$CORE_DESTDIR
+    rm -fv $core/lib/libltdl.a
+    drop_docs $core
+    drop_la $core
+    # (What libtoolize copies, libltdl's source too, stays with it.)
+    mkdir -p $ltdl
+    mv $core/{include,lib} $ltdl
+    drop_debug $ltdl
+}
+
+CORE_SMOKE() {
+    printf '%s\n' 'AC_INIT([hello], [1])' 'AC_CONFIG_MACRO_DIRS([m4])' LT_INIT > configure.ac
+    libtoolize --copy --ltdl
+    test -s ltmain.sh
+    test -s m4/libtool.m4
+    test -s libltdl/ltdl.c
+    [[ "$(libtool --config)" == *'AR="ar"'* ]]
+}
+
+LTDL_SMOKE() {
+    loads /sw/libtool-ltdl/lib/libltdl.so.7
+}
+
+SMOKE() {
+    printf '%s\n' 'AC_INIT([hello], [1])' LT_INIT > configure.ac
+    libtoolize --copy
+    test -s ltmain.sh
+    loads /sw/libtool-ltdl/lib/libltdl.so.7
 }
