@@ -13,19 +13,19 @@ ARCHIVES=(
 #            dmsetup and its udev rules: they answer the library, which waits
 #            for udev whenever it makes a device
 #   lvm      logical volumes: lvm, its commands' names, liblvm2cmd
+#   readline lvm's own command line, a library that lvm opens
 #   resize   the scripts with which lvresize --resizefs grows and shrinks
 #            the file system in the volume, fsadm for one
 #   scripts  blkdeactivate, lvmdump, lvmpersist, lvm_import_vdo
-#   shell    lvm's own command line, a library that lvm opens: readline
 NEEDS=(
     lvm2-core
     lvm2-lvm
+    lvm2-readline
     lvm2-resize
     lvm2-scripts
-    lvm2-shell
 )
 
-PARTS=(core lvm resize scripts shell)
+PARTS=(core lvm readline resize scripts)
 
 CORE_NEEDS=(
     glibc
@@ -39,6 +39,13 @@ LVM_NEEDS=(
     lvm2-core
     udev-core
     util-linux-core
+)
+
+READLINE_NEEDS=(
+    glibc
+    lvm2-core
+    lvm2-lvm
+    readline
 )
 
 RESIZE_NEEDS=(
@@ -67,13 +74,6 @@ SCRIPTS_NEEDS=(
     util-linux-core
     util-linux-udev
     which
-)
-
-SHELL_NEEDS=(
-    glibc
-    lvm2-core
-    lvm2-lvm
-    readline
 )
 
 BUILD_NEEDS=(
@@ -138,9 +138,9 @@ CHECK() {
 INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/lvm2-core lvm=$LVM_DESTDIR/sw/lvm2-lvm
+    local readline=$READLINE_DESTDIR/sw/lvm2-readline
     local resize=$RESIZE_DESTDIR/sw/lvm2-resize
     local scripts=$SCRIPTS_DESTDIR/sw/lvm2-scripts
-    local shell=$SHELL_DESTDIR/sw/lvm2-shell
 
     # (The build has one prefix, lvm's.)
     make install_device-mapper DM_EXEC=$DM_EXEC DESTDIR=$PWD/core
@@ -152,18 +152,18 @@ INSTALL() {
     # All comments: every setting at its default.
     rm $lvm/etc/lvm/lvm.conf $lvm/etc/lvm/lvmlocal.conf
 
-    mkdir -p $resize/bin $scripts/bin $shell/lib
+    mkdir -p $readline/lib $resize/bin $scripts/bin
     mv $lvm/bin/fsadm $lvm/libexec/lvresize_fs_helper $resize/bin
     rmdir $lvm/libexec
     mv $core/bin/blkdeactivate $lvm/bin/{lvm_import_vdo,lvmdump,lvmpersist} \
         $scripts/bin
-    mv $lvm/lib/liblvm-shell.so $shell/lib
+    mv $lvm/lib/liblvm-shell.so $readline/lib
 
     drop_docs $core
     drop_docs $lvm
     drop_debug $core
     drop_debug $lvm
-    drop_debug $shell
+    drop_debug $readline
 }
 
 CORE_SMOKE() {
@@ -176,6 +176,11 @@ LVM_SMOKE() {
     refuses 'The LVM shell is not available' lvm
 }
 
+READLINE_SMOKE() {
+    export LVM_SYSTEM_DIR=/tmp/lvm
+    [[ $(lvm <<< 'segtypes') == *striped* ]]
+}
+
 RESIZE_SMOKE() {
     [[ $(fsadm --help) == *resize* ]]
     refuses 'must be run as root' lvresize_fs_helper --fsextend --lvpath /dev/vg/lv --fstype ext4
@@ -183,11 +188,6 @@ RESIZE_SMOKE() {
 
 SCRIPTS_SMOKE() {
     [[ $(blkdeactivate --help) == *--dmoptions* ]]
-}
-
-SHELL_SMOKE() {
-    export LVM_SYSTEM_DIR=/tmp/lvm
-    [[ $(lvm <<< 'segtypes') == *striped* ]]
 }
 
 SMOKE() {
