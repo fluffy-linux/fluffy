@@ -43,7 +43,7 @@ written: a phase that outgrows its build fails loudly before it starts.
                 steps of the packages it waits for (PLAN's after=, the
                 round's: swbuild plan --round-1) that
                 are converged here too (--converge), as build-<pkg>'s
-  boot-test, boot-test-system, unkernel-boot-test
+  boot-test, boot-test-system, smoke, unkernel-boot-test
                 --boot-tests (the converge build's round 3): the boot
                 tests of the gates below, on round 2's world
 
@@ -68,6 +68,8 @@ aren't all world recipes have no gates.  Its gates are its boot tests:
   boot-test-system
                 the same, for the package system alone (sw/system:
                 the base a system boots)
+  smoke         each package's smoke test, run with it and what it NEEDS
+                alone (ci/smoke)
   (a wait)
   converge      the converge build, triggered, and waited for (async:
                 false): round 2, every package resolved again with round
@@ -374,6 +376,9 @@ class Steps:
         system to any targets, each set in its group: system, default).
         A short limit, so that a wedged boot cannot hold an agent
         (boot-test.sh's own limit for the boot is 3 minutes).
+        And its smoke tests (ci/step smoke), which take no boot: each
+        package's own, over the whole world every time, so that one built
+        before is tested with what it NEEDS as built now.
         unkernel-world's, once: the seed of unkernel-system from the
         world's lines, booted under Node with the kernel and SDK beside it
         (ci/step unkernel-boot-test), the seed, its data disk's template
@@ -390,6 +395,7 @@ class Steps:
                                   artifact_paths=["boot-test/*.log", "boot-test/grub.cfg*",
                                                   "boot-test/boot-analyze.txt"])
                         for label, args in tests.items()]
+                out.append(self.step("smoke", self.cmd + " smoke", timeout_in_minutes=30))
             else:
                 out.append(self.step(self.end_key(end, "boot-test"), self.cmd + " unkernel-boot-test",
                                      timeout_in_minutes=20,

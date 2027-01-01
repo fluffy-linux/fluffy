@@ -1,0 +1,235 @@
+#!/usr/bin/env bash
+# ci/smoke: whether what the recipes split into parts works recombined:
+# each package's smoke test, run with exactly that package and all it
+# NEEDS installed (NOTES, "Package smoke tests").
+#
+# Usage: sudo ci/smoke [--native-1 FSTAB] [RECIPE...]
+#
+# The packages are those of the store's fstab (work/sw/fstab: in CI, the
+# world's), over those of the world FSTAB; an image not in the store is
+# fetched (FLUFFY_CACHE_REGISTRY).  A RECIPE is a recipe file's path;
+# none, every one whose package is there.
+#
+# A test is a function of the recipe, named like its package's NEEDS:
+# SMOKE, and the part core's CORE_SMOKE.  A recipe with PARTS has one for
+# each package it makes, but for the translations (a part lang, and the
+# packs of sw/lang).  It runs under errexit, as an ordinary user in an
+# empty /tmp, without network, and has the package's programs, bash's
+# builtins and two words: refuses and loads (below).  Its shell is out of
+# /sw by then, so that a bash the package forgot to NEED is missing.
+#
+# Every test runs, one after another, whichever fail; what a failed one
+# said is shown, and the failures are listed at the end (exit status 1).
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+source "$here/common.sh"
+
+# refuses TEXT COMMAND...: for a test, COMMAND fails, by itself (126 and
+# above is a signal, or a program or library that isn't there), and says
+# TEXT.
+refuses() {
+    local said status=0
+    said="$("${@:2}" 2>&1)" || status=$?
+    if (( status < 1 || status > 125 )) || [[ "$said" != *"$1"* ]]
+    then
+        echo "no refusal that says '$1', but status $status and: $said" >&2
+        return 1
+    fi
+}
+
+# loads FILE: for a test, the library FILE loads, with every function it
+# calls (LD_BIND_NOW, in room): bash opens it, and finds no builtin in it.
+loads() {
+    refuses 'cannot find x_struct' enable -f "$1" x
+}
+
+# inside: the room's shell, before the test: it says that it is there and
+# waits for its /sw to be replaced; then each command is said before it
+# runs, so that the last one said is the one that failed.
+inside() {
+    unset LD_BIND_NOW
+    cd /tmp
+    echo ready
+    read -r
+    exec < /dev/null >&2
+    set -euo pipefail
+    trap '(( BASH_SUBSHELL )) || echo "+ ${BASH_COMMAND%%$'\''\n'\''*}" >&2' DEBUG
+}
+
+# room ROOT STORE SHELL FSTAB SCRIPT: in namespaces of its own, a system
+# made on ROOT, which runs SCRIPT by a shell started with the packages of
+# the fstab SHELL, once swmount (ROOT.swmount) has put FSTAB's in their
+# place, as on a running system.
+room() {
+    local x user
+    set -euo pipefail
+    umask 022
+    mount -t tmpfs -o mode=755 tmpfs "$1"
+    cd "$1"
+    mkdir -p dev etc/sw proc run sw tmp var/sw var/tmp
+    chmod 1777 tmp var/tmp
+    mount -o bind,ro "$2" var/sw
+    mount -t proc proc proc
+    mount -o bind,ro proc/sys proc/sys
+    mount -t tmpfs -o mode=755 tmpfs dev
+    for x in null zero full random urandom tty
+    do
+        true > "dev/$x"
+        mount --bind "/dev/$x" "dev/$x"
+    done
+    mkdir dev/pts dev/shm
+    mount -t devpts -o newinstance,ptmxmode=0666 devpts dev/pts
+    mount -t tmpfs -o mode=1777 tmpfs dev/shm
+    ln -s pts/ptmx dev/ptmx
+    ln -s /proc/self/fd dev/fd
+    ln -s fd/0 dev/stdin
+    ln -s fd/1 dev/stdout
+    ln -s fd/2 dev/stderr
+    printf '%s\n' root:x:0:0:root:/root:/sw/bash/bin/bash user:x:1000:1000::/tmp:/sw/bash/bin/bash > etc/passwd
+    printf '%s\n' root:x:0: user:x:1000: > etc/group
+    user=("$(type -P chroot)" --userspec=1000:1000 --groups= .)
+
+    cp "$1.swmount" swmount
+    cp "$3" etc/sw/fstab
+    chroot . /swmount
+    coproc { exec env -i PATH='/sw/*/bin' HOME=/tmp LC_ALL=C.UTF-8 LD_BIND_NOW=1 "${user[@]}" /sw/bash/bin/bash -c "$5"; }
+    x="$COPROC_PID"
+    read -r <&"${COPROC[0]}"
+    cp "$4" etc/sw/fstab
+    chroot . /swmount
+    echo >&"${COPROC[1]}"
+    wait "$x"
+}
+
+# recipe_tests RECIPE: each test of RECIPE, as its room's SCRIPT, into
+# $tmp/PACKAGE.test; what breaks the rule into $tmp/failed.
+recipe_tests() (
+    unset CROSS
+    shopt -u sourcepath
+    PARTS=()
+    cd "$(dirname -- "$1")"
+    source "./${1##*/}"
+    local part test pkg split=""
+    for part in "${PARTS[@]}"
+    do
+        if test "$part" != lang && test "${1##*/}" != lang
+        then
+            split=1
+        fi
+    done
+    for part in "" "${PARTS[@]}"
+    do
+        pkg="${1##*/}${part:+-$part}" test="${part^^}${part:+_}SMOKE"
+        test="${test//-/_}"
+        if declare -F "$test" > /dev/null
+        then
+            if declare -f "$test" | grep '^ *! '
+            then
+                echo "$pkg: a line of $test begins with !, whose failure bash ignores (refuses)" >> "$tmp/failed"
+            fi
+            if test -v "names[$pkg]"
+            then
+                echo "$(declare -f refuses loads inside "$test"); declare -ft $test; inside; $test" > "$tmp/$pkg.test"
+            else
+                echo "$pkg: $test, but no such package in the fstab" >> "$tmp/failed"
+            fi
+            unset -f "$test"
+        elif test -n "$split" && test "$part" != lang
+        then
+            echo "$pkg: no $test in its recipe" >> "$tmp/failed"
+        fi
+    done
+    for test in $(compgen -A function | grep -E '(^|_)SMOKE$')
+    do
+        echo "${1##*/}: $test is no part's" >> "$tmp/failed"
+    done
+)
+
+tmp="$(mktemp -d)"
+trap 'rm -rf --one-file-system "$tmp"' EXIT
+mkdir "$tmp/root"
+true > "$tmp/failed"
+store="$here/work/sw"
+if test "${1:-}" == --native-1
+then
+    python3 -I "$here/ci/rows.py" --over "$tmp/world" "${2:?--native-1 takes a file}" "$store/fstab"
+    shift 2
+else
+    cp "$store/fstab" "$tmp/world"
+fi
+declare -A names=() lines=()
+table_load world "$tmp/world"
+table_names names "$world"
+if (( $# == 0 ))
+then
+    for recipe in "$here"/sw/*
+    do
+        if test -v "names[${recipe##*/}]"
+        then
+            set -- "$@" "$recipe"
+        fi
+    done
+fi
+for recipe
+do
+    recipe_tests "$recipe"
+done
+mapfile -t pkgs < <(cd "$tmp" && compgen -G '*.test' | sort)
+pkgs=("${pkgs[@]%.test}")
+
+get=()
+needs_closure order lines "$world" -f swmount bash "${pkgs[@]}"
+for name in "${order[@]}"
+do
+    fs_str "${lines[$name]}" source image
+    fs_sum sum "${lines[$name]}"
+    if ! check_sha256 "$store/${image##*/}" "$sum"
+    then
+        get_fs_opt "${lines[$name]}" X-fluffy.size size
+        get+=("$store/${image##*/}" "$sum" "$size")
+    fi
+done
+if (( ${#get[@]} > 0 ))
+then
+    registry_use "${FLUFFY_CACHE_REGISTRY:?images are missing, and there is no cache to fetch them from}"
+    reg_get "${get[@]}"
+fi
+fs_str "${lines[swmount]}" source image
+install_swmount "$tmp" "$store/${image##*/}"
+mv "$tmp/swmount" "$tmp/root.swmount"
+
+# room_fstab FSTAB PACKAGE: PACKAGE and all it NEEDS, as a system's fstab.
+room_fstab() {
+    local -A groups=([default]="$2")
+    needs_closure order lines "$world" -f "$2"
+    system_fstab "$1" groups lines
+}
+room_fstab "$tmp/shell" bash
+for name in "${pkgs[@]}"
+do
+    room_fstab "$tmp/fstab" "$name"
+    status=0
+    # (2> /dev/null: bash's own word on a timeout that was killed too.)
+    {
+        timeout -s KILL 120 unshare -m -p -f --kill-child=KILL -n -u -i --propagation private \
+            bash -c "$(declare -f room); room \"\$@\"" room "$tmp/root" "$store" "$tmp/shell" "$tmp/fstab" \
+            "$(< "$tmp/$name.test")" > "$tmp/log" 2>&1 < /dev/null || status=$?
+    } 2> /dev/null
+    if (( status == 0 ))
+    then
+        echo "$name: passed"
+        continue
+    fi
+    cat "$tmp/log"
+    at="$(grep '^+ ' "$tmp/log" | tail -n 1)" || at="+ the room, before its test"
+    if (( status == 137 ))
+    then
+        status="137: killed, after 120 seconds at most"
+    fi
+    echo "$name: failed: ${at#+ } (status $status)" | tee -a "$tmp/failed"
+done
+if test -s "$tmp/failed"
+then
+    fatal "ci/smoke: what failed:"$'\n'"$(< "$tmp/failed")"
+fi
+echo "ci/smoke: ${#pkgs[@]} packages passed"

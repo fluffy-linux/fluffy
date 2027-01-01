@@ -51,6 +51,9 @@
 #                       here (--analyze: with the guest's report of the
 #                       boot, its settling time and nitroctl list), its
 #                       annotation posted pass or fail
+#   smoke               ci/smoke: each package's smoke test, with the
+#                       world's rows (world_rows), as the boot tests take
+#                       them, and the images not here fetched
 #   unkernel-boot-test  unkernel-world's boot test (ci/unkernel-boot-test
 #                       --deploy): the seed of unkernel-system made from
 #                       the world's rows (world_rows), booted under Node by
@@ -242,7 +245,7 @@ refuse() {
     exit 2
 }
 
-kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|unkernel-boot-test|unkernel-compare|light-test|unkernel-light-test|install-test|promote|join ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|smoke|unkernel-boot-test|unkernel-compare|light-test|unkernel-light-test|install-test|promote|join ARG...}"
 shift
 # The phase's architecture: this machine's, for every step but the join,
 # which has none.
@@ -1244,6 +1247,17 @@ boot-test)
     bootstrap
     as_fstab
     sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY "${env[@]}" ./boot-test.sh --out boot-test "${analyze[@]}" "$@"
+    ;;
+smoke)
+    if test $# -ne 0
+    then
+        refuse "Usage: ci/step smoke"
+    fi
+    # (No root is used, so none is bootstrapped.)
+    worlds
+    world_rows
+    as_fstab
+    sudo --preserve-env=BUILDKITE,FLUFFY_CACHE_REGISTRY ./ci/smoke
     ;;
 unkernel-boot-test)
     if test $# -ne 0
