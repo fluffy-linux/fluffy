@@ -23,14 +23,62 @@ ARCHIVES=(
     45385873a244b0a6e8ba7c068ef4707bd4d71c42b313de486020f744375364b4 file://util-linux.group
 )
 
+# util-linux itself is empty: all the parts but the translations.
+#   core      the libraries (libmount, libblkid, libuuid, libfdisk,
+#             libsmartcols), which nearly all that needs util-linux is after,
+#             and the programs that need nothing but them
+#   cramfs    zlib: fsck.cramfs, mkfs.cramfs
+#   fdisk     readline: fdisk, sfdisk; and cfdisk
+#   ncurses   programs that ask what the terminal can do, dmesg for one
+#   sulogin   libxcrypt
+#   udev      libudev: findmnt, lsblk
+# udev NEEDS the core, and only the part udev NEEDS udev (its core): no
+# circle.
 NEEDS=(
+    util-linux-core
+    util-linux-cramfs
+    util-linux-fdisk
+    util-linux-ncurses
+    util-linux-sulogin
+    util-linux-udev
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core cramfs fdisk lang ncurses sulogin udev)
+
+CORE_NEEDS=(glibc)
+
+CRAMFS_NEEDS=(
     glibc
-    libgcc
-    libxcrypt
+    zlib
+)
+
+FDISK_NEEDS=(
+    glibc
     ncurses
     readline
-    udev
-    zlib
+    util-linux-core
+)
+
+LANG_NEEDS=(glibc)
+
+NCURSES_NEEDS=(
+    glibc
+    ncurses
+    util-linux-core
+)
+
+SULOGIN_NEEDS=(
+    glibc
+    libxcrypt
+)
+
+UDEV_NEEDS=(
+    glibc
+    ncurses
+    udev-core
+    util-linux-core
 )
 
 if test -v CROSS
@@ -59,7 +107,7 @@ then
         readline
         sed
         tar
-        udev
+        udev-core
         xz
         zlib
     )
@@ -88,16 +136,11 @@ else
         readline
         sed
         tar
-        udev
+        udev-core
         xz
         zlib
     )
 fi
-
-# Its translations but English, in the build-only part util-linux-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 if test "$HOSTTYPE" = wasm64
 then
@@ -126,13 +169,26 @@ source lang.common
 # /usr/lib in its list of directories, and only for exactly that.
 # (sw/util-linux-pass1, which udev builds with, has another.)
 udev=--with-udev
+# Where the core is, and what the libraries' .pc files name.
+prefix=/sw/util-linux-core
+
+# The programs of a part; every other one is the core's.
+part_programs() {
+    case $1 in
+        cramfs) echo fsck.cramfs mkfs.cramfs ;;
+        fdisk) echo cfdisk fdisk sfdisk ;;
+        ncurses) echo cal column dmesg hexdump irqtop more setterm ul ;;
+        sulogin) echo sulogin ;;
+        udev) echo findmnt lsblk ;;
+    esac
+}
 
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/util-linux \
-        --sbindir=/sw/util-linux/bin \
+        --prefix=$prefix \
+        --sbindir=$prefix/bin \
         --sysconfdir=/etc \
         --runstatedir=/run \
         --enable-fs-paths-default='/sw/*/bin' \
@@ -159,8 +215,34 @@ MAKE() {
         ADJTIME_PATH=/var/lib/hwclock/adjtime \
         SYSCONFSTATICDIR=/usr/lib \
         CPPFLAGS='-DVENDOR_USRDIRS="\"/sw/*/etc:/sw/*/lib\"" -DVENDOR_LOGINDEFS="\"/sw/*/etc/login.defs\""' \
-        --docdir=/sw/util-linux/share/doc/util-linux-$VERSION
-    make -j$(nproc) usrsbin_execdir=/sw/util-linux/bin
+        --docdir=$prefix/share/doc/util-linux-$VERSION
+    make -j$(nproc) usrsbin_execdir=$prefix/bin
+}
+
+# The core's programs and libraries link nothing but the C library and each
+# other: one that a new version links with more would take it along into every
+# package that NEEDS the core.
+check_core() {
+    local part others=" " file line
+    for part in "${PARTS[@]}"
+    do
+        others+="$(part_programs $part) "
+    done
+    for file in ./* .libs/*
+    do
+        if test -d $file || ! test -x $file || [[ $others == *" ${file##*/} "* ]]
+        then
+            continue
+        fi
+        while read -r line
+        do
+            if [[ $line == *"(NEEDED)"* && ! $line =~ \[(lib(blkid|fdisk|mount|smartcols|uuid|c|m)|ld-linux.*)\.so\. ]]
+            then
+                echo "$file, which is to be in util-linux-core: $line"
+                return 1
+            fi
+        done < <(LC_ALL=C readelf -d $file 2> /dev/null)
+    done
 }
 
 # The whole suite as the build user: tests that need root skip
@@ -168,6 +250,7 @@ MAKE() {
 # #!/bin/bash (its scripts it runs with the bash in PATH).
 CHECK() {
     config_shell
+    check_core
     make -j$(nproc) check-programs
     if test "$HOSTTYPE" = wasm64
     then
@@ -191,21 +274,34 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make usrsbin_execdir=/sw/util-linux/bin install
+    local core=$CORE_DESTDIR/sw/util-linux-core part program dir
+    make usrsbin_execdir=$prefix/bin install DESTDIR=$CORE_DESTDIR
 
-    mkdir -pv $DESTDIR/sw/util-linux/etc
-    install -m 644 ../util-linux.passwd $DESTDIR/sw/util-linux/etc/passwd
-    install -m 644 ../util-linux.group $DESTDIR/sw/util-linux/etc/group
+    for part in cramfs fdisk ncurses sulogin udev
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/util-linux-$part
+        mkdir -p $dir/bin
+        for program in $(part_programs $part)
+        do
+            mv $core/bin/$program $dir/bin
+        done
+        drop_debug $dir
+    done
+
+    mkdir -pv $core/etc
+    install -m 644 ../util-linux.passwd $core/etc/passwd
+    install -m 644 ../util-linux.group $core/etc/group
     # agetty's greeting: Fluffy's name, plainly (no os-release: nothing
     # else reads one), then the kernel's release and machine, and the
     # terminal.
-    cat > $DESTDIR/sw/util-linux/etc/issue << "EOF"
+    cat > $core/etc/issue << "EOF"
 Fluffy Linux
 Kernel \r on \m (\l)
 
 EOF
-    split_lang $DESTDIR/sw/util-linux/share/locale $LANG_DESTDIR/sw/util-linux-lang/share/locale
-    drop_docs $DESTDIR/sw/util-linux
-    drop_debug $DESTDIR/sw/util-linux
-    drop_la $DESTDIR/sw/util-linux
+    split_lang $core/share/locale $LANG_DESTDIR/sw/util-linux-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
 }
