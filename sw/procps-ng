@@ -11,13 +11,33 @@ VERSION=4.0.7
 # tarball of the pinned commit.  No translated man pages: configure finds
 # no po4a.
 ARCHIVES=(
-    de72eb2872d92b6665934f4713cb95183bb61db4 https://github.com/fluffy-linux/procps.git#refs/heads/fluffy/v$VERSION-wasm64
+    d6e350054d04013cb968520ab6ce6162a7796414 https://github.com/fluffy-linux/procps.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# procps-ng itself is empty: all the parts but the translations.
+#   core      ps, pgrep, free, sysctl and the like, and libproc2, which they
+#             read /proc with
+#   ncurses   the programs that fill the terminal: hugetop, slabtop, top and
+#             watch.  watch's work is the shell's, and top's is where its
+#             configuration names a command to inspect a process with.
 NEEDS=(
+    procps-ng-core
+    procps-ng-ncurses
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core lang ncurses)
+
+CORE_NEEDS=(glibc)
+
+LANG_NEEDS=(glibc)
+
+NCURSES_NEEDS=(
+    bash
     glibc
-    libgcc
     ncurses
+    procps-ng-core
 )
 
 BUILD_NEEDS=(
@@ -44,11 +64,6 @@ BUILD_NEEDS=(
     xz
 )
 
-# Its translations but English, in the build-only part procps-ng-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 if test "$HOSTTYPE" = wasm64
 then
     # What the tests start in the machine.
@@ -59,7 +74,7 @@ then
     done
 else
     # script: a terminal for the tests (CHECK).
-    BUILD_NEEDS+=(util-linux)
+    BUILD_NEEDS+=(util-linux-core)
 fi
 
 source config_shell.common
@@ -75,9 +90,9 @@ MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/procps-ng \
-        --sbindir=/sw/procps-ng/bin \
-        --docdir=/sw/procps-ng/share/doc/procps-ng-$VERSION \
+        --prefix=/sw/procps-ng-core \
+        --sbindir=/sw/procps-ng-core/bin \
+        --docdir=/sw/procps-ng-core/share/doc/procps-ng-$VERSION \
         --disable-static \
         --disable-kill \
         --enable-watch8bit
@@ -108,9 +123,14 @@ CHECK() {
 # $(SHELL), and Fluffy has no /bin/sh: make install names bash.
 INSTALL() {
     config_shell
-    make SHELL=/sw/bash/bin/bash install
-    split_lang $DESTDIR/sw/procps-ng/share/locale $LANG_DESTDIR/sw/procps-ng-lang/share/locale
-    drop_docs $DESTDIR/sw/procps-ng
-    drop_debug $DESTDIR/sw/procps-ng
-    drop_la $DESTDIR/sw/procps-ng
+    local core=$CORE_DESTDIR/sw/procps-ng-core
+    local ncurses=$NCURSES_DESTDIR/sw/procps-ng-ncurses
+    make SHELL=/sw/bash/bin/bash DESTDIR=$CORE_DESTDIR install
+    mkdir -p $ncurses/bin
+    mv $core/bin/{hugetop,slabtop,top,watch} $ncurses/bin
+    split_lang $core/share/locale $LANG_DESTDIR/sw/procps-ng-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $ncurses
+    drop_la $core
 }
