@@ -14,13 +14,26 @@ VERSION=704
 # was made with (2.72)): swbuild fetches GitHub's tarball of the pinned
 # commit.
 ARCHIVES=(
-    603da9f21c0a10d9d8523a5cbd4b6a26228dc549 https://github.com/fluffy-linux/less.git#refs/heads/fluffy/v$VERSION
+    e0e17a9ceb09715b69d45b5d61bfef7bd81e7fdf https://github.com/fluffy-linux/less.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# less itself is empty.  less-core shows files; less-shell is what runs
+# commands: a library that less opens for !, |, v, wildcards and LESSOPEN,
+# lessecho, which expands the wildcards, and the script that opens links.
 NEEDS=(
+    less-core
+    less-shell
+)
+
+PARTS=(core shell)
+CORE_NEEDS=(
+    glibc
+    ncurses-core
+)
+SHELL_NEEDS=(
     bash
     glibc
-    ncurses
+    less-core
 )
 
 if test -v CROSS
@@ -39,7 +52,7 @@ then
         libgcc
         linux-headers
         make-pass1
-        ncurses
+        ncurses-core
         patch-pass1
         perl-pass1
         sed
@@ -64,7 +77,7 @@ else
         libgcc
         linux-headers
         make
-        ncurses
+        ncurses-core
         patch
         perl
         sed
@@ -80,20 +93,45 @@ MAKE() {
     config_shell
     # /etc: only the administrator has keys and settings for every user,
     # in /etc/syslesskey.
+    # --as-needed: lessecho links no library of less's.
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/less \
-        --sysconfdir=/etc
+        --prefix=/sw/less-core \
+        --libexecdir=/sw/less-shell/libexec \
+        --sysconfdir=/etc \
+        LDFLAGS=-Wl,--as-needed
     make -j$(nproc)
 }
 
+# less without the library that runs commands, and with it.
+check_core() (
+    local t=$PWD/check-core
+    mkdir -p $t/none
+    echo "a file" > $t/a
+    unset SHELL
+    LD_LIBRARY_PATH=$t/none
+    test "$(./less $t/a)" == "a file"
+    export LD_LIBRARY_PATH LESSOPEN='|echo opened %s'
+    test "$(./less $t/a 2> $t/err)" == "a file"
+    grep "Cannot run commands: libless-shell.so" $t/err
+    LD_LIBRARY_PATH=$PWD
+    test "$(./less $t/a)" == "opened $t/a"
+)
+
+# (Where the tests' less finds libless-shell.so: make check builds it again,
+# after make clean.)
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    check_core
+    LD_LIBRARY_PATH=$PWD make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/less
-    drop_debug $DESTDIR/sw/less
+    local core=$CORE_DESTDIR/sw/less-core shell=$SHELL_DESTDIR/sw/less-shell
+    make install DESTDIR=$CORE_DESTDIR
+    mv $CORE_DESTDIR/sw/less-shell/* $core/lib $shell
+    rmdir $CORE_DESTDIR/sw/less-shell
+    drop_docs $core
+    drop_debug $core
+    drop_debug $shell
 }
