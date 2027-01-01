@@ -10,7 +10,7 @@ packages built anew.  Errors, in each package (or each of --only's):
 
   ABSENT   it uses what the world doesn't have: a package it NEEDs, a
            library, a program's loader, the interpreter of a #! line, the
-           program of a path
+           program of a path, what a link in bin/ or a library's links to
   MISSING  it uses a package that it doesn't NEED, not even through another:
            installed alone, it doesn't work
   UNNAMED  it uses a package that it NEEDs only through another, and loses
@@ -31,18 +31,21 @@ With -v also, no error:
 
   unused   a NEED that no file uses and no file has a path of (/sw/PKG/...):
            data, something found by name, or a mistake; worth investigating
+  known    a line of needs-check.known that nothing in this world matches
 
 What is meant to be so is listed in needs-check.known, beside this file.
 
-What it can't see: programs run by name through PATH, by a path outside
-bin/ (libexec/), or by one put together while running; libraries opened by
-name, but those in a .note.dlopen; Python's and Perl's imports; the
-interpreters and paths of scripts without execute permission; paths outside
-/sw that programs have in them (/bin/sh); what .pc files, CMake's and the
-like name, which is a matter of building; whether a library is for the right
-machine.  A plugin's symbol counts as found if any program of its package or
-of its NEEDS has it, its libraries' included: which one loads the plugin, no
-file says.
+What it can't see: programs run by name through PATH, by a path outside bin/
+(libexec/), or by one put together while running; libraries opened by name,
+but those in a .note.dlopen; Python's and Perl's imports; the interpreters and
+paths of scripts without execute permission; paths outside /sw that programs
+have in them (/bin/sh); what .pc files, CMake's and the like name, which is a
+matter of building; links that lead nowhere, but those named above and those
+into a package that isn't there; whether a library is for the right machine. A
+plugin's symbol counts as found if any program of its package or of its NEEDS
+has it, its libraries' included: which one loads the plugin, no file says. A
+path in a program is taken as it is written: Rust's strings have no end, so
+two may run together (see needs-check.known).
 
 An image's facts are kept in --cache under the image's file name (its
 sha256), so a second run reads only new images.  Images are looked for beside
@@ -51,7 +54,7 @@ and are deleted once read.  Needs fsck.erofs (erofs-utils).
 
 Status 1 if it found an error, 2 if it couldn't check.
 """
-import argparse, collections, concurrent.futures, fnmatch, functools, gzip, hashlib, json, os, re, struct, subprocess, sys, tempfile, urllib.request
+import argparse, collections, concurrent.futures, fnmatch, functools, gzip, hashlib, http.client, json, os, re, struct, subprocess, sys, tempfile, urllib.request
 
 FACTS = 5 # the facts' format
 REGISTRY = "https://ghcr.io/v2/fluffy-linux/sw/"
@@ -390,16 +393,17 @@ def check(w, n):
     for q, why in f["broken"].items():
         error("BROKEN", why, q)
     for path, qs in f["runs"].items():
-        # (Rust's strings have no end: /sw/coreutils/bin/truebwrap is true.)
-        ends = range(len(path), path.rindex("/") + 1, -1)
         for q in qs:
-            run(next((path[:i] for i in ends if w.program(path[:i])), path), q)
+            run(path.rstrip("."), q) # (a sentence's end)
     for q, to in f["links"].items():
         if m := re.match(r"/sw/([^/]+)/(bin/[^/]+$)?", to):
             if m[2] or m[1] not in w.needs:
                 run(to, q)
             else:
                 use(m[1], to, q)
+        if (re.fullmatch(r"bin/[^/]+", q) and not w.program(f"/sw/{n}/{q}")
+                or re.fullmatch(r"lib/.+\.so(\.[^/]*)?", q) and not w.elf(f"/sw/{n}/{q}")):
+            error("ABSENT", to, q)
     for q, line in f["scripts"].items():
         interp, *args = line.split()
         run(interp, q)
@@ -488,7 +492,7 @@ def main():
         by = collections.defaultdict(list)
         for kind, p, what, q in found:
             k = {(a, b, c) for a, b, c in known if b == kind and fnmatch.fnmatchcase(n, a)
-                 and any(x and fnmatch.fnmatchcase(x, c) for x in (p, what, q))}
+                 and any(x and fnmatch.fnmatchcase(x, c) for x in (p, what, q if q not in w.facts[n]["elf"] else None))}
             hit |= k
             if not k:
                 by[kind, p].append((what, q))
@@ -500,11 +504,14 @@ def main():
         if unused and opt.v:
             print(f"unused   {n}: {' '.join(unused)}")
     for k in known:
-        if not opt.only and fnmatch.filter(only, k[0]) and k not in hit:
-            print(f"known    {' '.join(k)}: isn't so any more, its line in needs-check.known can go")
+        if opt.v and not opt.only and k not in hit:
+            print(f"known    {' '.join(k)}: isn't so in this world")
     print(f"{len(only)} packages checked against {len(w.needs)}: " + (", ".join(f"{v} {k}" for k, v in sorted(count.items())) or "nothing found"), file=sys.stderr)
     sys.exit(1 if count else 0)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, http.client.HTTPException) as x: # no such file or program, no network
+        die(x)

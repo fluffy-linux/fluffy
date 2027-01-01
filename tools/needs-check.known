@@ -4,8 +4,9 @@
 #
 # PKG and PATTERN may have *, ? and [...] in them (gettext*: its parts too).
 # PATTERN is for what is said to be used (a library, an interpreter, a
-# program's path, a symbol), the package it is of, or the file that uses it
-# (relative to /sw/PKG).
+# program's path, a symbol), the package it is of, or the script that uses it
+# (relative to /sw/PKG).  A program or library can't be excused by its file's
+# name: that would hide whatever it comes to lack.
 
 # Static programs have glibc's execvp, which gives a script without a #! line
 # to this shell; none of them runs such scripts.
@@ -16,9 +17,16 @@ swmount MISSING /sw/bash/bin/sh only glibc's execvp has it
 
 swmount MISSING nitro it execs the world's only as PID 1; a build's sandbox, which it mounts too, has none
 xrdb MISSING gcc used if it is installed, and resources are read as they are if not (see its recipe)
-node ABSENT libexec/node bin/node starts it with /sw/glibc's loader
-journald ABSENT /sw/journald/bin/systemd-* for encrypted disks, which Fluffy's doesn't build
+node ABSENT /lib*/ld-linux-*.so.* bin/node starts it with /sw/glibc's loader
+journald* ABSENT /sw/journald*/bin/systemd-cryptsetup for encrypted disks, which Fluffy's doesn't build
+journald* ABSENT /sw/journald*/bin/systemd-tty-ask-password-agent for encrypted disks, which Fluffy's doesn't build
 udev* ABSENT /sw/udev*/bin/systemd-tty-ask-password-agent for encrypted disks, which Fluffy's doesn't build
+* UNNAMED libcxx in wasm64's world libstdcpp, which C++ programs name, is empty and NEEDs it
+
+# What only looks like a program's path
+glycin* ABSENT /sw/coreutils/bin/true?* Rust's strings have no end: it is true, and the next string
+gzip ABSENT /sw/bash/bin/bash5 in a comment of gzexe's about Ultrix
+xfdesktop* ABSENT /sw/xfdesktop*/bin/xfdesktop-*user-trash-full gcc cut "xfdesktop-settings" in two, and another string follows
 
 # Symbols from who loads or links the library
 binutils SYMBOL __collector_util_funcs gprofng preloads libgp-collector.so, which has it, beside libgp-heap.so
@@ -35,7 +43,7 @@ vulkan-headers ABSENT share/vulkan/registry/* builds give them to python, or imp
 cmake ABSENT share/cmake-*/Modules/* for other systems and for what cpack makes
 gettext* ABSENT share/gettext/po/fetch-po copied into a project by gettextize
 git ABSENT share/git-core/templates/hooks/*.sample a sample
-icu ABSENT share/icu/* for the builds of other programs
+icu* ABSENT share/icu/* for the builds of other programs
 python* ABSENT lib/python3.*/* modules and tests, run as python3 -m
 rust ABSENT lib/rustlib/src/* the standard library's sources
 vim ABSENT share/vim/vim*/* tools to try by hand, each in a language of its own

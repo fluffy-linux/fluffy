@@ -114,10 +114,21 @@ case("absent", {"libc": {"share/x": "x"}, "python": {"bin/python3.14": "x"}, "x"
      {"app": ["libc", "python", "x", "x-cor"]},
      ["ABSENT app: /bin/sh, /sw/libc/lib/ld.so, /sw/python/bin/python3, /sw/x/bin/x and 1 more for bin/app and 4 more"])
 
-# Each way to use a package.  Rust's strings have no end, and run together.
+# The same, when a program stays whose name starts the one that moved.
+case("prefix", {"git": {"bin/git": "x"}, "app": {"bin/script": "#!/sw/git/bin/git\n# Runs /sw/git/bin/git.\n/sw/git/bin/git-shell\n",
+                                                 "lib/a.so": lib("a.so", 'const char *p = "/sw/git/bin/gitk --all";')}},
+     {"app": ["git"]}, ["ABSENT app: /sw/git/bin/git-shell, /sw/git/bin/gitk for bin/script and 1 more"])
+
+# Links that lead nowhere, in the package itself or in another that is there.
+case("links", {"foo": FOO, "x": {"bin/x": "x"},
+               "app": {"bin/vi": "x", "bin/fine": Link("vi"), "bin/ex": Link("vim"), "bin/y": Link("../../x/bin/y"), "lib/libfoo.so": Link("/sw/foo/lib/libfoo.so.1"),
+                       "lib/app/a.so": Link("/sw/foo/lib/libfoo.so.2"), "share/gone": Link("/sw/gone/share/x")}},
+     {"app": ["foo", "x"]}, ["ABSENT app: ../../x/bin/y, /sw/foo/lib/libfoo.so.2, /sw/gone/share/x, vim for bin/ex and 3 more"])
+
+# Each way to use a package.
 LIBC_SYSTEM = {**LIBC, "lib/libc.so": lib("libc.so", "int system() { return 0; }")}
 case("named", {"libc": LIBC_SYSTEM, "foo": FOO, "bash": BASH, "true": {"bin/true": "x"}, "via": {},
-               "elf": {"bin/elf": USES_FOO}, "path": {"lib/libpath.so": lib("libpath.so", 'const char *p = "/sw/true/bin/truebwrap";')},
+               "elf": {"bin/elf": USES_FOO}, "path": {"lib/libpath.so": lib("libpath.so", 'const char *p = "/sw/true/bin/true";')},
                "script": {"bin/script": "#!/sw/bash/bin/sh\n"}, "link": {"bin/link": Link("/sw/true/bin/true")},
                "shell": {"bin/shell": C("int system(); int main() { return system(0); }", "libc/lib/libc.so")}},
      {"via": ["foo", "true"], "elf": ["libc", "via"], "link": ["via"], "shell": ["libc"]},
@@ -206,11 +217,14 @@ UNUSED = {"libc": LIBC, "foo": FOO, "data": {"share/x": "x"}, "config": {"etc/x"
 case("unused", UNUSED, {"app": ["config", "data", "foo", "libc"]}, [])
 case("unused-v", UNUSED, {"app": ["config", "data", "foo", "libc"]}, ["unused app: data foo"], status=0, args=["-v"])
 
-# needs-check.known: by package, interpreter, symbol or file; a line that
-# nothing matches is said; one without a reason is refused.
-SAMPLES = {"app": {"share/samples/a": "#!/usr/bin/env perl\n", "share/samples/b": "#!/bin/csh\n", "bin/c": "#!/bin/csh\n"}}
-case("known", SAMPLES, {}, ["ABSENT app: /bin/csh for bin/c", "known app MISSING perl: isn't so any more, its line in needs-check.known can go"],
-     known="# why\n\na* ABSENT share/samples/* samples\napp MISSING perl for its tools\nother ABSENT x another world's\n")
+# needs-check.known: by package, interpreter, symbol or script, but not by a
+# program's or library's file; a line that nothing matches is said if asked
+# for; one without a reason is refused.
+SAMPLES = {"app": {"share/samples/a": "#!/usr/bin/env perl\n", "share/samples/b": "#!/bin/csh\n", "bin/c": "#!/bin/csh\n"},
+           "foo": FOO, "bar": {"share/samples/a.so": lib("a.so", "int f() { return 0; }", "foo/lib/libfoo.so.1")}}
+case("known", SAMPLES, {}, ["ABSENT app: /bin/csh for bin/c", "MISSING bar: foo (libfoo.so.1) for share/samples/a.so", "known app MISSING perl: isn't so in this world",
+      "known bar MISSING share/samples/*: isn't so in this world"],
+     known="# why\n\na* ABSENT share/samples/* samples\nbar MISSING share/samples/* samples\napp MISSING perl for its tools\n", args=["-v"])
 case("no-reason", SAMPLES, {}, [], status=2, known="app ABSENT /bin/csh\n")
 
 # Nothing is said of a world that can't be read whole; nor is an empty one fine.
@@ -220,6 +234,7 @@ def drop(d):
             os.unlink(d + "/" + n)
 case("unread", {"libc": LIBC, "foo": FOO, "app": {"bin/app": USES_FOO}}, {}, [], status=2, change=drop, args=["--only", "app"])
 case("empty", {}, {}, [], status=2)
+case("no-fstab", {}, {}, [], status=2, change=lambda d: os.unlink(d + "/fstab"))
 
 if bad:
     sys.exit("needs-check-test: not as expected: " + " ".join(bad))
