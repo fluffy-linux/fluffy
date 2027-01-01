@@ -4,19 +4,99 @@ VERSION=26.1.7
 
 # OpenGL and Vulkan, as BLFS 13.1-systemd builds them.  From Fluffy's
 # branch: upstream's tag, BLFS's glxinfo and glxgears, the Rust crates of
-# NVK, which meson would download, and two later fixes of upstream's (drawing
-# in software on an Arm processor whose kernel shows no SVE, with LLVM 22).
+# NVK, which meson would download, two later fixes of upstream's (drawing
+# in software on an Arm processor whose kernel shows no SVE, with LLVM 22),
+# and libmesa-debug.
+#
+# mesa-core is OpenGL.  The Vulkan drivers, which alone want udev, are
+# mesa-vulkan.  mesa-debug is a library that the drivers open when they are
+# asked for a report (RADV_DEBUG=hang, GALLIUM_DDEBUG): it runs commands and
+# prints SPIR-V.  mesa itself is empty: all of it, and vulkan-loader.
 ARCHIVES=(
-    8559e42f46a077889fce6b22023312b36a09319c https://github.com/fluffy-linux/mesa.git#refs/heads/fluffy/mesa-$VERSION
+    6f49a79d0efb11e31ece73a7b2b7b6ed356f1c42 https://github.com/fluffy-linux/mesa.git#refs/heads/fluffy/mesa-$VERSION-parts
 )
 
 NEEDS=(
+    mesa-core
+    mesa-debug
+    mesa-vulkan
+    # programs use the Vulkan drivers through it, and so does zink, which
+    # draws OpenGL with Vulkan.
+    vulkan-loader
+)
+
+PARTS=(core debug vulkan)
+
+CORE_NEEDS=(
     expat
     glibc
+    libdrm-core
+    # the i915 driver
+    libdrm-intel
+    libelf
+    libgcc
+    libstdcpp
+    libx11
+    libxcb
+    libxext
+    libxshmfence
+    libxxf86vm
+    llvm-lib
+    wayland-core
+    zlib
+    zstd-core
+)
+
+DEBUG_NEEDS=(
+    bash
+    # tail
+    coreutils
+    glibc
+    mesa-core
+    spirv-tools-core
+    # column, dmesg
+    util-linux-ncurses
+)
+
+VULKAN_NEEDS=(
+    expat
+    glibc
+    libdrm-core
+    libelf
+    libgcc
+    libstdcpp
+    libx11
+    libxcb
+    libxshmfence
+    llvm-lib
+    # its share/drirc.d, what some programs want done for them
+    mesa-core
+    udev-core
+    wayland-core
+    zlib
+    zstd-core
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    bison
+    cbindgen
+    coreutils
+    diffutils
+    expat
+    findutils
+    flex
+    gawk
+    gcc
+    glibc
+    glslang
+    grep
     libdrm
     libelf
     libgcc
     libstdcpp
+    libva
     libx11
     libxcb
     libxext
@@ -24,34 +104,9 @@ NEEDS=(
     libxrandr
     libxshmfence
     libxxf86vm
-    llvm-lib
-    spirv-tools
-    udev
-    # programs use the Vulkan drivers through it, and so does zink, which
-    # draws OpenGL with Vulkan.
-    vulkan-loader
-    wayland
-    zlib
-    zstd
-)
-
-BUILD_NEEDS=(
-    "${NEEDS[@]}"
-    bash
-    binutils
-    bison
-    cbindgen
-    coreutils
-    diffutils
-    findutils
-    flex
-    gawk
-    gcc
-    glslang
-    grep
-    libva
     linux-headers
     llvm
+    llvm-lib
     m4
     mako
     meson
@@ -64,9 +119,14 @@ BUILD_NEEDS=(
     rust-bindgen
     sed
     spirv-llvm-translator
+    spirv-tools-core
+    udev-core
     vulkan-headers
+    wayland
     wayland-protocols
     xorgproto
+    zlib
+    zstd-core
 )
 
 drivers=auto llvm=auto
@@ -75,11 +135,14 @@ then
     # No machine code can be made there, so no LLVM: softpipe, which draws
     # by itself, and no Vulkan.
     drivers=softpipe llvm=disabled
-    for n in cbindgen glslang libva llvm llvm-lib rust rust-bindgen spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader
+    for n in cbindgen glslang libva llvm llvm-lib rust rust-bindgen spirv-llvm-translator spirv-tools-core vulkan-headers vulkan-loader
     do
         NEEDS=("${NEEDS[@]/%$n/glibc}")
+        CORE_NEEDS=("${CORE_NEEDS[@]/%$n/glibc}")
+        DEBUG_NEEDS=("${DEBUG_NEEDS[@]/%$n/glibc}")
         BUILD_NEEDS=("${BUILD_NEEDS[@]/%$n/glibc}")
     done
+    VULKAN_NEEDS=(glibc)
 fi
 
 source config_shell.common
@@ -109,7 +172,7 @@ MAKE() {
         sed -i 's/^#elif defined(__GLIBC__)$/#elif 0/' src/util/u_thread.h
     fi
     meson setup build \
-        --prefix=/sw/mesa \
+        --prefix=/sw/mesa-core \
         --sysconfdir=/etc \
         --buildtype=release \
         --wrap-mode=nodownload \
@@ -139,12 +202,24 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
+    local core=$CORE_DESTDIR/sw/mesa-core debug=$DEBUG_DESTDIR/sw/mesa-debug vulkan=$VULKAN_DESTDIR/sw/mesa-vulkan
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    drop_docs $core
+
+    mkdir -p $debug/lib
+    mv $core/lib/libmesa-debug.so $debug/lib
+
     if test "$HOSTTYPE" != wasm64
     then
+        mkdir -p $vulkan/{lib,share}
+        mv $core/lib/libvulkan_*.so $vulkan/lib
+        mv $core/share/vulkan $vulkan/share
+        sed -i 's,/sw/mesa-core/,/sw/mesa-vulkan/,' $vulkan/share/vulkan/icd.d/*.json
         # (NVK's compiler is in Rust.)
-        rust_notices $DESTDIR/sw/mesa
+        rust_notices $vulkan
     fi
-    drop_docs $DESTDIR/sw/mesa
-    drop_debug $DESTDIR/sw/mesa
+
+    drop_debug $core
+    drop_debug $debug
+    drop_debug $vulkan
 }
