@@ -3,41 +3,69 @@ source fluffy-build
 VERSION=2.44.7
 
 # Loads and scales pictures, GTK 3's, as BLFS 13.1-systemd builds it.  From
-# Fluffy's branch: upstream's tag.
+# Fluffy's branch: upstream's tag, and loaders in packages of their own.
 ARCHIVES=(
-    3377ae234c5e2baebfaa08bca0a71541d7e9fa79 https://github.com/fluffy-linux/gdk-pixbuf.git#refs/heads/fluffy/$VERSION
+    221a404f685f128f1509a687ed591c83dffc8b4b https://github.com/fluffy-linux/gdk-pixbuf.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    glib
-    glibc
+    gdk-pixbuf-core
+    gdk-pixbuf-glycin
     glycin
-    shared-mime-info
+)
+
+# core: the library, which reads no file by itself.
+# glycin: glycin's loaders, for most formats, each picture read in a sandbox:
+# BLFS's choice.  (With png there too, it reads PNG.)
+# png: the PNG loader with libpng, for who has no glycin.
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core glycin lang png)
+
+CORE_NEEDS=(
+    glib-core
+    glibc
+)
+
+GLYCIN_NEEDS=(
+    gdk-pixbuf-core
+    glib-core
+    glibc
+    glycin-core
+)
+
+LANG_NEEDS=(glibc)
+
+PNG_NEEDS=(
+    gdk-pixbuf-core
+    glib-core
+    glibc
+    libpng
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
     gcc
     gettext
+    glib-core
+    glib-devtools
+    glibc
+    glycin
     gobject-introspection
     grep
     libgcc
+    libpng
     linux-headers
     meson
     ninja
     pkgconf
     python
     sed
+    shared-mime-info
 )
-
-# Its translations but English, in the build-only part gdk-pixbuf-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 if test "$HOSTTYPE" = wasm64
 then
@@ -50,29 +78,53 @@ source config_shell.common
 source drop.common
 source lang.common
 
+# Where a package has its loaders and their list, below its own directory.
+LOADERS=lib/gdk-pixbuf-2.0/2.10.0
+
 MAKE() {
     config_shell
-    # glycin reads every format, BLFS's choice, in place of gdk-pixbuf's own
-    # PNG, GIF, JPEG and TIFF code.
+    CPPFLAGS="-DGDK_PIXBUF_MODULE_FILES='\"/sw/*/$LOADERS/loaders.cache\"'" \
     meson setup build \
-        --prefix=/sw/gdk-pixbuf \
+        --prefix=/sw/gdk-pixbuf-core \
         --buildtype=release \
         --wrap-mode=nofallback \
-        -D builtin_loaders=all \
+        -D builtin_loaders=none \
         -D gif=disabled \
         -D glycin=enabled \
         -D installed_tests=false \
         -D introspection=enabled \
         -D jpeg=disabled \
         -D man=false \
-        -D png=disabled \
+        -D png=enabled \
         -D thumbnailer=disabled \
         -D tiff=disabled
     ninja -C build
+    loaders_cache glycin
+    loaders_cache png
+}
+
+# loaders_cache PART: loaders.cache.PART, the list of a part's loaders, by
+# the program that asks each what it reads.
+loaders_cache() {
+    LD_LIBRARY_PATH=$PWD/build/gdk-pixbuf${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} \
+        build/gdk-pixbuf/gdk-pixbuf-query-loaders $PWD/build/gdk-pixbuf/libpixbufloader-$1*.so > loaders.cache.$1
+    grep -q "^\"$PWD/build/gdk-pixbuf/" loaders.cache.$1
+}
+
+# The library with no loader, then with the PNG loader and no MIME database.
+check_parts() {
+    local -x GDK_PIXBUF_MODULE_FILE=/dev/null XDG_DATA_DIRS=/nowhere
+    build/tests/pixbuf-construction
+    build/tests/pixbuf-read tests/test-image.png | tee check.log
+    grep -q 'Unrecognized image file format' check.log
+    GDK_PIXBUF_MODULE_FILE=loaders.cache.png
+    build/tests/pixbuf-read tests/test-image.png | tee check.log
+    grep -q 'success' check.log
 }
 
 CHECK() {
     config_shell
+    check_parts
     local -a longer=()
     if test "$HOSTTYPE" = wasm64
     then
@@ -86,8 +138,28 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    split_lang $DESTDIR/sw/gdk-pixbuf/share/locale $LANG_DESTDIR/sw/gdk-pixbuf-lang/share/locale
-    drop_docs $DESTDIR/sw/gdk-pixbuf
-    drop_debug $DESTDIR/sw/gdk-pixbuf
+    local core=$CORE_DESTDIR/sw/gdk-pixbuf-core part dir
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    # (Meson names every loader's libraries there, which the library doesn't
+    # link, and shared-mime-info, which who builds doesn't need.)
+    sed -i -E '/^Requires.private/s/(libpng|glycin-2 [>= 0-9.]*|shared-mime-info)(, |$)//g; s/, $//' \
+        $core/lib/pkgconfig/gdk-pixbuf-2.0.pc
+    # What glycin's loaders share.
+    mkdir -p $GLYCIN_DESTDIR/sw/gdk-pixbuf-glycin/lib
+    mv $core/lib/libgdk_pixbuf-glycin.so $GLYCIN_DESTDIR/sw/gdk-pixbuf-glycin/lib
+    for part in glycin png
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/gdk-pixbuf-$part
+        mkdir -p $dir/$LOADERS/loaders
+        mv $core/$LOADERS/loaders/libpixbufloader-$part*.so $dir/$LOADERS/loaders
+        sed "s|^\"$PWD/build/gdk-pixbuf/|\"/sw/gdk-pixbuf-$part/$LOADERS/loaders/|" \
+            loaders.cache.$part > $dir/$LOADERS/loaders.cache
+        drop_debug $dir
+    done
+    # Empty now.
+    rmdir $core/$LOADERS/loaders $core/$LOADERS $core/lib/gdk-pixbuf-2.0
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gdk-pixbuf-lang/share/locale
+    drop_docs $core
+    drop_debug $core
 }
