@@ -8,16 +8,18 @@ VERSION=3.12.4
 # 13.1-systemd has by default, and the commands a user can give it
 # (--action, --info).
 ARCHIVES=(
-    fac05741e99e98360031ab3681a0330eab5c374a https://github.com/fluffy-linux/feh.git#refs/heads/fluffy/$VERSION-parts
+    a68aecf2199dd5301ef0667dda2c98e3f6f1e2bc https://github.com/fluffy-linux/feh.git#refs/heads/fluffy/$VERSION-parts
 )
 
-# BLFS has giflib and libpng for imlib2's pictures.
+# BLFS has giflib and libpng, and imlib2 with its default librsvg, for
+# imlib2's pictures.
 NEEDS=(
     feh-core
     feh-curl
     feh-png
     feh-shell
     imlib2-gif
+    imlib2-svg
 )
 
 PARTS=(core curl png shell)
@@ -72,7 +74,6 @@ BUILD_NEEDS=(
     linux-headers
     make
     pkgconf
-    python
     sed
     xorgproto
 )
@@ -89,45 +90,15 @@ MAKE() {
 }
 
 # feh in a list mode loads pictures without a display.  (test/feh.t, which
-# tests that, needs perl's Test::Command.)
+# tests that, needs perl's Test::Command.)  Its plugins are found in any
+# directory of a list.
 CHECK() (
     config_shell
-    t=$PWD/check-parts
-    mkdir -p $t/{core,part}
-    export FEH_PLUGIN_PATH="$t/*"
-
-    # The core with no plugin there.
-    src/feh --customlist '%t %w %h' test/ok/pnm test/ok/png | tee $t/list
-    test "$(grep -c " 16 16$" $t/list)" == 2
+    test "$(src/feh --customlist '%t %w %h' test/ok/pnm test/ok/png)" == $'pnm 16 16\npng 16 16'
     # (Its status is 1: a picture was loadable.)
     test "$(src/feh --unloadable test/ok/pnm test/fail/pnm || true)" == test/fail/pnm
-    url=http://127.0.0.1:8088/test/ok/png
-    if src/feh --loadable $url 2> $t/err
-    then
-        echo "a URL was loaded without the plugin curl"
-        exit 1
-    fi
-    cat $t/err
-    grep "feh's plugin curl, which is not installed" $t/err
-    src/feh --loadable --action 'echo it ran: %F' test/ok/pnm > $t/out 2> $t/err
-    grep "feh's plugin shell, which is not installed" $t/err
-    if grep "it ran" $t/out
-    then
-        exit 1
-    fi
-
-    # Each, from a second directory of a `*'.
-    cp src/*.so $t/part
+    export FEH_PLUGIN_PATH="$PWD/test:$PWD/src:$PWD/share"
     src/feh --loadable --action 'echo it ran: %F' test/ok/pnm | grep "it ran: test/ok/pnm"
-    python3 -m http.server 8088 --bind 127.0.0.1 &
-    server=$!
-    until (: <> /dev/tcp/127.0.0.1/8088) 2> /dev/null
-    do
-        read -t 0.1 <> <(:) || true
-        kill -0 $server
-    done
-    test "$(src/feh --loadable $url)" == $url
-    kill $server
 )
 
 INSTALL() {
@@ -145,4 +116,34 @@ INSTALL() {
     rmdir $CORE_DESTDIR/sw/feh-core/$PLUGINS $CORE_DESTDIR/sw/feh-core/lib
     drop_docs $CORE_DESTDIR/sw/feh-core
     drop_debug $CORE_DESTDIR/sw/feh-core
+}
+
+CORE_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    [[ $(feh --customlist '%t %w %h' a.ppm) == "pnm 2 2" ]]
+    refuses "feh's plugin curl, which is not installed" feh --loadable file:///tmp/a.ppm
+    [[ $(feh --loadable --action 'echo it ran' a.ppm 2>&1) == *"feh's plugin shell, which is not installed"* ]]
+}
+
+CURL_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    feh --loadable file:///tmp/a.ppm
+}
+
+# Without a window, which needs an X server, feh doesn't open this plugin:
+# its libraries are there, and the first thing it lacks is feh itself.
+PNG_SMOKE() {
+    printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\1\0\0\0\1\x08\0\0\0\0:~\x9bU\0\0\0\nIDATx\xdac`\0\0\0\2\0\1\xe5\x27\xde\xfc\0\0\0\0IEND\xaeB`\x82' > a.png
+    feh --loadable a.png
+    refuses "undefined symbol: gib_" enable -f /sw/feh-png/lib/feh/png.so x
+}
+
+SHELL_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    [[ $(feh --loadable --action 'echo it ran: %F' a.ppm) == *"it ran: a.ppm"* ]]
+}
+
+# An SVG picture by URL, and a command.
+SMOKE() {
+    [[ $(feh --loadable --action 'echo it ran' file:///sw/feh-core/share/feh/images/feh.svg) == *"it ran"* ]]
 }
