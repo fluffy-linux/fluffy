@@ -10,16 +10,51 @@ VERSION=5.44.0
 # Built straight from Fluffy's branch (our commits on upstream's v5.44.0
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    a2ba6de4821b5cd7a45010763e00bc4741c72fb2 https://github.com/fluffy-linux/perl5.git#refs/heads/fluffy/v$VERSION
+    612949f69693c9d63ad077a1cfd42122499dc5d9 https://github.com/fluffy-linux/perl5.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# bash: what system(), exec(), open() and backticks run a command with that
+# has more in it than words.
 NEEDS=(
-    bzip2
-    gdbm
+    bash
     glibc
+)
+
+# A module that links a library is a part, in its own vendor_perl, which @INC
+# has for every package (otherlibdirs, below).  perl stays the core's name:
+# scripts begin with /sw/perl/bin/perl.
+# bzip2: Compress::Raw::Bzip2.
+# gdbm: GDBM_File, NDBM_File and ODBM_File.  (Without it dbmopen and
+# AnyDBM_File use SDBM_File: another file format, with short records.  So who
+# keeps files that way names perl-gdbm.)
+# zlib: Compress::Raw::Zlib, and streamzip, which does nothing without it.
+# What is written in Perl alone stays, IO::Compress and Compress::Zlib too:
+# require says which package has the module that they miss.
+# default: all of them, and what perl goes without: less, perldoc's pager, and
+# libxcrypt, which crypt() opens.
+PARTS=(bzip2 gdbm zlib default)
+BZIP2_NEEDS=(
+    bzip2-core
+    glibc
+    perl
+)
+GDBM_NEEDS=(
+    gdbm-core
+    glibc
+    perl
+)
+ZLIB_NEEDS=(
+    glibc
+    perl
+    zlib
+)
+DEFAULT_NEEDS=(
     less
     libxcrypt
-    zlib
+    perl
+    perl-bzip2
+    perl-gdbm
+    perl-zlib
 )
 
 if test -v CROSS
@@ -27,17 +62,16 @@ then
     BUILD_NEEDS=(
         bash
         binutils
-        bzip2
+        bzip2-core
         coreutils-pass1
         diffutils-pass1
         findutils-pass1
         gawk-pass1
         gcc
-        gdbm
+        gdbm-core
         glibc
         grep
         gzip-pass1
-        less
         libgcc
         libxcrypt
         linux-headers
@@ -51,18 +85,17 @@ else
     BUILD_NEEDS=(
         bash
         binutils
-        bzip2
+        bzip2-core
         coreutils
         diffutils
         findutils
         gawk
         gcc
-        gdbm
+        gdbm-core
         glibc
         grep
         gzip
         iana-etc
-        less
         libgcc
         libxcrypt
         linux-headers
@@ -137,6 +170,20 @@ MAKE() {
     make -j$(nproc)
 }
 
+# move_modules DIR MODULE...: each MODULE (Compress/Raw/Zlib) from perl to the
+# part at DIR, its library beside it, where XSLoader looks.
+move_modules() {
+    local from=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
+    local to=$1/lib/perl5/5.44/vendor_perl
+    local module
+    for module in "${@:2}"
+    do
+        mkdir -p $(dirname $to/$module) $(dirname $to/auto/$module)
+        mv $from/$module.pm $to/$module.pm
+        mv $from/auto/$module $to/auto/$module
+    done
+}
+
 CHECK() {
     config_shell
     local -a lib=()
@@ -161,6 +208,13 @@ CHECK() {
 INSTALL() {
     config_shell
     make install
+    move_modules $BZIP2_DESTDIR/sw/perl-bzip2 Compress/Raw/Bzip2
+    move_modules $GDBM_DESTDIR/sw/perl-gdbm GDBM_File NDBM_File ODBM_File
+    move_modules $ZLIB_DESTDIR/sw/perl-zlib Compress/Raw/Zlib
+    mkdir -p $ZLIB_DESTDIR/sw/perl-zlib/bin
+    mv $DESTDIR/sw/perl/bin/streamzip $ZLIB_DESTDIR/sw/perl-zlib/bin/
+    local lib=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
+    rmdir $lib/Compress/Raw $lib/auto/Compress/Raw $lib/auto/Compress
     if test "$HOSTTYPE" = wasm64
     then
         # What Config says is for who builds modules there: that machine's
@@ -178,9 +232,53 @@ INSTALL() {
         rm -f "${config%/*}"/perl{doc,faq{,?},glossary,xs{,tut,typemap}}.pod
     fi
     # What is installed starts, on libperl.so, and loads a module in C.
-    local lib=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
     test "$(LD_LIBRARY_PATH=$lib/CORE PERL5LIB=$lib $DESTDIR/sw/perl/bin/perl \
         -MList::Util=sum -e 'print sum 1, 2')" == 3
     drop_docs $DESTDIR/sw/perl
     drop_debug $DESTDIR/sw/perl
+    drop_debug $BZIP2_DESTDIR/sw/perl-bzip2
+    drop_debug $GDBM_DESTDIR/sw/perl-gdbm
+    drop_debug $ZLIB_DESTDIR/sw/perl-zlib
+}
+
+SMOKE() {
+    [[ "$(perl -MPOSIX=floor -e 'print floor(2.5), `echo a; echo b`')" == $'2a\nb' ]]
+    echo hello > f
+    refuses 'from the package perl-zlib' ptar -czf a.tgz f
+    printf '\037\213\b\0\0\0' > b.tgz
+    refuses 'from the package perl-zlib' ptar -tf b.tgz
+    refuses 'from the package perl-bzip2' perl -MArchive::Tar -e 'Archive::Tar->create_archive("a.tbz", COMPRESS_BZIP, "f") or exit 1'
+    printf BZh91A > b.tbz
+    refuses 'from the package perl-bzip2' ptar -tf b.tbz
+    refuses 'from the package perl-' perl -MIO::Uncompress::AnyUncompress -e 1
+    refuses 'from the package perl-gdbm' perl -MGDBM_File -e 1
+    refuses 'needs the library of libxcrypt' perl -e 'crypt "a", "bc"'
+}
+
+BZIP2_SMOKE() {
+    echo hello > f
+    perl -MArchive::Tar -e 'Archive::Tar->create_archive("a.tbz", COMPRESS_BZIP, "f") or exit 1'
+    perl -MIO::Uncompress::Bunzip2=bunzip2 -e 'bunzip2 "a.tbz" => "a.tar", Transparent => 0 or die'
+    [[ "$(ptar -tf a.tar)$(ptar -tf a.tbz)" == ff ]]
+}
+
+GDBM_SMOKE() {
+    perl -MGDBM_File -e 'tie %h, "GDBM_File", "g", GDBM_WRCREAT, 0600 or die; $h{a} = "b"; $h{a} eq "b" or die'
+    perl -MFcntl -MNDBM_File -e 'tie %h, "NDBM_File", "n", O_RDWR | O_CREAT, 0600 or die; $h{a} = "b"; $h{a} eq "b" or die'
+    perl -MFcntl -MODBM_File -e 'tie %h, "ODBM_File", "o", O_RDWR | O_CREAT, 0600 or die; $h{a} = "b"; $h{a} eq "b" or die'
+}
+
+ZLIB_SMOKE() {
+    echo hello > f
+    ptar -czf a.tgz f
+    perl -MIO::Uncompress::Gunzip=gunzip -e 'gunzip "a.tgz" => "a.tar", Transparent => 0 or die'
+    [[ "$(ptar -tf a.tar)$(ptar -tf a.tgz)" == ./f./f ]]
+    streamzip -zipfile a.zip < f
+    [[ "$(zipdetails a.zip)" == *'END CENTRAL HEADER'* ]]
+}
+
+DEFAULT_SMOKE() {
+    perl -MCompress::Zlib -MIO::Uncompress::AnyUncompress -MGDBM_File -e 1
+    [[ "$(perl -e 'print crypt "ab", q($5$cd)')" == '$5$cd$'* ]]
+    [[ "$(perl -MConfig -e 'open my $p, "|-", $Config{pager} or die; print $p "hello"')" == hello* ]]
 }
