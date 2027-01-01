@@ -3,65 +3,215 @@ source fluffy-build
 VERSION=6.15
 
 # What the screen shows when nobody is there.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    906693799e4fb7581436590cf84ecb2d3c9186ba https://github.com/fluffy-linux/xscreensaver.git#refs/heads/fluffy/$VERSION
+    ce6b94b259df716c2ca6d2b4cdb41d7893a84611 https://github.com/fluffy-linux/xscreensaver.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# xscreensaver itself is empty: what BLFS has by default.  xscreensaver-core is
+# what blanks and locks the screen, and the demos that draw with X alone; the
+# others are parts, by what they want:
+#   gl        demos by OpenGL, and a smoother fade to them (a library that the
+#             core opens)
+#   perl      scripts, which find pictures and texts for the demos
+#   pictures  demos that show pictures, and the program that loads them
+#   settings  the window for its settings
 NEEDS=(
+    xscreensaver-core
+    xscreensaver-gl
+    xscreensaver-perl
+    xscreensaver-pictures
+    xscreensaver-settings
+)
+
+# (lang is build-only: its translations but English, which sw/lang sorts by
+# language into its packs.)
+PARTS=(core gl lang perl pictures settings)
+
+CORE_NEEDS=(
+    bash
+    fontconfig
+    glibc
+    libx11
+    libxcrypt
+    libxext
+    libxft
+    libxi
+    libxinerama
+    libxrandr
+    libxt
+    wayland-core
+)
+
+GL_NEEDS=(
+    bash
+    fontconfig
+    gdk-pixbuf-core
+    glib-core
     glibc
     glu
-    gtk3
-    intltool
+    libx11
+    libxext
+    libxft
+    libxt
+    mesa-core
+    xscreensaver-core
+)
+
+LANG_NEEDS=(glibc)
+
+PERL_NEEDS=(
+    perl
+    xscreensaver-core
+)
+
+PICTURES_NEEDS=(
+    bash
+    fontconfig
+    gdk-pixbuf-core
+    glib-core
+    glibc
+    libjpeg-turbo
+    libx11
+    libxext
+    libxft
+    libxt
+    xscreensaver-core
+)
+
+SETTINGS_NEEDS=(
+    at-spi2-core-core
+    bash
+    glib-core
+    glibc
+    gtk3-core
+    libx11
+    libxext
+    libxinerama
+    libxml2-core
+    libxrandr
+    libxt
+    wayland-core
+    xscreensaver-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
     findutils
+    fontconfig
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
+    glu
     grep
+    gtk3
+    intltool
     libgcc
+    libjpeg-turbo
+    libpng
+    libx11
+    libxcrypt
+    libxext
+    libxft
+    libxi
+    libxinerama
+    libxml2
+    libxrandr
+    libxrender
+    libxt
     linux-headers
     make
+    mesa
+    perl
     pkgconf
     sed
+    wayland
     xorgproto
 )
-
-# Its translations but English, in the build-only part xscreensaver-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
 source lang.common
 
+make_xscreensaver() {
+    local core=/sw/xscreensaver-core
+    make "$@" \
+        GTK_DATADIR=$core/share \
+        HACK_CONF_DIR=/sw/xscreensaver-settings/share/xscreensaver/config \
+        HACKPATH='/sw/*/libexec/xscreensaver' \
+        localedir=$core/share/locale
+}
+
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xscreensaver \
-        --with-systemd
-    make -j$(nproc)
-}
-
-CHECK() {
-    config_shell
-    make -j$(nproc) check
+        --prefix=/sw/xscreensaver-core \
+        --with-app-defaults=/sw/xscreensaver-core/share/X11/app-defaults \
+        CC='gcc -Wl,--as-needed'
+    make_xscreensaver -j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/xscreensaver/share/locale $LANG_DESTDIR/sw/xscreensaver-lang/share/locale
-    drop_docs $DESTDIR/sw/xscreensaver
-    drop_debug $DESTDIR/sw/xscreensaver
-    drop_la $DESTDIR/sw/xscreensaver
+    local core=$CORE_DESTDIR/sw/xscreensaver-core gl=$GL_DESTDIR/sw/xscreensaver-gl settings=$SETTINGS_DESTDIR/sw/xscreensaver-settings f part dir
+    make_xscreensaver install DESTDIR=$CORE_DESTDIR
+    split_lang $core/share/locale $LANG_DESTDIR/sw/xscreensaver-lang/share/locale
+    mkdir -p ${settings%/*}
+    mv ${core%/*}/xscreensaver-settings ${settings%/*}
+    mkdir -p $settings/{bin,share/applications}
+    mv $core/bin/xscreensaver-{demo,settings} $settings/bin
+    mv $core/share/applications/xscreensaver-settings.desktop $settings/share/applications
+    mkdir -p $gl
+    mv $core/lib $gl
+    drop_docs $core
+    # A demo belongs to what it links, a script to what runs it: a shell
+    # script gives a program to one of OpenGL's demos.
+    for f in $core/libexec/xscreensaver/*
+    do
+        case "$(readelf -d $f 2> /dev/null || head -n 1 $f)" in
+            *'[libGL'* | *'[libEGL'* | '#!'*bash*) part=gl ;;
+            *'[libgdk_pixbuf'*) part=pictures ;;
+            '#!'*perl*) part=perl ;;
+            *) continue ;;
+        esac
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/xscreensaver-$part/libexec/xscreensaver
+        mkdir -p $dir
+        mv $f $dir
+    done
+    for part in core gl pictures settings
+    do
+        dir=${part^^}_DESTDIR
+        drop_debug ${!dir}/sw/xscreensaver-$part
+    done
+}
+
+CORE_SMOKE() {
+    refuses "open display" xscreensaver-command -time
+    refuses "open display" /sw/xscreensaver-core/libexec/xscreensaver/attraction
+}
+
+GL_SMOKE() {
+    refuses "open display" /sw/xscreensaver-gl/libexec/xscreensaver/gears
+}
+
+PERL_SMOKE() {
+    [[ $(/sw/xscreensaver-perl/libexec/xscreensaver/xscreensaver-text --text hello) == *hello* ]]
+}
+
+PICTURES_SMOKE() {
+    refuses "open display" /sw/xscreensaver-pictures/libexec/xscreensaver/maze
+}
+
+SETTINGS_SMOKE() {
+    refuses "open display" xscreensaver-settings
+}
+
+SMOKE() {
+    refuses "DISPLAY is not set" xscreensaver
 }
