@@ -2,32 +2,23 @@ source fluffy-build
 
 VERSION=2.3.2
 
-# Directories shown as a tree, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Directories shown as a tree, as BLFS 13.1-systemd builds it.  (It has no
+# tests.)
 ARCHIVES=(
     1a41b51bea1cec4109eb9f726370449b384b4576 https://github.com/fluffy-linux/unix-tree.git#refs/heads/fluffy/$VERSION
 )
 
-NEEDS=(
-    glibc
-)
+NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
-    diffutils
-    findutils
-    gawk
     gcc
-    grep
+    glibc
     libgcc
     linux-headers
     make
-    pkgconf
-    sed
 )
 
 source config_shell.common
@@ -35,12 +26,16 @@ source drop.common
 
 MAKE() {
     config_shell
-    make -j$(nproc)
+    make -j$(nproc) SHELL=$CONFIG_SHELL
 }
 
 INSTALL() {
     config_shell
-    make PREFIX=$DESTDIR/sw/tree MANDIR=$DESTDIR/sw/tree/share/man install
+    make install SHELL=$CONFIG_SHELL PREFIX=$DESTDIR/sw/tree MANDIR=$DESTDIR/sw/tree/share/man
     drop_docs $DESTDIR/sw/tree
     drop_debug $DESTDIR/sw/tree
+}
+
+SMOKE() {
+    [[ $(tree --noreport /sw/tree/bin) == *'── tree' ]]
 }
