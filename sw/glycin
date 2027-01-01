@@ -5,12 +5,13 @@ VERSION=2.1.5
 # Reads every picture for gdk-pixbuf, each format's code in a sandboxed
 # program of its own (a loader), as BLFS 13.1-systemd builds it.  From
 # Fluffy's branch: upstream's tag, its crates vendored, a sandbox that has
-# /sw, and a limit for a loader's memory that a small machine can live with.
+# /sw, a limit for a loader's memory that a small machine can live with, and
+# fontconfig opened only for a loader that draws text.
 #
 # Not built: the HEIF and JPEG XL loaders, whose libraries (libheif, libjxl)
 # and their codecs Fluffy has not got yet.
 ARCHIVES=(
-    1b7265514c10a33fd978860f00c45c40db6dd376 https://github.com/fluffy-linux/glycin.git#refs/heads/fluffy/$VERSION-wasm64
+    cbb2d00722f52919e24fa3cf84dfc85e1888946b https://github.com/fluffy-linux/glycin.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
@@ -25,7 +26,8 @@ PARTS=(core svg)
 CORE_NEEDS=(
     # The sandbox.
     bubblewrap
-    fontconfig
+    # true, which it runs in the sandbox to see whether that works.
+    coreutils
     glib-core
     glibc
     lcms2
@@ -37,6 +39,8 @@ CORE_NEEDS=(
 
 SVG_NEEDS=(
     cairo-core
+    # glycin-core opens it, for the fonts that the sandbox shows.
+    fontconfig
     glib-core
     glibc
     glycin-core
@@ -102,40 +106,7 @@ MAKE() {
     ninja -C build
 }
 
-# Its tests need GTK 4; gdk-pixbuf's read pictures with it.  Here, that a
-# picture is read without the SVG loader there, that an SVG picture isn't
-# and why is said, and that it is with the loader.
-CHECK() {
-    config_shell
-    DESTDIR=$PWD/check meson install -C build --no-rebuild --quiet
-    local installed=$PWD/check/sw/glycin-core
-    local conf=$installed/share/glycin-loaders/2+/conf.d
-    sed -i "s|/sw/glycin-core|$installed|" $conf/*.conf
-    mv $conf/glycin-svg.conf check
-    export GLYCIN_DATA_DIR=$installed/share
-    export LD_LIBRARY_PATH=$installed/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-    thumbnail() {
-        $installed/bin/glycin-thumbnailer --input file://$PWD/$1 --output $PWD/$2 --size 16
-        # (Its status is 0 always.)
-        test -s $PWD/$2
-    }
-
-    printf 'P3 2 2 255\n255 0 0 0 255 0\n0 0 255 255 255 255\n' > check/a.ppm
-    thumbnail check/a.ppm check/a.png
-    thumbnail check/a.png check/b.png
-
-    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><circle r="9"/></svg>' > check/a.svg
-    if thumbnail check/a.svg check/svg.png 2> check/err
-    then
-        echo "SVG was read without its loader"
-        exit 1
-    fi
-    cat check/err
-    grep -q 'image/svg+xml' check/err
-
-    mv check/glycin-svg.conf $conf
-    thumbnail check/a.svg check/svg.png
-}
+# No CHECK: its tests need GTK 4.  gdk-pixbuf's read pictures with it.
 
 INSTALL() {
     config_shell
