@@ -1,6 +1,8 @@
 # CMake: one of Unkernel's build tools (LLVM's and binaryen's build
 # system), and sw/ccache's, the native build's compile cache, which a
-# cross build makes too (sw/swbuild NEEDS it).
+# cross build makes too (sw/swbuild NEEDS it).  cmake, ctest and cpack are
+# cmake-core, and ccmake, the one program that needs ncurses, is
+# cmake-ccmake; cmake itself is empty, and brings both.
 if test -v CROSS
 then
     source cross-build
@@ -12,22 +14,32 @@ VERSION=4.4.2
 
 # Built straight from Fluffy's branch (our commits on upstream's v4.4.2
 # tag: Beyond Linux From Scratch's lib64 edit and its test, and
-# wildcard PATH entries searched, as execvp searches them, and /sw/* as
-# the system's prefixes): swbuild
+# wildcard PATH entries searched, as execvp searches them, /sw/* as the
+# system's prefixes, and ccmake in a package of its own): swbuild
 # fetches the pinned commit with git.
 ARCHIVES=(
-    c6bc6084693eca4348d164dd0f95a849efd98f4c https://github.com/fluffy-linux/cmake.git#refs/heads/fluffy/v$VERSION
+    82384b681bb744b7b6f3dc27396132edb90b3884 https://github.com/fluffy-linux/cmake.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-NEEDS=(
+NEEDS=(cmake-core)
+PARTS=(core)
+CORE_NEEDS=(
     glibc
     libgcc
     libstdcpp
 )
-# (ccmake; the cross build has no ncurses, and makes none.)
+# (The cross build has no ncurses, and makes no ccmake.)
 if ! test -v CROSS
 then
-    NEEDS+=(ncurses)
+    NEEDS+=(cmake-ccmake)
+    PARTS+=(ccmake)
+    CCMAKE_NEEDS=(
+        cmake-core
+        glibc
+        libgcc
+        libstdcpp
+        ncurses
+    )
 fi
 
 # Cross, the final libstdcpp: libstdcpp-pass1, gcc-pass1's, has no
@@ -84,20 +96,65 @@ source drop.common
 # loudly).  bootstrap is a #!/bin/sh script: run by bash.
 MAKE() {
     config_shell
-    bash ./bootstrap --prefix=/sw/cmake --no-system-libs --parallel=$(nproc) -- -DCMAKE_USE_OPENSSL=OFF
+    bash ./bootstrap --prefix=/sw/cmake-core --no-system-libs --parallel=$(nproc) -- -DCMAKE_USE_OPENSSL=OFF
     make -j$(nproc)
+}
+
+# The two packages as they are installed: the core without ccmake, which
+# says so, ccmake without the core, which says so too, and both.
+check_parts() {
+    local t=$PWD/check-parts
+    make install DESTDIR=$t
+    mkdir -p $t/sw/cmake-ccmake/bin $t/p
+    mv $t/sw/cmake-core/bin/ccmake $t/sw/cmake-ccmake/bin
+    printf '%s\n' \
+        'cmake_minimum_required(VERSION 4.0)' \
+        'project(p C)' \
+        'enable_testing()' \
+        'add_executable(p p.c)' \
+        'add_test(p p)' \
+        'install(TARGETS p)' \
+        'include(CPack)' > $t/p/CMakeLists.txt
+    echo 'int main(void) { return 0; }' > $t/p/p.c
+
+    (
+        $t/sw/cmake-ccmake/bin/ccmake --help 2>&1 | grep "Could not find CMAKE_ROOT"
+
+        PATH=$t/sw/cmake-core/bin:$PATH
+        cmake -S $t/p -B $t/core
+        cmake --build $t/core
+        ctest --test-dir $t/core --output-on-failure
+        cpack --config $t/core/CPackConfig.cmake -G TGZ -B $t/core
+        cmake --build $t/core --target edit_cache | grep "No interactive CMake dialog available"
+
+        PATH=$t/sw/cmake-ccmake/bin:$PATH
+        cmake -S $t/p -B $t/both
+        grep -x "CMAKE_EDIT_COMMAND:INTERNAL=$t/sw/cmake-ccmake/bin/ccmake" $t/both/CMakeCache.txt
+        ccmake --help > $t/help 2>&1
+        if grep CMAKE_ROOT $t/help
+        then
+            exit 1
+        fi
+    )
 }
 
 # ctest's suite, less its two tests that reach the network (curl, and
 # CTestTestUpload: open.cdash.org), which a build here hasn't.
 CHECK() {
     config_shell
+    check_parts
     bin/ctest -j$(nproc) --output-on-failure -E '^(curl|CTestTestUpload)$'
 }
 
 INSTALL() {
     config_shell
-    make install DESTDIR=$DESTDIR
-    drop_docs $DESTDIR/sw/cmake
-    drop_debug $DESTDIR/sw/cmake
+    make install DESTDIR=$CORE_DESTDIR
+    if ! test -v CROSS
+    then
+        mkdir -p $CCMAKE_DESTDIR/sw/cmake-ccmake/bin
+        mv $CORE_DESTDIR/sw/cmake-core/bin/ccmake $CCMAKE_DESTDIR/sw/cmake-ccmake/bin
+        drop_debug $CCMAKE_DESTDIR/sw/cmake-ccmake
+    fi
+    drop_docs $CORE_DESTDIR/sw/cmake-core
+    drop_debug $CORE_DESTDIR/sw/cmake-core
 }
