@@ -3,40 +3,94 @@ source fluffy-build
 VERSION=14.3.1
 
 # The text shaper, as BLFS 13.1-systemd builds it.  From Fluffy's branch:
-# upstream's tag and a later fix of upstream's (a broken PNG in a font could
-# ask for gigabytes).
+# upstream's tag, a later fix of upstream's (a broken PNG in a font could ask
+# for gigabytes), hb-glib.h's functions in a library of their own, and
+# Graphite's library opened only when a font needs it.
 ARCHIVES=(
-    ec0e327ac0fd34492a8fad0d30007fd7605fdd88 https://github.com/fluffy-linux/harfbuzz.git#refs/heads/fluffy/$VERSION
+    1417d53a5b853889fa3fb2c0bfb184617d7050ec https://github.com/fluffy-linux/harfbuzz.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    freetype
-    glib
-    glibc
+    # Fonts with Graphite's tables: harfbuzz-core opens it.
     graphite
+    harfbuzz-core
+    harfbuzz-glib
+    harfbuzz-icu
+    harfbuzz-raster
+    harfbuzz-tools
+    harfbuzz-vector
+)
+
+# core: the shaper, and font subsets.
+# glib: libharfbuzz-glib, libharfbuzz-gobject and the introspection data.
+# icu, raster, vector: a library each: ICU's Unicode data, and glyphs drawn
+# as pixels and as SVG and PDF.
+# tools: hb-shape and the other programs.
+PARTS=(core glib icu raster tools vector)
+
+CORE_NEEDS=(
+    freetype
+    glibc
+)
+
+GLIB_NEEDS=(
+    glib-core
+    glibc
+    harfbuzz-core
+)
+
+ICU_NEEDS=(
+    glibc
+    harfbuzz-core
     icu
-    libgcc
+)
+
+RASTER_NEEDS=(
+    glibc
+    harfbuzz-core
     libpng
+)
+
+TOOLS_NEEDS=(
+    glib-core
+    glibc
+    harfbuzz-core
+    harfbuzz-glib
+    harfbuzz-raster
+    harfbuzz-vector
     libstdcpp
+)
+
+VECTOR_NEEDS=(
+    glibc
+    harfbuzz-core
     zlib
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
+    freetype
     gcc
+    glib-core
+    glib-devtools
+    glibc
     gobject-introspection
+    graphite
     grep
+    icu
     libgcc
+    libpng
+    libstdcpp
     linux-headers
     meson
     ninja
     pkgconf
     python
     sed
+    zlib
 )
 
 source config_shell.common
@@ -46,7 +100,7 @@ MAKE() {
     config_shell
     # Without cairo, which the book leaves optional: hb-view draws with it.
     meson setup build \
-        --prefix=/sw/harfbuzz \
+        --prefix=/sw/harfbuzz-core \
         --buildtype=release \
         --wrap-mode=nofallback \
         -D cairo=disabled \
@@ -63,9 +117,37 @@ CHECK() {
     meson test -C build --print-errorlogs
 }
 
+# move_library NAME PART: libharfbuzz-NAME into PART's package, with what
+# builds against it need: its header and its .pc file.
+move_library() {
+    local core=$CORE_DESTDIR/sw/harfbuzz-core part=${2^^}_DESTDIR
+    part=${!part}/sw/harfbuzz-$2
+    mkdir -p $part/{include/harfbuzz,lib/pkgconfig}
+    mv $core/include/harfbuzz/hb-$1*.h $part/include/harfbuzz
+    mv $core/lib/libharfbuzz-$1.so* $part/lib
+    mv $core/lib/pkgconfig/harfbuzz-$1.pc $part/lib/pkgconfig
+    sed -i "s|^prefix=.*|prefix=/sw/harfbuzz-$2|" $part/lib/pkgconfig/harfbuzz-$1.pc
+}
+
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/harfbuzz
-    drop_debug $DESTDIR/sw/harfbuzz
+    local core=$CORE_DESTDIR/sw/harfbuzz-core part
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    move_library glib glib
+    move_library gobject glib
+    move_library icu icu
+    move_library raster raster
+    move_library vector vector
+    # (To CMake only the core's libraries are named.)
+    sed -i -e '/^add_library(harfbuzz::icu/,/^_harfbuzz_set/d' -e '/^# Only add the gobject/,/^endif/d' \
+        $core/lib/cmake/harfbuzz/harfbuzz-config.cmake
+    mkdir -p $GLIB_DESTDIR/sw/harfbuzz-glib/share $TOOLS_DESTDIR/sw/harfbuzz-tools
+    mv $core/lib/girepository-1.0 $GLIB_DESTDIR/sw/harfbuzz-glib/lib
+    mv $core/share/gir-1.0 $GLIB_DESTDIR/sw/harfbuzz-glib/share
+    mv $core/bin $TOOLS_DESTDIR/sw/harfbuzz-tools
+    drop_docs $core
+    for part in $CORE_DESTDIR $GLIB_DESTDIR $ICU_DESTDIR $RASTER_DESTDIR $TOOLS_DESTDIR $VECTOR_DESTDIR
+    do
+        drop_debug $part/sw/*
+    done
 }
