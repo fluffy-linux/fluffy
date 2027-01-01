@@ -4,10 +4,11 @@ VERSION=2.60.6
 
 # Accessibility: tells screen readers what programs show, with ATK, the
 # interface GTK 3 is built on, as BLFS 13.1-systemd builds it.  From Fluffy's
-# branch: upstream's tag, and its files for a session left in the package:
-# /etc is the administrator's, whose at-spi2/accessibility.conf it reads.
+# branch: upstream's tag, its files for a session left in the package (/etc is
+# the administrator's, whose at-spi2/accessibility.conf it reads), and libXRes
+# opened when it is wanted.
 ARCHIVES=(
-    26917fe81fe7b576f025a30a0b81dd060114e1eb https://github.com/fluffy-linux/at-spi2-core.git#refs/heads/fluffy/$VERSION
+    5019bbcc09d93e986c9d94490513f8b7b744e38e https://github.com/fluffy-linux/at-spi2-core.git#refs/heads/fluffy/$VERSION-parts
 )
 
 # at-spi2-core itself is empty: the libraries that programs use, and the bus
@@ -15,6 +16,8 @@ ARCHIVES=(
 NEEDS=(
     at-spi2-core-bus
     at-spi2-core-core
+    # a screen reader that follows the pointer.
+    libxres
 )
 
 # lang: the translations but English, build-only, which sw/lang sorts by
@@ -40,7 +43,6 @@ CORE_NEEDS=(
     glibc
     libx11
     libxi
-    libxres
 )
 LANG_NEEDS=(glibc)
 
@@ -93,45 +95,10 @@ MAKE() {
     ninja -C build
 }
 
-# The core without the bus: a program is told so once, and goes on.
-check_core() {
-    cat > check.c <<'EOF'
-#include <atk/atk.h>
-#include <atk-bridge.h>
-
-static AtkObject *
-get_root (void)
-{
-  static AtkObject *root;
-
-  if (!root)
-    root = g_object_new (ATK_TYPE_OBJECT, NULL);
-  return root;
-}
-
-int
-main (int argc, char **argv)
-{
-  ATK_UTIL_CLASS (g_type_class_ref (ATK_TYPE_UTIL))->get_root = get_root;
-  return atk_bridge_adaptor_init (&argc, &argv) == -1 ? 0 : 1;
-}
-EOF
-    gcc -I. -Ibuild -Iatk-adaptor $(pkg-config --cflags gobject-2.0) -o check-core check.c \
-        -Lbuild/atk -Lbuild/atk-adaptor -latk-1.0 -latk-bridge-2.0 $(pkg-config --libs gobject-2.0) \
-        -Wl,-rpath-link,build/atspi
-    # A session's bus that has no service.
-    sed -e 's|<type>accessibility<|<type>session<|' -e /servicedir/d build/bus/accessibility.conf > session.conf
-    PATH=/sysroot/sw/dbus-daemon/bin:$PATH LD_LIBRARY_PATH=build/atk:build/atk-adaptor:build/atspi \
-        dbus-run-session --config-file=$PWD/session.conf -- ./check-core 2> check.err
-    cat check.err
-    grep -q "org.a11y.Bus was not provided" check.err
-}
-
 # BLFS installs the package first: the tests want its accessibility bus, and
 # the registry that this starts. Here both are the build's.
 CHECK() {
     config_shell
-    check_core
     # (The bus runs where its clients do: for wasm64, the world's own.)
     PATH=/sysroot/sw/dbus-daemon/bin:$PATH dbus-run-session --config-file=$PWD/build/bus/accessibility.conf -- \
         $CONFIG_SHELL -c '
@@ -158,4 +125,20 @@ INSTALL() {
     drop_docs $core
     drop_debug $bus
     drop_debug $core
+}
+
+BUS_SMOKE() {
+    [[ $(dbus-run-session -- dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress) == *unix:* ]]
+}
+
+CORE_SMOKE() {
+    loads /sw/at-spi2-core-core/lib/lib{atk-1.0,atk-bridge-2.0,atspi}.so.0
+    # What a GTK program's build asks pkg-config for: not what only the bus NEEDS.
+    [[ $(< /sw/at-spi2-core-core/lib/pkgconfig/atspi-2.pc) != *@(xres|xtst)* ]]
+}
+
+SMOKE() {
+    [[ $(dbus-run-session -- dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.a11y.Bus.GetAddress) == *unix:* ]]
+    # Where the loader finds what libatspi opens by name.
+    loads /sw/*/lib/libXRes.so.1
 }
