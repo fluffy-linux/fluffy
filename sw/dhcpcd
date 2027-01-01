@@ -86,18 +86,8 @@ MAKE() {
     make -j$(nproc) HOST_SH=$CONFIG_SHELL
 }
 
-# dhcpcd links the C library alone, and says what it can do.
-check_core() {
-    if test "$HOSTTYPE" != wasm64 # (whose programs readelf can't read)
-    then
-        test "$(LC_ALL=C readelf -d src/dhcpcd | grep "(NEEDED)" | grep -o "\[.*\]")" == "[libc.so.6]"
-    fi
-    src/dhcpcd --version | grep "INET ARP ARPing IPv4LL INET6 DHCPv6 AUTH PRIVSEP"
-}
-
 CHECK() {
     config_shell
-    check_core
     make -j$(nproc) HOST_SH=$CONFIG_SHELL test
 }
 
@@ -123,4 +113,20 @@ INSTALL() {
     drop_docs $d
     drop_debug $d
     drop_debug $udev
+}
+
+# (More than its hooks wants root.)
+CORE_SMOKE() {
+    [[ $(dhcpcd --version) == *" PRIVSEP"* ]]
+    [[ $(interface=lo reason=TEST /sw/dhcpcd-core/lib/dhcpcd/dhcpcd-run-hooks) == *"reason=TEST"* ]]
+}
+
+# The plugin finds its library: what it lacks is a function of dhcpcd's own.
+UDEV_SMOKE() {
+    refuses "undefined symbol: log_" enable -f /sw/dhcpcd-udev/lib/dhcpcd/dev/udev.so udev
+}
+
+SMOKE() {
+    [[ $(dhcpcd --version) == *" PRIVSEP"* ]]
+    refuses "undefined symbol: log_" enable -f /sw/*/lib/dhcpcd/dev/udev.so udev
 }

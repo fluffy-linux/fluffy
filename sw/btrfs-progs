@@ -87,27 +87,6 @@ MAKE() {
     make -j$(nproc)
 }
 
-# A file system made, checked and read back, and one converted from ext4,
-# each in a file.  (Upstream's own tests mount what they make, as root.)
-CHECK() {
-    config_shell
-    local t=$PWD/check-parts
-    mkdir -p $t/{root,core,convert}
-    echo "hello world" > $t/root/file
-    truncate -s 300M $t/btrfs $t/ext4
-
-    ./mkfs.btrfs -q -r $t/root --compress zstd $t/btrfs
-    ./btrfs check $t/btrfs
-    ./btrfs restore $t/btrfs $t/core
-    diff $t/root/file $t/core/file
-
-    mke2fs -q -F -t ext4 -b 4096 -d $t/root $t/ext4
-    ./btrfs-convert $t/ext4
-    ./btrfs check $t/ext4
-    ./btrfs restore $t/ext4 $t/convert
-    diff $t/root/file $t/convert/file
-}
-
 INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/btrfs-progs-core
@@ -121,4 +100,29 @@ INSTALL() {
     drop_debug $core
     drop_debug $convert
     drop_la $core
+}
+
+# (The library's directory, for one that is there.)
+CORE_SMOKE() {
+    mkfs.btrfs -q --compress zstd --rootdir /sw/btrfs-progs-core/lib disk
+    btrfs check -p disk
+    btrfs restore -S disk .
+    test -s libbtrfsutil.so.1
+}
+
+CONVERT_SMOKE() {
+    mke2fs -q -t ext4 -b 4096 disk 300M
+    btrfs-convert disk
+}
+
+FSCK_SMOKE() {
+    true > disk
+    [[ $(fsck.btrfs disk) == *"If you wish to check"* ]]
+}
+
+SMOKE() {
+    mke2fs -q -t ext4 -b 4096 disk 300M
+    btrfs-convert disk
+    btrfs check -p disk
+    [[ $(fsck.btrfs disk) == *"If you wish to check"* ]]
 }

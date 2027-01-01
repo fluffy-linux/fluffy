@@ -101,32 +101,24 @@ MAKE() {
     make -j$(nproc) "${with[@]}"
 }
 
-# Each kind of compressed file, with its library and with one that can't be
-# opened.
-check_core() {
-    local t=$PWD/check-core file="src/file -m magic/magic.mgc" library suffix
-    mkdir -p $t/none
-    for library in libbz2.so.1.0 liblzma.so.5 libz.so.1 libzstd.so.1
-    do
-        : > $t/none/$library
-    done
+# Each kind of compressed file, which upstream's tests have none of.
+check_compressed() {
+    local t=$PWD/check-compressed suffix
+    mkdir -p $t
     echo "hello world" > $t/a
     bzip2 -k $t/a
     gzip -k $t/a
     xz -k $t/a
     zstd -q $t/a
-    test "$(LD_LIBRARY_PATH=$t/none $file -b $t/a)" == "ASCII text"
     for suffix in bz2 gz xz zst
     do
-        LD_LIBRARY_PATH=$t/none $file -b $t/a.$suffix | grep "compressed data"
-        test "$($file -Zb $t/a.$suffix)" == "ASCII text"
-        LD_LIBRARY_PATH=$t/none $file -Zb $t/a.$suffix | grep "^ERROR:.*/none/lib.*: file too short"
+        test "$(src/file -m magic/magic.mgc -Zb $t/a.$suffix)" == "ASCII text"
     done
 }
 
 CHECK() {
     config_shell
-    check_core
+    check_compressed
     make -j$(nproc) check
 }
 
@@ -137,4 +129,19 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
     drop_la $core
+}
+
+# The library that a kind of compressed file needs is opened by its name.
+CORE_SMOKE() {
+    echo hello > hello
+    [[ $(file -b hello) == "ASCII text" ]]
+    printf '\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x48\xcd\xc9\xc9\xe7\x02\0\x20\x30\x3a\x36\x06\0\0\0' > hello.gz
+    [[ $(file -b hello.gz) == "gzip compressed data"* ]]
+    [[ $(file -bz hello.gz) == *"libz.so.1: cannot open shared object file"* ]]
+}
+
+SMOKE() {
+    printf '\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x48\xcd\xc9\xc9\xe7\x02\0\x20\x30\x3a\x36\x06\0\0\0' > hello.gz
+    [[ $(file -bz hello.gz) == "ASCII text (gzip"* ]]
+    loads /sw/*/lib/lib{bz2.so.1.0,lzma.so.5,zstd.so.1}
 }

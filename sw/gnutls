@@ -98,27 +98,8 @@ MAKE() {
     make -j$(nproc)
 }
 
-# The library with no roots but those it is given: a key and a certificate
-# made, which verifies against itself, and not against the roots that it
-# trusts by default, if there are any.
-check_core() {
-    local t=$PWD/check-core
-    mkdir -p $t
-    printf '%s\n' "cn = localhost" ca cert_signing_key > $t/template
-    src/certtool --generate-privkey --key-type ed25519 --outfile $t/key
-    src/certtool --generate-self-signed --load-privkey $t/key --template $t/template --outfile $t/certificate
-    src/certtool --verify --load-ca-certificate $t/certificate --infile $t/certificate
-    if src/certtool --verify --infile $t/certificate > $t/log
-    then
-        echo "a certificate that nobody vouches for was trusted"
-        exit 1
-    fi
-    grep "The certificate issuer is unknown" $t/log
-}
-
 CHECK() {
     config_shell
-    check_core
     # p11-kit-trust.sh asks pkg-config for the directory of the module that it
     # tests: p11-kit's answer is a wildcard.
     PKG_CONFIG_P11_KIT_1_P11_MODULE_PATH=/sw/p11-kit-trust/lib/pkcs11 \
@@ -139,4 +120,26 @@ INSTALL() {
     drop_debug $core
     drop_debug $cxx
     drop_debug $tools
+}
+
+CORE_SMOKE() {
+    loads /sw/gnutls-core/lib/libgnutls.so.30
+}
+
+CXX_SMOKE() {
+    loads /sw/gnutls-cxx/lib/libgnutlsxx.so.30
+}
+
+# A certificate that vouches for itself, and with no roots here for nobody else.
+TOOLS_SMOKE() {
+    printf '%s\n' "cn = localhost" ca cert_signing_key > template
+    certtool --generate-privkey --key-type ed25519 --outfile key
+    certtool --generate-self-signed --load-privkey key --template template --outfile certificate
+    certtool --verify --load-ca-certificate certificate --infile certificate
+    refuses "issuer is unknown" certtool --verify --infile certificate
+}
+
+SMOKE() {
+    [[ $(p11tool --list-all-certs pkcs11:) == *CKA_TRUSTED* ]]
+    loads /sw/*/lib/lib{z.so.1,zstd.so.1}
 }

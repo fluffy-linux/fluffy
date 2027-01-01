@@ -82,37 +82,8 @@ MAKE() {
     make -j$(nproc)
 }
 
-# A keymap that is compressed, with zlib and with one that can't be opened.
-# (--bkeymap writes it out as a table: what else loadkeys does wants a console.)
-check_core() {
-    local t=$PWD/check-core
-    mkdir -p $t/none
-    : > $t/none/libz.so.1
-    echo "keycode 30 = a" > $t/a.map
-    gzip -k $t/a.map
-    LD_LIBRARY_PATH=$t/none src/loadkeys --bkeymap $t/a.map > $t/table
-    src/loadkeys --bkeymap $t/a.map.gz | cmp - $t/table
-    if LD_LIBRARY_PATH=$t/none src/loadkeys --bkeymap $t/a.map.gz 2> $t/err
-    then
-        echo "a compressed keymap was read without zlib"
-        exit 1
-    fi
-    grep "zlib: can't load and resolve symbols" $t/err
-}
-
-# The scripts find tty, and leave alone what is no console.
-check_unicode() {
-    local script
-    for script in unicode_start unicode_stop
-    do
-        src/$script < /dev/null 2>&1 | grep "$script skipped on not a tty"
-    done
-}
-
 CHECK() {
     config_shell
-    check_core
-    check_unicode
     make -j$(nproc) check TESTSUITEFLAGS=-j$(nproc)
 }
 
@@ -125,4 +96,24 @@ INSTALL() {
     split_lang $core/share/locale $LANG_DESTDIR/sw/kbd-lang/share/locale
     drop_docs $core
     drop_debug $core
+}
+
+# (--bkeymap writes a keymap out: what else loadkeys does wants a console.)
+CORE_SMOKE() {
+    loadkeys --bkeymap de > de.bkeymap
+    test -s de.bkeymap
+    printf '\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x4e\xad\x4c\xce\x4f\x49\x55\x30\x36\x50\xb0\x55\x48\xe4\x02\0\x61\xeb\x67\x2f\x0f\0\0\0' > a.map.gz
+    refuses "can't load and resolve symbols" loadkeys --bkeymap a.map.gz
+}
+
+UNICODE_SMOKE() {
+    [[ $(unicode_start 2>&1) == *"skipped on not a tty"* ]]
+    [[ $(unicode_stop 2>&1) == *"skipped on not a tty"* ]]
+}
+
+SMOKE() {
+    printf '\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x4e\xad\x4c\xce\x4f\x49\x55\x30\x36\x50\xb0\x55\x48\xe4\x02\0\x61\xeb\x67\x2f\x0f\0\0\0' > a.map.gz
+    loadkeys --bkeymap a.map.gz > a.bkeymap
+    test -s a.bkeymap
+    [[ $(unicode_start 2>&1) == *"skipped on not a tty"* ]]
 }

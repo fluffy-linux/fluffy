@@ -142,3 +142,27 @@ INSTALL() {
     drop_docs $d
     drop_debug $d
 }
+
+# journald in two directories of an ordinary user's, until it is up: its first
+# and last lines are in the journal.
+CORE_SMOKE() {
+    export RUNTIME_DIRECTORY=/tmp/run LOGS_DIRECTORY=/tmp/log/id SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=debug
+    local said line=""
+    exec {said}< <(exec systemd-journald 2>&1)
+    until [[ $line == *"running as PID"* ]]; do read -r -t 60 line <&$said; done
+    kill $!
+    wait $!
+    [[ $(SYSTEMD_LOG_LEVEL=info journalctl --directory=/tmp/log/id -o cat) == *"Journal started"*"Journal stopped"* ]]
+    refuses "is not available" journalctl --directory=/tmp/log/id --grep=started
+}
+
+SMOKE() {
+    export RUNTIME_DIRECTORY=/tmp/run LOGS_DIRECTORY=/tmp/log/id SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=debug
+    local said line=""
+    exec {said}< <(exec systemd-journald 2>&1)
+    until [[ $line == *"running as PID"* ]]; do read -r -t 60 line <&$said; done
+    kill $!
+    wait $!
+    [[ $(SYSTEMD_LOG_LEVEL=info journalctl --directory=/tmp/log/id -o cat --grep=started) == "Journal started" ]]
+    loads /sw/*/lib/lib{acl.so.1,zstd.so.1}
+}

@@ -99,32 +99,6 @@ MAKE() {
 # pages are not made without help2man).
 NO_DOCS='INFO_DEPS='
 
-# The core's programs, with no script of grub's: a grub.cfg read, grub's
-# environment written, and an image made, as grub-install makes it.
-# (LFS runs none of grub's tests: most need tools that LFS, and Fluffy,
-# doesn't have.)
-CHECK() {
-    config_shell
-    local t=$PWD/check-core format
-    mkdir -p $t
-    echo "set timeout=5" > $t/grub.cfg
-    ./grub-script-check $t/grub.cfg
-    echo "if" > $t/bad.cfg
-    if ./grub-script-check $t/bad.cfg
-    then
-        echo "grub-script-check let a wrong grub.cfg pass"
-        exit 1
-    fi
-
-    ./grub-editenv $t/grubenv create
-    ./grub-editenv $t/grubenv set a=b
-    test "$(./grub-editenv $t/grubenv list)" == "a=b"
-
-    format=$(sed -n 's/^target_cpu = //p' Makefile)-$(sed -n 's/^platform = //p' Makefile)
-    ./grub-mkimage -d grub-core -O $format -p /boot/grub -o $t/core.img part_gpt btrfs normal
-    test -s $t/core.img
-}
-
 INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/grub-core scripts=$SCRIPTS_DESTDIR/sw/grub-scripts
@@ -140,4 +114,28 @@ INSTALL() {
     split_lang $core/share/locale $LANG_DESTDIR/sw/grub-lang/share/locale
     drop_docs $core
     drop_debug $core
+}
+
+# An image as grub-install makes it.
+CORE_SMOKE() {
+    local modules=(/sw/grub-core/lib/grub/*)
+    grub-mkimage -O "${modules##*/}" -p /boot/grub -o core.img part_gpt btrfs normal
+    test -s core.img
+    echo "set timeout=5" > grub.cfg
+    grub-script-check grub.cfg
+    grub-editenv grubenv create
+}
+
+# (grub-mkconfig asks for root before all else.)
+SCRIPTS_SMOKE() {
+    mkdir grub
+    grub-set-default --boot-directory=/tmp 3
+    [[ $(< grub/grubenv) == *saved_entry=3* ]]
+    refuses "You must run this as root" grub-mkconfig
+}
+
+SMOKE() {
+    mkdir grub
+    grub-reboot --boot-directory=/tmp 3
+    [[ $(grub-editenv grub/grubenv list) == *next_entry=3* ]]
 }

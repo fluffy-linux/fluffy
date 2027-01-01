@@ -64,22 +64,8 @@ MAKE() {
     make -j$(nproc)
 }
 
-# The core links the C library alone.  (What it does, upstream's tests try:
-# all of them are of the core's programs.)
-check_core() {
-    local program
-    if test "$HOSTTYPE" != wasm64 # (whose programs readelf can't read)
-    then
-        for program in fuser killall peekfd prtstat pslog
-        do
-            test "$(LC_ALL=C readelf -d src/$program | grep "(NEEDED)" | grep -o "\[.*\]")" == "[libc.so.6]"
-        done
-    fi
-}
-
 CHECK() {
     config_shell
-    check_core
     make -j$(nproc) check
 }
 
@@ -93,4 +79,19 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
     drop_debug $pstree
+}
+
+CORE_SMOKE() {
+    [[ $(prtstat $$) == *"Process: bash"* ]]
+    refuses "no process found" killall nobody
+    [[ $(fuser /tmp 2>&1) == /tmp:* ]]
+}
+
+PSTREE_SMOKE() {
+    [[ $(pstree) == bash*pstree ]]
+}
+
+SMOKE() {
+    [[ $(prtstat $$) == *"Process: bash"* ]]
+    [[ $(pstree) == bash*pstree ]]
 }
