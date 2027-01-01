@@ -3,15 +3,26 @@ source fluffy-build
 VERSION=4.20.2
 
 # Makes the pictures of files Thunar shows, a D-Bus service, as BLFS
-# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's tag
-# and the generated files a release tarball has): swbuild fetches the pinned
+# 13.1-systemd builds it.  The service, and the kinds of file that gdk-pixbuf
+# reads, are tumbler-core; tumbler itself is empty: these, and fonts.  Built
+# straight from Fluffy's branch (upstream's tag, the generated files a release
+# tarball has, and the plugins of every package): swbuild fetches the pinned
 # commit.
 ARCHIVES=(
-    479e0a88e40e6bfdb287a6cef27fbcfc2c067718 https://github.com/fluffy-linux/tumbler.git#refs/heads/fluffy/tumbler-$VERSION-wasm64
+    1c8b42905b3902742f74b9ad8e6f72d04ff7bd57 https://github.com/fluffy-linux/tumbler.git#refs/heads/fluffy/tumbler-$VERSION-parts
 )
 
 NEEDS=(
-    freetype
+    tumbler-core
+    tumbler-font
+)
+
+# font: a picture of a font file, drawn with FreeType.
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core font lang)
+
+CORE_NEEDS=(
     gdk-pixbuf
     glib
     glibc
@@ -19,28 +30,38 @@ NEEDS=(
     libxfce4util
 )
 
+FONT_NEEDS=(
+    freetype
+    gdk-pixbuf
+    glib
+    glibc
+    tumbler-core
+)
+
+LANG_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
     findutils
+    freetype
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     grep
     libgcc
+    libpng
+    libxfce4util
     linux-headers
     make
     pkgconf
     sed
 )
-
-# Its translations but English, in the build-only part tumbler-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -49,16 +70,52 @@ source lang.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/tumbler \
+        --prefix=/sw/tumbler-core \
         --disable-static
-    make -j$(nproc)
+    make -j$(nproc) pluginpath='/sw/*/lib/tumbler-1/plugins'
+}
+
+# The plugins found without tumbler-font, then with it.  In a copy, whose
+# libtumbler looks for them there.
+CHECK() {
+    config_shell
+    cp -r . ../check
+    cd ../check
+    local check=$PWD
+    mkdir -p parts/{core,font}
+    cp plugins/*/.libs/*.so parts/core
+    rm parts/core/tumbler-xdg-cache.so tumbler/*provider-factory.lo
+    mv parts/core/tumbler-font-thumbnailer.so parts/font
+    make -C tumbler pluginpath="$check/parts/core:$check/found/*"
+    cat > check.c << "END"
+#include <tumbler/tumbler.h>
+
+int
+main (void)
+{
+  TumblerProviderFactory *factory = tumbler_provider_factory_get_default ();
+  GList *lp;
+
+  for (lp = tumbler_provider_factory_get_providers (factory, TUMBLER_TYPE_THUMBNAILER_PROVIDER); lp != NULL; lp = lp->next)
+    g_print ("%s\n", G_OBJECT_TYPE_NAME (lp->data));
+  return 0;
+}
+END
+    gcc check.c -o check-plugins -I. $(pkgconf --cflags --libs gio-2.0 gdk-pixbuf-2.0) -Ltumbler/.libs -ltumbler-1
+    test "$(LD_LIBRARY_PATH=tumbler/.libs ./check-plugins | sort | paste -sd ' ')" == "DesktopThumbnailerProvider PixbufThumbnailerProvider"
+    mkdir found
+    mv parts/font found
+    test "$(LD_LIBRARY_PATH=tumbler/.libs ./check-plugins | sort | paste -sd ' ')" == "DesktopThumbnailerProvider FontThumbnailerProvider PixbufThumbnailerProvider"
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/tumbler/share/locale $LANG_DESTDIR/sw/tumbler-lang/share/locale
-    drop_docs $DESTDIR/sw/tumbler
-    drop_debug $DESTDIR/sw/tumbler
-    drop_la $DESTDIR/sw/tumbler
+    make install DESTDIR=$CORE_DESTDIR pluginpath='/sw/*/lib/tumbler-1/plugins'
+    mkdir -p $FONT_DESTDIR/sw/tumbler-font/lib/tumbler-1/plugins
+    mv $CORE_DESTDIR/sw/tumbler-core/lib/tumbler-1/plugins/tumbler-font-thumbnailer.so $FONT_DESTDIR/sw/tumbler-font/lib/tumbler-1/plugins
+    split_lang $CORE_DESTDIR/sw/tumbler-core/share/locale $LANG_DESTDIR/sw/tumbler-lang/share/locale
+    drop_docs $CORE_DESTDIR/sw/tumbler-core
+    drop_debug $CORE_DESTDIR/sw/tumbler-core
+    drop_debug $FONT_DESTDIR/sw/tumbler-font
+    drop_la $CORE_DESTDIR/sw/tumbler-core
 }
