@@ -303,3 +303,30 @@ INSTALL() {
     fi
     drop_debug $core
 }
+
+CORE_SMOKE() {
+    printf '.globl _start\n_start: .long 0\n' > a.s
+    as a.s -o a.o
+    ld a.o -o a
+    [[ $(nm a) == *"T _start"* ]]
+}
+
+GPROFNG_SMOKE() {
+    gprofng collect app -o a.er /sw/coreutils/bin/sleep 0.1
+    [[ $(gprofng display text -functions a.er) == *"<Total>"* ]]
+    refuses "gprofng-display-html failed: No such file" gprofng display html -o report a.er
+}
+
+GPROFNG_HTML_SMOKE() {
+    gprofng collect app -o a.er /sw/coreutils/bin/sleep 0.1
+    gprofng display html -o report a.er
+    [[ -s report/index.html ]]
+}
+
+SMOKE() {
+    printf '.globl _start\n_start: .long 0\n' > a.s
+    as a.s -o a.o
+    ld a.o -o a
+    gprofng collect app -o a.er /sw/coreutils/bin/sleep 0.1
+    gprofng display html -o report a.er
+}
