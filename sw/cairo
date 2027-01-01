@@ -3,18 +3,26 @@ source fluffy-build
 VERSION=1.18.4
 
 # The 2D drawing library, as BLFS 13.1-systemd builds it.  From Fluffy's
-# branch: upstream's tag, and cairo-trace's shell and its library's name.
+# branch: upstream's tag, and fixes for cairo-trace, which recorded nothing.
 ARCHIVES=(
-    6505d8460b7f2a24bd2ea09b9feb405b9d914159 https://github.com/fluffy-linux/cairo.git#refs/heads/fluffy/$VERSION
+    1aef6a2c6e256a7918316b68f010715da6f60cdf https://github.com/fluffy-linux/cairo.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    # cairo-trace
-    bash
-    coreutils
+    cairo-core
+    cairo-gobject
+    cairo-trace
+)
+
+# gobject: libcairo-gobject, cairo's types for GObject.
+# trace: cairo-trace, which records what a program draws.
+# The X backends stay in the core: programs call them in libcairo itself, and
+# they use 150 of its private functions.
+PARTS=(core gobject trace)
+
+CORE_NEEDS=(
     fontconfig
     freetype
-    glib
     glibc
     libpng
     libx11
@@ -25,20 +33,47 @@ NEEDS=(
     zlib
 )
 
+GOBJECT_NEEDS=(
+    cairo-core
+    glib-core
+)
+
+TRACE_NEEDS=(
+    bash
+    cairo-core
+    coreutils
+    glibc
+    # Its option --compress.
+    xz
+    zlib
+)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    bash
     binutils
+    coreutils
     diffutils
+    fontconfig
+    freetype
     gcc
+    glib-core
+    glibc
     grep
     libgcc
+    libpng
+    libx11
+    libxcb
+    libxext
+    libxrender
     linux-headers
     meson
     ninja
+    pixman
     pkgconf
     python
     sed
     xorgproto
+    zlib
 )
 
 source config_shell.common
@@ -47,7 +82,7 @@ source drop.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/cairo \
+        --prefix=/sw/cairo-core \
         --buildtype=release \
         --wrap-mode=nofallback \
         -D spectre=disabled \
@@ -56,9 +91,95 @@ MAKE() {
     ninja -C build
 }
 
+# Upstream's tests need GTK 2, Ghostscript and more.  This draws with
+# libcairo alone, in the font that it carries, and traces that.
+CHECK() {
+    config_shell
+    cat > check.c << 'EOF'
+#include <cairo.h>
+#include <cairo-pdf.h>
+
+int main(void)
+{
+    cairo_surface_t *png = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 64, 64);
+    cairo_surface_t *pdf = cairo_pdf_surface_create("check.pdf", 64, 64);
+    cairo_t *cr = cairo_create(png);
+
+    cairo_set_source_rgb(cr, 1, 0, 0);
+    cairo_paint(cr);
+    cairo_set_source_rgb(cr, 0, 0, 1);
+    cairo_select_font_face(cr, "@cairo:", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 96);
+    cairo_move_to(cr, 0, 64);
+    cairo_show_text(cr, "M");
+    if (cairo_status(cr) || cairo_surface_write_to_png(png, "check.png"))
+        return 1;
+    cairo_destroy(cr);
+
+    cr = cairo_create(pdf);
+    cairo_set_source_surface(cr, png, 0, 0);
+    cairo_paint(cr);
+    cairo_show_page(cr);
+    if (cairo_status(cr))
+        return 1;
+    cairo_destroy(cr);
+    cairo_surface_destroy(pdf);
+    cairo_surface_destroy(png);
+
+    png = cairo_image_surface_create_from_png("check.png");
+    int red = 0, blue = 0;
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 64; x++) {
+            unsigned pixel = *(unsigned *)(cairo_image_surface_get_data(png)
+                + y * cairo_image_surface_get_stride(png) + 4 * x);
+            red += pixel == 0xffff0000;
+            blue += pixel == 0xff0000ff;
+        }
+    return !red || !blue;
+}
+EOF
+    gcc -o check check.c -Isrc -Ibuild/src -Lbuild/src -lcairo
+    export LD_LIBRARY_PATH=$PWD/build/src${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+    ./check
+    test "$(head -c 5 check.pdf)" == "%PDF-"
+    CAIRO_TRACE_SO=$PWD/build/util/cairo-trace/libcairo-trace.so \
+        $CONFIG_SHELL build/util/cairo-trace/cairo-trace --no-file ./check > check.trace
+    grep '(M) show-text' check.trace
+}
+
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/cairo
-    drop_debug $DESTDIR/sw/cairo
+    local core=$CORE_DESTDIR/sw/cairo-core gobject=$GOBJECT_DESTDIR/sw/cairo-gobject
+    local trace=$TRACE_DESTDIR/sw/cairo-trace
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $gobject/{include/cairo,lib/pkgconfig} $trace/lib
+    mv $core/include/cairo/cairo-gobject.h $gobject/include/cairo
+    mv $core/lib/libcairo-gobject.so* $gobject/lib
+    mv $core/lib/pkgconfig/cairo-gobject.pc $gobject/lib/pkgconfig
+    sed -i 's|^prefix=.*|prefix=/sw/cairo-gobject|' $gobject/lib/pkgconfig/cairo-gobject.pc
+    mv $core/bin $trace
+    mv $core/lib/cairo $trace/lib
+    sed -i 's|/sw/cairo-core|/sw/cairo-trace|' $trace/bin/cairo-trace
+    drop_docs $core
+    drop_debug $core
+    drop_debug $gobject
+    drop_debug $trace
+}
+
+CORE_SMOKE() {
+    loads /sw/cairo-core/lib/libcairo{,-script-interpreter}.so.2
+}
+
+GOBJECT_SMOKE() {
+    loads /sw/cairo-gobject/lib/libcairo-gobject.so.2
+}
+
+TRACE_SMOKE() {
+    loads /sw/cairo-trace/lib/cairo/libcairo-{fdr,trace}.so
+    [[ $(cairo-trace cat <<< hello) == hello ]]
+}
+
+SMOKE() {
+    loads /sw/cairo-gobject/lib/libcairo-gobject.so.2
+    [[ $(cairo-trace cat <<< hello) == hello ]]
 }

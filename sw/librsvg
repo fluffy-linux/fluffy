@@ -9,36 +9,64 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    cairo
+    librsvg-convert
+    librsvg-core
+)
+
+# convert: rsvg-convert, which writes an SVG picture as PNG, PDF and others.
+PARTS=(convert core)
+
+CONVERT_NEEDS=(
+    cairo-core
+    cairo-gobject
     fontconfig
-    freetype
-    glib
+    glib-core
     glibc
-    harfbuzz
+    harfbuzz-core
     libgcc
     libxml2
-    pango
+    pango-core
+)
+
+CORE_NEEDS=(
+    cairo-core
+    cairo-gobject
+    glib-core
+    glibc
+    libgcc
+    libxml2
+    pango-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    cairo-core
+    cairo-gobject
     cargo-c
     coreutils
     diffutils
+    fontconfig
+    freetype
     gcc
+    glib-core
+    glib-devtools
+    glibc
     gobject-introspection
     grep
+    harfbuzz-core
+    libgcc
+    libxml2
     linux-headers
     meson
     ninja
+    pango-core
     pkgconf
     python
     rust
     sccache
     sed
-    vala
+    vala-core
     xorgproto
 )
 
@@ -58,7 +86,7 @@ MAKE() {
         triplet=(-D triplet=$CHOST)
     fi
     meson setup build \
-        --prefix=/sw/librsvg \
+        --prefix=/sw/librsvg-core \
         "${triplet[@]}" \
         --buildtype=release \
         --wrap-mode=nofallback \
@@ -79,8 +107,30 @@ CHECK() {
 INSTALL() {
     config_shell
     export CARGO_HOME="$PWD/cargo-home"
-    ninja -C build install
-    rust_notices $DESTDIR/sw/librsvg
-    drop_docs $DESTDIR/sw/librsvg
-    drop_debug $DESTDIR/sw/librsvg
+    local core=$CORE_DESTDIR/sw/librsvg-core convert=$CONVERT_DESTDIR/sw/librsvg-convert
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $convert
+    mv $core/bin $convert
+    rust_notices $core
+    rust_notices $convert
+    drop_docs $core
+    drop_debug $core
+    drop_debug $convert
+}
+
+CORE_SMOKE() {
+    loads /sw/librsvg-core/lib/librsvg-2.so.2
+}
+
+CONVERT_SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    rsvg-convert -o a.png a.svg
+    read -rd '' < a.png
+    [[ $REPLY == *PNG* ]]
+}
+
+SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    [[ $(rsvg-convert -f svg a.svg) == *'<svg'* ]]
+    loads /sw/librsvg-core/lib/librsvg-2.so.2
 }

@@ -10,13 +10,34 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    bash
-    glib
+    vala-core
+    vala-introspect
+)
+
+# introspect: vala-gen-introspect, a shell script, the way to describe a C
+# library before gobject-introspection.
+PARTS=(core introspect)
+
+CORE_NEEDS=(
+    glib-core
     glibc
 )
 
+INTROSPECT_NEEDS=(
+    bash
+    coreutils
+    findutils
+    # gen-introspect runs cpp.
+    gcc
+    glib-core
+    glibc
+    grep
+    pkgconf
+    sed
+)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    bash
     binutils
     bison
     coreutils
@@ -26,6 +47,8 @@ BUILD_NEEDS=(
     flex
     gawk
     gcc
+    glib-core
+    glibc
     gobject-introspection
     grep
     libffi
@@ -44,7 +67,7 @@ MAKE() {
     config_shell
     # No valadoc, which makes documentation (and needs Graphviz).
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/vala \
+        --prefix=/sw/vala-core \
         --disable-static \
         --disable-valadoc
     make -j$(nproc)
@@ -57,8 +80,32 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/vala
-    drop_debug $DESTDIR/sw/vala
-    drop_la $DESTDIR/sw/vala
+    local core=$CORE_DESTDIR/sw/vala-core introspect=$INTROSPECT_DESTDIR/sw/vala-introspect
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $introspect/{bin,lib/vala-0.56}
+    mv $core/bin/vala-gen-introspect* $introspect/bin
+    mv $core/lib/vala-0.56/gen-introspect-0.56 $introspect/lib/vala-0.56
+    sed -i 's|^prefix=.*|prefix=/sw/vala-introspect|' $introspect/bin/vala-gen-introspect-0.56
+    drop_docs $core
+    drop_debug $core
+    drop_debug $introspect
+    drop_la $core
+}
+
+CORE_SMOKE() {
+    echo 'void main() { print("hello"); }' > a.vala
+    valac -C a.vala
+    [[ $(< a.c) == *hello* ]]
+}
+
+INTROSPECT_SMOKE() {
+    echo 'int smoke_a(void);' > a.h
+    [[ $(/sw/vala-introspect/lib/vala-0.56/gen-introspect-0.56 --namespace=Smoke /tmp/a.h) == *smoke_a* ]]
+}
+
+SMOKE() {
+    echo 'void main() { print("hello"); }' > a.vala
+    valac -C a.vala
+    [[ $(< a.c) == *hello* ]]
+    refuses "PKGNAME BASEPATH" vala-gen-introspect
 }

@@ -17,47 +17,71 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    # bash, coreutils, grep, sed: glib-gettextize is a shell script.
-    bash
-    coreutils
+    glib-core
+    glib-devtools
+)
+
+# core: the libraries, and the programs that use nothing else.
+# devtools: what other packages' builds run, scripts most of them.
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core devtools lang)
+
+CORE_NEEDS=(
     glibc
-    grep
-    # gresource reads what is built into a program or a library.
-    libelf
     libffi
-    # glib-mkenums, gdbus-codegen and the others are Python scripts;
-    # gdbus-codegen imports packaging.
-    packaging
     pcre2
-    python
-    sed
     # libmount
     util-linux
     zlib
 )
 
+DEVTOOLS_NEEDS=(
+    # glib-gettextize is a shell script.
+    bash
+    coreutils
+    glib-core
+    glibc
+    grep
+    # gresource reads what is built into a program or a library.
+    libelf
+    # glib-mkenums, gdbus-codegen and the others are Python scripts;
+    # gdbus-codegen imports packaging.
+    packaging
+    python
+    sed
+)
+
+LANG_NEEDS=(glibc)
+
 # The same finals in both modes: nothing the bootstrap builds needs this
 # package.  gobject-introspection, built with glib (glib-pass1 in the cross
 # build), makes the introspection data.
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    bash
     binutils
+    coreutils
     dbus
     diffutils
     gcc
     gettext
+    glibc
     gobject-introspection
+    grep
+    libelf
+    libffi
     libgcc
     linux-headers
     meson
     ninja
+    packaging
+    pcre2
     pkgconf
+    python
+    sed
+    util-linux
+    zlib
 )
-
-# Its translations but English, in the build-only part glib-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -75,7 +99,7 @@ MAKE() {
               -DGI_TYPELIB_DIRS="\"/sw/*/lib/girepository-1.0\""
               -DZONEINFO_DIR="\"/sw/glibc/share/zoneinfo\""' \
     meson setup build \
-        --prefix=/sw/glib \
+        --prefix=/sw/glib-core \
         --sysconfdir=/etc \
         --localstatedir=/var \
         --buildtype=release \
@@ -109,8 +133,48 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    split_lang $DESTDIR/sw/glib/share/locale $LANG_DESTDIR/sw/glib-lang/share/locale
-    drop_docs $DESTDIR/sw/glib
-    drop_debug $DESTDIR/sw/glib
+    local core=$CORE_DESTDIR/sw/glib-core devtools=$DEVTOOLS_DESTDIR/sw/glib-devtools tool
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    # devtools' programs, and where other builds are told that they are.
+    mkdir -p $devtools/{bin,share/{aclocal,bash-completion/completions,glib-2.0}}
+    for tool in gdbus-codegen glib-genmarshal glib-gettextize glib-mkenums gresource gtester-report
+    do
+        mv $core/bin/$tool $devtools/bin
+        sed -i "s|=\${bindir}/$tool\$|=/sw/glib-devtools/bin/$tool|" $core/lib/pkgconfig/*.pc
+    done
+    mv $core/share/aclocal/glib-gettext.m4 $devtools/share/aclocal
+    mv $core/share/bash-completion/completions/gresource $devtools/share/bash-completion/completions
+    mv $core/share/glib-2.0/{codegen,gettext} $devtools/share/glib-2.0
+    sed -i 's|/sw/glib-core|/sw/glib-devtools|' $devtools/bin/{gdbus-codegen,glib-gettextize}
+    split_lang $core/share/locale $LANG_DESTDIR/sw/glib-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $devtools
+}
+
+CORE_SMOKE() {
+    printf '%s\n' '<schemalist><schema id="smoke" path="/smoke/"><key name="a" type="s">' \
+        "<default>'hello'</default></key></schema></schemalist>" > smoke.gschema.xml
+    glib-compile-schemas .
+    [[ $(gsettings --schemadir . get smoke a) == "'hello'" ]]
+}
+
+DEVTOOLS_SMOKE() {
+    printf '%s\n' 'typedef enum {' SMOKE_A '} Smoke;' > a.h
+    [[ $(glib-mkenums --vprod @VALUENAME@ a.h) == *SMOKE_A* ]]
+    echo VOID:INT > a.list
+    [[ $(glib-genmarshal --header a.list) == *_VOID__INT* ]]
+    echo '<node><interface name="smoke.A"/></node>' > a.xml
+    gdbus-codegen --header --output b.h a.xml
+    [[ $(< b.h) == *smoke_a_* ]]
+    echo '<gresources><gresource prefix="/smoke"><file>a.h</file></gresource></gresources>' > a.gresource.xml
+    glib-compile-resources a.gresource.xml
+    [[ $(gresource list a.gresource) == /smoke/a.h ]]
+}
+
+SMOKE() {
+    echo hello > a
+    [[ $(gio cat a) == hello ]]
+    printf '%s\n' 'typedef enum {' SMOKE_A '} Smoke;' > a.h
+    [[ $(glib-mkenums --vprod @VALUENAME@ a.h) == *SMOKE_A* ]]
 }

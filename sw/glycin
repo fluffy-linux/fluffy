@@ -5,38 +5,67 @@ VERSION=2.1.5
 # Reads every picture for gdk-pixbuf, each format's code in a sandboxed
 # program of its own (a loader), as BLFS 13.1-systemd builds it.  From
 # Fluffy's branch: upstream's tag, its crates vendored, a sandbox that has
-# /sw, and a limit for a loader's memory that a small machine can live with.
+# /sw, a limit for a loader's memory that a small machine can live with, and
+# fontconfig opened only for a loader that draws text.
 #
 # Not built: the HEIF and JPEG XL loaders, whose libraries (libheif, libjxl)
 # and their codecs Fluffy has not got yet.
 ARCHIVES=(
-    1b7265514c10a33fd978860f00c45c40db6dd376 https://github.com/fluffy-linux/glycin.git#refs/heads/fluffy/$VERSION-wasm64
+    cbb2d00722f52919e24fa3cf84dfc85e1888946b https://github.com/fluffy-linux/glycin.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
+    glycin-core
+    glycin-svg
+)
+
+# core: the library, and the loader for the formats that Rust code reads.
+# svg: the loader for SVG pictures.
+PARTS=(core svg)
+
+CORE_NEEDS=(
     # The sandbox.
     bubblewrap
-    cairo
-    # true, which it runs in the sandbox to see what works there.
+    # true, which it runs in the sandbox to see whether that works.
     coreutils
-    fontconfig
-    glib
+    glib-core
     glibc
     lcms2
     libgcc
-    librsvg
     libseccomp
+    # Which loader a picture is for.
+    shared-mime-info
+)
+
+SVG_NEEDS=(
+    cairo-core
+    # glycin-core opens it, for the fonts that the sandbox shows.
+    fontconfig
+    glib-core
+    glibc
+    glycin-core
+    libgcc
+    librsvg-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    cairo-core
+    coreutils
     diffutils
+    fontconfig
     gcc
     gettext
+    glib-core
+    glib-devtools
+    glibc
     gobject-introspection
     grep
+    lcms2
+    libgcc
+    librsvg-core
+    libseccomp
     linux-headers
     meson
     ninja
@@ -45,7 +74,8 @@ BUILD_NEEDS=(
     rust
     sccache
     sed
-    vala
+    shared-mime-info
+    vala-core
     # What cairo's and librsvg's .pc files name.
     xorgproto
 )
@@ -66,7 +96,7 @@ MAKE() {
         triplet=(-D triplet=$CHOST)
     fi
     meson setup build \
-        --prefix=/sw/glycin \
+        --prefix=/sw/glycin-core \
         "${triplet[@]}" \
         --buildtype=release \
         --wrap-mode=nofallback \
@@ -76,13 +106,44 @@ MAKE() {
     ninja -C build
 }
 
-# Its tests need GTK 4; gdk-pixbuf's read pictures with it.
+# No CHECK: its tests need GTK 4.  gdk-pixbuf's read pictures with it.
 
 INSTALL() {
     config_shell
+    local core=$CORE_DESTDIR/sw/glycin-core svg=$SVG_DESTDIR/sw/glycin-svg
     # ninja's install runs cargo again, and MAKE's environment is gone.
-    meson install -C build --no-rebuild
-    rust_notices $DESTDIR/sw/glycin
-    drop_docs $DESTDIR/sw/glycin
-    drop_debug $DESTDIR/sw/glycin
+    DESTDIR=$CORE_DESTDIR meson install -C build --no-rebuild
+    mkdir -p $svg/{libexec/glycin-loaders/2+,share/{glycin-loaders/2+/conf.d,thumbnailers}}
+    mv $core/libexec/glycin-loaders/2+/glycin-svg $svg/libexec/glycin-loaders/2+
+    mv $core/share/glycin-loaders/2+/conf.d/glycin-svg.conf $svg/share/glycin-loaders/2+/conf.d
+    mv $core/share/thumbnailers/glycin-svg.thumbnailer $svg/share/thumbnailers
+    sed -i 's|/sw/glycin-core|/sw/glycin-svg|' $svg/share/glycin-loaders/2+/conf.d/glycin-svg.conf
+    rust_notices $core
+    rust_notices $svg
+    drop_docs $core
+    drop_debug $core
+    drop_debug $svg
+}
+
+CORE_SMOKE() {
+    printf 'P3 1 1 255\n255 0 0\n' > a.ppm
+    glycin-thumbnailer --input file:///tmp/a.ppm --output /tmp/a.png --size 16
+    test -s a.png
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    # (Its status is 0 always.)
+    [[ $(glycin-thumbnailer --input file:///tmp/a.svg --output /tmp/b.png --size 16 2>&1) == *"Unknown image format"* ]]
+    test ! -e b.png
+}
+
+SVG_SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    glycin-thumbnailer --input file:///tmp/a.svg --output /tmp/a.png --size 16
+    test -s a.png
+}
+
+SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    glycin-thumbnailer --input file:///tmp/a.svg --output /tmp/a.png --size 16
+    glycin-thumbnailer --input file:///tmp/a.png --output /tmp/b.png --size 16
+    test -s b.png
 }
