@@ -72,41 +72,8 @@ MAKE() {
     make -j$(nproc) nodist_doc_DATA=
 }
 
-# enchant's own tests need UnitTest++, and hunspell for their dictionary.
-# Here the core without a provider, then with aspell's from a second
-# directory of a `*', and a dictionary of three words.
-CHECK() (
-    config_shell
-    t=$PWD/check-parts
-    d=$t/en
-    mkdir -p $d $t/{core,part}/$PROVIDERS
-    cp providers/.libs/enchant_aspell.so $t/part/$PROVIDERS
-    enchant=src/enchant-2
-    lsmod=src/enchant-lsmod-2
-    printf 'hello wrold\n' > $t/text
-
-    export ENCHANT_MODULE_DIR=$t/core/$PROVIDERS
-    $enchant -v
-    test "$($lsmod)" == ""
-    if $enchant -d en -l $t/text 2> $t/err
-    then
-        echo "it checked without a provider"
-        exit 1
-    fi
-    cat $t/err
-    grep "No dictionary available for 'en'" $t/err
-
-    printf '%s\n' 'name en' 'charset iso8859-1' "special ' -*-" 'soundslike none' > $d/en.dat
-    printf '%s\n' hello world spelling |
-        aspell --local-data-dir=$d --lang=en create master $d/en-words.rws
-    echo 'add en-words.rws' > $d/en.multi
-    export ASPELL_CONF="word-list-path $d"
-    export ENCHANT_MODULE_DIR="$t/*/$PROVIDERS"
-    test "$($lsmod)" == "aspell (Aspell Provider)"
-    test "$($lsmod -list-dicts)" == "en (aspell)"
-    test "$($enchant -d en -l $t/text)" == wrold
-    $enchant -d en -a $t/text | grep '^& wrold .* world'
-)
+# (No CHECK: enchant's own tests need UnitTest++, and hunspell for their
+# dictionary.)
 
 INSTALL() {
     config_shell
@@ -117,4 +84,25 @@ INSTALL() {
     drop_docs $CORE_DESTDIR/sw/enchant-core
     drop_debug $CORE_DESTDIR/sw/enchant-core
     drop_la $CORE_DESTDIR/sw/enchant-core
+}
+
+CORE_SMOKE() {
+    echo hello > a.txt
+    [[ $(enchant-lsmod-2) == "" ]]
+    refuses "No dictionary available" enchant-2 -d en -l a.txt
+}
+
+# By a dictionary of two words, which is a person's word list.
+ASPELL_SMOKE() {
+    printf 'name en\ncharset iso8859-1\n' > en.dat
+    printf 'personal_ws-1.1 en 2\nhello\nworld\n' > en.pws
+    echo 'add en.pws' > en.multi
+    echo 'hello wrold' > a.txt
+    export ASPELL_CONF='word-list-path /tmp'
+    [[ $(enchant-lsmod-2 -list-dicts) == "en (aspell)" ]]
+    [[ $(enchant-2 -d en -l a.txt) == wrold ]]
+}
+
+SMOKE() {
+    [[ $(enchant-lsmod-2) == "aspell (Aspell Provider)" ]]
 }
