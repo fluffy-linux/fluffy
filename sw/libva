@@ -10,28 +10,57 @@ ARCHIVES=(
     710eb465c6277ee2cac3e6948767b01eebe7e77a https://github.com/fluffy-linux/libva.git#refs/heads/fluffy/$VERSION
 )
 
+# libva itself is empty: libva.so, which needs nothing, and a library for each
+# way to a display.
 NEEDS=(
+    libva-core
+    libva-drm
+    libva-wayland
+    libva-x11
+)
+
+PARTS=(core drm wayland x11)
+CORE_NEEDS=(glibc)
+DRM_NEEDS=(
     glibc
     libdrm
+    libva-core
+)
+WAYLAND_NEEDS=(
+    glibc
+    libdrm
+    libva-core
+    wayland-core
+)
+X11_NEEDS=(
+    glibc
+    libdrm
+    libva-core
     libx11
     libxcb
     libxext
     libxfixes
-    wayland
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     gcc
+    glibc
+    libdrm
     libgcc
+    libx11
+    libxcb
+    libxext
+    libxfixes
     linux-headers
     meson
     ninja
     pkgconf
     python
+    wayland-core
+    wayland-scanner
     xorgproto
 )
 
@@ -42,16 +71,52 @@ source drop.common
 MAKE() {
     config_shell
     meson setup build.meson \
-        --prefix=/sw/libva \
+        --prefix=/sw/libva-core \
         --sysconfdir=/etc \
         --buildtype=release \
         -D driverdir=/sw/mesa/lib/dri
     ninja -C build.meson
 }
 
+# It has no tests.  libva.so alone: no display is none of its displays.
+CHECK() {
+    config_shell
+    cat > check.c <<'EOF'
+#include <assert.h>
+#include <string.h>
+#include <va/va.h>
+
+int main(void)
+{
+    int major, minor;
+
+    assert(strcmp(vaErrorStr(VA_STATUS_SUCCESS), "success (no error)") == 0);
+    assert(!vaDisplayIsValid(0));
+    assert(vaInitialize(0, &major, &minor) == VA_STATUS_ERROR_INVALID_DISPLAY);
+    return 0;
+}
+EOF
+    gcc -I. -Ibuild.meson -o check check.c -Lbuild.meson/va -lva
+    LD_LIBRARY_PATH=build.meson/va ./check
+}
+
 INSTALL() {
     config_shell
-    ninja -C build.meson install
-    drop_docs $DESTDIR/sw/libva
-    drop_debug $DESTDIR/sw/libva
+    local core=$CORE_DESTDIR/sw/libva-core part dir
+    DESTDIR=$CORE_DESTDIR ninja -C build.meson install
+    for part in drm wayland x11
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/libva-$part
+        mkdir -p $dir/{include/va,lib/pkgconfig}
+        mv $core/include/va/va_$part.h $dir/include/va
+        mv $core/lib/libva-$part.* $dir/lib
+        mv $core/lib/pkgconfig/libva-$part.pc $dir/lib/pkgconfig
+        sed -i "s|^prefix=.*|prefix=/sw/libva-$part|" $dir/lib/pkgconfig/libva-$part.pc
+        drop_debug $dir
+    done
+    mv $core/include/va/va_backend_wayland.h $WAYLAND_DESTDIR/sw/libva-wayland/include/va
+    mv $core/include/va/va_dri{2,3,common}.h $X11_DESTDIR/sw/libva-x11/include/va
+    drop_docs $core
+    drop_debug $core
 }
