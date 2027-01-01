@@ -7,20 +7,25 @@ VERSION=2.14.3
 # (upstream's tag and the generated files a release tarball has): swbuild
 # fetches the pinned commit.
 ARCHIVES=(
-    aef6dc02ca3a0b76a2751a109b050269ad367e7f https://github.com/fluffy-linux/freetype.git#refs/heads/fluffy/VER-${VERSION//./-}-wasm64
+    f53d3900aa1467903ec29863eb0a6a694a87bfb2 https://github.com/fluffy-linux/freetype.git#refs/heads/fluffy/VER-${VERSION//./-}-parts
 )
 
-# Not harfbuzz, which NEEDS freetype: freetype's automatic hinting uses the
-# HarfBuzz a program has loaded, or else one that is installed (dlopen), and
-# does without where there is none.
+# freetype itself is empty: the library, and what it opens when a font needs
+# it.  Not harfbuzz, which NEEDS freetype-core: the automatic hinting uses
+# the HarfBuzz a program has loaded, or else one that is installed, and does
+# without where there is none.
 NEEDS=(
-    glibc
-    libpng
+    freetype-core
+    # glyphs that are PNG images: colour emoji
+    libpng-core
+    # compressed fonts: X11's .pcf.gz, and WOFF
     zlib
 )
 
+PARTS=(core)
+CORE_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -28,12 +33,15 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
+    libpng-core
     linux-headers
     make
     pkgconf
     sed
+    zlib
 )
 
 source config_shell.common
@@ -46,7 +54,7 @@ MAKE() {
     # Without freetype-config, which the book switches on for its man page:
     # the script only asks pkg-config, as everything built with FreeType does.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/freetype \
+        --prefix=/sw/freetype-core \
         --disable-static \
         --with-brotli=no \
         --with-bzip2=no \
@@ -54,10 +62,24 @@ MAKE() {
     make -j$(nproc)
 }
 
+# A font with a PNG glyph and a compressed stream, with libpng and zlib and
+# with neither.
+CHECK() {
+    config_shell
+    local t=$PWD/check-late
+    mkdir -p $t/none
+    : > $t/none/libpng16.so.16
+    : > $t/none/libz.so.1
+    gcc -Iinclude tests/late.c objs/.libs/libfreetype.so -o $t/late
+    LD_LIBRARY_PATH=$PWD/objs/.libs $t/late all
+    LD_LIBRARY_PATH=$PWD/objs/.libs:$t/none $t/late none
+}
+
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/freetype
-    drop_debug $DESTDIR/sw/freetype
-    drop_la $DESTDIR/sw/freetype
+    local core=$CORE_DESTDIR/sw/freetype-core
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
 }
