@@ -3,10 +3,12 @@ source fluffy-build
 VERSION=1.47.4
 
 ARCHIVES=(
-    480b24842e3b7eb6e75f48c1171ac020d862867a https://github.com/fluffy-linux/e2fsprogs.git#refs/heads/fluffy/v$VERSION-parts
+    e3169d2609d3a9b7161b3b7c6dd683f8ab413e4b https://github.com/fluffy-linux/e2fsprogs.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-# e2fsprogs itself is empty: all the parts but the translations.
+# e2fsprogs itself is empty: the parts but the translations and scrub, and
+# readline, with which libss edits the commands typed when it is there (its
+# .note.dlopen).
 #   compile-et   compile_et and mk_cmds, scripts that make C of a table of
 #                error messages, and of one of commands
 #   core         the programs that make, check and change file systems, and
@@ -14,12 +16,12 @@ ARCHIVES=(
 #   debugfs      debugfs, and libss, which reads its commands: one that begins
 #                with ! is the shell's, and long output goes to a pager
 #   scrub        e2scrub, scripts that check a file system in use, through
-#                LVM (not packaged)
+#                LVM: installed for itself, as few have both
 NEEDS=(
     e2fsprogs-compile-et
     e2fsprogs-core
     e2fsprogs-debugfs
-    e2fsprogs-scrub
+    readline
 )
 
 # lang: the translations but English, build-only, which sw/lang sorts by
@@ -55,7 +57,9 @@ SCRUB_NEEDS=(
     e2fsprogs-core
     gawk
     grep
+    lvm2-lvm
     sed
+    udev-daemon
     util-linux-core
     util-linux-udev
 )
@@ -160,4 +164,37 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
     drop_debug $debugfs
+}
+
+CORE_SMOKE() {
+    printf '%4194304s' '' > disk
+    mke2fs -q -c -F -L here disk
+    e2fsck -f -n disk
+    [[ $(e2label disk) == here ]]
+}
+
+DEBUGFS_SMOKE() {
+    mke2fs -q -F disk 4M
+    [[ $(debugfs disk <<< ls) == *lost+found* ]]
+    [[ $(debugfs -R '!echo $((6 * 7))') == *42* ]]
+}
+
+COMPILE_ET_SMOKE() {
+    printf '%s\n' 'error_table smk' 'ec SMK_ONE, "one"' end > smk.et
+    compile_et smk.et
+    [[ $(< smk.c) == *'"one"'* ]]
+}
+
+# (What it does it does for root alone: so what it runs is looked for.)
+SCRUB_SMOKE() {
+    refuses 'must be run as root' e2scrub_all
+    type dumpe2fs e2fsck lsblk lvcreate lvremove lvs udevadm
+}
+
+SMOKE() {
+    printf '%s\n' 'error_table smk' 'ec SMK_ONE, "one"' end > smk.et
+    compile_et smk.et
+    mke2fs -q -F disk 4M
+    [[ $(debugfs disk <<< ls) == *lost+found* ]]
+    loads /sw/*/lib/libreadline.so.8
 }
