@@ -1,5 +1,42 @@
-# What tools/needs-check finds and is meant to be so: PKG KIND WHAT, then why.
-# WHAT is the package not named, or the symbol; * is all of that KIND.
-ctypes-sh SYMBOL * a plugin of bash, which has them (enable -f), though in lib
+# What tools/needs-check finds and is meant to be so, a line each:
+#
+#   PKG KIND PATTERN REASON...
+#
+# PKG and PATTERN may have *, ? and [...] in them (gettext*: its parts too).
+# PATTERN is for what is said to be used (a library, an interpreter, a
+# program's path, a symbol), the package it is of, or the file that uses it
+# (relative to /sw/PKG).
+
+# Static programs have glibc's execvp, which gives a script without a #! line
+# to this shell; none of them runs such scripts.
+ccache MISSING /sw/bash/bin/sh only glibc's execvp has it
+nitro MISSING /sw/bash/bin/sh only glibc's execvp has it
+sccache MISSING /sw/bash/bin/sh only glibc's execvp has it
+swmount MISSING /sw/bash/bin/sh only glibc's execvp has it
+
+swmount MISSING nitro it execs the world's only as PID 1; a build's sandbox, which it mounts too, has none
+xrdb MISSING gcc used if it is installed, and resources are read as they are if not (see its recipe)
+node ABSENT libexec/node bin/node starts it with /sw/glibc's loader
+journald ABSENT /sw/journald/bin/systemd-* for encrypted disks, which Fluffy's doesn't build
+udev* ABSENT /sw/udev*/bin/systemd-tty-ask-password-agent for encrypted disks, which Fluffy's doesn't build
+
+# Symbols from who loads or links the library
+binutils SYMBOL __collector_util_funcs gprofng preloads libgp-collector.so, which has it, beside libgp-heap.so
 flex SYMBOL yylex libfl's main calls the scanner of the program that links it
-glibc SYMBOL * libthread_db takes ps_* from the debugger that loads it
+glibc SYMBOL ps_* libthread_db takes them from the debugger that loads it
+
+# Scripts that are given to their interpreter by name
+dejagnu ABSENT share/dejagnu/libexec/config.guess runtest gives it to its own shell
+gettext* ABSENT libexec/gettext/* msginit gives them to bash
+gettext* ABSENT share/gettext/projects/* msginit gives them to bash
+vulkan-headers ABSENT share/vulkan/registry/* builds give them to python, or import them
+
+# Samples, tests and sources, which nothing here runs
+cmake ABSENT share/cmake-*/Modules/* for other systems and for what cpack makes
+gettext* ABSENT share/gettext/po/fetch-po copied into a project by gettextize
+git ABSENT share/git-core/templates/hooks/*.sample a sample
+icu ABSENT share/icu/* for the builds of other programs
+python* ABSENT lib/python3.*/* modules and tests, run as python3 -m
+rust ABSENT lib/rustlib/src/* the standard library's sources
+vim ABSENT share/vim/vim*/* tools to try by hand, each in a language of its own
+vim MISSING share/vim/vim*/tools/* tools to try by hand, each in a language of its own

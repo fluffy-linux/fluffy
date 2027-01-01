@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""needs-check-test: tools/needs-check over worlds of a few made-up packages,
+each with one kind of fault, or what looks like one and isn't.  It must say
+exactly what is expected, and end with the status expected.
+
+Usage: tools/needs-check-test [CASE...]
+
+Unprivileged, a few seconds.  Needs cc, mkfs.erofs and fsck.erofs.
+"""
+import atexit, hashlib, os, shutil, subprocess, sys, tempfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+TOP = tempfile.mkdtemp(prefix="needs-check-test.")
+atexit.register(shutil.rmtree, TOP)
+VERSIONS = {"V1": "V1 { bar; };", "V2": "V1 { bar; }; V2 { baz; };"}
+
+
+class C:
+    """An ELF file made from C: a library with a soname, or a program."""
+    def __init__(self, text, *libs, soname=None, flags=()):
+        self.text, self.libs, self.soname, self.flags = text, libs, soname, flags
+
+    def make(self, sw, out):
+        kind = ["-shared", "-Wl,-soname," + self.soname] if self.soname else ["-pie", "-Wl,-e,main,--dynamic-linker,/sw/libc/lib/ld.so"]
+        with open(TOP + "/a.c", "w") as f:
+            f.write(self.text)
+        subprocess.run(["cc", "-w", "-fPIC", "-nostdlib", "-Wl,--allow-shlib-undefined,--no-as-needed", *kind,
+                        "-o", out, TOP + "/a.c", *[f"{sw}/{l}" for l in self.libs], *self.flags], check=True)
+
+
+def lib(name, text="int f() { return 1; }", *libs, flags=()):
+    return C(text, *libs, soname=name, flags=flags)
+
+def versions(v):
+    path = f"{TOP}/{v}.map"
+    with open(path, "w") as f:
+        f.write(VERSIONS[v])
+    return [f"-Wl,--version-script={path}"]
+
+class Link(str): pass # a link to this
+class Data(str): pass # a file without execute permission; any other text or bytes has it
+
+
+def write(sw, packages):
+    for p, files in packages.items():
+        for q, x in files.items():
+            out = f"{sw}/{p}/{q}"
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            if isinstance(x, C):
+                x.make(sw, out)
+            elif isinstance(x, Link):
+                os.symlink(x, out)
+            else:
+                with open(out, "wb") as f:
+                    f.write(x if isinstance(x, bytes) else x.encode())
+                os.chmod(out, 0o644 if isinstance(x, Data) else 0o755)
+
+
+def world(d, packages, needs):
+    """DIR/fstab and the packages' images beside it."""
+    os.makedirs(d)
+    write(d + "/sw", packages)
+    with open(d + "/fstab", "w") as f:
+        for p in {**packages, **needs}:
+            os.makedirs(f"{d}/sw/{p}", exist_ok=True)
+            subprocess.run(["mkfs.erofs", "--quiet", "-T0", d + "/image", f"{d}/sw/{p}"], check=True, capture_output=True)
+            with open(d + "/image", "rb") as i:
+                name = f"{p}-1.{hashlib.sha256(i.read()).hexdigest()}.erofs"
+            os.rename(d + "/image", f"{d}/{name}")
+            f.write(f'/var/sw/{name} /sw/{p} erofs X-fluffy.needs="{",".join(needs.get(p, []))}",X-fluffy.size=1 0 0\n')
+
+
+bad = []
+def case(name, packages, needs, expected, status=None, known="", args=(), change=None):
+    """needs-check of the world must print EXPECTED's lines, sorted, and end
+    with STATUS: 1 if it is to find something, else 0."""
+    if sys.argv[1:] and name not in sys.argv[1:]:
+        return
+    d = f"{TOP}/{name}"
+    world(d, packages, needs)
+    if change:
+        change(d)
+    shutil.copy(HERE + "/needs-check", d)
+    with open(d + "/needs-check.known", "w") as f:
+        f.write(known)
+    r = subprocess.run([sys.executable, "-I", d + "/needs-check", "--cache", d + "/cache", *args, d + "/fstab"], capture_output=True, text=True)
+    got = sorted(" ".join(l.split()) for l in r.stdout.splitlines())
+    if status is None:
+        status = 1 if expected else 0
+    if got == sorted(expected) and r.returncode == status:
+        print(f"{name}: as expected")
+    else:
+        bad.append(name)
+        print(f"{name}: NOT AS EXPECTED: status {r.returncode}, not {status}")
+        print("".join(f"  only said:     {l}\n" for l in got if l not in expected) + "".join(f"  only expected: {l}\n" for l in expected if l not in got) + r.stderr)
+
+
+LIBC = {"lib/ld.so": lib("ld.so", "int ld() { return 0; }")}
+BASH = {"bin/bash": "x", "bin/sh": Link("bash")}
+FOO = {"lib/libfoo.so.1": lib("libfoo.so.1", "int foo() { return 1; }")}
+USES_FOO = C("int foo(); int main() { return foo(); }", "foo/lib/libfoo.so.1")
+
+# Everything there and named, by a library's own link, and through a linked
+# directory; text that only looks like a #! line; a file that is no program.
+case("fine", {"libc": LIBC, "foo": FOO, "bash": BASH, "sed": {"programs/sed": "x", "bin": Link("programs")},
+              "app": {"bin/app": USES_FOO, "bin/script": "#! /sw/bash/bin/sh -e\n/sw/sed/bin/sed p\n", "src/a.rs": "#![feature(x)]\n",
+                      "share/sample": Data("#!/bin/sh\n/sw/gone/bin/x\n")}},
+     {"foo": ["libc"], "app": ["bash", "foo", "libc", "sed"]}, [])
+
+# What moving files from x to x-core leaves behind.
+case("absent", {"libc": {"share/x": "x"}, "python": {"bin/python3.14": "x"}, "x": {}, "x-core": {"bin/x": "x"},
+                "app": {"bin/script": "#!/sw/python/bin/python3\n", "bin/app": C("int main() { return 0; }"), "bin/old": "#!/bin/sh\n",
+                        "bin/runs": C('const char *p = "/sw/x/bin/x"; int main() { return 0; }'), "bin/link": Link("/sw/x/bin/x")}},
+     {"app": ["libc", "python", "x", "x-cor"]},
+     ["ABSENT app: /bin/sh, /sw/libc/lib/ld.so, /sw/python/bin/python3, /sw/x/bin/x and 1 more for bin/app and 4 more"])
+
+# Each way to use a package.  Rust's strings have no end, and run together.
+LIBC_SYSTEM = {**LIBC, "lib/libc.so": lib("libc.so", "int system() { return 0; }")}
+case("named", {"libc": LIBC_SYSTEM, "foo": FOO, "bash": BASH, "true": {"bin/true": "x"}, "via": {},
+               "elf": {"bin/elf": USES_FOO}, "path": {"lib/libpath.so": lib("libpath.so", 'const char *p = "/sw/true/bin/truebwrap";')},
+               "script": {"bin/script": "#!/sw/bash/bin/sh\n"}, "link": {"bin/link": Link("/sw/true/bin/true")},
+               "shell": {"bin/shell": C("int system(); int main() { return system(0); }", "libc/lib/libc.so")}},
+     {"via": ["foo", "true"], "elf": ["libc", "via"], "link": ["via"], "shell": ["libc"]},
+     ["UNNAMED elf: foo (libfoo.so.1) for bin/elf", "MISSING path: true (/sw/true/bin/true) for lib/libpath.so",
+      "MISSING script: bash (/sw/bash/bin/sh) for bin/script", "UNNAMED link: true (/sw/true/bin/true) for bin/link",
+      "MISSING shell: bash (system()) for bin/shell"])
+
+# A plugin takes what it lacks from a program of its package or its NEEDS,
+# in lib/ or deeper; what only another library has, it must link to.
+PLUGIN = lib("plugin.so", "int host(); int f() { return host(); }")
+HOST = C("int host() { return 1; } int main() { return 0; }", flags=["-rdynamic"])
+case("plugin", {"libc": LIBC, "foo": FOO, "app": {"bin/app": HOST, "lib/app/a.so": PLUGIN}, "deep": {"lib/app/b.so": PLUGIN}, "flat": {"lib/libc.so": PLUGIN},
+                "via": {}, "late": {"lib/app/c.so": PLUGIN}, "forgot": {"lib/app/d.so": lib("d.so", "int foo(); int f() { return foo(); }")}},
+     {"app": ["libc"], "deep": ["app"], "flat": ["app"], "via": ["app"], "late": ["via"], "forgot": ["app", "foo"]},
+     ["UNNAMED late: app (host) for lib/app/c.so", "SYMBOL forgot: foo for lib/app/d.so"])
+
+# A library that lost a function, and one that lost a version: the loader
+# refuses that even if only a weak symbol wants it.
+def lose(d):
+    shutil.rmtree(d)
+    world(d, {"libc": LIBC, "foo": {"lib/libfoo.so.1": lib("libfoo.so.1", "int bar() { return 1; }", flags=versions("V1"))}, "app": dict(built)}, {"app": ["foo", "libc"]})
+built = {}
+NEW = lib("libfoo.so.1", "int bar() { return 1; } int baz() { return 2; }", flags=versions("V2"))
+with tempfile.TemporaryDirectory(dir=TOP) as t:
+    write(t, {"foo": {"lib/libfoo.so.1": NEW}})
+    write(t, {"app": {"bin/weak": C("__attribute__((weak)) int baz(); int main() { return baz ? baz() : 0; }", "foo/lib/libfoo.so.1"),
+                      "bin/strong": C("int bar(), baz(); int main() { return bar() + baz(); }", "foo/lib/libfoo.so.1")}})
+    for q in "bin/weak", "bin/strong":
+        with open(f"{t}/app/{q}", "rb") as f:
+            built[q] = f.read()
+case("symbol", {"libc": LIBC}, {}, ["SYMBOL app: V2 of libfoo.so.1, baz@V2 for bin/strong and 1 more"], change=lose)
+
+# Where the loader looks: not below lib/, unless told by RUNPATH (which may
+# say /sw/*/); but a plugin's own library was loaded by its program.
+PRIVATE = lib("libprivate.so", "int private() { return 1; }")
+WANTS = "int private(); int main() { return private(); }"
+case("search", {"libc": LIBC, "app": {"lib/app/libprivate.so": PRIVATE, "bin/lost": C(WANTS, "app/lib/app/libprivate.so"),
+                                      "bin/origin": C(WANTS, "app/lib/app/libprivate.so", flags=["-Wl,-rpath,$ORIGIN/../lib/app"]),
+                                      "bin/any": C(WANTS, "app/lib/app/libprivate.so", flags=["-Wl,-rpath,/sw/*/lib/app"]),
+                                      "lib/app/plugin.so": lib("plugin.so", "int private(); int f() { return private(); }", "app/lib/app/libprivate.so")}},
+     {"app": ["libc"]}, ["ABSENT app: libprivate.so for bin/lost"])
+
+# Two packages' libraries of one name; but a link to another's file is that
+# file, and who links to it there NEEDs only that package.
+case("twice", {"libc": LIBC, "foo": FOO, "aaa": {"lib/libfoo.so.1": lib("libfoo.so.1")}, "app": {"bin/app": USES_FOO}}, {"app": ["foo", "libc"]},
+     ["TWICE aaa: libfoo.so.1 for lib/libfoo.so.1", "TWICE foo: libfoo.so.1 for lib/libfoo.so.1", "MISSING app: aaa (libfoo.so.1) for bin/app", "SYMBOL app: foo for bin/app"])
+case("linked", {"libc": LIBC, "foo": FOO, "all": {"lib/libfoo.so.1": Link("/sw/foo/lib/libfoo.so.1")}, "app": {"bin/app": USES_FOO}},
+     {"app": ["foo", "libc"], "all": ["foo"]}, [])
+
+# A #! line's wildcard must mean one program; env's operand is a wildcard.
+case("wildcard", {"coreutils": {"bin/env": "x"}, "python": {"bin/python3": "x"}, "awk1": {"bin/awk": "x"}, "awk2": {"bin/awk": "x"},
+                  "app": {"bin/one": "#!/sw/*/bin/python3\n", "bin/two": "#!/sw/*/bin/awk\n", "bin/none": "#!/sw/*/bin/perl\n"},
+                  "env": {"bin/env-python": "#!/sw/coreutils/bin/env -S A=b python3 -I\n"}},
+     {"env": ["coreutils"]},
+     ["MISSING app: python (/sw/*/bin/python3) for bin/one", "TWICE app: /sw/*/bin/awk for bin/two", "ABSENT app: /sw/*/bin/perl for bin/none",
+      "MISSING env: python (/sw/*/bin/python3) for bin/env-python"])
+
+# What can't be read is never passed over.
+case("broken", {"libc": LIBC, "app": {"share/cut.elf": b"\x7fELF\2\1\1" + bytes(9) + b"\3\0>\0\1\0\0\0" + bytes(4),
+                                      "bin/bare": C("int main() { return 0; }", flags=["-Wl,-z,nosectionheader"])}}, {"app": ["libc"]},
+     ["BROKEN app: no section headers, unpack_from requires a buffer of at least 48 bytes for unpacking 16 bytes at offset 32 (actual buffer size is 28) for bin/bare and 1 more"])
+
+# Libraries opened late, by the package's own note.
+def note(priority, name):
+    json = '[{"soname":["%s"],"priority":"%s"}]' % (name, priority)
+    return lib("libapp.so", '__asm__(".pushsection .note.dlopen,\\"a\\",@note\\n.balign 4\\n.long 4,2f-1f,0x407c0c0a\\n.asciz \\"FDO\\"\\n'
+               + '1: .asciz \\"%s\\"\\n2: .balign 4\\n.popsection");' % json.replace('"', '\\\\\\"'))
+case("late", {"foo": FOO, "required": {"lib/app/a.so": note("required", "libfoo.so.1")}, "perhaps": {"lib/app/a.so": note("suggested", "libfoo.so.1")},
+              "gone": {"lib/app/a.so": note("recommended", "libgone.so.9")}}, {},
+     ["MISSING required: foo (libfoo.so.1) for lib/app/a.so", "ABSENT gone: libgone.so.9 for lib/app/a.so"])
+
+# A program of the WebAssembly world carries its ELF file in a section.
+def wrap(d):
+    def leb(n):
+        return bytes([n & 127 | 128]) + leb(n >> 7) if n > 127 else bytes([n])
+    shutil.rmtree(d)
+    with tempfile.TemporaryDirectory(dir=TOP) as t:
+        write(t, {"foo": FOO, "app": {"bin/app": USES_FOO}})
+        with open(t + "/app/bin/app", "rb") as f:
+            body = b"\x09linux.elf" + f.read()
+    world(d, {"libc": LIBC, "foo": FOO, "app": {"bin/app": b"\0asm\1\0\0\0\0" + leb(len(body)) + body}}, {"app": ["libc"]})
+case("wasm", {"libc": LIBC}, {}, ["MISSING app: foo (libfoo.so.1) for bin/app"], change=wrap)
+
+# NEEDS that nothing uses are said only if asked for, and never fail.
+UNUSED = {"libc": LIBC, "foo": FOO, "data": {"share/x": "x"}, "config": {"etc/x": "x"}, "app": {"bin/app": C("int main() { return 0; }"), "etc/app": Data("/sw/config/etc/x")}}
+case("unused", UNUSED, {"app": ["config", "data", "foo", "libc"]}, [])
+case("unused-v", UNUSED, {"app": ["config", "data", "foo", "libc"]}, ["unused app: data foo"], status=0, args=["-v"])
+
+# needs-check.known: by package, interpreter, symbol or file; a line that
+# nothing matches is said; one without a reason is refused.
+SAMPLES = {"app": {"share/samples/a": "#!/usr/bin/env perl\n", "share/samples/b": "#!/bin/csh\n", "bin/c": "#!/bin/csh\n"}}
+case("known", SAMPLES, {}, ["ABSENT app: /bin/csh for bin/c", "known app MISSING perl: isn't so any more, its line in needs-check.known can go"],
+     known="# why\n\na* ABSENT share/samples/* samples\napp MISSING perl for its tools\nother ABSENT x another world's\n")
+case("no-reason", SAMPLES, {}, [], status=2, known="app ABSENT /bin/csh\n")
+
+# Nothing is said of a world that can't be read whole; nor is an empty one fine.
+def drop(d):
+    for n in os.listdir(d):
+        if n.startswith("foo-"):
+            os.unlink(d + "/" + n)
+case("unread", {"libc": LIBC, "foo": FOO, "app": {"bin/app": USES_FOO}}, {}, [], status=2, change=drop, args=["--only", "app"])
+case("empty", {}, {}, [], status=2)
+
+if bad:
+    sys.exit("needs-check-test: not as expected: " + " ".join(bad))

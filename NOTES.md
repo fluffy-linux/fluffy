@@ -950,6 +950,7 @@ The issue: Unkernel's `HttpBase` keeps every piece of the root disk that it has 
 A failed build costs an hour or a night; these take minutes. Each of them would have caught a failure we had.
 
 - **Any recipe or swbuild:** `swbuild plan` for x86_64 and wasm64, cross and native, light and full. A pinned fork commit must be on its branch's tip when main moves.
+- **A package built anew:** `tools/needs-check --fetch WORLD work/sw/fstab` (WORLD: main's fstab): every library, interpreter and program that its files use is there, and in its own NEEDS. It can't see what runs by name through PATH, nor Python's and Perl's imports (`--help`). What is meant to be so goes into `tools/needs-check.known`, with the reason. After a change of the tool itself, `tools/needs-check-test`.
 - **swctl or libfluffy:** `./registry-test.sh` (five minutes, most of it waiting out retries).
 - **swctl, swmount, nitro or `install-test.sh`:** `sudo ./install-test.sh --out DIR --from commit-<main's>.x86_64 commit-<a build's>.x86_64`, in a virtual machine, three minutes. A build's worlds are in the registry by its commit even if it fails later.
 - **Unkernel, its SDK, the seed:** `ci/unkernel-boot.mjs`, with one processor and with two.

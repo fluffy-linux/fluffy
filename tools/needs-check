@@ -1,60 +1,69 @@
 #!/usr/bin/env python3
-"""needs-check: whether what a world's files link to is there, and named.
+"""needs-check: whether what a world's files use is there, and named.
 
 Usage: tools/needs-check [--images DIR]... [--cache DIR] [--fetch] [-v]
                          [--only PKG[,PKG...]] FSTAB...
 
 FSTABs are worlds, or a checkout's work/sw/fstab: a later one's line of a
-mount point replaces an earlier one's, so a world can be checked with a few
-packages built anew.  For each package (or each of --only's), by its image's
-files alone:
+package replaces an earlier one's, so a world can be checked with a few
+packages built anew.  Errors, in each package (or each of --only's):
 
-  ABSENT   a library (DT_NEEDED), loader or #! interpreter that no package
-           of the world has
-  MISSING  one that a package has which this one doesn't NEED, not even
-           through another: it doesn't run when installed alone
-  UNNAMED  one it gets only through another package's NEEDS: an error too (the
-           user, 2026-12-31), since it is gone the day that one drops it
-  SYMBOL   a function or variable that the library it is wanted from doesn't
-           define, by name and version
-  SHELL    calls of system(), popen() or wordexp(), which run bash, by a
-           package that doesn't NEED bash itself
-  TWICE    a library's name that two packages have
-  unused   a NEED that no file links to, names in its #! line or has a path of:
-           opened late, data, or a mistake; worth a look, no error
-  path     (-v) a file has a path of another package in it, /sw/NAME/...,
-           which this one doesn't name: perhaps a program that it runs
+  ABSENT   it uses what the world doesn't have: a package it NEEDs, a
+           library, a program's loader, the interpreter of a #! line, the
+           program of a path
+  MISSING  it uses a package that it doesn't NEED, not even through another:
+           installed alone, it doesn't work
+  UNNAMED  it uses a package that it NEEDs only through another, and loses
+           the day that one drops it
+  SYMBOL   a function, variable or version that it wants isn't defined by
+           what it links to
+  TWICE    a library's name in lib/ that another package has too, or a #!
+           line's /sw/*/bin/NAME that several have
+  BROKEN   a program or library that can't be read
 
-What is meant to be so is in tools/needs-check.known, a line each: PKG KIND
-WHAT, and why; it isn't said, and a line that nothing matches is.
+To use a package is to link to its library, to have its program as loader or
+in a #! line, to call system(), popen() or wordexp() (bash runs them), to
+have the path of one of its programs, /sw/PKG/bin/NAME, in a program, a
+library or an executable script, to have a link to a file of it, or to take
+symbols from its programs, as a plugin does.
 
-Status 1 if it found any of the first five.  What it can't see: libraries
-opened by name when the program runs (but those a .note.dlopen names are
-listed with -v), programs run by name, data.
+With -v also, no error:
 
-An image's facts are kept in --cache by the image's file name (its sha256),
-so a second run reads only new images.  With --fetch, images in no --images
-directory come from the registry, and are deleted once read.  Needs
-fsck.erofs (erofs-utils).
+  unused   a NEED that no file uses and no file has a path of (/sw/PKG/...):
+           data, something found by name, or a mistake; worth investigating
+
+What is meant to be so is listed in needs-check.known, beside this file.
+
+What it can't see: programs run by name through PATH, by a path outside
+bin/ (libexec/), or by one put together while running; libraries opened by
+name, but those in a .note.dlopen; Python's and Perl's imports; the
+interpreters and paths of scripts without execute permission; paths outside
+/sw that programs have in them (/bin/sh); what .pc files, CMake's and the
+like name, which is a matter of building; whether a library is for the right
+machine.  A plugin's symbol counts as found if any program of its package or
+of its NEEDS has it, its libraries' included: which one loads the plugin, no
+file says.
+
+An image's facts are kept in --cache under the image's file name (its
+sha256), so a second run reads only new images.  Images are looked for beside
+each FSTAB and in each --images; with --fetch, others come from the registry
+and are deleted once read.  Needs fsck.erofs (erofs-utils).
+
+Status 1 if it found an error, 2 if it couldn't check.
 """
-import argparse, collections, concurrent.futures, gzip, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, urllib.request
+import argparse, collections, concurrent.futures, fnmatch, functools, gzip, hashlib, json, os, re, struct, subprocess, sys, tempfile, urllib.request
 
-FACTS = 4 # the facts' format
+FACTS = 5 # the facts' format
 REGISTRY = "https://ghcr.io/v2/fluffy-linux/sw/"
-SHELL = {"system", "popen", "wordexp"}
+TOKEN = "https://ghcr.io/token?scope=repository:fluffy-linux/sw:pull"
 
 
-def world(fstabs):
-    """{package: (image's file name, [NEEDS])}"""
-    w = {}
-    for f in fstabs:
-        for line in open(f):
-            m = re.match(r"/var/sw/(\S+) /sw/(\S+) erofs (\S+)", line)
-            if m:
-                n = re.search(r'X-fluffy\.needs=(?:"([^"]*)"|([^,\s]*))', m[3])
-                w[m[2]] = (m[1], [x for x in ((n[1] or n[2] or "") if n else "").split(",") if x])
-    return w
+def die(text):
+    print(f"needs-check: {text}", file=sys.stderr)
+    sys.exit(2)
 
+
+# What the files of an image say
 
 def wasm_elf(d):
     """The ELF file that a program of the WebAssembly world carries."""
@@ -90,7 +99,13 @@ def elf(d):
         return None
     phoff, shoff = struct.unpack_from("<QQ", d, 32)
     phsize, phnum, shsize, shnum = struct.unpack_from("<HHHH", d, 54)
-    f = {"needed": [], "soname": None, "run": None, "interp": None, "und": [], "defs": {}, "late": []}
+    if not shnum:
+        raise ValueError("no section headers")
+    # needed: libraries; run: its RUNPATH; und: [symbol, version, the library
+    # it is wanted from, weak]; defs: {symbol: [versions]}; gives: the
+    # versions it defines; wants: [library, version]; late: [priority,
+    # [libraries, any of which will do]], of the UAPI group's .note.dlopen
+    f = {"needed": [], "soname": None, "run": "", "interp": None, "und": [], "defs": {}, "gives": [], "wants": [], "late": []}
     for i in range(phnum):
         t, _, off, _, _, size = struct.unpack_from("<IIQQQQ", d, phoff + i * phsize)
         if t == 3:
@@ -100,7 +115,7 @@ def elf(d):
         a = secs[sec][4] + off
         return d[a:d.index(b"\0", a)].decode(errors="replace")
     vers, versym = {}, None
-    for name, typ, _, _, off, size, link, info, _, _ in secs:
+    for _, typ, _, _, off, size, link, info, _, _ in secs:
         if typ == 6: # the dynamic section
             for tag, val in struct.iter_unpack("<QQ", d[off:off + size - size % 16]):
                 if tag == 0:
@@ -119,27 +134,36 @@ def elf(d):
                 _, cnt, lib, aux, nxt = struct.unpack_from("<HHIII", d, a)
                 b = a + aux
                 for _ in range(cnt):
-                    _, _, other, nm, an = struct.unpack_from("<IHHII", d, b)
+                    _, flags, other, nm, an = struct.unpack_from("<IHHII", d, b)
                     vers[other & 0x7fff] = (cstr(link, nm), cstr(link, lib))
+                    if not flags & 2: # (weak: the loader only warns)
+                        f["wants"].append((cstr(link, lib), cstr(link, nm)))
                     b += an
                 a += nxt
         elif typ == 0x6ffffffd: # versions defined
             a = off
             for _ in range(info):
                 _, _, ndx, _, _, aux, nxt = struct.unpack_from("<HHHHIII", d, a)
-                vers[ndx & 0x7fff] = (cstr(link, struct.unpack_from("<I", d, a + aux)[0]), None)
+                name = cstr(link, struct.unpack_from("<I", d, a + aux)[0])
+                vers[ndx & 0x7fff] = (name, None)
+                f["gives"].append(name)
                 a += nxt
-        elif typ == 7 and size > 16: # notes: UAPI's list of libraries opened late
-            n, desc, kind = struct.unpack_from("<III", d, off)
-            if kind == 0x407c0c0a:
-                f["late"] += re.findall(r'"([\w.+-]+\.so[\w.]*)"', d[off:off + size].decode(errors="replace"))
+        elif typ == 7: # notes
+            a = off
+            while a + 12 <= off + size:
+                n, desc, kind = struct.unpack_from("<III", d, a)
+                a += 12 + (n + 3 & ~3)
+                if kind == 0x407c0c0a:
+                    for x in json.loads(d[a:a + desc].rstrip(b"\0")):
+                        f["late"].append((x.get("priority", "recommended"), x["soname"]))
+                a += desc + 3 & ~3
     for _, typ, _, _, off, size, link, _, _, _ in secs:
         if typ == 11: # the dynamic symbols
             for i, (nm, inf, _, shndx, _, _) in enumerate(struct.iter_unpack("<IBBHQQ", d[off:off + size - size % 24])):
                 bind = inf >> 4
                 if not nm or bind == 0:
                     continue
-                v, lib = vers.get(versym[i] & 0x7fff, (None, None)) if versym and i < len(versym) else (None, None)
+                v, lib = vers.get(versym[i] & 0x7fff, (None, None)) if versym else (None, None)
                 if shndx == 0:
                     f["und"].append((cstr(link, nm), v, lib, bind == 2))
                 else:
@@ -147,258 +171,340 @@ def elf(d):
     return f
 
 
-def read_image(path):
-    """The facts of an image's files, by path in it; under "", the paths of
-    packages (/sw/NAME/...) that files have in them: {path: [files]}."""
-    out, paths = {}, collections.defaultdict(list)
-    d = tempfile.mkdtemp(dir=opt.cache)
-    try:
-        r = subprocess.run(["fsck.erofs", "--extract=" + d + "/x", "--no-preserve", path], capture_output=True, text=True)
+def read_image(path, scratch):
+    """The facts of an image, by file name in it (bin/sh):
+    elf       {file: elf()'s}, and broken {file: why there are none}
+    scripts   {file: its #! line}, of those with execute permission
+    links     {link: where to}
+    programs  the files with execute permission
+    runs      {/sw/PKG/bin/NAME: [the ELF files and scripts that have it]}
+    mentions  the packages PKG of which any file has a path /sw/PKG/..."""
+    out = {"elf": {}, "broken": {}, "scripts": {}, "links": {}, "programs": []}
+    runs, mentions = collections.defaultdict(list), set()
+    with tempfile.TemporaryDirectory(dir=scratch) as d:
+        top = d + "/x/"
+        r = subprocess.run(["fsck.erofs", "--extract=" + top, "--no-preserve", path], capture_output=True, text=True)
         if r.returncode:
-            sys.exit(f"needs-check: {path}: {r.stderr.strip()[-300:]}")
-        for a, _, fs in os.walk(d + "/x"):
-            for n in fs:
-                p = a + "/" + n
-                q = p[len(d) + 3:]
+            die(f"{path}: {r.stderr.strip()[-300:]}")
+        for a, dirs, names in os.walk(top):
+            for p in [a + "/" + n for n in names] + [a + "/" + n for n in dirs if os.path.islink(a + "/" + n)]:
+                q = os.path.relpath(p, top)
                 if os.path.islink(p):
-                    if ".so" in n:
-                        out[q] = {"link": os.readlink(p)}
+                    out["links"][q] = os.readlink(p)
                     continue
                 with open(p, "rb") as f:
                     whole = f.read()
-                for x in set(re.findall(rb"/sw/[a-z0-9][\w.+-]*/[\w./+-]*", whole)):
-                    paths[x.decode()].append(q)
-                with open(p, "rb") as f:
-                    head = f.read(4)
-                    if head in (b"\x7fELF", b"\0asm"):
-                        e = elf(head + f.read())
-                        if e:
-                            out[q] = e
-                    elif head[:2] == b"#!" and os.access(p, os.X_OK):
-                        line = (head + f.read(250)).split(b"\n")[0].decode(errors="replace")
-                        out[q] = {"script": line[2:].strip()}
-    finally:
-        shutil.rmtree(d)
-    out[""] = {"paths": {x: sorted(f) for x, f in paths.items()}}
-    return out
-
-
-def facts(image):
-    c = f"{opt.cache}/{image}.{FACTS}.json.gz"
-    if os.path.exists(c):
-        with gzip.open(c, "rt") as f:
-            return json.load(f)
-    path = next((f"{d}/{image}" for d in opt.images if os.path.exists(f"{d}/{image}")), None)
-    fetched = None
-    if not path:
-        if not opt.fetch:
-            return None
-        sha = image.split(".")[-2]
-        req = urllib.request.Request(REGISTRY + "blobs/sha256:" + sha, headers={"Authorization": "Bearer " + token()})
-        path = fetched = f"{opt.cache}/{image}"
-        h = hashlib.sha256()
-        with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
-            while b := r.read(1 << 20):
-                h.update(b)
-                f.write(b)
-        if h.hexdigest() != sha:
-            sys.exit(f"needs-check: {image}: the registry sent something else")
-    out = read_image(path)
-    with gzip.open(c + ".new", "wt", compresslevel=1) as f:
-        json.dump(out, f)
-    os.rename(c + ".new", c)
-    if fetched:
-        os.unlink(fetched)
-    return out
-
-
-_token = []
-def token():
-    if not _token:
-        u = "https://ghcr.io/token?scope=repository:fluffy-linux/sw:pull"
-        _token.append(json.load(urllib.request.urlopen(u, timeout=30))["token"])
-    return _token[0]
-
-
-ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument("fstab", nargs="+")
-ap.add_argument("--images", action="append", default=[])
-ap.add_argument("--cache", default=os.path.expanduser("~/.cache/needs-check"))
-ap.add_argument("--fetch", action="store_true")
-ap.add_argument("--only")
-ap.add_argument("-v", action="store_true")
-opt = ap.parse_args()
-os.makedirs(opt.cache, exist_ok=True)
-W = world(opt.fstab)
-if opt.fetch:
-    token()
-
-F = {}
-with concurrent.futures.ProcessPoolExecutor(3) as ex:
-    for n, r in zip(W, ex.map(facts, [W[n][0] for n in W])):
-        F[n] = r
-unread = [n for n in F if F[n] is None]
-
-# Where the loader finds a library by name: every package's lib (/sw/*/lib).
-libs = collections.defaultdict(list) # name: [(package, facts)]
-def target(files, q):
-    for _ in range(9):
-        e = files.get(q)
-        if e is None or "link" not in e:
-            return e if e and "defs" in e else None
-        q = os.path.normpath(os.path.join(os.path.dirname(q), e["link"]))
-    return None
-for n, files in F.items():
-    for q in files or {}:
-        if re.fullmatch(r"lib/[^/]+\.so[^/]*", q):
-            e = target(files, q)
-            if e:
-                libs[os.path.basename(q)].append((n, e))
-
-def closure(n):
-    seen, todo = {n}, [n]
-    while todo:
-        for x in W.get(todo.pop(), ("", []))[1]:
-            if x not in seen:
-                seen.add(x)
-                todo.append(x)
-    return seen
-
-def find(n, q, e, name):
-    """The package and facts of the library NAME for file Q of package N."""
-    for d in (e["run"] or "").split(":"):
-        d = os.path.normpath(d.replace("$ORIGIN", "/sw/" + n + "/" + os.path.dirname(q)).replace("${ORIGIN}", "/sw/" + n + "/" + os.path.dirname(q)))
-        m = re.fullmatch(r"/sw/([^/]+)/(.*)", d)
-        if m and F.get(m[1]):
-            t = target(F[m[1]], os.path.normpath(m[2] + "/" + name))
-            if t:
-                return m[1], t
-    c = [x for x in libs.get(name, ()) if x[0] == n] or libs.get(name)
-    if c:
-        return c[0]
-    for r in F[n]: # a library of its own beside its plugins, loaded before them
-        if os.path.basename(r) == name and target(F[n], r):
-            return n, target(F[n], r)
-    return None, None
-
-bad = collections.Counter()
-known = {}
-for line in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "needs-check.known")):
-    if line.strip() and line[0] != "#":
-        known[tuple(line.split()[:3])] = False
-def is_known(n, kind, what):
-    k = (n, kind, what)
-    if k in known:
-        known[k] = True
-    return k in known
-def say(kind, n, text):
-    bad[kind] += 1
-    print(f"{kind:8} {n}: {text}")
-
-for name, c in sorted(libs.items()):
-    if len({x[0] for x in c}) > 1:
-        say("TWICE", name, " ".join(sorted({x[0] for x in c})))
-
-only = opt.only.split(",") if opt.only else sorted(W)
-for n in only:
-    if n not in W:
-        sys.exit(f"needs-check: no {n} in the world")
-    if not F[n]:
-        continue
-    have, used = closure(n), set()
-    lacks = collections.defaultdict(list) # (kind, what, whose): files
-    shell, host = set(), 0
-    for q, e in sorted(F[n].items()):
-        if "script" in e:
-            m = re.match(r"/sw/([^/]+)/", e["script"])
-            if m:
-                want = [(m[1], e["script"].split()[0])]
-            else:
-                lacks["ABSENT", "#! " + e["script"].split()[0] if e["script"] else "#!", None].append(q)
-                want = []
-        elif "needed" in e:
-            want = []
-            if e["interp"]:
-                m = re.match(r"/sw/([^/]+)/", e["interp"])
-                want.append((m[1] if m else None, e["interp"]))
-            # The library's own search: what it links to, and they, in order.
-            seen, todo, reach = set(), [(n, q, e)], [e]
-            first = True
-            while todo:
-                p, r, x = todo.pop(0)
-                for l in x["needed"]:
-                    if l in seen:
+                executable = os.access(p, os.X_OK)
+                if executable:
+                    out["programs"].append(q)
+                mentions.update(re.findall(rb"/sw/([a-z0-9][\w.+-]*)/", whole))
+                if whole[:4] in (b"\x7fELF", b"\0asm"):
+                    try:
+                        e = elf(whole)
+                    except (struct.error, ValueError, IndexError) as x:
+                        out["broken"][q] = str(x)
                         continue
-                    w, t = find(p, r, x, l)
-                    if first:
-                        want.append((w, l))
-                    seen.add(l)
-                    if t:
-                        reach.append(t)
-                        todo.append((w, "lib/" + l, t))
-                first = False
-            byname = {t["soname"]: t for t in reach if t["soname"]}
-            plugin = not e["interp"] and not re.fullmatch(r"lib/[^/]+", q)
-            for sym, ver, lib, weak in e["und"]:
-                if sym in SHELL:
-                    shell.add(sym)
-                if weak:
+                    if not e:
+                        continue
+                    out["elf"][q] = e
+                elif executable and (m := re.match(rb"#![ \t]*(/.*)", whole)):
+                    out["scripts"][q] = m[1].decode(errors="replace").strip()
+                else:
                     continue
-                if ver and lib in byname:
-                    # (The loader wants the version from that library, but the
-                    # symbol from any: libpthread's are in libc now.)
-                    if not any(ver in t["defs"].get(sym, ()) for t in reach):
-                        lacks["SYMBOL", f"{sym}@{ver} of {lib}", None].append(q)
-                elif not any(sym in t["defs"] for t in reach):
-                    if plugin or e["interp"] is None and not all(find(n, q, e, l)[1] for l in e["needed"]):
-                        host += 1 # (the program that loads it has it)
-                    else:
-                        lacks["SYMBOL", sym, None].append(q)
+                for x in set(re.findall(rb"/sw/[a-z0-9][\w.+-]*/bin/[\w\[][\w.+-]*", whole)):
+                    runs[x.decode()].append(q)
+    return {**out, "runs": runs, "mentions": sorted(x.decode() for x in mentions)}
+
+
+def facts_file(cache, image):
+    return f"{cache}/{image}.{FACTS}.json.gz"
+
+
+def keep_facts(image, where, cache, token):
+    """Put an image's facts into the cache; false if there is no image."""
+    path = next((f"{d}/{image}" for d in where if os.path.exists(f"{d}/{image}")), None)
+    with tempfile.TemporaryDirectory(dir=cache) as d: # (others may share the cache)
+        if not path:
+            if not token:
+                return False
+            path = f"{d}/image"
+            sha = image.split(".")[-2]
+            req = urllib.request.Request(REGISTRY + "blobs/sha256:" + sha, headers={"Authorization": "Bearer " + token})
+            h = hashlib.sha256()
+            with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
+                while b := r.read(1 << 20):
+                    h.update(b)
+                    f.write(b)
+            if h.hexdigest() != sha:
+                die(f"{image}: the registry sent something else")
+        with gzip.open(d + "/facts", "wt", compresslevel=1) as f:
+            json.dump(read_image(path, d), f)
+        os.rename(d + "/facts", facts_file(cache, image))
+    return True
+
+
+# A world: its packages, and where the loader and the kernel find things
+
+class World:
+    def __init__(self, fstabs):
+        self.needs, self.images, self.facts = {}, {}, {}
+        for f in fstabs:
+            for line in open(f):
+                if m := re.match(r"/var/sw/(\S+) /sw/(\S+) erofs (\S+)", line):
+                    n = re.search(r'X-fluffy\.needs=(?:"([^"]*)"|([^,\s]*))', m[3])
+                    self.images[m[2]] = m[1]
+                    self.needs[m[2]] = [x for x in (n[1] or n[2] or "").split(",") if x] if n else []
+
+    def read(self, where, cache, fetch):
+        new = [i for i in self.images.values() if not os.path.exists(facts_file(cache, i))]
+        if new:
+            token = None
+            if fetch:
+                with urllib.request.urlopen(TOKEN, timeout=30) as r:
+                    token = json.load(r)["token"]
+            keep = functools.partial(keep_facts, where=where, cache=cache, token=token)
+            with concurrent.futures.ProcessPoolExecutor(3) as ex:
+                lost = [i for i, ok in zip(new, ex.map(keep, new)) if not ok]
+            if lost: # without them, what they have would be said to be absent
+                die("no image here (--images, --fetch): " + " ".join(lost))
+        for n, i in self.images.items():
+            with gzip.open(facts_file(cache, i), "rt") as f:
+                self.facts[n] = json.load(f)
+            self.facts[n]["programs"] = set(self.facts[n]["programs"])
+        self.libs = collections.defaultdict(list) # lib/NAME, as /sw/*/lib finds it: in byte order
+        for n in sorted(self.facts):
+            f = self.facts[n]
+            for q in {*f["elf"], *f["links"]}:
+                if re.fullmatch(r"lib/[^/]+\.so[^/]*", q) and self.elf(f"/sw/{n}/{q}"):
+                    self.libs[q[4:]].append(n)
+        for name, have in self.libs.items(): # who only links to another's file comes after it
+            have.sort(key=lambda n: self.real(f"/sw/{n}/lib/{name}")[0] != n)
+
+    def real(self, path):
+        """(package, file in it) of a path, its links followed, or None."""
+        for _ in range(40):
+            m = re.fullmatch(r"/sw/([^/]+)/(.+)", os.path.normpath(path))
+            if not m or m[1] not in self.facts:
+                return None
+            at, links = m[2].split("/"), self.facts[m[1]]["links"]
+            for i in range(len(at)):
+                if (to := links.get("/".join(at[:i + 1]))) is not None:
+                    path = "/".join([os.path.join("/sw", m[1], *at[:i], to), *at[i + 1:]])
+                    break
+            else:
+                return m[1], m[2]
+        return None
+
+    def program(self, path):
+        r = self.real(path)
+        return r is not None and r[1] in self.facts[r[0]]["programs"]
+
+    def elf(self, path):
+        r = self.real(path)
+        return r and self.facts[r[0]]["elf"].get(r[1])
+
+    def having(self, path):
+        """The packages that have the program PATH, which may say /sw/*/."""
+        if m := re.fullmatch(r"/sw/\*/(.+)", path):
+            return [n for n in sorted(self.facts) if self.program(f"/sw/{n}/{m[1]}")]
+        return [path.split("/")[2]] if self.program(path) else []
+
+    def closure(self, n):
+        seen, todo = {n}, [n]
+        while todo:
+            for x in self.needs.get(todo.pop(), []):
+                if x not in seen:
+                    seen.add(x)
+                    todo.append(x)
+        return seen
+
+    @functools.cache
+    def linked(self, n, q):
+        """The libraries that file Q of package N links to itself:
+        [(name, the package it is found in or None, its real (package, file))]"""
+        e, out = self.facts[n]["elf"][q], []
+        origin = os.path.dirname(f"/sw/{n}/{q}")
+        dirs = []
+        for d in filter(None, e["run"].split(":")):
+            d = os.path.normpath(d.replace("$ORIGIN", origin).replace("${ORIGIN}", origin))
+            dirs += [f"/sw/{x}/{d[6:]}" for x in sorted(self.facts)] if d.startswith("/sw/*/") else [d]
+        for name in e["needed"]:
+            paths = [f"{d}/{name}" for d in dirs] + [f"/sw/{x}/lib/{name}" for x in self.libs.get(name, [])]
+            if not e["interp"] and "/" in q.removeprefix("lib/"):
+                # A plugin's package's own library, beside its plugins: the
+                # program has loaded it before them.
+                paths += [f"/sw/{n}/{x}" for x in self.facts[n]["elf"] if os.path.basename(x) == name]
+            path = next((p for p in paths if self.elf(p)), None)
+            out.append((name, path and path.split("/")[2], path and self.real(path)))
+        return out
+
+    @functools.cache
+    def reach(self, n, q):
+        """A program's or library's own facts and those of all it links to,
+        in the loader's order; and whether all were found."""
+        seen, todo, complete = {(n, q): True}, [(n, q)], True
+        for at in todo: # (which grows)
+            for _, _, r in self.linked(*at):
+                if r is None:
+                    complete = False
+                elif r not in seen:
+                    seen[r] = True
+                    todo.append(r)
+        return [self.facts[a]["elf"][b] for a, b in todo], complete
+
+    @functools.cache
+    def host(self, n):
+        """The symbols that N's programs have for the plugins they load."""
+        return {s for q, e in self.facts[n]["elf"].items() if e["interp"] for t in self.reach(n, q)[0] for s in t["defs"]}
+
+
+# The check
+
+def check(w, n):
+    """What package N uses: [(kind, the package or None, what, file)]; and
+    its NEEDS that nothing uses."""
+    f, needs, closure = w.facts[n], w.needs[n], w.closure(n)
+    found, used = [], {n, *f["mentions"]}
+
+    def error(kind, what, q=None):
+        found.append((kind, None, what, q))
+
+    def use(p, what, q): # package P, of the world
+        used.add(p)
+        if p != n and p not in needs:
+            found.append(("UNNAMED" if p in closure else "MISSING", p, what, q))
+
+    def run(path, q):
+        have = w.having(path)
+        if len(have) == 1:
+            use(have[0], path, q)
         else:
-            continue
-        for w, what in want:
-            if w is None or w not in W:
-                lacks["ABSENT", what, None].append(q)
-            elif w != n:
-                used.add(w)
-                if w not in have:
-                    lacks["MISSING", what, w].append(q)
-                elif w not in W[n][1]:
-                    lacks["UNNAMED", what, w].append(q)
-    by = collections.defaultdict(list)
-    for (kind, what, whose), fs in lacks.items():
-        if is_known(n, kind, whose or what) or is_known(n, kind, "*"):
-            continue
-        by[kind, whose].append((what, fs))
-    for (kind, whose), l in sorted(by.items(), key=str):
-        what = ", ".join(x for x, _ in l[:4]) + (f" and {len(l) - 4} more" if len(l) > 4 else "")
-        fs = sorted({f for _, x in l for f in x})
-        say(kind, n, (f"{whose} ({what})" if whose else what) + f" for {fs[0]}" + (f" and {len(fs) - 1} more" if len(fs) > 1 else ""))
-    if shell and n != "bash" and "bash" not in W[n][1]:
-        say("SHELL", n, " ".join(sorted(shell)))
-    inpaths = {x.split("/")[2] for x in F[n].get("", {}).get("paths", {})}
-    unused = [x for x in W[n][1] if x not in used and x not in inpaths and not is_known(n, "unused", x)]
-    if unused and any("needed" in e or "script" in e for e in F[n].values()):
-        say("unused", n, " ".join(unused))
-    if opt.v:
-        names = collections.defaultdict(set)
-        for x, fs in F[n].get("", {}).get("paths", {}).items():
-            w = x.split("/")[2]
-            if w != n and w in W and w not in W[n][1]:
-                names[w].add(x)
-        for w, xs in sorted(names.items()):
-            fs = sorted({f for x in xs for f in F[n][""]["paths"][x]})
-            say("path", n, f"{w} ({', '.join(sorted(xs)[:2])}) in {fs[0]}" + (f" and {len(fs) - 1} more" if len(fs) > 1 else ""))
-        late = sorted({l for e in F[n].values() for l in e.get("late", ())})
-        if late:
-            say("late", n, " ".join(late))
-        if host:
-            say("host", n, f"{host} names that its plugins take from the program that loads them")
+            error("TWICE" if have else "ABSENT", path, q)
 
-for (n, kind, what), hit in known.items():
-    if not hit and n in only and F[n]:
-        print(f"known    {n}: {kind} {what} is in needs-check.known, but isn't so any more")
+    for p in needs:
+        if p not in w.needs:
+            error("ABSENT", p)
+    for name, have in w.libs.items():
+        if n in have and len({w.real(f"/sw/{p}/lib/{name}") for p in have}) > 1:
+            error("TWICE", name, "lib/" + name)
+    for q, why in f["broken"].items():
+        error("BROKEN", why, q)
+    for path, qs in f["runs"].items():
+        # (Rust's strings have no end: /sw/coreutils/bin/truebwrap is true.)
+        ends = range(len(path), path.rindex("/") + 1, -1)
+        for q in qs:
+            run(next((path[:i] for i in ends if w.program(path[:i])), path), q)
+    for q, to in f["links"].items():
+        if m := re.match(r"/sw/([^/]+)/(bin/[^/]+$)?", to):
+            if m[2] or m[1] not in w.needs:
+                run(to, q)
+            else:
+                use(m[1], to, q)
+    for q, line in f["scripts"].items():
+        interp, *args = line.split()
+        run(interp, q)
+        if re.fullmatch(r"/sw/[^/]+/bin/env", interp): # env [-S] [NAME=VALUE]... PROGRAM
+            run("/sw/*/bin/" + next((a for a in args if a[0] != "-" and "=" not in a), ""), q)
+    for q, e in f["elf"].items():
+        if e["interp"]:
+            run(e["interp"], q)
+        for name, p, _ in w.linked(n, q):
+            if p:
+                use(p, name, q)
+            else:
+                error("ABSENT", name, q)
+        for priority, names in e["late"]:
+            have = [(w.libs[x][0], x) for x in names if x in w.libs]
+            if not have:
+                error("ABSENT", names[0], q)
+            elif priority == "required" and not any(p in needs for p, _ in have):
+                use(*have[0], q)
+            used.update(p for p, _ in have)
+        for s in {"system", "popen", "wordexp"} & {s for s, *_ in e["und"]}:
+            if w.program("/sw/bash/bin/sh"):
+                use("bash", s + "()", q)
+            else:
+                error("ABSENT", "/sw/bash/bin/sh", q)
+        reach, complete = w.reach(n, q)
+        if not complete:
+            continue # said already, here or for the library that lacks one
+        byname = {t["soname"]: t for t in reach}
+        for lib, version in e["wants"]:
+            if lib in byname and byname[lib]["gives"] and version not in byname[lib]["gives"]:
+                error("SYMBOL", f"{version} of {lib}", q)
+        for s, version, lib, weak in e["und"]:
+            if weak or any(s in t["defs"] and (not version or lib not in byname or version in t["defs"][s]) for t in reach):
+                continue # (any library's will do: libpthread's are in libc now)
+            # A library may take it from the program that loads it.
+            host = None
+            if not version and not e["interp"]:
+                host = next((p for p in [n, *needs, *sorted(closure)] if p in w.facts and s in w.host(p)), None)
+            if host:
+                use(host, s, q)
+            else:
+                error("SYMBOL", f"{s}@{version}" if version else s, q)
+    # (A package without programs is a collection of others, or data.)
+    return found, [p for p in needs if p not in used] if f["elf"] or f["scripts"] else []
 
-print(f"{len(only)} packages checked against {len(W)}: " + (", ".join(f"{v} {k}" for k, v in sorted(bad.items())) or "nothing found")
-      + (f"; NOT READ, no image here: {' '.join(unread)}" if unread else ""), file=sys.stderr)
-sys.exit(any(bad[k] for k in ("ABSENT", "MISSING", "UNNAMED", "SYMBOL", "SHELL")))
+
+def read_known(path):
+    """[(package, kind, pattern)] of needs-check.known."""
+    out = []
+    for i, line in enumerate(open(path), 1):
+        if line.strip() and line[0] != "#":
+            if len(line.split()) < 4:
+                die(f"{path}:{i}: not PKG KIND PATTERN REASON")
+            out.append(tuple(line.split()[:3]))
+    return out
+
+
+def some(l):
+    l = sorted(set(l))
+    return ", ".join(l[:4]) + (f" and {len(l) - 4} more" if len(l) > 4 else "")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("fstab", nargs="+")
+    ap.add_argument("--images", action="append", default=[])
+    ap.add_argument("--cache", default=os.path.expanduser("~/.cache/needs-check"))
+    ap.add_argument("--fetch", action="store_true")
+    ap.add_argument("--only")
+    ap.add_argument("-v", action="store_true")
+    opt = ap.parse_args()
+    os.makedirs(opt.cache, exist_ok=True)
+    w = World(opt.fstab)
+    only = opt.only.split(",") if opt.only else sorted(w.needs)
+    if not only:
+        die("no packages in " + " ".join(opt.fstab))
+    for n in only:
+        if n not in w.needs:
+            die(f"no {n} in the world")
+    w.read(opt.images + [os.path.dirname(os.path.abspath(f)) for f in opt.fstab], opt.cache, opt.fetch)
+    known = read_known(os.path.join(os.path.dirname(os.path.realpath(__file__)), "needs-check.known"))
+    hit, count = set(), collections.Counter()
+    for n in only:
+        found, unused = check(w, n)
+        by = collections.defaultdict(list)
+        for kind, p, what, q in found:
+            k = {(a, b, c) for a, b, c in known if b == kind and fnmatch.fnmatchcase(n, a)
+                 and any(x and fnmatch.fnmatchcase(x, c) for x in (p, what, q))}
+            hit |= k
+            if not k:
+                by[kind, p].append((what, q))
+        for (kind, p), l in sorted(by.items(), key=str):
+            count[kind] += 1
+            what, files = some(x for x, _ in l), sorted({q for _, q in l if q})
+            print(f"{kind:8} {n}: " + (f"{p} ({what})" if p else what) + (f" for {files[0]}" if files else " in NEEDS")
+                  + (f" and {len(files) - 1} more" if len(files) > 1 else ""))
+        if unused and opt.v:
+            print(f"unused   {n}: {' '.join(unused)}")
+    for k in known:
+        if not opt.only and fnmatch.filter(only, k[0]) and k not in hit:
+            print(f"known    {' '.join(k)}: isn't so any more, its line in needs-check.known can go")
+    print(f"{len(only)} packages checked against {len(w.needs)}: " + (", ".join(f"{v} {k}" for k, v in sorted(count.items())) or "nothing found"), file=sys.stderr)
+    sys.exit(1 if count else 0)
+
+
+if __name__ == "__main__":
+    main()
