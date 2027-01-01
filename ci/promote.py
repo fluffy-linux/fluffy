@@ -46,12 +46,14 @@ The world manifest is the plan's fstab, written through libmount
 "# KEY VALUE" lines, its intro comment.  A native world leaves out the
 build-only parts (world_rows: the user, 2026-12-13, "those are only for
 lang pack aggregation and never make the final world manifest"): every
-part that neither the targets nor a package kept NEEDS, glibc-locales and
-each <pkg>-lang, which only builds mount.  They stay packages of the
-plan, vetted above, and the cache keeps them by their recipe's row
-(ci/gc.py); the next native build, not finding them in its native-1,
-takes them from their recipes' builds (rule A's (2), cache hits when
-nothing changed).  A cross build makes no parts.  And it leaves out a
+part that neither the targets nor a package kept NEEDS, and that no build
+took from native-1, glibc-locales and each <pkg>-lang, which only lang's
+build mounts.  They stay packages of the plan, vetted above, and the cache
+keeps them by their recipe's row (ci/gc.py); the next native build takes
+them from their recipes' builds.  A part that a build took from native-1
+stays, though only builds mount it: the next build takes it there again,
+and without it would start from the cross world every time (the seed: ci/step
+plan).  And it leaves out a
 -passN build, in whose place its final is: the WebAssembly world, built
 once, breaks its one cycle so, as the cross build does its many (udev
 builds with util-linux-pass1).  No row names that recipe, so the cache
@@ -290,7 +292,11 @@ def publish(reg, packages, the_plan, native, hold, out):
     if created.returncode:
         fatal(f"world: no committer date for {commit}")
     created = created.stdout.strip()
-    rows = world_rows(packages, targets) if mode == "native" else packages
+    if mode == "native":
+        mounted = (native or {}).get("from-native-1", "-")
+        rows = world_rows(packages, targets, [] if mounted == "-" else mounted.split(","))
+    else:
+        rows = packages
     world.write(os.path.join(out, "world.fstab"), rows, commit, created, branch, mode, targets, native)
     write_json(os.path.join(out, "world.json"),
                {"publish": True, "name": name, "btag": btag, "commit": commit, "created": created,
@@ -300,10 +306,11 @@ def publish(reg, packages, the_plan, native, hold, out):
         f"left out), written for the sign step ({out})")
 
 
-def world_rows(packages, targets):
+def world_rows(packages, targets, mounted):
     """A native world's rows: packages (plan_rows), in order, but what is
     only built with: a -passN build, and a part that neither targets nor
-    any package kept NEEDS (the rows' X-fluffy.needs).  Every recipe's own
+    any package kept NEEDS (the rows' X-fluffy.needs), nor one of mounted,
+    what the builds took from native-1.  Every recipe's own
     package stays, NEEDed or not, and with it what it NEEDS, a -passN as
     its final: so the manifest is closed under NEEDS, as a system installs
     it (llvm, in Unkernel's light world only to build the kernel, brings
@@ -311,7 +318,7 @@ def world_rows(packages, targets):
     "One closure, in common.sh")."""
     packages = [p for p in packages if not PASS.search(p["name"])]
     by = {p["name"]: p for p in packages}
-    closure, todo = set(), [*targets, *(p["name"] for p in packages if p["part"] is None)]
+    closure, todo = set(), [*targets, *mounted, *(p["name"] for p in packages if p["part"] is None)]
     while todo:
         n = PASS.sub("", todo.pop())
         if n in closure:

@@ -177,14 +177,12 @@ recipe_eval() {
     then
         fatal "$2 has CHECKS but no CHECK"
     fi
-    # A cross build has no CHECK, and makes no package of its PARTS: its
-    # image only builds the native world, whose build of the same recipe is
-    # checked and has them (sw/cross-world; INSTALL is given their
-    # directories all the same).
+    # A cross build has no CHECK: its images only build the native world,
+    # whose build of the same recipe is checked (sw/cross-world).
     if test -v CROSS
     then
         unset -f CHECK
-        CHECKS=() recipe_parts=()
+        CHECKS=()
     fi
     # (SWBUILD is set by what the recipe sources: the build tool, a
     # package, whose environment the phases get (tool_env); or empty, the
@@ -2991,7 +2989,7 @@ plan_load() {
         done
         if test "${pkg_dir[$1]:-}" != "$2"
         then
-            fatal "recipe file not found: $2/$1, and no recipe there has it among its PARTS (in $3${CROSS+; a cross build makes no part})"
+            fatal "recipe file not found: $2/$1, and no recipe there has it among its PARTS (in $3)"
         fi
     }
 
