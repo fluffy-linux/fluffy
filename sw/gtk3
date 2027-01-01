@@ -182,6 +182,22 @@ END
     )
 }
 
+# With no screen, no icon theme and no font: GTK's server for web browsers will
+# do.
+CORE_SMOKE() {
+    exec {server}< <(exec broadwayd :5)
+    read -r -u $server # "Listening on ..."
+    [[ $(GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 gtk-query-settings gtk-theme-name) == *Adwaita* ]]
+}
+UPDATE_ICON_CACHE_SMOKE() {
+    refuses 'No theme index file' gtk-update-icon-cache .
+}
+SMOKE() {
+    refuses 'annot open display' gtk-query-settings
+    gtk-update-icon-cache --validate /sw/*/share/icons/Adwaita
+    [[ -s $(echo /sw/*/share/fonts/dejavu/DejaVuSans.ttf) ]]
+}
+
 INSTALL() {
     config_shell
     DESTDIR=$CORE_DESTDIR ninja -C build install

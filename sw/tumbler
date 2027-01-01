@@ -76,7 +76,8 @@ MAKE() {
 }
 
 # The plugins found without tumbler-font, then with it.  In a copy, whose
-# libtumbler looks for them there.
+# libtumbler looks for them there.  (Not in a smoke test: tumblerd looks for
+# them only once it has a message bus.)
 CHECK() {
     config_shell
     cp -r . ../check
@@ -106,6 +107,17 @@ END
     mkdir found
     mv parts/font found
     test "$(LD_LIBRARY_PATH=tumbler/.libs ./check-plugins | sort | paste -sd ' ')" == "DesktopThumbnailerProvider FontThumbnailerProvider PixbufThumbnailerProvider"
+}
+
+CORE_SMOKE() {
+    refuses 'error getting session bus' /sw/tumbler-core/lib/tumbler-1/tumblerd
+    loads /sw/tumbler-core/lib/tumbler-1/plugins/*.so
+}
+FONT_SMOKE() {
+    loads /sw/tumbler-font/lib/tumbler-1/plugins/tumbler-font-thumbnailer.so
+}
+SMOKE() {
+    loads /sw/*/lib/tumbler-1/plugins/tumbler-{font,pixbuf}-thumbnailer.so
 }
 
 INSTALL() {

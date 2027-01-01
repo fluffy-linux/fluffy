@@ -159,39 +159,49 @@ MAKE() {
     make -j$(nproc)
 }
 
-# The extensions found with thunar-core alone, then with its parts.  In a copy,
-# whose libthunarx looks for them there.  (Its own one test, of its symbols, is
-# for its maintainers alone.)
-CHECK() {
-    config_shell
-    cp -r . ../check
-    cd ../check
-    local check=$PWD
-    mkdir -p core parts
-    cp plugins/*/.libs/thunar-{apr,sbr,uca,wallpaper-plugin}.so parts
-    mv parts/thunar-apr.so core
-    rm thunarx/*provider-factory.lo
-    make -C thunarx DEFAULT_THUNARX_DIRS="$check/core:$check/found/*" libthunarx-3.la
-    cat > check.c << "END"
-#include <thunarx/thunarx.h>
+# (No CHECK: its one test, of its symbols, is for its maintainers alone.)
 
-int
-main (void)
-{
-  ThunarxProviderFactory *factory = thunarx_provider_factory_get_default ();
-
-  g_print ("%u menus, %u property pages, %u renamers\n",
-           g_list_length (thunarx_provider_factory_list_providers (factory, THUNARX_TYPE_MENU_PROVIDER)),
-           g_list_length (thunarx_provider_factory_list_providers (factory, THUNARX_TYPE_PROPERTY_PAGE_PROVIDER)),
-           g_list_length (thunarx_provider_factory_list_providers (factory, THUNARX_TYPE_RENAMER_PROVIDER)));
-  return 0;
+# The extensions found, and libgudev: the linker tells what Thunar opens.  Its
+# screen is GTK's server for web browsers.
+CORE_SMOKE() {
+    exec {server}< <(exec broadwayd :5)
+    read -r -u $server # "Listening on ..."
+    exec {said}< <(LD_DEBUG=files GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 exec thunar --bulk-rename 2>&1)
+    until [[ ${line:-} == *'init: /sw/thunar-core/lib/thunarx-3/thunar-apr.so'* ]]
+    do
+        read -r -u $said line
+    done
 }
-END
-    gcc check.c -o check-extensions -I. $(pkgconf --cflags --libs gtk+-3.0) -Lthunarx/.libs -lthunarx-3
-    test "$(LD_LIBRARY_PATH=thunarx/.libs ./check-extensions)" == "0 menus, 1 property pages, 0 renamers"
-    mkdir found
-    mv parts found
-    test "$(LD_LIBRARY_PATH=thunarx/.libs ./check-extensions)" == "2 menus, 1 property pages, 1 renamers"
+PANEL_SMOKE() {
+    loads /sw/thunar-panel/lib/xfce4/panel/plugins/libthunar-tpa.so
+}
+SBR_SMOKE() {
+    loads /sw/thunar-sbr/lib/thunarx-3/thunar-sbr.so
+}
+THUNARX_SMOKE() {
+    loads /sw/thunar-thunarx/lib/libthunarx-3.so.0
+}
+UCA_SMOKE() {
+    loads /sw/thunar-uca/lib/thunarx-3/thunar-uca.so
+}
+WALLPAPER_SMOKE() {
+    loads /sw/thunar-wallpaper/lib/thunarx-3/thunar-wallpaper-plugin.so
+}
+SMOKE() {
+    exec {server}< <(exec broadwayd :5)
+    read -r -u $server # "Listening on ..."
+    exec {said}< <(LD_DEBUG=files GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 exec thunar --bulk-rename 2>&1)
+    opened=
+    until [[ $opened == *libgudev* && $opened == *thunar-sbr* && $opened == *thunar-uca* && $opened == *thunar-wallpaper* ]]
+    do
+        read -r -u $said line
+        if [[ $line == *'init: /sw/'*/@(libgudev-1.0|thunar-*).so* ]]
+        then
+            opened+=$line
+        fi
+    done
+    loads /sw/*/lib/libnotify.so.4
+    refuses 'annot open display' exo-desktop-item-edit .
 }
 
 # move_file FILE DIRECTORY: FILE, a path in this directory, to the same path in

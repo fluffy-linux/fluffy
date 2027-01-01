@@ -152,6 +152,33 @@ MAKE() {
     make -j$(nproc) installthemepath='/sw/*/lib/xfce4/settings'
 }
 
+CORE_SMOKE() {
+    refuses 'nable to open display' xfsettingsd
+    refuses 'annot open display' xfce4-appearance-settings
+}
+MAIL_SMOKE() {
+    # (python3 in place of mutt: what it is given, `-s said.py -- a@b'.)
+    printf 'import sys; print(sys.argv[2])' > said.py
+    [[ $(/sw/xfce4-settings-mail/lib/xfce4/xfce4-compose-mail mutt python3 'mailto:a@b?subject=said.py') == a@b ]]
+}
+MANAGER_SMOKE() {
+    refuses 'annot open display' xfce4-settings-manager
+}
+# The archive of a small icon theme.
+THEMES_SMOKE() {
+    mkdir -p a/apps
+    printf '[Icon Theme]\nName=A\nDirectories=apps\n\n[apps]\nSize=16\n' > a/index.theme
+    true > a/apps/b.svg
+    tar -cJf a.tar.xz a
+    /sw/xfce4-settings-themes/lib/xfce4/settings/appearance-install-theme $PWD/a.tar.xz
+    gtk-update-icon-cache --validate .icons/a
+}
+SMOKE() {
+    refuses 'nable to open display' xfsettingsd
+    refuses 'annot open display' xfce4-settings-manager
+    [[ -x $(echo /sw/*/lib/xfce4/settings/appearance-install-theme) ]]
+}
+
 # move_file FILE DIRECTORY: FILE, a path in this directory, to the same path in
 # DIRECTORY, and no empty directory left behind.
 move_file() {
