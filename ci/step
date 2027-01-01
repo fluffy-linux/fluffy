@@ -116,6 +116,14 @@
 #                       once promoted (held: commit-<commit>.<arch>): swctl's
 #                       upgrade, add world and remove world, each
 #                       booted; each boot's annotation posted
+#   needs-check RECIPE  the world of the world recipe RECIPE, once promoted
+#                       and published (held: its commit's tag), as systems
+#                       take it: tools/needs-check, which says what its
+#                       files use and its NEEDS don't name.  Its images are
+#                       fetched one by one, read and deleted.  Status 1,
+#                       and an annotation, for findings (ci/pipeline.py
+#                       says whether they stop the build); 2 when it
+#                       couldn't check, which always does
 #   promote [--hold] RECIPE
 #                       ci/promote.py, with the world's rows (a file, not
 #                       the fstab: promote builds nothing, and uses no
@@ -242,7 +250,7 @@ refuse() {
     exit 2
 }
 
-kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|unkernel-boot-test|unkernel-compare|light-test|unkernel-light-test|install-test|promote|join ARG...}"
+kind="${1:?Usage: ci/step plan|build|check|checked|converge|converged|converge-build|boot-test|unkernel-boot-test|unkernel-compare|light-test|unkernel-light-test|install-test|needs-check|promote|join ARG...}"
 shift
 # The phase's architecture: this machine's, for every step but the join,
 # which has none.
@@ -1346,6 +1354,33 @@ install-test)
         buildkite-agent annotate --context "install-test-$(basename "$phase")-$arch" \
             --style "$(cat "$phase/annotation-style")" < "$phase/annotation.md" || true
     done
+    exit "$rc"
+    ;;
+needs-check)
+    if test $# -ne 1
+    then
+        refuse "Usage: ci/step needs-check RECIPE (a world's)"
+    fi
+    light=()
+    if [[ "${1##*/}" == *light-world ]]
+    then
+        light=(light)
+    fi
+    tag="$(python3 -I ci/worlds.py tag commit "${BUILDKITE_COMMIT:?}" "${for:-$arch}" "${light[@]}")"
+    python3 -I ci/worlds.py world "$tag" "$tmp/world.fstab"
+    took "the world"
+    rc=0
+    # (As root: it mounts the images, as the runner's own fsck.erofs has no
+    # zstd.)
+    sudo python3 -I tools/needs-check --fetch --cache "$tmp/facts" "$tmp/world.fstab" > "$tmp/found" || rc=$?
+    sudo rm -rf "$tmp/facts"
+    cat "$tmp/found"
+    took needs-check
+    if test "$rc" = 1
+    then
+        { echo "needs-check: $tag"; echo '```'; cat "$tmp/found"; echo '```'; } |
+            buildkite-agent annotate --context "${BUILDKITE_STEP_KEY:-needs-check}" --style warning || true
+    fi
     exit "$rc"
     ;;
 promote)

@@ -92,9 +92,14 @@ step's, or a converged step's), after its steps:
                 on a bare VM (natively, the branch's last world first,
                 upgraded to this one by its own swctl), adds world and
                 removes it, each booted
-  advance       each end state's, once every end state's promote and the
-                install test have passed: promote again, without --hold:
-                the plan vetted, the branch's tag moved
+  needs-check   each end state's, once it is published: whether what its
+                files use is named in their packages' NEEDS
+                (tools/needs-check).  It reports: findings (status 1) are
+                an annotation and a soft failure (NEEDS_CHECK)
+  advance       each end state's, once every end state's promote, its
+                needs-check and the install test have passed: promote
+                again, without --hold: the plan vetted, the branch's tag
+                moved
 A seed build has no gate (see Steps).  No pipeline is written when there
 is no step.
 
@@ -112,7 +117,8 @@ before the names above:
                 each package's files beside those of the same package of
                 the world that built it (ci/compare.py)
   (a wait)
-  unkernel-promote, unkernel-sign, unkernel-publish, unkernel-advance
+  unkernel-promote, unkernel-sign, unkernel-publish,
+  unkernel-needs-check, unkernel-advance
                 as the converge build's
 
 The light lane's builds (FLUFFY_CI_LIGHT=1; NOTES, "Light: a small
@@ -122,11 +128,11 @@ every one); and their own gates, for their light world recipes
 (fluffyci.world.LIGHT), no boot test of their own and no converge build,
 each its world's promote (unchecked, held: ci/promote.py) and then its
 test, on the world as published:
-  light-promote, light-sign, light-publish, light-test
+  light-promote, light-sign, light-publish, light-needs-check, light-test
                 light-world's: swctl installs it on a bare VM, adds vim,
                 removes it, each booted (install-test.sh --light)
   unkernel-light-promote, unkernel-light-sign, unkernel-light-publish,
-  unkernel-light-test
+  unkernel-light-needs-check, unkernel-light-test
                 unkernel-light-world's, built for wasm64: its seed booted
                 under Node, as the page boots it, vim added and removed by
                 its swctl, over the network (ci/unkernel-boot-test --add
@@ -195,6 +201,9 @@ from fluffyci import fatal, world  # noqa: E402
 # answers a runner's address with 403 now and then): all are retried, the
 # latter on another runner, as one that failed takes no more jobs.
 RETRY = {"automatic": [{"exit_status": [-1, 128], "limit": 2}]}
+# needs-check's findings (status 1) don't stop the build yet: there are
+# some in every world.  Once there are none, this goes, and they do.
+NEEDS_CHECK = {"soft_fail": [{"exit_status": 1}]}
 # A step builds or checks one package.  The slowest is llvm's build with an
 # empty compile cache, about 140 minutes on an x86_64 runner (worked out: a
 # kernel takes 2.3 times as long there as on the PC where llvm's took 56),
@@ -478,9 +487,9 @@ class Steps:
             # and moves the tag, and has nothing to sign.
             for end in ends:
                 out += self.publishing("--hold", end)
-            # Every advance after the same: the install test (after
-            # machine-world's publish) and every other end state's publish.
-            after = [self.end_key(end, "publish") for end in ends if end != "machine-world"]
+            # Every advance after the same: the install test and every end
+            # state's needs-check, each after its publish.
+            after = [self.end_key(end, "needs-check") for end in ends]
             if "machine-world" in ends:
                 out.append(self.step("install-test", self.cmd + " install-test", ["publish"], timeout_in_minutes=90,
                                      artifact_paths=["install-test/*.fstab", "install-test/*.fstab.world",
@@ -500,13 +509,14 @@ class Steps:
             for end in ends:
                 out += self.publishing("--hold", end)
             out += [self.step(self.end_key(end, "advance"), self.cmd + " promote " + self.recipe(end),
-                              [self.end_key(e, "publish") for e in ends]) for end in ends]
+                              [self.end_key(e, "needs-check") for e in ends]) for end in ends]
             return out
         return out + self.boot_tests() + [{"wait": None}, self.converge_trigger()]
 
     def publishing(self, hold, end):
         """END's promote [--hold], its world signed by sign, published by
-        publish (ci/promote.py's three steps).  sign runs on the hosted
+        publish (ci/promote.py's three steps), and then, a native one,
+        looked through by needs-check.  sign runs on the hosted
         sign queue (FLUFFY_CI_SIGN_QUEUE), whose jobs alone may read the
         signing key's Buildkite secret: the key is never where a build
         runs.  With no checkout there, the step carries ci/sign-world as
@@ -539,7 +549,11 @@ class Steps:
                 "timeout_in_minutes": 10, "retry": RETRY}
         publish = self.step(publish_key, self.cmd + " publish " + self.key(self.prefix + promote_key) + " "
                             + self.key(self.prefix + sign_key), [sign_key])
-        return [promote, sign, publish]
+        out = [promote, sign, publish]
+        if self.plan["mode"] != "cross":
+            out.append(self.step(self.end_key(end, "needs-check"), f"{self.cmd} needs-check {self.recipe(end)}",
+                                 [publish_key], timeout_in_minutes=30, **NEEDS_CHECK))
+        return out
 
     def verify(self):
         return [self.step(f"build-{s['pkg']}", f"{self.cmd} build {self.recipe(s['pkg'])}",

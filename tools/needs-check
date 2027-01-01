@@ -50,11 +50,12 @@ two may run together (see needs-check.known).
 An image's facts are kept in --cache under the image's file name (its
 sha256), so a second run reads only new images.  Images are looked for beside
 each FSTAB and in each --images; with --fetch, others come from the registry
-and are deleted once read.  Needs fsck.erofs (erofs-utils).
+and are deleted once read.  As root, each is mounted to be read; else
+fsck.erofs (erofs-utils) unpacks it, one that knows zstd.
 
 Status 1 if it found an error, 2 if it couldn't check.
 """
-import argparse, collections, concurrent.futures, fnmatch, functools, gzip, hashlib, http.client, json, os, re, struct, subprocess, sys, tempfile, urllib.request
+import argparse, collections, concurrent.futures, contextlib, fnmatch, functools, gzip, hashlib, http.client, json, os, re, struct, subprocess, sys, tempfile, urllib.request
 
 FACTS = 5 # the facts' format
 REGISTRY = "https://ghcr.io/v2/fluffy-linux/sw/"
@@ -184,11 +185,19 @@ def read_image(path, scratch):
     mentions  the packages PKG of which any file has a path /sw/PKG/..."""
     out = {"elf": {}, "broken": {}, "scripts": {}, "links": {}, "programs": []}
     runs, mentions = collections.defaultdict(list), set()
-    with tempfile.TemporaryDirectory(dir=scratch) as d:
+    with tempfile.TemporaryDirectory(dir=scratch) as d, contextlib.ExitStack() as unmount:
         top = d + "/x/"
-        r = subprocess.run(["fsck.erofs", "--extract=" + top, "--no-preserve", path], capture_output=True, text=True)
+        root = os.geteuid() == 0
+        if root:
+            os.mkdir(top)
+            command = ["mount", "-t", "erofs", "-o", "ro,loop", path, top]
+        else:
+            command = ["fsck.erofs", "--extract=" + top, "--no-preserve", path]
+        r = subprocess.run(command, capture_output=True, text=True)
         if r.returncode:
             die(f"{path}: {r.stderr.strip()[-300:]}")
+        if root:
+            unmount.callback(subprocess.run, ["umount", top], check=True)
         for a, dirs, names in os.walk(top):
             for p in [a + "/" + n for n in names] + [a + "/" + n for n in dirs if os.path.islink(a + "/" + n)]:
                 q = os.path.relpath(p, top)
@@ -256,7 +265,8 @@ class World:
                 if m := re.match(r"/var/sw/(\S+) /sw/(\S+) erofs (\S+)", line):
                     n = re.search(r'X-fluffy\.needs=(?:"([^"]*)"|([^,\s]*))', m[3])
                     self.images[m[2]] = m[1]
-                    self.needs[m[2]] = [x for x in (n[1] or n[2] or "").split(",") if x] if n else []
+                    # (a -passN build is at its final's place, which is what it means)
+                    self.needs[m[2]] = [re.sub(r"-pass\d+$", "", x) for x in (n[1] or n[2] or "").split(",") if x] if n else []
 
     def read(self, where, cache, fetch):
         new = [i for i in self.images.values() if not os.path.exists(facts_file(cache, i))]

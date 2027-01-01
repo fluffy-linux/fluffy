@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ci/worlds.py pin DIR | own DIR | fetch DIR | branch | tag KIND NAME PLATFORM | tools FSTAB OUT:
+"""ci/worlds.py pin DIR | own DIR | fetch DIR | branch | tag KIND NAME PLATFORM | tools FSTAB OUT | world TAG OUT:
 a native build's two worlds, pinned once by its plan step, before any step
 runs, and the same for every step after it (see NOTES, "Native builds and
 dependency cycles": rule A, pinned at plan time); or, for a verify build
@@ -61,6 +61,9 @@ tools FSTAB OUT: FSTAB a world of a platform that no machine runs (its
 header read, its signature checked by whoever fetched it): the world whose
 tools built it, which has what runs it too (Unkernel's kernel and SDK,
 node), fetched and verified into OUT; its tag printed.
+
+world TAG OUT: the native or light world TAG, a commit's (tag's), fetched
+and verified into OUT (ci/step needs-check).
 
 Environment: FLUFFY_CACHE_REGISTRY, read anonymously (the step runs
 without sudo, and the token file is root's); BUILDKITE_BRANCH and
@@ -227,16 +230,18 @@ def main(args):
             fatal(f"Usage: {sys.argv[0]} tag commit|branch <name> <platform> [light]")
         print(tag(*args[1:4], *args[4:]))
         return
-    if not (len(args) == 3 and args[0] == "tools" or
+    if not (len(args) == 3 and args[0] in ("tools", "world") or
             len(args) == 2 and args[0] in ("pin", "own", "fetch") and os.path.isdir(args[1])):
         fatal(f"Usage: {sys.argv[0]} pin|own|fetch <directory> | branch | tag commit|branch <name> <platform> [light]"
-              " | tools <fstab> <out>")
+              " | tools <fstab> <out> | world <tag> <out>")
     name = os.environ.get("FLUFFY_CACHE_REGISTRY")
     if not name:
         fatal("worlds: FLUFFY_CACHE_REGISTRY names no cache")
     reg = registry.Registry(name, None, what="worlds")
     if args[0] == "tools":
         print(tools(reg, *args[1:]))
+    elif args[0] == "world":
+        world.fetch(reg, args[1], args[2], want(args[1], world.PLATFORMS))
     elif args[0] in ("pin", "own"):
         out = (pin if args[0] == "pin" else own)(reg, args[1])
         log("worlds: pinned " + ", ".join(out))
