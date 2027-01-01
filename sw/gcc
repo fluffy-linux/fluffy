@@ -442,22 +442,25 @@ INSTALL() {
     part cxx bin/{,*-}{c++,g++} libexec/$m/{cc1plus,g++-mapper-server}
     part lto bin/lto-dump libexec/$m/{lto1,lto-wrapper}
     part plugin {lib,libexec}/$m/plugin lib/libcc1.so*
+    if test "$HOSTTYPE" != wasm64
+    then
+        part gcov bin/{gcov,gcov-dump,gcov-tool}
+        part atomic lib/libatomic*
+        part gomp lib/libgomp*
+        part quadmath lib/libquadmath*
+    fi
+    set +f
     if test "$HOSTTYPE" = wasm64
     then
         rm $core/bin/gcov{,-dump,-tool} # (libgcov isn't made)
     else
-        part gcov bin/{gcov,gcov-dump,gcov-tool}
         rm $core/lib/$m/libgcov.a # (libgcc has it)
-        part atomic lib/libatomic*
-        part gomp lib/libgomp*
-        part quadmath lib/libquadmath*
         # (Their headers where every package has its own.)
         mkdir -p {$GCOV_DESTDIR/sw/gcc-gcov,$GOMP_DESTDIR/sw/gcc-gomp,$QUADMATH_DESTDIR/sw/gcc-quadmath}/include
         mv $core/lib/$m/include/gcov.h $GCOV_DESTDIR/sw/gcc-gcov/include/
         mv $core/lib/$m/include/{omp,openacc,acc_prof}.h $GOMP_DESTDIR/sw/gcc-gomp/include/
         mv $core/lib/$m/include/quadmath*.h $QUADMATH_DESTDIR/sw/gcc-quadmath/include/
     fi
-    set +f
 
     for n in "${PARTS[@]}"
     do
