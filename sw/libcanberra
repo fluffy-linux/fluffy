@@ -2,40 +2,64 @@ source fluffy-build
 
 VERSION=0.30
 
-# Plays the desktop's sounds, as BLFS 13.1-systemd
-# builds it.  From Fluffy's branch: upstream's tag and its generated files,
-# BLFS's patch for Wayland, and ours, which finds every package's sounds.
+# Plays the desktop's sounds, as BLFS 13.1-systemd builds it.  From Fluffy's
+# branch: upstream's tag and its generated files, BLFS's patch for Wayland, and
+# ours, which find every package's sounds and drivers, and open libvorbisfile
+# when a sound wants it.
+#
+# libcanberra-core is the library, which plays WAV files and has no way to a
+# sound card of its own.  The ways are parts (alsa, gstreamer), and so are what
+# GTK's programs use (gtk3) and the program that plays the sound of a start
+# (boot).  libcanberra itself is empty: all of it, Ogg Vorbis, and the sounds.
 ARCHIVES=(
-    a4b28fc93a9301bba1780d0c662b04549d48b40f https://github.com/fluffy-linux/libcanberra.git#refs/heads/fluffy/v$VERSION
+    452ec9c3c0ee1177a75020b1ff907400bc50ea6a https://github.com/fluffy-linux/libcanberra.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-if test "$HOSTTYPE" = wasm64
-then
-    # libtool is no mere tool here: its libltdl loads the plugins.
-    TOOLS=("${TOOLS[@]/libtool/}")
-fi
-
 NEEDS=(
-    alsa-lib
-    at-spi2-core
-    cairo
-    gdk-pixbuf
-    glib
+    libcanberra-alsa
+    libcanberra-boot
+    libcanberra-core
+    libcanberra-gstreamer
+    libcanberra-gtk3
+    libvorbis
+    sound-theme-freedesktop
+)
+
+PARTS=(core alsa boot gstreamer gtk3)
+
+CORE_NEEDS=(
+    glibc
+)
+
+ALSA_NEEDS=(
+    alsa-lib-core
+    glibc
+    libcanberra-core
+)
+
+BOOT_NEEDS=(
+    glibc
+    libcanberra-core
+    udev-core
+)
+
+GSTREAMER_NEEDS=(
+    glib-core
     glibc
     gstreamer
+    libcanberra-core
+)
+
+GTK3_NEEDS=(
+    glib-core
+    glibc
     gtk3
-    harfbuzz
-    libtool
-    libvorbis
+    libcanberra-core
     libx11
-    pango
-    sound-theme-freedesktop
-    udev
-    zlib
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    alsa-lib-core
     bash
     binutils
     coreutils
@@ -43,34 +67,169 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glib
+    glibc
     grep
+    gstreamer
+    gtk3
     libgcc
+    libvorbis
+    libx11
     linux-headers
     make
     pkgconf
     sed
+    # the test plays one of its sounds
+    sound-theme-freedesktop
+    udev-core
     xorgproto
 )
 
 source config_shell.common
 source drop.common
 
+# Where a package has its drivers, below its own directory.
+DRIVERS=lib/libcanberra-$VERSION
+
 MAKE() {
     config_shell
-    # Where the sound themes are when XDG_DATA_DIRS doesn't say.
+    # Each file links what it uses, not all that GTK does.
+    #
+    # DEFAULT_SOUND_DIRS: where the sound themes are when XDG_DATA_DIRS doesn't
+    # say.
     CPPFLAGS='-DDEFAULT_SOUND_DIRS="\"/sw/*/share/sounds\""' \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/libcanberra \
-        --disable-oss
-    make -j$(nproc)
+        --prefix=/sw/libcanberra-core \
+        --disable-oss \
+        CC='gcc -Wl,--as-needed'
+    make -j$(nproc) pluginpath="/sw/*/$DRIVERS"
+}
+
+# The library without its parts, then with each, and without libvorbisfile, then
+# with it.  The drivers' place is the build's to say, so the test's library has
+# one file compiled again, with another.
+CHECK() {
+    config_shell
+    local t=$PWD/check-parts
+    mkdir -p $t/core/drivers
+    cp src/.libs/libcanberra-{multi,null}.so $t/core/drivers
+    cp src/.libs/*.o $t
+    gcc -c -fPIC -DHAVE_CONFIG_H "-DCA_PLUGIN_PATH=\"$t/*/drivers\"" -I. -Isrc \
+        -o $t/libcanberra_la-dso.o src/dso.c
+    gcc -shared -Wl,-soname,libcanberra.so.0 -o $t/libcanberra.so.0 $t/libcanberra_la-*.o -lm
+
+    # check DRIVER FILE: plays FILE, on no sound card.  A library named by
+    # WITHOUT isn't there.
+    cat > $t/check.c <<'END'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <semaphore.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <canberra.h>
+
+static sem_t done;
+static int result;
+
+void *dlopen(const char *name, int flags)
+{
+    void *(*next)(const char *, int) = dlsym(RTLD_NEXT, "dlopen");
+    const char *without = getenv("WITHOUT");
+
+    return without && name && !strcmp(name, without) ? NULL : next(name, flags);
+}
+
+static void finished(ca_context *context, uint32_t id, int error, void *data)
+{
+    result = error;
+    sem_post(&done);
+}
+
+int main(int argc, char **argv)
+{
+    ca_context *context;
+    ca_proplist *sound;
+
+    sem_init(&done, 0, 0);
+    if ((result = ca_context_create(&context)) == 0 &&
+        (result = ca_context_set_driver(context, argv[1])) == 0 &&
+        (result = ca_context_change_device(context, "null")) == 0 &&
+        (result = ca_context_open(context)) == 0 && argc > 2) {
+        ca_proplist_create(&sound);
+        ca_proplist_sets(sound, CA_PROP_MEDIA_FILENAME, argv[2]);
+        if ((result = ca_context_play_full(context, 1, sound, finished, NULL)) == 0)
+            sem_wait(&done);
+    }
+    puts(ca_strerror(result));
+    ca_context_destroy(context);
+    return result != 0;
+}
+END
+    gcc -rdynamic -Isrc -o $t/check $t/check.c $t/libcanberra.so.0
+
+    # a 100th of a second of silence
+    {
+        printf 'RIFF\xe4\x03\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\xc0\x03\0\0'
+        printf '\0%.0s' {1..960}
+    } > $t/silence.wav
+
+    (
+        export LD_LIBRARY_PATH=$t CANBERRA_DEBUG=1
+        ogg=/sw/sound-theme-freedesktop/share/sounds/freedesktop/stereo/bell.oga
+
+        test "$($t/check null $t/silence.wav)" == Success
+        test "$($t/check alsa $t/silence.wav || true)" == "No such driver"
+        test "$($t/check gstreamer || true)" == "No such driver"
+
+        mkdir -p $t/{alsa,gstreamer}/drivers
+        cp src/.libs/libcanberra-alsa.so $t/alsa/drivers
+        test "$($t/check alsa $t/silence.wav)" == Success
+        test "$($t/check alsa $ogg)" == Success
+        export WITHOUT=libvorbisfile.so.3
+        test "$($t/check alsa $t/silence.wav)" == Success
+        test "$($t/check alsa $ogg || true)" == "Operation not supported"
+
+        cp src/.libs/libcanberra-gstreamer.so $t/gstreamer/drivers
+        test "$($t/check gstreamer)" == Success
+    )
 }
 
 INSTALL() {
     config_shell
-    make install
+    local core=$CORE_DESTDIR/sw/libcanberra-core driver dir part
+    make install DESTDIR=$CORE_DESTDIR
     # GNOME 2's sounds at login and logout.
-    rm -r $DESTDIR/sw/libcanberra/share/gnome
-    drop_docs $DESTDIR/sw/libcanberra
-    drop_debug $DESTDIR/sw/libcanberra
-    drop_la $DESTDIR/sw/libcanberra
+    rm -r $core/share/gnome
+    drop_docs $core
+    drop_la $core
+
+    for driver in alsa gstreamer
+    do
+        dir=${driver^^}_DESTDIR
+        dir=${!dir}/sw/libcanberra-$driver/$DRIVERS
+        mkdir -p $dir
+        mv $core/$DRIVERS/libcanberra-$driver.so $dir
+    done
+
+    mkdir -p $BOOT_DESTDIR/sw/libcanberra-boot/bin
+    mv $core/bin/canberra-boot $BOOT_DESTDIR/sw/libcanberra-boot/bin
+
+    dir=$GTK3_DESTDIR/sw/libcanberra-gtk3
+    mkdir -p $dir/{include,lib/pkgconfig,share/vala/vapi}
+    mv $core/bin $dir
+    mv $core/share/gdm $dir/share
+    mv $core/share/vala/vapi/libcanberra-gtk.vapi $dir/share/vala/vapi
+    mv $core/include/canberra-gtk.h $dir/include
+    mv $core/lib/{gnome-settings-daemon-3.0,gtk-3.0,libcanberra-gtk3.so*} $dir/lib
+    mv $core/lib/pkgconfig/libcanberra-gtk3.pc $dir/lib/pkgconfig
+    sed -i 's,/sw/libcanberra-core,/sw/libcanberra-gtk3,' \
+        $dir/lib/pkgconfig/libcanberra-gtk3.pc \
+        $dir/share/gdm/autostart/LoginWindow/libcanberra-ready-sound.desktop
+
+    for part in core alsa boot gstreamer gtk3
+    do
+        dir=${part^^}_DESTDIR
+        drop_debug ${!dir}/sw/libcanberra-$part
+    done
 }
