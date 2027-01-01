@@ -4,7 +4,7 @@ VERSION=6.15
 
 # What the screen shows when nobody is there.  As BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    75fe055b0fb85d3390d3ab9a3ddb4c940fcdd3f1 https://github.com/fluffy-linux/xscreensaver.git#refs/heads/fluffy/$VERSION-parts
+    68fa73c724725dab56527879c6726f67187e4d99 https://github.com/fluffy-linux/xscreensaver.git#refs/heads/fluffy/$VERSION-parts
 )
 
 # xscreensaver itself is empty: what BLFS has by default.  xscreensaver-core is
@@ -17,6 +17,9 @@ ARCHIVES=(
 #             and a library for those that read one themselves (PNG files,
 #             they read without it)
 #   settings  the window for its settings
+# Two demos are left out: vidwhacker wants netpbm, and webcollage perl's
+# LWP::UserAgent, and Fluffy has neither yet.  (For want of the latter, the
+# demos can't show a text by its URL either, and say so.)
 NEEDS=(
     xscreensaver-core
     xscreensaver-gl
@@ -62,7 +65,10 @@ GL_NEEDS=(
 LANG_NEEDS=(glibc)
 
 PERL_NEEDS=(
+    bash
+    coreutils
     perl
+    procps-ng-core
     xscreensaver-core
 )
 
@@ -71,7 +77,6 @@ PICTURES_NEEDS=(
     gdk-pixbuf-glycin
     glib-core
     glibc
-    libjpeg-turbo
     libx11
     libxt
     xscreensaver-core
@@ -111,7 +116,6 @@ BUILD_NEEDS=(
     gtk3
     intltool
     libgcc
-    libjpeg-turbo
     libpng
     libx11
     libxcrypt
@@ -202,11 +206,12 @@ GL_SMOKE() {
 }
 
 PERL_SMOKE() {
-    [[ $(/sw/xscreensaver-perl/libexec/xscreensaver/xscreensaver-text --text hello) == *hello* ]]
+    [[ $(/sw/xscreensaver-perl/libexec/xscreensaver/xscreensaver-text --program "echo hello") == *hello* ]]
+    [[ $(/sw/xscreensaver-perl/libexec/xscreensaver/xscreensaver-text --date) == *load\ average* ]]
 }
 
 PICTURES_SMOKE() {
-    /sw/xscreensaver-pictures/libexec/xscreensaver/webcollage-helper red 8 8 a.jpg
+    refuses "open display" /sw/xscreensaver-pictures/libexec/xscreensaver/xscreensaver-getimage
     loads /sw/xscreensaver-pictures/lib/libxscreensaver-pixbuf.so
 }
 
