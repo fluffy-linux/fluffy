@@ -74,6 +74,7 @@ MAKE() {
     CFLAGS="-DXML_XML_DEFAULT_CATALOG='\"file:///etc/xml/catalog file:///sw/*/etc/xml/catalog\"' ${CFLAGS:-}" \
     meson setup .. \
         --prefix=/sw/libxml2-core \
+        --bindir=/sw/libxml2-tools/bin \
         --sysconfdir=/etc \
         --buildtype=release \
         -D history=enabled \
@@ -81,26 +82,8 @@ MAKE() {
     ninja
 }
 
-# The library without the one that has ICU, then with it: SCSU is an encoding
-# that glibc's iconv doesn't have.
-check_icu() {
-    mkdir check-{core,icu}
-    cp build/{libxml2.so.16,xmllint} check-core
-    cp build/libxml2-icu.so check-icu
-    printf '<?xml version="1.0" encoding="SCSU"?><a>\xe9</a>' > scsu.xml
-    if LD_LIBRARY_PATH=$PWD/check-core check-core/xmllint scsu.xml 2> scsu.err
-    then
-        echo "SCSU was read without ICU"
-        exit 1
-    fi
-    cat scsu.err
-    grep -q "Unsupported encoding: SCSU" scsu.err
-    test "$(LD_LIBRARY_PATH=$PWD/check-core:$PWD/check-icu check-core/xmllint --xpath 'string(/a)' scsu.xml)" == é
-}
-
 CHECK() {
     config_shell
-    check_icu
     meson test -C build --print-errorlogs
 }
 
@@ -110,11 +93,37 @@ INSTALL() {
     local icu=$ICU_DESTDIR/sw/libxml2-icu tools=$TOOLS_DESTDIR/sw/libxml2-tools
     DESTDIR=$CORE_DESTDIR ninja -C build install
     mkdir -p $config/bin $icu/lib $tools
-    mv $core/bin/xml2-config $config/bin
+    mv $CORE_DESTDIR/sw/libxml2-tools/bin $tools
+    rmdir $CORE_DESTDIR/sw/libxml2-tools
+    mv $tools/bin/xml2-config $config/bin
     mv $core/lib/libxml2-icu.so $icu/lib
-    mv $core/bin $tools
     drop_docs $core
     drop_debug $core
     drop_debug $icu
     drop_debug $tools
+}
+
+CONFIG_SMOKE() {
+    [[ $(xml2-config --cflags --libs) == *-I/sw/libxml2-core/include/libxml2*-lxml2* ]]
+}
+
+CORE_SMOKE() {
+    loads /sw/libxml2-core/lib/libxml2.so.16
+}
+
+ICU_SMOKE() {
+    loads /sw/libxml2-icu/lib/libxml2-icu.so
+}
+
+# SCSU is an encoding that glibc's iconv doesn't have, and ICU has.
+TOOLS_SMOKE() {
+    printf '<?xml version="1.0" encoding="KOI8-R"?><a>\xc1</a>' > koi8.xml
+    [[ $(xmllint --xpath 'string(/a)' koi8.xml) == а ]]
+    printf '<?xml version="1.0" encoding="SCSU"?><a>\xe9</a>' > scsu.xml
+    refuses 'Unsupported encoding' xmllint scsu.xml
+}
+
+SMOKE() {
+    printf '<?xml version="1.0" encoding="SCSU"?><a>\xe9</a>' > scsu.xml
+    [[ $(xmllint --xpath 'string(/a)' scsu.xml) == é ]]
 }
