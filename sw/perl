@@ -10,7 +10,7 @@ VERSION=5.44.0
 # Built straight from Fluffy's branch (our commits on upstream's v5.44.0
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    3defd1a805c0f6e02a9d822cb3de1529175879ed https://github.com/fluffy-linux/perl5.git#refs/heads/fluffy/v$VERSION-parts
+    612949f69693c9d63ad077a1cfd42122499dc5d9 https://github.com/fluffy-linux/perl5.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 # bash: what system(), exec(), open() and backticks run a command with that
@@ -184,76 +184,8 @@ move_modules() {
     done
 }
 
-# install_parts: perl and its parts, each in its DESTDIR.
-install_parts() {
-    make install
-    move_modules $BZIP2_DESTDIR/sw/perl-bzip2 Compress/Raw/Bzip2
-    move_modules $GDBM_DESTDIR/sw/perl-gdbm GDBM_File NDBM_File ODBM_File
-    move_modules $ZLIB_DESTDIR/sw/perl-zlib Compress/Raw/Zlib
-    mkdir -p $ZLIB_DESTDIR/sw/perl-zlib/bin
-    mv $DESTDIR/sw/perl/bin/streamzip $ZLIB_DESTDIR/sw/perl-zlib/bin/
-    local lib=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
-    rmdir $lib/Compress/Raw $lib/auto/Compress/Raw $lib/auto/Compress
-}
-
-# perl as installed, without its parts and libcrypt, then with them.  (Not in
-# the source's directory: tests look at every file there.)
-check_parts() {
-    local t
-    t=$(mktemp -d)
-    DESTDIR=$t BZIP2_DESTDIR=$t GDBM_DESTDIR=$t ZLIB_DESTDIR=$t install_parts
-    # A libcrypt.so.2 that can't be loaded, for none.
-    mkdir $t/no-crypt
-    : > $t/no-crypt/libcrypt.so.2
-    (
-        local perl=$t/sw/perl/bin/perl module error
-        local lib=$t/sw/perl/lib/perl5/5.44/core_perl
-        export LD_LIBRARY_PATH=$lib/CORE PERL5LIB=$lib
-        cd $t
-
-        # (Nor the modules of a perl at /sw/perl: the build tools may need one.)
-        local only='BEGIN { @INC = $ENV{PERL5LIB} }'
-        test "$($perl -e "$only" -e '
-            use POSIX "floor"; use IO::Zlib; use Archive::Tar; use AnyDBM_File;
-            print floor(2.5), `echo a; echo b`')" == $'2a\nb'
-        for module in Compress::Raw::Bzip2=perl-bzip2 GDBM_File=perl-gdbm \
-            NDBM_File=perl-gdbm ODBM_File=perl-gdbm \
-            Compress::Raw::Zlib=perl-zlib Compress::Zlib=perl-zlib
-        do
-            error=$($perl -e "$only" -e "eval { require ${module%=*} }; print \$@")
-            echo "$error"
-            [[ $error == *" module, from the package ${module#*=})"* ]]
-        done
-        error=$(LD_LIBRARY_PATH+=:$t/no-crypt \
-            $perl -e 'eval { crypt "a", "bc" }; print $@')
-        echo "$error"
-        [[ $error == "crypt() needs the library of libxcrypt: "* ]]
-
-        PERL5LIB+=":$t/sw/*/lib/perl5/5.44/vendor_perl"
-        [[ $($perl -e 'print crypt "ab", q($5$cd)') == '$5$cd$'* ]]
-        $perl -MCompress::Zlib -MIO::Compress::Bzip2=bzip2 \
-            -MIO::Uncompress::Bunzip2=bunzip2 -e '
-            my ($s, $z, $u) = "fluffy" x 99;
-            Compress::Zlib::memGunzip(Compress::Zlib::memGzip($s)) eq $s or die;
-            bzip2(\$s, \$z) && bunzip2(\$z, \$u) && $u eq $s or die'
-        for module in GDBM_File NDBM_File ODBM_File
-        do
-            $perl -MFcntl -M$module -e '
-                my ($m, %h) = shift;
-                my ($new, $old) = $m eq "GDBM_File"
-                    ? (GDBM_File::GDBM_WRCREAT(), GDBM_File::GDBM_READER())
-                    : (O_RDWR | O_CREAT, O_RDONLY);
-                tie %h, $m, $m, $new, 0600 or die; $h{a} = "b"; untie %h;
-                tie %h, $m, $m, $old, 0600 or die; $h{a} eq "b" or die' $module
-        done
-        $perl sw/perl-zlib/bin/streamzip -zipfile a.zip < no-crypt/libcrypt.so.2
-        $perl sw/perl/bin/zipdetails a.zip
-    )
-}
-
 CHECK() {
     config_shell
-    check_parts
     local -a lib=()
     if test "$HOSTTYPE" = wasm64
     then
@@ -275,7 +207,14 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    install_parts
+    make install
+    move_modules $BZIP2_DESTDIR/sw/perl-bzip2 Compress/Raw/Bzip2
+    move_modules $GDBM_DESTDIR/sw/perl-gdbm GDBM_File NDBM_File ODBM_File
+    move_modules $ZLIB_DESTDIR/sw/perl-zlib Compress/Raw/Zlib
+    mkdir -p $ZLIB_DESTDIR/sw/perl-zlib/bin
+    mv $DESTDIR/sw/perl/bin/streamzip $ZLIB_DESTDIR/sw/perl-zlib/bin/
+    local lib=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
+    rmdir $lib/Compress/Raw $lib/auto/Compress/Raw $lib/auto/Compress
     if test "$HOSTTYPE" = wasm64
     then
         # What Config says is for who builds modules there: that machine's
@@ -293,7 +232,6 @@ INSTALL() {
         rm -f "${config%/*}"/perl{doc,faq{,?},glossary,xs{,tut,typemap}}.pod
     fi
     # What is installed starts, on libperl.so, and loads a module in C.
-    local lib=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
     test "$(LD_LIBRARY_PATH=$lib/CORE PERL5LIB=$lib $DESTDIR/sw/perl/bin/perl \
         -MList::Util=sum -e 'print sum 1, 2')" == 3
     drop_docs $DESTDIR/sw/perl
@@ -301,4 +239,46 @@ INSTALL() {
     drop_debug $BZIP2_DESTDIR/sw/perl-bzip2
     drop_debug $GDBM_DESTDIR/sw/perl-gdbm
     drop_debug $ZLIB_DESTDIR/sw/perl-zlib
+}
+
+SMOKE() {
+    [[ "$(perl -MPOSIX=floor -e 'print floor(2.5), `echo a; echo b`')" == $'2a\nb' ]]
+    echo hello > f
+    refuses 'from the package perl-zlib' ptar -czf a.tgz f
+    printf '\037\213\b\0\0\0' > b.tgz
+    refuses 'from the package perl-zlib' ptar -tf b.tgz
+    refuses 'from the package perl-bzip2' perl -MArchive::Tar -e 'Archive::Tar->create_archive("a.tbz", COMPRESS_BZIP, "f") or exit 1'
+    printf BZh91A > b.tbz
+    refuses 'from the package perl-bzip2' ptar -tf b.tbz
+    refuses 'from the package perl-' perl -MIO::Uncompress::AnyUncompress -e 1
+    refuses 'from the package perl-gdbm' perl -MGDBM_File -e 1
+    refuses 'needs the library of libxcrypt' perl -e 'crypt "a", "bc"'
+}
+
+BZIP2_SMOKE() {
+    echo hello > f
+    perl -MArchive::Tar -e 'Archive::Tar->create_archive("a.tbz", COMPRESS_BZIP, "f") or exit 1'
+    perl -MIO::Uncompress::Bunzip2=bunzip2 -e 'bunzip2 "a.tbz" => "a.tar", Transparent => 0 or die'
+    [[ "$(ptar -tf a.tar)$(ptar -tf a.tbz)" == ff ]]
+}
+
+GDBM_SMOKE() {
+    perl -MGDBM_File -e 'tie %h, "GDBM_File", "g", GDBM_WRCREAT, 0600 or die; $h{a} = "b"; $h{a} eq "b" or die'
+    perl -MFcntl -MNDBM_File -e 'tie %h, "NDBM_File", "n", O_RDWR | O_CREAT, 0600 or die; $h{a} = "b"; $h{a} eq "b" or die'
+    perl -MFcntl -MODBM_File -e 'tie %h, "ODBM_File", "o", O_RDWR | O_CREAT, 0600 or die; $h{a} = "b"; $h{a} eq "b" or die'
+}
+
+ZLIB_SMOKE() {
+    echo hello > f
+    ptar -czf a.tgz f
+    perl -MIO::Uncompress::Gunzip=gunzip -e 'gunzip "a.tgz" => "a.tar", Transparent => 0 or die'
+    [[ "$(ptar -tf a.tar)$(ptar -tf a.tgz)" == ./f./f ]]
+    streamzip -zipfile a.zip < f
+    [[ "$(zipdetails a.zip)" == *'END CENTRAL HEADER'* ]]
+}
+
+DEFAULT_SMOKE() {
+    perl -MCompress::Zlib -MIO::Uncompress::AnyUncompress -MGDBM_File -e 1
+    [[ "$(perl -e 'print crypt "ab", q($5$cd)')" == '$5$cd$'* ]]
+    [[ "$(perl -MConfig -e 'open my $p, "|-", $Config{pager} or die; print $p "hello"')" == hello* ]]
 }
