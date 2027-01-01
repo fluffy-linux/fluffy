@@ -12,7 +12,7 @@ VERSION=5.4.1
 # carries configure and the Makefile.in files; make builds the info
 # manuals the release tarball ships.
 ARCHIVES=(
-    f7da7e71d5301fe00c844f61a625351e621ec7fb https://github.com/fluffy-linux/gawk.git#refs/heads/fluffy/gawk-$VERSION-parts
+    22d9f14767cfb20ed2b14dcdfeaa0e592fa51632 https://github.com/fluffy-linux/gawk.git#refs/heads/fluffy/gawk-$VERSION-parts
 )
 
 # gawk-default, empty, is gawk with both its parts:
@@ -22,7 +22,7 @@ ARCHIVES=(
 NEEDS=(
     bash # runs the commands of system(), print | and | getline
     glibc
-    gmp
+    gmp-core
     mpfr
 )
 
@@ -38,7 +38,7 @@ BUG_NEEDS=(
 DEBUGGER_NEEDS=(
     gawk
     glibc
-    gmp
+    gmp-core
     mpfr
     readline
 )
@@ -56,15 +56,16 @@ then
     BUILD_NEEDS=(
         bash
         binutils
-        coreutils-default
+        coreutils
+        coreutils-checksum
         diffutils
         findutils-pass1
         gawk-pass1
         gcc
         gettext-tools
         glibc
-        gmp
-        grep-default
+        gmp-core
+        grep
         gzip-pass1
         libgcc
         linux-headers
@@ -81,7 +82,8 @@ else
     BUILD_NEEDS=(
         bash
         binutils
-        coreutils-default
+        coreutils
+        coreutils-checksum
         diffutils
         findutils
         gawk
@@ -91,8 +93,8 @@ else
         # its tests' locales but English (el_GR, ...), glibc's build-only
         # part
         glibc-locales
-        gmp
-        grep-default
+        gmp-core
+        grep
         gzip
         libgcc
         linux-headers
@@ -101,7 +103,7 @@ else
         ncurses
         readline
         sed
-        tar
+        tar-core
         texinfo
         xz
     )
@@ -127,23 +129,8 @@ MAKE() {
     make -j$(nproc)
 }
 
-# gawk with a debugger that can't be opened, before the one just built.
-check_core() {
-    local dir=$PWD/check-core
-    mkdir $dir
-    : > $dir/libgawk-debugger.so
-    test "$(LD_LIBRARY_PATH=$dir ./gawk 'BEGIN { print 6 * 7 }')" == 42
-    if LD_LIBRARY_PATH=$dir ./gawk --debug 'BEGIN { print }' < /dev/null 2> $dir/err
-    then
-        echo "gawk --debug worked without the debugger"
-        exit 1
-    fi
-    grep "the debugger is not available: .*libgawk-debugger" $dir/err
-}
-
 CHECK() {
     config_shell
-    check_core
     if test "$HOSTTYPE" = wasm64
     then
         # A program of this PC has no terminal from the machine beside, is no
@@ -165,4 +152,22 @@ INSTALL() {
     mv $DESTDIR/sw/gawk/bin/gawkbug $BUG_DESTDIR/sw/gawk-bug/bin
     cp libgawk-debugger.so $DEBUGGER_DESTDIR/sw/gawk-debugger/lib
     drop_debug $DEBUGGER_DESTDIR/sw/gawk-debugger
+}
+
+SMOKE() {
+    [[ $(gawk -M 'BEGIN { "echo hello" | getline x; print x, 2^100 }') == "hello 1267650600228229401496703205376" ]]
+    refuses 'the debugger is not available' gawk --debug 'BEGIN { print 6 * 7 }'
+}
+
+BUG_SMOKE() {
+    gawkbug --version
+}
+
+DEBUGGER_SMOKE() {
+    [[ $(gawk --debug 'BEGIN { print 6 * 7 }' <<< run) == *42* ]]
+}
+
+DEFAULT_SMOKE() {
+    [[ $(gawk --debug 'BEGIN { print 6 * 7 }' <<< run) == *42* ]]
+    gawkbug --version
 }
