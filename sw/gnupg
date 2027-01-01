@@ -2,72 +2,289 @@ source fluffy-build
 
 VERSION=2.5.21
 
-# Encrypts and signs: gpg, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Encrypts and signs: gpg, as BLFS 13.1-systemd builds it, without LDAP.
 ARCHIVES=(
-    0916a25c4e1c85460a088ec2646b5f4959f3fc1f https://github.com/fluffy-linux/gnupg.git#refs/heads/fluffy/gnupg-$VERSION
+    b20c48891ca1c6cf0b48d2a7a3ed1f5feb3db40c https://github.com/fluffy-linux/gnupg.git#refs/heads/fluffy/gnupg-$VERSION-parts
 )
 
+# gnupg itself is empty.  Its core encrypts, signs and verifies with keys in
+# files: gpg, gpgv, gpg-agent, which has the secret keys, and the tools for
+# these.  The parts:
+#   bzip2     messages compressed with BZIP2, and gpgsplit
+#   dirmngr   the network: key servers, and keys found by a mail address
+#   gpgsm     the same for S/MIME
+#   keyboxd   public keys in a database, for who has very many
+#   readline  line editing where the programs ask for commands
+#   scdaemon  smart cards
+#   scripts   addgnupghome and applygnupgdefaults, for the administrator
+#   tofu      trust on first use, a trust model
+# gpg-agent asks for a passphrase with pinentry's programs.
 NEEDS=(
-    bzip2
+    gnupg-bzip2
+    gnupg-core
+    gnupg-dirmngr
+    gnupg-gpgsm
+    gnupg-keyboxd
+    gnupg-readline
+    gnupg-scdaemon
+    gnupg-scripts
+    gnupg-tofu
+    pinentry
+)
+
+PARTS=(bzip2 core dirmngr gpgsm keyboxd lang readline scdaemon scripts tofu)
+BZIP2_NEEDS=(
+    bzip2-core
     glibc
-    gnutls
+    gnupg-core
+    libgcrypt
+    libgpg-error-core
+    zlib
+)
+CORE_NEEDS=(
+    glibc
     libassuan
     libgcrypt
+    libgpg-error-core
+    npth
+    zlib
+)
+# (The key servers' certificates are checked against ca-certificates'.)
+DIRMNGR_NEEDS=(
+    ca-certificates
+    glibc
+    gnupg-core
+    gnutls-core
+    libassuan
+    libgcrypt
+    libgpg-error-core
     libksba
     npth
-    pinentry
+)
+GPGSM_NEEDS=(
+    glibc
+    gnupg-core
+    libassuan
+    libgcrypt
+    libgpg-error-core
+    libksba
+    npth
+)
+KEYBOXD_NEEDS=(
+    glibc
+    gnupg-core
+    libassuan
+    libgcrypt
+    libgpg-error-core
+    libksba
+    npth
+    sqlite-core
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+READLINE_NEEDS=(
+    libgpg-error-core
     readline
-    sqlite
-    zlib
+)
+SCDAEMON_NEEDS=(
+    glibc
+    gnupg-core
+    libassuan
+    libgcrypt
+    libgpg-error-core
+    libksba
+    npth
+)
+# (getent is glibc's, su shadow's.)
+SCRIPTS_NEEDS=(
+    bash
+    coreutils
+    findutils
+    gawk
+    glibc
+    gnupg-core
+    grep
+    shadow
+)
+TOFU_NEEDS=(
+    glibc
+    gnupg-core
+    libgcrypt
+    libgpg-error-core
+    sqlite-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
-    coreutils
+    bzip2-core
+    ca-certificates
+    coreutils-default
     diffutils
     findutils
     gawk
     gcc
-    gettext
-    grep
+    gettext-tools
+    glibc
+    gnutls-core
+    grep-default
+    libassuan
     libgcc
+    libgcrypt
+    libgpg-error-config
+    libksba
     linux-headers
     make
+    npth
     pkgconf
+    readline
     sed
+    sqlite-core
+    tar
+    zlib
 )
-
-# Its translations but English, in the build-only part gnupg-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# Each file links what it uses, not all the libraries configure found.
+# Where the parts' programs are, and pinentry: the program `pinentry' of any
+# package, else pinentry's core.
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
         --disable-doc \
-        --prefix=/sw/gnupg
-    make -j$(nproc)
+        --prefix=/sw/gnupg-core \
+        --sysconfdir=/etc \
+        --localstatedir=/var \
+        --with-dirmngr-pgm=/sw/gnupg-dirmngr/bin/dirmngr \
+        --with-keyboxd-pgm=/sw/gnupg-keyboxd/libexec/keyboxd \
+        --with-pinentry-pgm='/sw/*/bin/pinentry:/sw/*/bin/pinentry-tty' \
+        --with-scdaemon-pgm=/sw/gnupg-scdaemon/libexec/scdaemon \
+        LDFLAGS=-Wl,--as-needed
+    make -j$(nproc) gpgsm_pgm=/sw/gnupg-gpgsm/bin/gpgsm
 }
+
+# The core with no part there, then with the library of one.  The parts'
+# programs are where tests/gpgconf.ctl.in says, in t/bin and t/libexec:
+# nowhere.
+check_parts() (
+    t=$PWD/check-parts
+    mkdir -p $t/{bin,libexec,etc/gnupg,bzip2,tofu}
+    cp g10/gpg agent/gpg-agent tools/{gpgconf,gpg-connect-agent} $t/bin
+    cp tests/gpgconf.ctl.in $t/bin/gpgconf.ctl
+    cp g10/libgnupg-bzip2.so $t/bzip2
+    cp g10/libgnupg-tofu.so $t/tofu
+    export GNUPG_IN_TEST_SUITE=fact GNUPG_BUILD_ROOT=$t
+    # (A socket's path is short.)
+    GNUPGHOME=$(mktemp -d /tmp/gnupg.XXXXXX)
+    export GNUPGHOME
+    gpg=$t/bin/gpg
+
+    unset LD_LIBRARY_PATH
+    $gpg --batch --passphrase '' --quick-generate-key a@example.org
+    echo text > $t/text
+    $gpg --batch -o $t/text.sig -s $t/text
+    test "$($gpg --batch -d $t/text.sig)" = text
+    $gpg --batch -o $t/text.gpg -r a@example.org -e $t/text
+    test "$($gpg --batch -d $t/text.gpg)" = text
+    if test -e $GNUPGHOME/tofu.db
+    then
+        echo "a database of TOFU's without TOFU"
+        exit 1
+    fi
+    # A new home directory doesn't ask for keyboxd.
+    HOME=$t GNUPGHOME='' $gpg --batch -k
+    test -d $t/.gnupg
+    test ! -e $t/.gnupg/common.conf
+    # A program that is run without a shell, and a part's, which isn't there.
+    echo '(genkey (ecc (curve Ed25519) (flags eddsa)))' > $t/param
+    $t/bin/gpg-connect-agent "/definqprog KEYPARAM cat   $t/param" \
+        'GENKEY --no-protection' /bye > $t/out
+    grep -a public-key $t/out
+    if $gpg --batch --recv-keys 0123456789ABCDEF0123456789ABCDEF01234567 2> $t/err
+    then
+        echo "keys received without dirmngr"
+        exit 1
+    fi
+    cat $t/err
+    grep "$t/bin/dirmngr" $t/err
+
+    # BZIP2.
+    echo "without BZIP2:"
+    if $gpg --version | grep BZIP2
+    then
+        exit 1
+    fi
+    LD_LIBRARY_PATH=$t/bzip2 $gpg --version | grep BZIP2
+    LD_LIBRARY_PATH=$t/bzip2 $gpg --batch -o $t/text.bz2.gpg --compress-algo bzip2 -s $t/text
+    test "$(LD_LIBRARY_PATH=$t/bzip2 $gpg --batch -d $t/text.bz2.gpg)" = text
+    if $gpg --batch -d $t/text.bz2.gpg 2> $t/err
+    then
+        echo "BZIP2 read without its library"
+        exit 1
+    fi
+    cat $t/err
+    grep "BZIP2 is not available" $t/err
+
+    # TOFU.
+    LD_LIBRARY_PATH=$t/tofu $gpg --trust-model tofu --with-colons --with-tofu-info -k | grep ^tfs:
+    $gpg --trust-model tofu --with-colons --with-tofu-info -k > $t/out 2> $t/err || true
+    cat $t/err
+    grep "TOFU trust model is not available" $t/err
+    if grep ^tfs: $t/out
+    then
+        exit 1
+    fi
+    $t/bin/gpgconf --kill gpg-agent
+    rm -r $GNUPGHOME
+)
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    check_parts
+    LD_LIBRARY_PATH=$PWD/common:$PWD/g10 make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/gnupg/share/locale $LANG_DESTDIR/sw/gnupg-lang/share/locale
-    drop_docs $DESTDIR/sw/gnupg
-    drop_debug $DESTDIR/sw/gnupg
-    drop_la $DESTDIR/sw/gnupg
+    local core=$CORE_DESTDIR/sw/gnupg-core
+    make install DESTDIR=$CORE_DESTDIR
+
+    move bzip2 bin/gpgsplit lib/libgnupg-bzip2.so
+    move dirmngr bin/dirmngr bin/dirmngr-client
+    move gpgsm bin/gpgsm bin/kbxutil
+    move keyboxd libexec/keyboxd
+    move readline lib/libgnupg-readline.so
+    move scdaemon bin/gpg-card libexec/gpg-auth libexec/scdaemon
+    move scripts sbin/addgnupghome sbin/applygnupgdefaults
+    move tofu lib/libgnupg-tofu.so
+
+    # The first signs Windows programs, for GnuPG's release.  The second runs
+    # the tests, and doesn't start without its Scheme files, which aren't
+    # installed.
+    rm $core/bin/{gpg-authcode-sign.sh,gpgscm}
+    # What gpg says to a `?' and pinentry shows, and mail for others, which
+    # --disable-doc leaves out.  (In English.)
+    install -m 644 doc/{help,mail-tube,wks-utils}.txt $core/share/gnupg
+
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gnupg-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+# move PART FILE...: files of the core's that are PART's, stripped.
+move() {
+    local part=$1 dir file
+    dir=${part^^}_DESTDIR
+    dir=${!dir}/sw/gnupg-$part
+    shift
+    for file in "$@"
+    do
+        mkdir -p $dir/${file%/*}
+        mv $core/$file $dir/$file
+    done
+    drop_debug $dir
 }
