@@ -12,6 +12,8 @@ ARCHIVES=(
 NEEDS=(
     # Fonts with Graphite's tables: harfbuzz-core opens it.
     graphite
+    # Pango's typelib names HarfBuzz's.
+    harfbuzz-glib
     pango-core
     pango-tools
     pango-xft
@@ -107,8 +109,9 @@ INSTALL() {
     local core=$CORE_DESTDIR/sw/pango-core tools=$TOOLS_DESTDIR/sw/pango-tools
     local xft=$XFT_DESTDIR/sw/pango-xft
     DESTDIR=$CORE_DESTDIR ninja -C build install
-    # (Meson names what only the build and libpangoxft use in all of them.)
-    sed -i -E '/^Requires.private/s/(harfbuzz-gobject|x11|xft|xrender)( [>= 0-9.]+)?(, |$)//g; s/, $//' \
+    # (Meson names in all of them what only the build uses, and libpangoxft.)
+    sed -i -E '/^Requires.private/s/harfbuzz-gobject[^,]*(, |$)//; s/, $//' $core/lib/pkgconfig/*.pc
+    sed -i -E '/^Requires.private/s/(x11|xft|xrender)( [>= 0-9.]+)?(, |$)//g; s/, $//' \
         $core/lib/pkgconfig/pango{,cairo,fc,ft2,ot}.pc
     mkdir -p $tools $xft/{include/pango-1.0/pango,lib/{girepository-1.0,pkgconfig},share/gir-1.0}
     mv $core/bin $tools
