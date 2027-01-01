@@ -34,16 +34,19 @@ fi
 #   core  texi2any (makeinfo), which makes info files, HTML and plain text, and
 #         pod2texi
 #   dvi   texi2dvi, texi2pdf and texindex, scripts that print by TeX
+#   hooks what info runs for a manual that isn't there, a script: it gives the
+#         web address, if it is one of GNU's
 #   info  info, which reads info files, and install-info, which lists them
 # lang is its translations but English, build-only, which sw/lang sorts by
 # language into its packs.
 NEEDS=(
     texinfo-core
     texinfo-dvi
+    texinfo-hooks
     texinfo-info
 )
 
-PARTS=(core dvi info lang)
+PARTS=(core dvi hooks info lang)
 CORE_NEEDS=(
     bash
     glibc
@@ -76,6 +79,12 @@ else
         texinfo-core
     )
 fi
+HOOKS_NEEDS=(
+    bash
+    coreutils
+    gawk
+    texinfo-info
+)
 INFO_NEEDS=(
     bash
     glibc
@@ -155,6 +164,8 @@ MAKE() {
         --prefix=/sw/texinfo-core \
         --sysconfdir=/etc \
         "${perl[@]}"
+    # Where info looks for its hooks (and for nothing else that we install).
+    sed -i 's|^pkgdatadir = .*|pkgdatadir = /sw/texinfo-hooks/share/texinfo|' info/Makefile
     # (perl by the name that its scripts start with.)
     make -j$(nproc) $NO_DOCS PERL=/sw/perl/bin/perl
 }
@@ -195,6 +206,7 @@ INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/texinfo-core
     local dvi=$DVI_DESTDIR/sw/texinfo-dvi info=$INFO_DESTDIR/sw/texinfo-info
+    local hooks=$HOOKS_DESTDIR/sw/texinfo-hooks
     make $NO_DOCS install DESTDIR=$CORE_DESTDIR
     # configure leaves the modules in C out without an error.
     local modules=($core/lib/texi2any/XS_extension/*.so)
@@ -202,11 +214,8 @@ INSTALL() {
     split_lang $core/share/locale $LANG_DESTDIR/sw/texinfo-lang/share/locale
     drop_docs $core
     drop_la $core
-    # What info runs for a manual that isn't there: a web address of GNU's, by
-    # a script that wants gawk, coreutils and man.  info says itself that there
-    # is no such manual.
-    rm -r $core/share/texinfo/info-hooks
-    mkdir -p {$dvi,$info}/bin
+    mkdir -p {$dvi,$info}/bin $hooks/share/texinfo
+    mv $core/share/texinfo/info-hooks $hooks/share/texinfo
     mv $core/bin/{pdftexi2dvi,texi2dvi,texi2pdf,texindex} $dvi/bin
     mv $core/bin/{info,install-info} $info/bin
     drop_debug $core
