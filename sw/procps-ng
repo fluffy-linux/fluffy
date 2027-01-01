@@ -36,7 +36,7 @@ LANG_NEEDS=(glibc)
 NCURSES_NEEDS=(
     bash
     glibc
-    ncurses
+    ncurses-core
     procps-ng-core
 )
 
@@ -56,7 +56,7 @@ BUILD_NEEDS=(
     libgcc
     linux-headers
     make
-    ncurses
+    ncurses-core
     patch
     pkgconf
     sed
@@ -74,7 +74,7 @@ then
     done
 else
     # script: a terminal for the tests (CHECK).
-    BUILD_NEEDS+=(util-linux-core)
+    BUILD_NEEDS+=(util-linux-shell)
 fi
 
 source config_shell.common
@@ -133,4 +133,18 @@ INSTALL() {
     drop_debug $core
     drop_debug $ncurses
     drop_la $core
+}
+
+CORE_SMOKE() {
+    [[ $(ps -o comm= -p $$) == bash ]]
+    [[ $(free) == *Mem:* ]]
+}
+
+NCURSES_SMOKE() {
+    [[ $(top -b -n 1) == *bash* ]]
+}
+
+SMOKE() {
+    [[ $(ps -o comm= -p $$) == bash ]]
+    [[ $(top -b -n 1) == *bash* ]]
 }
