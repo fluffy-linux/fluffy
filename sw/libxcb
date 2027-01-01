@@ -4,19 +4,26 @@ VERSION=1.17.0
 
 # The X protocol in C, one library an extension: what libX11 and newer
 # programs talk to an X server with, as BLFS 13.1-systemd builds it.  Built
-# straight from Fluffy's branch (upstream's tag and the generated files a
-# release tarball has): swbuild fetches the pinned commit.
+# straight from Fluffy's branch (upstream's tag, the generated files a release
+# tarball has, and Fluffy's change): swbuild fetches the pinned commit.
 ARCHIVES=(
-    f7939c77fd1525a52757531e5bfa6514abd01327 https://github.com/fluffy-linux/libxcb.git#refs/heads/fluffy/libxcb-$VERSION
+    7d48cba6f760518436152327796e781e190895bd https://github.com/fluffy-linux/libxcb.git#refs/heads/fluffy/libxcb-$VERSION-parts
 )
 
+# libxcb itself is empty: the libraries, and what they open for one kind of
+# login cookie, XDM-AUTHORIZATION-1, which the display manager xdm can make.
 NEEDS=(
+    libxcb-core
+    libxdmcp
+)
+
+PARTS=(core)
+CORE_NEEDS=(
     glibc
     libxau
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -24,8 +31,11 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
+    libxau
+    libxdmcp
     linux-headers
     make
     pkgconf
@@ -40,28 +50,54 @@ source drop.common
 
 MAKE() {
     config_shell
-    # No libXdmcp, and so no logins by XDM-AUTHORIZATION-1, the cookie that the
-    # display manager xdm can make.  configure has no option for it, so it is
-    # given the answer to its check.
     $CONFIG_SHELL ./configure \
-        ac_cv_lib_Xdmcp_XdmcpWrap=no \
-        --prefix=/sw/libxcb \
+        --prefix=/sw/libxcb-core \
         --disable-static \
         --without-doxygen
     make -j$(nproc)
 }
 
-# (Its one test is of the .pc files; the others want the library check.)
-CHECK_STARTS_NONE=1
+# logins KINDS WANT: the kind of cookie that a server is sent, if Xauthority
+# has KINDS.
+logins() {
+    test "$(./xdmcp $1)" == "$2"
+}
+
+# (Upstream's one test here is of the .pc files; the others want the library
+# check.)
 CHECK() {
     config_shell
     make -j$(nproc) check
+
+    gcc -Isrc tests/xdmcp.c src/.libs/libxcb.so -lXau -o xdmcp
+    export LD_LIBRARY_PATH=$PWD/src/.libs
+    logins xdm XDM-AUTHORIZATION-1
+    logins mit MIT-MAGIC-COOKIE-1
+    logins "mit xdm" XDM-AUTHORIZATION-1
+
+    # Without libXdmcp: a library that can't be loaded is found first.
+    mkdir none
+    : > none/libXdmcp.so.6
+    LD_LIBRARY_PATH+=:$PWD/none
+    logins xdm none 2> err
+    grep "needs libXdmcp" err
+    logins mit MIT-MAGIC-COOKIE-1
+    logins "mit xdm" MIT-MAGIC-COOKIE-1
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/libxcb
-    drop_debug $DESTDIR/sw/libxcb
-    drop_la $DESTDIR/sw/libxcb
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $CORE_DESTDIR/sw/libxcb-core
+    drop_debug $CORE_DESTDIR/sw/libxcb-core
+    drop_la $CORE_DESTDIR/sw/libxcb-core
+}
+
+# (No program: CHECK logs in with each kind of cookie.)
+CORE_SMOKE() {
+    loads /sw/libxcb-core/lib/libxcb.so.1
+}
+
+SMOKE() {
+    loads /sw/libxcb-core/lib/libxcb.so.1 /sw/libxdmcp/lib/libXdmcp.so.6
 }
