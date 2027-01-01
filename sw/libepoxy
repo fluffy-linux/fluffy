@@ -3,27 +3,39 @@ source fluffy-build
 VERSION=1.5.10
 
 # Finds OpenGL's functions at run time, GTK 3's, as BLFS 13.1-systemd builds
-# it.  From Fluffy's branch: upstream's tag.
+# it.  From Fluffy's branch: upstream's tag, and a note that names the libraries
+# it opens.
+#
+# The library is libepoxy-core, which needs no OpenGL to start: programs ask it
+# whether there is any (GTK draws without).  libepoxy itself is empty: the
+# library, and Mesa, the OpenGL.
 ARCHIVES=(
-    c84bc9459357a40e46e2fec0408d04fbdde2c973 https://github.com/fluffy-linux/libepoxy.git#refs/heads/fluffy/$VERSION
+    71f67be08aaf992328ec6f2f922d7c07c5beb4d0 https://github.com/fluffy-linux/libepoxy.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    glibc
-    libx11
+    libepoxy-core
     mesa
 )
 
+PARTS=(core)
+
+CORE_NEEDS=(
+    glibc
+)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
     gcc
+    glibc
     grep
     libgcc
+    libx11
     linux-headers
+    mesa
     meson
     ninja
     pkgconf
@@ -38,7 +50,7 @@ source drop.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/libepoxy \
+        --prefix=/sw/libepoxy-core \
         --buildtype=release
     ninja -C build
 }
@@ -50,7 +62,7 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/libepoxy
-    drop_debug $DESTDIR/sw/libepoxy
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    drop_docs $CORE_DESTDIR/sw/libepoxy-core
+    drop_debug $CORE_DESTDIR/sw/libepoxy-core
 }
