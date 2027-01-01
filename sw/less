@@ -102,26 +102,10 @@ MAKE() {
     make -j$(nproc)
 }
 
-# less without the library that runs commands, and with it.
-check_core() (
-    local t=$PWD/check-core
-    mkdir -p $t/none
-    echo "a file" > $t/a
-    unset SHELL
-    LD_LIBRARY_PATH=$t/none
-    test "$(./less $t/a)" == "a file"
-    export LD_LIBRARY_PATH LESSOPEN='|echo opened %s'
-    test "$(./less $t/a 2> $t/err)" == "a file"
-    grep "Cannot run commands: libless-shell.so" $t/err
-    LD_LIBRARY_PATH=$PWD
-    test "$(./less $t/a)" == "opened $t/a"
-)
-
 # (Where the tests' less finds libless-shell.so: make check builds it again,
 # after make clean.)
 CHECK() {
     config_shell
-    check_core
     LD_LIBRARY_PATH=$PWD make -j$(nproc) check
 }
 
@@ -134,4 +118,23 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
     drop_debug $shell
+}
+
+CORE_SMOKE() {
+    echo "a file" > a
+    [[ "$(less a)" == "a file" ]]
+    export LESSOPEN="|echo opened %s"
+    [[ "$(less a 2>&1)" == *"Cannot run commands: libless-shell.so"*"a file" ]]
+}
+
+SHELL_SMOKE() {
+    echo "a file" > a
+    LESSOPEN="|echo opened %s" less a > b
+    [[ "$(< b)" == "opened a" ]]
+    [[ "$(/sw/less-shell/libexec/lessecho a b)" == "a b" ]]
+}
+
+SMOKE() {
+    SHELL= LESSOPEN="|echo opened %s" less /dev/null > b
+    [[ "$(< b)" == "opened /dev/null" ]]
 }
