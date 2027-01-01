@@ -14,23 +14,41 @@ ARCHIVES=(
     683cc0fd10ee09dfbd83ac42ef8e5e95ce5a2aaa https://github.com/fluffy-linux/btrfs-progs.git#refs/heads/fluffy/v$VERSION
 )
 
+# btrfs-progs itself is empty: all its parts.
+#   convert   btrfs-convert, which makes a btrfs of an ext file system
+#   core      btrfs, mkfs.btrfs and the others, and the libraries.  (libudev
+#             says which disks are paths to another one, which a scan passes
+#             over; zlib and zstd are btrfs's own compression.)
+#   fsck      fsck.btrfs, a script that fsck runs at boot and that does
+#             nothing, by design
 NEEDS=(
-    bash
-    e2fsprogs
-    glibc
-    libgcc
-    udev
-    util-linux
-    zlib
-    zstd
+    btrfs-progs-convert
+    btrfs-progs-core
+    btrfs-progs-fsck
 )
+
+PARTS=(convert core fsck)
+CONVERT_NEEDS=(
+    e2fsprogs-core
+    glibc
+    udev-core
+    util-linux-core
+)
+CORE_NEEDS=(
+    glibc
+    udev-core
+    util-linux-core
+    zlib
+    zstd-core
+)
+FSCK_NEEDS=(bash)
 
 BUILD_NEEDS=(
     bash
     binutils
     coreutils
     diffutils
-    e2fsprogs
+    e2fsprogs-core
     findutils
     gawk
     gcc
@@ -44,11 +62,11 @@ BUILD_NEEDS=(
     pkgconf
     sed
     tar
-    udev
-    util-linux
+    udev-core
+    util-linux-core
     xz
     zlib
-    zstd
+    zstd-core
 )
 
 source config_shell.common
@@ -58,8 +76,8 @@ MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/btrfs-progs \
-        --sbindir=/sw/btrfs-progs/bin \
+        --prefix=/sw/btrfs-progs-core \
+        --sbindir=/sw/btrfs-progs-core/bin \
         --disable-static \
         --disable-documentation \
         --disable-python \
@@ -67,10 +85,38 @@ MAKE() {
     make -j$(nproc)
 }
 
+# A file system made, checked and read back, and one converted from ext4,
+# each in a file.  (Upstream's own tests mount what they make, as root.)
+CHECK() {
+    config_shell
+    local t=$PWD/check-parts
+    mkdir -p $t/{root,core,convert}
+    echo "hello world" > $t/root/file
+    truncate -s 300M $t/btrfs $t/ext4
+
+    ./mkfs.btrfs -q -r $t/root --compress zstd $t/btrfs
+    ./btrfs check $t/btrfs
+    ./btrfs restore $t/btrfs $t/core
+    diff $t/root/file $t/core/file
+
+    mke2fs -q -F -t ext4 -b 4096 -d $t/root $t/ext4
+    ./btrfs-convert $t/ext4
+    ./btrfs check $t/ext4
+    ./btrfs restore $t/ext4 $t/convert
+    diff $t/root/file $t/convert/file
+}
+
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/btrfs-progs
-    drop_debug $DESTDIR/sw/btrfs-progs
-    drop_la $DESTDIR/sw/btrfs-progs
+    local core=$CORE_DESTDIR/sw/btrfs-progs-core
+    local convert=$CONVERT_DESTDIR/sw/btrfs-progs-convert
+    local fsck=$FSCK_DESTDIR/sw/btrfs-progs-fsck
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $convert/bin $fsck/bin
+    mv $core/bin/btrfs-convert $convert/bin
+    mv $core/bin/fsck.btrfs $fsck/bin
+    drop_docs $core
+    drop_debug $core
+    drop_debug $convert
+    drop_la $core
 }
