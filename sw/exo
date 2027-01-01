@@ -2,51 +2,76 @@ source fluffy-build
 
 VERSION=4.20.0
 
-# More of Xfce's widgets, and exo-open, as BLFS 13.1-systemd builds it.  Built
-# straight from Fluffy's branch (upstream's tag and the generated files a
-# release tarball has): swbuild fetches the pinned commit.
+# More of Xfce's widgets, and exo-open, as BLFS 13.1-systemd builds it: these
+# are exo-core.  exo itself is empty: all of it.  Built straight from Fluffy's
+# branch (upstream's tag and the generated files a release tarball has):
+# swbuild fetches the pinned commit.
 ARCHIVES=(
     0bd6f65d3d1b3566acf749ba3799ced9ff6127e1 https://github.com/fluffy-linux/exo.git#refs/heads/fluffy/exo-$VERSION
 )
 
 NEEDS=(
+    exo-core
+    exo-edit
+)
+
+# edit: exo-desktop-item-edit, the window in which a launcher is made or
+# changed.
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core edit lang)
+
+CORE_NEEDS=(
     at-spi2-core
     cairo
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    harfbuzz
-    pango
-    libxfce4ui
+    gtk3-core
     libxfce4util
-    zlib
 )
 
+EDIT_NEEDS=(
+    cairo
+    exo-core
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3-core
+    libxfce4ui
+    libxfce4util
+)
+
+LANG_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
+    cairo
     coreutils
     diffutils
     findutils
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     grep
+    gtk3-core
+    harfbuzz
     libgcc
+    libxfce4ui
+    libxfce4util
     linux-headers
     make
+    pango
     pkgconf
     sed
     wayland
     xorgproto
 )
-
-# Its translations but English, in the build-only part exo-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -54,9 +79,11 @@ source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/exo \
-        --disable-static
+        --prefix=/sw/exo-core \
+        --disable-static \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
@@ -67,9 +94,12 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/exo/share/locale $LANG_DESTDIR/sw/exo-lang/share/locale
-    drop_docs $DESTDIR/sw/exo
-    drop_debug $DESTDIR/sw/exo
-    drop_la $DESTDIR/sw/exo
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir $EDIT_DESTDIR/sw/exo-edit/bin
+    mv $CORE_DESTDIR/sw/exo-core/bin/exo-desktop-item-edit $EDIT_DESTDIR/sw/exo-edit/bin
+    split_lang $CORE_DESTDIR/sw/exo-core/share/locale $LANG_DESTDIR/sw/exo-lang/share/locale
+    drop_docs $CORE_DESTDIR/sw/exo-core
+    drop_debug $CORE_DESTDIR/sw/exo-core
+    drop_debug $EDIT_DESTDIR/sw/exo-edit
+    drop_la $CORE_DESTDIR/sw/exo-core
 }
