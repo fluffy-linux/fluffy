@@ -32,7 +32,8 @@ SCRIPTS_NEEDS=(
     diffutils
     grep
     gzip-core
-    less
+    less-core
+    less-shell
     sed
     util-linux-ncurses
 )
@@ -105,4 +106,27 @@ INSTALL() {
     mv $core/bin/{gunzip,gzexe,uncompress,zcat,zcmp,zdiff,zegrep,zfgrep,zforce,zgrep,zless,zmore,znew} $scripts/bin
     drop_docs $core
     drop_debug $core
+}
+
+CORE_SMOKE() {
+    echo hello > a
+    gzip a
+    [[ "$(gzip -dc a.gz)" == hello ]]
+}
+
+SCRIPTS_SMOKE() {
+    echo hello > a
+    gzip -k a
+    [[ "$(zcat a.gz)" == hello ]]
+    [[ "$(zgrep -c hell a.gz)" == 1 ]]
+    [[ "$(zless a.gz)" == hello ]]
+    [[ "$(zmore a.gz)" == *hello* ]]
+    zdiff a a.gz
+}
+
+SMOKE() {
+    echo hello > a
+    gzip a
+    gunzip a.gz
+    [[ "$(< a)" == hello ]]
 }
