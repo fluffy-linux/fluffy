@@ -1,0 +1,29 @@
+#!/sw/bash/bin/bash
+# nitro's sshd, in the foreground (-D: nitro supervises it), its log on
+# stderr (-e), which nitro connects to journald (journalctl -u sshd), not
+# syslog.
+# The configuration is /etc/ssh/sshd_config, the administrator's, else the
+# package's own.  The host's keys are made at the first start and kept in
+# /var/lib/ssh: /etc is left alone.
+export PATH='/sw/*/bin'
+exec 2>&1
+# The directory that sshd shuts its unprivileged processes into: empty, and
+# root's.
+install -d -m 0755 /var/lib/sshd
+install -d -m 0700 /var/lib/ssh
+keys=()
+for type in rsa ecdsa ed25519
+do
+    key=/var/lib/ssh/ssh_host_${type}_key
+    if ! test -e "$key"
+    then
+        ssh-keygen -q -t "$type" -N '' -C '' -f "$key"
+    fi
+    keys+=(-h "$key")
+done
+conf=/etc/ssh/sshd_config
+if ! test -e "$conf"
+then
+    conf=/sw/openssh-server/etc/ssh/sshd_config
+fi
+exec /sw/openssh-server/bin/sshd -D -e -f "$conf" "${keys[@]}"
