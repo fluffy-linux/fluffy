@@ -207,8 +207,8 @@ libatomic).  And such code is interpreted: a program that computes
 by itself takes 25 to 100 times as long as on the PC, one that lets the
 libraries work hardly longer.
 
-The recipes are `sw/gcc` and `sw/a64run`; gcc's own changes are three commits on
-[gcc, `fluffy/releases/gcc-16.2.0-wasm64`](https://github.com/fluffy-linux/gcc/tree/fluffy/releases/gcc-16.2.0-wasm64).
+The recipes are `sw/gcc` and `sw/a64run`; gcc's own changes are four commits on
+[gcc, `fluffy/releases/gcc-16.2.0-wasm64-parts`](https://github.com/fluffy-linux/gcc/tree/fluffy/releases/gcc-16.2.0-wasm64-parts).
 
 ## How fast it is
 
