@@ -18,9 +18,25 @@ ARCHIVES=(
     62e3e475f4291b9b7adb5f96199409086ea376a3 https://github.com/fluffy-linux/findutils.git#refs/heads/fluffy/v$VERSION
 )
 
+# find and xargs are findutils-core; locate, updatedb, a script that writes
+# locate's database, and frcode, which it runs, are findutils-locate.
+# findutils itself, empty, is both, and coreutils: xargs without a command
+# runs echo.
 NEEDS=(
+    coreutils
+    findutils-core
+    findutils-locate
+)
+
+PARTS=(core lang locate)
+CORE_NEEDS=(glibc)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+LOCATE_NEEDS=(
     bash
     coreutils
+    findutils-core
     glibc
     sed
 )
@@ -31,12 +47,12 @@ then
         bash
         binutils
         bison
-        coreutils
+        coreutils-default
         diffutils
         findutils-pass1
         gawk
         gcc
-        gettext
+        gettext-tools
         glibc
         gperf
         grep
@@ -56,14 +72,14 @@ else
         bash
         binutils
         bison
-        coreutils
+        coreutils-default
         dejagnu
         diffutils
         expect
         findutils
         gawk
         gcc
-        gettext
+        gettext-tools
         glibc
         gperf
         grep
@@ -81,11 +97,6 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part findutils-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 # The build runs gperf (gnulib's lookup tables), xgettext, msgmerge and
 # msgfmt (the translations) and makeinfo (the manual), which the release
 # tarball ships made.  bootstrap, which made the branch's generated
@@ -98,7 +109,8 @@ source lang.common
 MAKE() {
     config_shell
     ac_cv_path_SORT=sort CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/findutils \
+        --prefix=/sw/findutils-core \
+        --libexecdir=/sw/findutils-locate/libexec \
         --localstatedir=/var/locate
     # The translations as make dist merges them with findutils.pot.
     make -j$(nproc) -C po update-po
@@ -126,12 +138,18 @@ fi
 # locate's database is /var/locate (configure's localstatedir, LFS's), but
 # make install makes that directory under DESTDIR, where only the
 # package's own root is writable: install points it into the package
-# and removes it, empty, after.
+# and removes it, empty, after.  As with frcode's directory, libexecdir.
 INSTALL() {
     config_shell
-    make install localstatedir=/sw/findutils/var/locate
-    rm -rf $DESTDIR/sw/findutils/var
-    split_lang $DESTDIR/sw/findutils/share/locale $LANG_DESTDIR/sw/findutils-lang/share/locale
-    drop_docs $DESTDIR/sw/findutils
-    drop_debug $DESTDIR/sw/findutils
+    local core=$CORE_DESTDIR/sw/findutils-core locate=$LOCATE_DESTDIR/sw/findutils-locate
+    make install DESTDIR=$CORE_DESTDIR \
+        libexecdir=/sw/findutils-core/libexec \
+        localstatedir=/sw/findutils-core/var/locate
+    rm -r $core/var
+    split_lang $core/share/locale $LANG_DESTDIR/sw/findutils-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    mkdir $locate/bin
+    mv $core/bin/{locate,updatedb} $locate/bin
+    mv $core/libexec $locate
 }
