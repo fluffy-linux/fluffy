@@ -3,7 +3,9 @@ source fluffy-build
 VERSION=4.20.2
 
 # Xfce's desktop: its background, icons and menu, as BLFS 13.1-systemd builds
-# it, but for startup-notification, which its source no longer uses.  Built
+# it, but for startup-notification, which its source no longer uses:
+# xfdesktop-core.  xfdesktop itself is empty: the desktop, and the programs it
+# asks to open a folder and to make a launcher.  Built
 # straight from Fluffy's branch (upstream's tag and the generated
 # files a release tarball has): swbuild fetches the pinned commit.
 ARCHIVES=(
@@ -11,51 +13,77 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    at-spi2-core
+    # its icons and its text.
+    adwaita-icon-theme
+    dejavu-fonts
+    exo-edit
+    thunar
+    xfdesktop-core
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core lang)
+
+CORE_NEEDS=(
     cairo
+    exo-core
+    garcon-core
+    garcon-gtk3
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    harfbuzz
-    pango
-    exo
-    garcon
+    gtk3-core
     libnotify
     libx11
     libxfce4ui
     libxfce4util
     libxfce4windowing
     libyaml
-    thunar
+    pango
+    thunar-thunarx
     xfconf
-    zlib
 )
+
+LANG_NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
+    cairo
     coreutils
     diffutils
+    exo-core
     findutils
+    garcon-core
+    garcon-gtk3
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     grep
+    gtk3-core
+    harfbuzz
     libgcc
+    libnotify
+    libx11
+    libxfce4ui
+    libxfce4util
+    libxfce4windowing
+    libyaml
     linux-headers
     make
+    pango
     pkgconf
     sed
+    thunar-thunarx
     wayland
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part xfdesktop-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -63,17 +91,20 @@ source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xfdesktop \
-        --disable-static
+        --prefix=/sw/xfdesktop-core \
+        --disable-static \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/xfdesktop/share/locale $LANG_DESTDIR/sw/xfdesktop-lang/share/locale
-    drop_docs $DESTDIR/sw/xfdesktop
-    drop_debug $DESTDIR/sw/xfdesktop
-    drop_la $DESTDIR/sw/xfdesktop
+    make install DESTDIR=$CORE_DESTDIR
+    cd $CORE_DESTDIR/sw/xfdesktop-core
+    split_lang share/locale $LANG_DESTDIR/sw/xfdesktop-lang/share/locale
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_la $PWD
 }
