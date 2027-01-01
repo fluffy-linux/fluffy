@@ -2,24 +2,38 @@ source fluffy-build
 
 VERSION=1.25.0
 
-# Files fetched from the web, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Files fetched from the web.  wget itself is empty: what BLFS 13.1-systemd
+# has by default, wget-core and the libraries that it opens when they are
+# wanted: libpsl for cookies, libidn2 for hosts' names that aren't ASCII,
+# pcre2 for --regex-type=pcre, util-linux for --warc-file, zlib for that and
+# for --compression; and whom to trust.
 ARCHIVES=(
-    abb989138731341e5cfd285d272b24afb60fd1a9 https://github.com/fluffy-linux/wget.git#refs/heads/fluffy/v$VERSION
+    fb6cff9181e20d1cf47c72d428039b1ccf09b963 https://github.com/fluffy-linux/wget.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 NEEDS=(
-    glibc
-    libpsl
-    openssl
-    pcre2
-    util-linux
+    ca-certificates
+    libidn2
+    libpsl-core
+    libpsl-idn
+    pcre2-core
+    util-linux-core
+    wget-core
     zlib
 )
 
+# Its translations but English, in the build-only part wget-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(core lang)
+
+CORE_NEEDS=(
+    glibc
+    openssl-core
+)
+
+LANG_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -27,23 +41,38 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
+    glibc
     grep
     libgcc
+    libidn2
+    libpsl-core
     linux-headers
     make
+    openssl-core
+    pcre2-core
+    perl
     pkgconf
+    python
     sed
-    texinfo
+    util-linux-core
+    zlib
 )
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
+    # /etc: only the administrator has settings for every user, in
+    # /etc/wgetrc.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/wget \
-        --with-ssl=openssl
+        --prefix=/sw/wget-core \
+        --sysconfdir=/etc \
+        --with-ssl=openssl \
+        LDFLAGS=-Wl,--as-needed \
+        MAKEINFO=true
     make -j$(nproc)
 }
 
@@ -54,8 +83,27 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/wget
-    drop_debug $DESTDIR/sw/wget
-    drop_la $DESTDIR/sw/wget
+    local core=$CORE_DESTDIR/sw/wget-core
+    # (Its wgetrc is all comments.)
+    make -C src install DESTDIR=$CORE_DESTDIR
+    make -C po install DESTDIR=$CORE_DESTDIR
+    split_lang $core/share/locale $LANG_DESTDIR/sw/wget-lang/share/locale
+    drop_debug $core
+}
+
+# (There is no network.)
+CORE_SMOKE() {
+    refuses 'unable to resolve' wget https://localhost.invalid/a
+    refuses 'a library is missing: libpcre2' wget --regex-type=pcre --accept-regex=a http://127.0.0.1/
+    refuses 'a library is missing: libz' wget --compression=gzip --warc-file=a http://127.0.0.1/
+    refuses libidn2.so.0 wget http://é.invalid/
+    # Such a host doesn't keep wget from the others.
+    printf 'http://é.invalid/\nhttp://127.0.0.1:1/\n' > list
+    refuses 'Connecting to 127.0.0.1:1' wget -t 1 -i list
+}
+
+SMOKE() {
+    refuses 'unable to resolve' wget --regex-type=pcre --accept-regex='(?i)A' --warc-file=a http://é.invalid/a
+    [[ -s a.warc.gz ]]
+    loads /sw/libpsl-core/lib/libpsl.so.5
 }

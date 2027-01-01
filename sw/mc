@@ -2,43 +2,68 @@ source fluffy-build
 
 VERSION=4.8.33
 
-# A file manager for the terminal, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A file manager for the terminal.  mc itself is empty: what BLFS
+# 13.1-systemd has by default, with e2fsprogs' libe2p, which mc-core opens to
+# show and change a file's attributes (chattr).
+#   perl, python   its helpers, written in these, that show an archive as a
+#                  directory (zip, deb, patch...: extfs)
 ARCHIVES=(
-    12e8d03810275eb22bde6c9167b45a99ef67f4bc https://github.com/fluffy-linux/mc.git#refs/heads/fluffy/$VERSION
+    2f6b9bae17ba351bd6301eeb1b60531762cd394b https://github.com/fluffy-linux/mc.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    e2fsprogs
-    glib
+    e2fsprogs-core
+    mc-core
+    mc-perl
+    mc-python
+)
+
+# Its translations but English, of its help and its hints too, in the
+# build-only part mc-lang, which sw/lang sorts by language into its packs.
+PARTS=(core lang perl python)
+
+# (bash runs the commands for files, and the helpers that are its scripts.)
+CORE_NEEDS=(
+    bash
+    glib-core
     glibc
-    ncurses
-    slang
+    slang-core
+)
+
+LANG_NEEDS=(glibc)
+
+PERL_NEEDS=(
+    mc-core
+    perl
+)
+
+PYTHON_NEEDS=(
+    mc-core
+    python
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
+    e2fsprogs-core
     findutils
     gawk
     gcc
     gettext
+    glib-core
+    glibc
     grep
     libgcc
     linux-headers
     make
+    perl
     pkgconf
+    python
     sed
+    slang-core
 )
-
-# Its translations but English, in the build-only part mc-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -46,22 +71,81 @@ source lang.common
 
 MAKE() {
     config_shell
+    # (Perl and Python so, and not as options, which mc would have in it.
+    # zip and unzip are found by PATH; Fluffy's unzip is libarchive's
+    # bsdunzip.)
+    ac_cv_path_PERL=/sw/perl/bin/perl \
+    ac_cv_path_PERL_FOR_BUILD=/sw/perl/bin/perl \
+    ac_cv_path_PYTHON=/sw/python/bin/python3 \
+    ac_cv_path_ZIP=zip ac_cv_path_UNZIP=bsdunzip \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/mc \
-        --enable-charset
-    make -j$(nproc)
+        --prefix=/sw/mc-core \
+        --enable-charset \
+        LDFLAGS=-Wl,--as-needed
+    make -j$(nproc) extfs_dirs='/sw/*/libexec/mc' \
+        translations='/sw/*/share/locale'
 }
 
+# Of its tests those of the helpers: the others want the library Check, which
+# Fluffy hasn't.
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    # (Its program has a function message of its own in place of libmc's.)
+    make -C tests/src/vfs/extfs/helpers-list check \
+        LDFLAGS=-Wl,--allow-multiple-definition
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/mc/share/locale $LANG_DESTDIR/sw/mc-lang/share/locale
-    drop_docs $DESTDIR/sw/mc
-    drop_debug $DESTDIR/sw/mc
-    drop_la $DESTDIR/sw/mc
+    local core=$CORE_DESTDIR/sw/mc-core part dir file line
+    make install DESTDIR=$CORE_DESTDIR
+    # mc.hlp.es and mc.hint.es go beside the catalogs in share/locale/es, for
+    # the language packs.
+    for file in $core/share/mc/h*/mc.h*.*
+    do
+        dir=${file%/*}
+        dir=$core/share/locale/${file##*.}/mc/${dir##*/}
+        mkdir -p $dir
+        line=${file##*/}
+        mv $file $dir/${line%.*}
+    done
+    split_lang $core/share/locale $LANG_DESTDIR/sw/mc-lang/share/locale
+    for part in perl python
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/mc-$part/libexec/mc/extfs.d
+        mkdir -p $dir
+        for file in $core/libexec/mc/extfs.d/*
+        do
+            read -r line < $file
+            if [[ "$line" == '#!'*/sw/$part/bin/* ]]
+            then
+                mv $file $dir
+            fi
+        done
+    done
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    [[ $(TERM=vt100 mc -F) == *extfs.d:*/sw/mc-core/* ]]
+}
+
+PERL_SMOKE() {
+    printf '%s\n' 'From a@b Fri Jan  1 00:00:00 2027' 'From: a@b' 'Subject: one' '' two > mbox
+    [[ $(/sw/mc-perl/libexec/mc/extfs.d/mailfs list mbox) == *one* ]]
+    # (Status 127, which refuses doesn't take.)
+    text=$(/sw/mc-perl/libexec/mc/extfs.d/uzip list a.zip 2>&1) || true
+    [[ $text == *'bsdunzip: command not found'* ]]
+}
+
+PYTHON_SMOKE() {
+    printf d4:infod6:lengthi3e4:name1:a6:pieces0:ee > a.torrent
+    [[ $(/sw/mc-python/libexec/mc/extfs.d/torrent list a.torrent) == *a* ]]
+}
+
+SMOKE() {
+    TERM=vt100 mc -V
+    loads /sw/e2fsprogs-core/lib/libe2p.so.2
 }

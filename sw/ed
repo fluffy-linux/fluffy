@@ -2,32 +2,39 @@ source fluffy-build
 
 VERSION=1.22.5
 
-# The standard text editor, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# The standard text editor.  ed itself is empty: what BLFS 13.1-systemd has
+# by default.
 ARCHIVES=(
-    be16028950136e2c44b758ff62a21e8732f95fca https://github.com/fluffy-linux/ed.git#refs/heads/fluffy/$VERSION
+    83c084ce66f977bd4b2811e78092840a83d97968 https://github.com/fluffy-linux/ed.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
+    ed-core
+    ed-shell
+)
+
+PARTS=(core shell)
+
+CORE_NEEDS=(glibc)
+
+# The library that the core opens to run a command.
+SHELL_NEEDS=(
+    bash
+    ed-core
     glibc
-    libarchive
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
-    findutils
-    gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
     make
-    pkgconf
     sed
 )
 
@@ -36,20 +43,38 @@ source drop.common
 
 MAKE() {
     config_shell
-    $CONFIG_SHELL ./configure \
-        --prefix=/sw/ed
-    make -j$(nproc)
+    $CONFIG_SHELL ./configure --prefix=/sw/ed-core
+    make -j$(nproc) SHELL=$CONFIG_SHELL
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    LD_LIBRARY_PATH=$PWD make check SHELL=$CONFIG_SHELL
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/ed
-    drop_debug $DESTDIR/sw/ed
-    drop_la $DESTDIR/sw/ed
+    local core=$CORE_DESTDIR/sw/ed-core shell=$SHELL_DESTDIR/sw/ed-shell
+    make install SHELL=$CONFIG_SHELL DESTDIR=$CORE_DESTDIR
+    mkdir $shell/lib
+    mv $core/lib/libed-shell.so $shell/lib
+    rmdir $core/lib
+    drop_docs $core
+    drop_debug $core
+    drop_debug $shell
+}
+
+CORE_SMOKE() {
+    printf 'a\none\n.\nw a\nq\n' | ed -s
+    [[ $(< a) == one ]]
+    refuses 'Cannot run commands: libed-shell.so' ed -s <<< '!echo'
+    refuses 'Shell access restricted' red -v <<< '!echo'
+}
+
+SHELL_SMOKE() {
+    [[ $(ed -s <<< '!echo one') == one ]]
+}
+
+SMOKE() {
+    [[ $(printf 'r !echo one\np\nQ\n' | ed -s) == one ]]
 }

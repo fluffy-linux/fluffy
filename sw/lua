@@ -2,48 +2,85 @@ source fluffy-build
 
 VERSION=5.4.8
 
-# A small language, often built into programs.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A small language, often built into programs.  lua itself is empty: what
+# BLFS 13.1-systemd has by default.
 ARCHIVES=(
-    6e22fedb74cf0c9b6656e9fce8b7331db847c605 https://github.com/fluffy-linux/lua.git#refs/heads/fluffy/v$VERSION
+    8b37b5c97cc2fc9ca75e8c1251e39d25e9a79e7b https://github.com/fluffy-linux/lua.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 NEEDS=(
+    lua-core
+    lua-shell
+)
+
+PARTS=(core shell)
+
+# (lua opens readline, for its prompt, where that is installed.)
+CORE_NEEDS=(glibc)
+
+# The library that the core opens to run a command.
+SHELL_NEEDS=(
+    bash
     glibc
-    readline
+    lua-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
-    diffutils
-    findutils
-    gawk
     gcc
-    grep
+    glibc
     libgcc
     linux-headers
     make
-    pkgconf
-    sed
 )
 
 source config_shell.common
 source drop.common
 
+lua_make() {
+    make SHELL=$CONFIG_SHELL prefix=/sw/lua-core LUA_ROOT='/sw/*/' "$@"
+}
+
 MAKE() {
     config_shell
-    # TODO: the git repository has no src/ and no install target, which the
-    # release has; BLFS patches in a shared library.
-    make -j$(nproc)
+    lua_make -j$(nproc)
+}
+
+# Lua's own tests, as its script `all' runs them, with a small stack for
+# those that fill it.  Their lua has an RPATH for its libraries: one test
+# empties the environment.
+CHECK() {
+    config_shell
+    mkdir check
+    gcc -Wl,--disable-new-dtags,-rpath,$PWD -o check/lua lua.o -L. -llua
+    make -C testes/libs SHELL=$CONFIG_SHELL
+    cd testes
+    ulimit -S -s 1100
+    # (Its standard input must be something without a seek.)
+    ../check/lua -W all.lua < <(true)
 }
 
 INSTALL() {
     config_shell
-    false # TODO
-    drop_docs $DESTDIR/sw/lua
-    drop_debug $DESTDIR/sw/lua
+    local core=$CORE_DESTDIR/sw/lua-core shell=$SHELL_DESTDIR/sw/lua-shell
+    lua_make install DESTDIR=$CORE_DESTDIR
+    mkdir $shell/lib
+    mv $core/lib/liblua-shell.so $shell/lib
+    drop_debug $core
+    drop_debug $shell
+}
+
+CORE_SMOKE() {
+    [[ $(lua -e 'print(6 * 7, os.execute())') == 42*false ]]
+    refuses 'cannot run commands: liblua-shell.so' lua -e 'io.popen("echo")'
+}
+
+SHELL_SMOKE() {
+    [[ $(lua -e 'print(io.popen("echo one"):read())') == one ]]
+}
+
+SMOKE() {
+    lua -e 'assert(os.execute("exit 0"))'
 }
