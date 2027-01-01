@@ -19,9 +19,8 @@ ARCHIVES=(
 #   core      the assembler, the linker, ar, nm, strip, objdump and the like
 #   devel     the headers of their libraries, libbfd and the others
 #   gprof     reads what programs built with -pg write
-#   gprofng   measures a program as it runs (x86_64's natively alone: it isn't
-#             made for a target that isn't the host, and a cross build's
-#             packages only build)
+#   gprofng   measures a program as it runs (not in the browser's world: it
+#             isn't made for a target that isn't the host)
 #   gprofng-html
 #             gprofng display html, a Perl script
 NEEDS=(
@@ -47,8 +46,10 @@ GPROF_NEEDS=(
 LANG_NEEDS=(glibc)
 
 GPROFNG=no
-if ! test -v CROSS && test "$HOSTTYPE" != wasm64
+if test "$HOSTTYPE" != wasm64
 then
+    # (In a cross build too: a native one takes the packages that build with
+    # each other from there, by these names.)
     GPROFNG=yes
     NEEDS+=(
         binutils-gprofng
@@ -56,23 +57,41 @@ then
     )
     PARTS+=(gprofng gprofng-html)
     GPROFNG_NEEDS=(
-        bash
         binutils-core
-        coreutils
         glibc
         libgcc
-        libstdcpp
         zlib
         zstd
     )
     GPROFNG_HTML_NEEDS=(
-        bash
         binutils-core
         binutils-gprofng
-        coreutils
         glibc
-        perl
     )
+    if test -v CROSS
+    then
+        GPROFNG_NEEDS+=(
+            bash-pass1
+            coreutils-pass1
+            libstdcpp-pass1
+        )
+        GPROFNG_HTML_NEEDS+=(
+            bash-pass1
+            coreutils-pass1
+            perl-pass1
+        )
+    else
+        GPROFNG_NEEDS+=(
+            bash
+            coreutils
+            libstdcpp
+        )
+        GPROFNG_HTML_NEEDS+=(
+            bash
+            coreutils
+            perl
+        )
+    fi
 fi
 
 if test -v CROSS
@@ -245,6 +264,9 @@ check_parts() {
 
     # gprofng, alone and with its script.  (-O: it replaces what is there.)
     LD_LIBRARY_PATH+=:$d-gprofng/lib
+    # (Without MAKE's system_rc_files it looks for its settings in the
+    # core's etc alone, and says nothing when it finds none.)
+    grep --text --count --fixed-strings '/etc/gprofng.rc:/sw/*/etc/gprofng.rc' $d-gprofng/lib/libgprofng.so
     $d-gprofng/bin/gprofng collect app -O main.er ./main
     $d-gprofng/bin/gprofng collect app -O main.er ./main
     $d-gprofng/bin/gprofng display text -functions main.er > functions
