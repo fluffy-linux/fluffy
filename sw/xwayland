@@ -6,15 +6,20 @@ VERSION=24.1.13
 # screen, as BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's tag
 # and Fluffy's changes.
 ARCHIVES=(
-    994e04979f0c4b97f5cfec2f0ca37a8a24b74140 https://github.com/fluffy-linux/xserver.git#refs/heads/fluffy/xwayland-$VERSION-wasm64
+    52cf50f69e1d08d19ee488591fa1e4ffdb229a86 https://github.com/fluffy-linux/xserver.git#refs/heads/fluffy/xwayland-$VERSION-parts
 )
 
+# xwayland itself is empty: Xwayland, and Xvfb, which has nothing of Wayland.
 NEEDS=(
-    bash
+    xwayland-core
+    xwayland-xvfb
+)
+
+PARTS=(core xvfb)
+CORE_NEEDS=(
     glibc
     libdrm
     libepoxy
-    libtirpc
     libxau
     libxcvt
     libxdmcp
@@ -23,28 +28,54 @@ NEEDS=(
     mesa
     openssl
     pixman
-    wayland
+    wayland-core
+    xkbcomp
+    xkeyboard-config
+)
+XVFB_NEEDS=(
+    glibc
+    libxau
+    libxdmcp
+    libxfont2
+    mesa
+    openssl
+    pixman
     xkbcomp
     xkeyboard-config
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    bash
     binutils
     coreutils
     diffutils
     font-util
     gcc
+    glibc
     grep
+    libdrm
+    libepoxy
     libgcc
+    libxau
+    libxcvt
+    libxdmcp
+    libxfont2
     libxkbfile
+    libxshmfence
     linux-headers
+    mesa
     meson
     ninja
+    openssl
+    pixman
     pkgconf
     python
     sed
+    wayland-core
     wayland-protocols
+    wayland-scanner
+    xkbcomp
+    xkeyboard-config
     xorgproto
     xtrans
 )
@@ -62,12 +93,15 @@ MAKE() {
         # programs share no memory with each other.
         gl=(-D glamor=false -D glx=false -D dri3=false -D mitshm=false)
     fi
+    # No secure RPC, logins by DES keys: libtirpc is built without them, so
+    # none could succeed.
     meson setup build \
-        --prefix=/sw/xwayland \
+        --prefix=/sw/xwayland-core \
         "${gl[@]}" \
         --buildtype=release \
         -D default_font_path=built-ins \
         -D libdecor=false \
+        -D secure-rpc=false \
         -D sha1=libcrypto \
         -D xkb_bin_dir=/sw/xkbcomp/bin \
         -D xkb_dir=/sw/xkeyboard-config/share/X11/xkb \
@@ -76,10 +110,31 @@ MAKE() {
     ninja -C build
 }
 
+# Xvfb writes its display's number once it takes clients, which is after
+# xkbcomp has made its keyboard.
+CHECK() {
+    config_shell
+    local display= status=0
+    build/hw/xwayland/Xwayland -version
+    coproc exec build/hw/vfb/Xvfb -displayfd 1 -nolisten tcp
+    local server=$COPROC_PID
+    if ! read -r -t 60 display <&${COPROC[0]}
+    then
+        echo "Xvfb didn't start"
+        status=1
+    fi
+    echo "display $display"
+    kill $server
+    return $status
+}
+
 INSTALL() {
     config_shell
-    ninja -C build install
-    install build/hw/vfb/Xvfb $DESTDIR/sw/xwayland/bin
-    drop_docs $DESTDIR/sw/xwayland
-    drop_debug $DESTDIR/sw/xwayland
+    local core=$CORE_DESTDIR/sw/xwayland-core xvfb=$XVFB_DESTDIR/sw/xwayland-xvfb
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $xvfb/bin
+    install build/hw/vfb/Xvfb $xvfb/bin
+    drop_docs $core
+    drop_debug $core
+    drop_debug $xvfb
 }
