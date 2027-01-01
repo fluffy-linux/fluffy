@@ -5,20 +5,46 @@ VERSION=9.2.1025
 # Built straight from Fluffy's branch (our commits on upstream's v9.2.1025
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    03dd5e8f8b4b72f762e2326880a5038933b1f593 https://github.com/fluffy-linux/vim.git#refs/heads/fluffy/v$VERSION
+    3acc1339e0aeddf22f96c08391948186413c0ebb https://github.com/fluffy-linux/vim.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# vim itself is empty: vim-core, vimtutor, which is a script, and bash, by
+# which vim runs commands (:!, system()) where $SHELL names no other.
+#   lang   its translations, its catalogs, a build-only part, which sw/lang
+#          sorts by language into its packs
+#   tools  what Vim has in $VIMRUNTIME/tools, to try by hand: scripts that
+#          want perl, gawk or python (and two that want spell, or csh, which
+#          Fluffy hasn't)
+# The smallest worlds name vim-core.
 NEEDS=(
-    acl
-    attr
     bash
+    vim-core
+    vim-tools
+    vim-tutor
+)
+
+PARTS=(core lang tools tutor)
+CORE_NEEDS=(
     glibc
-    ncurses
+    ncurses-core
+)
+LANG_NEEDS=(glibc)
+TOOLS_NEEDS=(
+    bash
+    coreutils
+    gawk
+    perl
+    python
+    vim-core
+)
+TUTOR_NEEDS=(
+    bash
+    coreutils
+    vim-core
 )
 
 BUILD_NEEDS=(
     acl
-    attr
     bash
     binutils
     coreutils
@@ -34,15 +60,10 @@ BUILD_NEEDS=(
     libstdcpp
     linux-headers
     make
-    ncurses
+    ncurses-core
     sed
     tar
 )
-
-# Its translations, its catalogs, in the build-only part vim-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -55,24 +76,60 @@ MAKE() {
     # LFS's edit, which names the system vimrc: here every package's, then
     # /etc's, the administrator's.
     echo '#define SYS_VIMRC_FILE "/sw/*/etc/vimrc:/etc/vimrc"' >> src/feature.h
+    # --disable-acl: without libacl.  A file's ACL is kept all the same (the
+    # fork's).
     # Vim's licence: a changed Vim says that it is (:version and its first
     # screen), and how to reach whoever changed it.
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/vim \
+        --prefix=/sw/vim-core \
+        --disable-acl \
         --with-tlib=ncurses \
         --with-modified-by="Fluffy Linux <toushun@hare.here>"
     make -j$(nproc) SHELL=/sw/bash/bin/bash
 }
 
+# Vim edits a file, which keeps its ACL, and says that it can't run a command
+# without a shell.
+CHECK() {
+    config_shell
+    local t=$PWD/check-core
+    export VIMRUNTIME=$PWD/runtime VIMINIT= HOME=$t
+    mkdir -p $t
+    echo "a line" > $t/a
+    setfacl -m u:12345:rw,g:23456:r $t/a
+    getfacl -c $t/a > $t/before
+    # (Written to a new file, which takes the old one's name.)
+    src/vim -u NONE -i NONE -es -N -c 'set backupcopy=no' -c '%s/line/longer line/' -c 'x' $t/a
+    test "$(< $t/a)" == "a longer line"
+    getfacl -c $t/a | diff $t/before -
+    # A directory's default ACL is not given to a file that had none.
+    mkdir $t/d
+    echo one > $t/d/b
+    setfacl -d -m u:12345:rw $t/d
+    getfacl -c $t/d/b > $t/before
+    src/vim -u NONE -i NONE -es -N -c 'set backupcopy=no' -c '%s/one/two/' -c 'x' $t/d/b
+    test "$(< $t/d/b)" == two
+    getfacl -c $t/d/b | diff $t/before -
+    src/vim -u NONE -i NONE -es -N -c 'set shell=/none/sh' \
+        -c "redir! > $t/out" -c '!echo x' -c 'redir END' -c 'qa!' || true
+    grep "Cannot execute shell /none/sh" $t/out
+}
+
 INSTALL() {
     config_shell
-    make SHELL=/sw/bash/bin/bash install
+    local core=$CORE_DESTDIR/sw/vim-core tools=$TOOLS_DESTDIR/sw/vim-tools runtime=share/vim/vim92
+    make SHELL=/sw/bash/bin/bash DESTDIR=$CORE_DESTDIR install
 
-    ln -sv vim $DESTDIR/sw/vim/bin/vi
+    ln -sv vim $core/bin/vi
+    mkdir -p $TUTOR_DESTDIR/sw/vim-tutor/bin $tools/$runtime/{doc,macros}
+    mv $core/bin/vimtutor $TUTOR_DESTDIR/sw/vim-tutor/bin
+    mv $core/$runtime/tools $tools/$runtime
+    mv $core/$runtime/doc/vim2html.pl $tools/$runtime/doc
+    mv $core/$runtime/macros/less.sh $tools/$runtime/macros
 
-    mkdir -pv $DESTDIR/sw/vim/etc
-    cat > $DESTDIR/sw/vim/etc/vimrc << "EOF"
-" Begin /sw/vim/etc/vimrc
+    mkdir -pv $core/etc
+    cat > $core/etc/vimrc << "EOF"
+" Begin /sw/vim-core/etc/vimrc
 
 " Ensure defaults are set before customizing settings, not after
 source $VIMRUNTIME/defaults.vim
@@ -86,7 +143,7 @@ if (&term == "xterm") || (&term == "vt100")
   set background=dark
 endif
 
-" End /sw/vim/etc/vimrc
+" End /sw/vim-core/etc/vimrc
 EOF
     # vim's catalogs, $VIMRUNTIME/lang/<l>/LC_MESSAGES/vim.mo, moved to
     # share/locale/<l>/LC_MESSAGES/vim.mo, every package's layout, then
@@ -98,21 +155,50 @@ EOF
     # kept.  The menu translations
     # (lang/menu_*.vim) stay: vim reads them from its runtimepath, not
     # through gettext.
-    cmp $DESTDIR/sw/vim/share/vim/vim92/lang/{no,nb}/LC_MESSAGES/vim.mo
-    rm -r $DESTDIR/sw/vim/share/vim/vim92/lang/no
-    mkdir -p $DESTDIR/sw/vim/share/locale
-    mv $DESTDIR/sw/vim/share/vim/vim92/lang/*/ $DESTDIR/sw/vim/share/locale
-    split_lang $DESTDIR/sw/vim/share/locale $LANG_DESTDIR/sw/vim-lang/share/locale
+    cmp $core/share/vim/vim92/lang/{no,nb}/LC_MESSAGES/vim.mo
+    rm -r $core/share/vim/vim92/lang/no
+    mkdir -p $core/share/locale
+    mv $core/share/vim/vim92/lang/*/ $core/share/locale
+    split_lang $core/share/locale $LANG_DESTDIR/sw/vim-lang/share/locale
 
     # The types of file vim opens, in the list of them that GIO reads of
     # each package.  Other recipes run update-desktop-database for it, which
     # needs GLib; the smallest world has vim, and not GLib.
     {
         echo "[MIME Cache]"
-        sed -n 's/^MimeType=//p' $DESTDIR/sw/vim/share/applications/vim.desktop |
+        sed -n 's/^MimeType=//p' $core/share/applications/vim.desktop |
             tr ';' '\n' | sed '/^$/d' | LC_ALL=C sort | sed 's/$/=vim.desktop;/'
-    } > $DESTDIR/sw/vim/share/applications/mimeinfo.cache
+    } > $core/share/applications/mimeinfo.cache
 
-    drop_docs $DESTDIR/sw/vim
-    drop_debug $DESTDIR/sw/vim
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    echo "a line" > a
+    vim -u NONE -es -c "%s/line/longer line/" -c x a
+    [[ "$(< a)" == "a longer line" ]]
+    vim -es -c "redir! > b" -c "version" -c "qa!"
+    [[ "$(< b)" == *"Modified by Fluffy Linux"* ]]
+    [[ "$(xxd -p a)" == 61206c6f6e676572206c696e650a ]]
+}
+
+TOOLS_SMOKE() {
+    local tools=/sw/vim-tools/share/vim/vim92/tools
+    echo "sub hello { }" > a.pl
+    $tools/pltags.pl a.pl
+    [[ "$(< tags)" == *hello*a.pl* ]]
+    printf '%s\n' "cfe: Error: a.c, line 3: a fault" "---^" > log
+    [[ "$($tools/mve.awk log)" == *"a.c, line 3, col "*"a fault" ]]
+}
+
+TUTOR_SMOKE() {
+    # Its vim shows the lesson, and ends for want of keys.
+    vimtutor > screen 2>&1 || true
+    [[ "$(< screen)" == *"W e l c o m e"* ]]
+}
+
+SMOKE() {
+    vim -es -c "call writefile([system('echo hello')], 'a')" -c "qa!"
+    [[ "$(< a)" == hello* ]]
 }

@@ -14,19 +14,90 @@ VERSION=2.55.0
 # tarball's commit with git, the host's for git-pass1 (host-build),
 # git-pass1's (or a previous git's) for git.
 ARCHIVES=(
-    9f354be1faf549f4e0b3cb70e9a5a564e430d6c0 https://github.com/fluffy-linux/git.git#refs/heads/fluffy/v$VERSION
+    8148bb907539998409b65b1cbd494b8ac5acfba9 https://github.com/fluffy-linux/git.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# git itself is empty: all its parts, and pcre2, which git opens for git grep
+# and git log --grep (without it a fixed string is sought more slowly, and -P
+# is an error).
+#   core       git, and repositories on this machine, by ssh and by git://.
+#              bash runs hooks, aliases and every command of the user's with a
+#              special character, and git's own over ssh and in a directory.
+#              The pieces that scripts source (git-sh-setup) are here: they
+#              look for them in git --exec-path.
+#   http       https://, http:// and ftp://
+#   http-push  git push to an http server that knows WebDAV and not git, for
+#              which alone expat is there
+#   imap-send  git imap-send
+#   lang       its translations but English, a build-only part, which sw/lang
+#              sorts by language into its packs
+#   p4         git p4
+#   perl       git send-email, svn, cvs*, archimport, instaweb, and Git.pm
+#   scripts    git submodule, mergetool, difftool, filter-branch, the octopus
+#              and resolve strategies, and the like
 NEEDS=(
+    git-core
+    git-http
+    git-http-push
+    git-imap-send
+    git-p4
+    git-perl
+    git-scripts
+    pcre2-core
+)
+
+PARTS=(core http http-push imap-send lang p4 perl scripts)
+CORE_NEEDS=(
     bash
-    curl
-    expat
     glibc
-    openssl
-    pcre2
-    perl
-    python
     zlib
+)
+HTTP_NEEDS=(
+    bash
+    curl-core
+    git-core
+    glibc
+    zlib
+)
+HTTP_PUSH_NEEDS=(
+    bash
+    curl-core
+    expat
+    git-core
+    git-http
+    glibc
+    zlib
+)
+IMAP_SEND_NEEDS=(
+    bash
+    curl-core
+    git-core
+    glibc
+    openssl-core
+    zlib
+)
+LANG_NEEDS=(glibc)
+P4_NEEDS=(
+    git-core
+    python
+    python-shell
+    python-zlib
+)
+PERL_NEEDS=(
+    bash
+    coreutils
+    git-core
+    grep
+    perl
+    sed
+)
+SCRIPTS_NEEDS=(
+    bash
+    coreutils
+    diffutils
+    git-core
+    grep
+    sed
 )
 
 if test -v CROSS
@@ -35,7 +106,8 @@ then
         bash
         binutils
         coreutils-pass1
-        curl
+        curl-core
+        curl-scripts
         diffutils-pass1
         expat
         findutils-pass1
@@ -47,8 +119,8 @@ then
         libgcc
         linux-headers
         make-pass1
-        openssl
-        pcre2
+        openssl-core
+        pcre2-core
         perl
         pkgconf
         python
@@ -56,14 +128,14 @@ then
         tar-pass1
         util-linux-pass1
         zlib
-        zstd
     )
 else
     BUILD_NEEDS=(
         bash
         binutils
         coreutils
-        curl
+        curl-core
+        curl-scripts
         diffutils
         expat
         findutils
@@ -75,8 +147,8 @@ else
         libgcc
         linux-headers
         make
-        openssl
-        pcre2
+        openssl-core
+        pcre2-core
         perl
         pkgconf
         python
@@ -84,14 +156,8 @@ else
         tar
         util-linux
         zlib
-        zstd
     )
 fi
-
-# Its translations but English, in the build-only part git-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -103,17 +169,21 @@ source lang.common
 # --with-gitconfig=/etc/gitconfig is ETC_GITCONFIG, --with-python=python3
 # PYTHON_PATH, --with-libpcre2 USE_LIBPCRE2.  Not BLFS's: the
 # administrator's gitattributes too, which would otherwise be sought in
-# git's own etc (/usr/etc there).  NO_RUST as BLFS says when
-# rustc is not installed.  perllibdir is perl's site_perl under /sw/git,
+# git's own etc (/usr/etc there).  gitpartsdir is ours: git looks for its
+# programs in every package's libexec/git-core.  NO_RUST as BLFS says when
+# rustc is not installed.  perllibdir is perl's site_perl under /sw/git-perl,
 # which perl searches through its /sw/*/lib/perl5/<ver>/site_perl dirs.
 # NO_TCLTK: gitk and git gui (git citool) are Tcl/Tk programs that need
 # wish, and Fluffy has no Tk, so they're not built (BLFS has Tk as an
-# option).
+# option).  --as-needed: the Makefile links git-remote-http with expat, which
+# only git-http-push calls.
 MAKE() {
     config_shell
     cat > config.mak << END
-prefix = /sw/git
-perllibdir = /sw/git/lib/perl5/5.44/site_perl
+prefix = /sw/git-core
+gitpartsdir = /sw/*/libexec/git-core
+gitwebdir = /sw/git-perl/share/gitweb
+perllibdir = /sw/git-perl/lib/perl5/5.44/site_perl
 ETC_GITCONFIG = /etc/gitconfig
 ETC_GITATTRIBUTES = /etc/gitattributes
 SHELL_PATH = /sw/bash/bin/bash
@@ -121,7 +191,7 @@ PERL_PATH = /sw/perl/bin/perl
 PYTHON_PATH = /sw/python/bin/python3
 CC = gcc
 CFLAGS = -O2 $(pkg-config --cflags zlib libcurl libpcre2-8 expat openssl)
-LDFLAGS = $(pkg-config --libs-only-L zlib libcurl libpcre2-8 expat openssl)
+LDFLAGS = -Wl,--as-needed $(pkg-config --libs-only-L zlib libcurl libpcre2-8 expat openssl)
 CURL_LDFLAGS = $(pkg-config --libs libcurl)
 USE_LIBPCRE2 = 1
 NO_RUST = 1
@@ -170,8 +240,94 @@ fi
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/git/share/locale $LANG_DESTDIR/sw/git-lang/share/locale
-    drop_docs $DESTDIR/sw/git
-    drop_debug $DESTDIR/sw/git
+    local core=$CORE_DESTDIR/sw/git-core exec=libexec/git-core
+    make install DESTDIR=$CORE_DESTDIR
+    split_lang $core/share/locale $LANG_DESTDIR/sw/git-lang/share/locale
+    mkdir -p {$HTTP_DESTDIR/sw/git-http,$HTTP_PUSH_DESTDIR/sw/git-http-push,$IMAP_SEND_DESTDIR/sw/git-imap-send,$P4_DESTDIR/sw/git-p4,$PERL_DESTDIR/sw/git-perl,$SCRIPTS_DESTDIR/sw/git-scripts}/$exec
+    mv $core/$exec/git-{http-fetch,remote-{ftp,ftps,http,https}} $HTTP_DESTDIR/sw/git-http/$exec
+    mv $core/$exec/git-http-push $HTTP_PUSH_DESTDIR/sw/git-http-push/$exec
+    mv $core/$exec/git-imap-send $IMAP_SEND_DESTDIR/sw/git-imap-send/$exec
+    mv $core/$exec/git-p4 $P4_DESTDIR/sw/git-p4/$exec
+    mv $CORE_DESTDIR/sw/git-perl/* $PERL_DESTDIR/sw/git-perl
+    rmdir $CORE_DESTDIR/sw/git-perl
+    mv $core/$exec/git-{archimport,cvsexportcommit,cvsimport,cvsserver,instaweb,send-email,svn} $PERL_DESTDIR/sw/git-perl/$exec
+    mkdir $PERL_DESTDIR/sw/git-perl/bin
+    mv $core/bin/git-cvsserver $PERL_DESTDIR/sw/git-perl/bin
+    mv $core/$exec/git-{difftool--helper,filter-branch,merge-{octopus,one-file,resolve},mergetool,quiltimport,request-pull,submodule,web--browse} $SCRIPTS_DESTDIR/sw/git-scripts/$exec
+    drop_docs $core
+    drop_docs $PERL_DESTDIR/sw/git-perl
+    drop_debug $core
+    drop_debug $HTTP_DESTDIR/sw/git-http
+    drop_debug $HTTP_PUSH_DESTDIR/sw/git-http-push
+    drop_debug $IMAP_SEND_DESTDIR/sw/git-imap-send
+}
+
+# (A refusal of git's own has the status 128, which refuses takes for a
+# crash.)
+CORE_SMOKE() {
+    git config --global user.name A
+    git config --global user.email a@example.org
+    git init -q a
+    echo "hello (world)" > a/f
+    git -C a add f
+    git -C a commit -qm "first commit"
+    git clone -q a b
+    [[ "$(git -C b grep -F "o (w")" == "f:hello (world)" ]]
+    [[ "$(git -C b grep -i HELLO)" == "f:hello (world)" ]]
+    [[ "$(git -C b log --format=%s --grep="f.*t")" == "first commit" ]]
+    [[ "$(git -C b grep -P "hel+o" 2>&1 || true)" == *"cannot use Perl-compatible regexes: libpcre2-8.so.0"* ]]
+    refuses "is not a git command" git submodule
+    [[ "$(git clone https://127.0.0.1:1/a c 2>&1 || true)" == *"'remote-https' is not a git command"* ]]
+}
+
+HTTP_SMOKE() {
+    [[ "$(git clone http://127.0.0.1:1/a 2>&1 || true)" == *"Could not connect to server"* ]]
+    [[ "$(git clone https://127.0.0.1:1/a 2>&1 || true)" == *"Could not connect to server"* ]]
+}
+
+HTTP_PUSH_SMOKE() {
+    git init -q a
+    refuses "Cannot access URL" git -C a http-push http://127.0.0.1:1/a main
+}
+
+IMAP_SEND_SMOKE() {
+    printf '%s\n' "From a" "From: a" "Date: b" "Subject: c" "" text > mail
+    git config --global imap.host imap://127.0.0.1
+    git config --global imap.port 1
+    git config --global imap.folder a
+    git config --global imap.user a
+    git config --global imap.pass a
+    refuses "Could not connect to server" git imap-send < mail
+}
+
+P4_SMOKE() {
+    git init -q a
+    refuses "valid commands" git -C a p4
+}
+
+PERL_SMOKE() {
+    git config --global user.name A
+    git config --global user.email a@example.org
+    printf '%s\n' "From a" "From: a@example.org" "Subject: a subject" "" text > mail
+    [[ "$(git send-email --dry-run --from=a@example.org --to=b@example.org mail)" == *"Subject: a subject"* ]]
+}
+
+SCRIPTS_SMOKE() {
+    git config --global user.name A
+    git config --global user.email a@example.org
+    git config --global protocol.file.allow always
+    git init -q a
+    git -C a commit -q --allow-empty -m "first commit"
+    git init -q b
+    git -C b submodule add /tmp/a c
+    [[ "$(git -C b submodule status)" == *" c ("* ]]
+}
+
+SMOKE() {
+    git init -q a
+    echo hello > a/f
+    git -C a add f
+    [[ "$(git -C a grep -P "hel+o")" == f:hello ]]
+    git -C a submodule status
+    [[ "$(git help -a)" == *http-push*imap-send*send-email* ]]
 }

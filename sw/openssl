@@ -8,14 +8,20 @@ fi
 VERSION=4.0.1
 
 ARCHIVES=(
-    63cad92b443f79d5f056a614546ac519196e587c https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION
+    06a73f96a4da6c8ba63ca649056f5bbd1902ac10 https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION-parts
     e79bbce6dc62e794eab651d4be29b3d499d6df5c https://github.com/fluffy-linux/fuzz-corpora.git corpora
 )
 
+# openssl itself is empty: openssl-core, and zlib, which libcrypto opens where
+# it is there: to compress something, and when a program sets up TLS, which can
+# offer compressed certificates then.
 NEEDS=(
-    glibc
+    openssl-core
     zlib
 )
+
+PARTS=(core)
+CORE_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -80,7 +86,7 @@ MAKE() {
         config=(./Configure linux-generic64)
     fi
     "${config[@]}" \
-        --prefix=/sw/openssl \
+        --prefix=/sw/openssl-core \
         --openssldir='/sw/*/etc/ssl' \
         --libdir=lib \
         shared \
@@ -102,15 +108,36 @@ fi
 # DESTDIR = itself, which one in the environment doesn't override.
 INSTALL() {
     config_shell
-    make DESTDIR=$DESTDIR INSTALL_LIBS= OPENSSLDIR=/sw/openssl/etc/ssl install
-    drop_debug $DESTDIR/sw/openssl
+    local core=$CORE_DESTDIR/sw/openssl-core
+    make DESTDIR=$CORE_DESTDIR INSTALL_LIBS= OPENSSLDIR=/sw/openssl-core/etc/ssl install
+    drop_debug $core
     # Not LFS's: openssl's perl scripts, etc/ssl/misc's CA.pl (a demo CA
     # around openssl req and ca) and tsget (RFC 3161 timestamps over HTTP,
     # through CPAN's WWW::Curl, which Fluffy's perl doesn't have), aren't
     # packaged: the system's openssl needs no perl (user, 2026-12-12:
     # "Drop them"), and the openssl command does all they do.
-    rm -r $DESTDIR/sw/openssl/etc/ssl/misc
+    rm -r $core/etc/ssl/misc
     # The same two files again, to compare with when the first ones were
     # changed in place, which no one does here.
-    rm $DESTDIR/sw/openssl/etc/ssl/{openssl,ct_log_list}.cnf.dist
+    rm $core/etc/ssl/{openssl,ct_log_list}.cnf.dist
+}
+
+CORE_SMOKE() {
+    echo "hello world" > a
+    [[ "$(openssl sha256 a)" == *"= a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447" ]]
+    openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in a -out b
+    [[ "$(openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:x -in b)" == "hello world" ]]
+    refuses "library can't be opened" openssl zlib -in a -out z
+    refuses "unsupported compression algorithm" openssl cms -compress -in a -out z
+    # TLS is set up without a word about zlib, in a later error either.
+    local said
+    said="$(openssl ciphers none 2>&1 || true)"
+    [[ "$said" == *"no cipher match"* ]]
+    [[ "$said" != *DSO* ]]
+}
+
+SMOKE() {
+    echo "hello world" > a
+    openssl zlib -in a -out z
+    [[ "$(openssl zlib -d -in z)" == "hello world" ]]
 }
