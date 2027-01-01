@@ -6,17 +6,33 @@ VERSION=1.2.16.1
 # From Fluffy's branch: upstream's tag and its generated files.
 # alsa-ucm-conf: how each sound card's outputs and inputs are switched,
 # which BLFS puts in this package's own directory too.
+#
+# The library is alsa-lib-core.  alsa-lib-shell is its one module, which runs
+# a command that a configuration names (a PCM that writes to a program).
+# alsa-lib itself is empty: both.
 ARCHIVES=(
-    fa9d20704721c91c65c2b1ec65a16dba80dab992 https://github.com/fluffy-linux/alsa-lib.git#refs/heads/fluffy/v$VERSION-wasm64
+    7f2847ac8eb75a9601388c0f066c58a67a5b706b https://github.com/fluffy-linux/alsa-lib.git#refs/heads/fluffy/v$VERSION-parts
     c68dcb174f432234dd224a3dc5270fa1f4856afd https://github.com/fluffy-linux/alsa-ucm-conf.git#refs/heads/fluffy/v$VERSION alsa-ucm-conf
 )
 
 NEEDS=(
+    alsa-lib-core
+    alsa-lib-shell
+)
+
+PARTS=(core shell)
+
+CORE_NEEDS=(
+    glibc
+)
+
+SHELL_NEEDS=(
+    alsa-lib-core
+    bash
     glibc
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -24,6 +40,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
@@ -37,13 +54,123 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/alsa-lib \
-        --sysconfdir=/etc
+        --prefix=/sw/alsa-lib-core \
+        --sysconfdir=/etc \
+        --with-plugindir='/sw/*/lib/alsa-lib'
     make -j$(nproc)
+}
+
+# The library without its module, then with it: a sound written to a command,
+# and a use case that has one.
+check_parts() {
+    local t=$PWD/check-parts lib=$PWD/src/.libs
+    mkdir -p $t/{core,shell,ucm/test}
+    cp $lib/libasound_module_shell.so $t/shell
+
+    cat > $t/check.c <<'END'
+#include <stdio.h>
+#include <string.h>
+#include <alsa/asoundlib.h>
+#include <alsa/use-case.h>
+
+static int play(const char *name)
+{
+    static const short sound[480 * 2];
+    snd_pcm_t *pcm;
+    int err = snd_pcm_open(&pcm, name, SND_PCM_STREAM_PLAYBACK, 0);
+
+    if (err < 0)
+        return err;
+    err = snd_pcm_set_params(pcm, SND_PCM_FORMAT_S16, SND_PCM_ACCESS_RW_INTERLEAVED, 2, 48000, 1, 500000);
+    if (err >= 0 && (err = snd_pcm_writei(pcm, sound, 480)) >= 0)
+        err = snd_pcm_drain(pcm);
+    snd_pcm_close(pcm);
+    return err;
+}
+
+static int use(const char *name)
+{
+    snd_use_case_mgr_t *manager;
+    int err = snd_use_case_mgr_open(&manager, name);
+
+    if (err < 0)
+        return err;
+    err = snd_use_case_set(manager, "_verb", "HiFi");
+    snd_use_case_mgr_close(manager);
+    return err;
+}
+
+int main(int argc, char **argv)
+{
+    int err = strcmp(argv[1], "play") ? use(argv[2]) : play(argv[2]);
+
+    if (err < 0)
+        fprintf(stderr, "%s\n", snd_strerror(err));
+    return err < 0;
+}
+END
+    cat > $t/ucm/ucm.conf <<END
+Syntax 3
+UseCasePath.test {
+    Directory "test"
+    File "test.conf"
+}
+END
+    cat > $t/ucm/test/test.conf <<END
+Syntax 3
+SectionUseCase."HiFi" {
+    File "HiFi.conf"
+}
+END
+    cat > $t/ucm/test/HiFi.conf <<END
+SectionVerb {
+    EnableSequence [
+        shell "echo enabled > $t/used"
+    ]
+}
+SectionDevice."Speaker" {
+    Value {
+        PlaybackPCM "null"
+    }
+}
+END
+    gcc -Iinclude -o $t/check $t/check.c -L$lib -lasound
+
+    (
+        export LD_LIBRARY_PATH=$lib
+        export ALSA_CONFIG_DIR=$PWD/src/conf ALSA_CONFIG_UCM2=$t/ucm
+
+        export ALSA_PLUGIN_DIR=$t/core
+        $t/check play null
+        $t/check play "file:$t/sound.wav,wav"
+        test -s $t/sound.wav
+        if $t/check play "file:'| cat > $t/piped.wav',wav" 2> $t/err
+        then
+            echo "a command ran without the module"
+            exit 1
+        fi
+        cat $t/err
+        grep -q "Cannot open shared library libasound_module_shell.so" $t/err
+        if $t/check use strict:test 2> $t/err
+        then
+            echo "a use case's command ran without the module"
+            exit 1
+        fi
+        cat $t/err
+        grep -q "Cannot open shared library libasound_module_shell.so" $t/err
+        test ! -e $t/used
+
+        export ALSA_PLUGIN_DIR=$t/shell
+        $t/check play "file:'| cat > $t/piped.wav',wav"
+        test -s $t/piped.wav
+        $t/check use strict:test
+        test "$(< $t/used)" == enabled
+    )
 }
 
 CHECK() {
     config_shell
+    check_parts
     if test "$HOSTTYPE" = wasm64
     then
         # Clang's .symver for WebAssembly names a function that the same file
@@ -55,9 +182,28 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    cp -r ../alsa-ucm-conf/{ucm,ucm2} $DESTDIR/sw/alsa-lib/share/alsa
-    drop_docs $DESTDIR/sw/alsa-lib
-    drop_debug $DESTDIR/sw/alsa-lib
-    drop_la $DESTDIR/sw/alsa-lib
+    make install DESTDIR=$CORE_DESTDIR
+    cp -r ../alsa-ucm-conf/{ucm,ucm2} $CORE_DESTDIR/sw/alsa-lib-core/share/alsa
+    mkdir -p $SHELL_DESTDIR/sw/alsa-lib-shell/lib
+    mv $CORE_DESTDIR/sw/alsa-lib-core/lib/alsa-lib $SHELL_DESTDIR/sw/alsa-lib-shell/lib
+    drop_docs $CORE_DESTDIR/sw/alsa-lib-core
+    drop_debug $CORE_DESTDIR/sw/alsa-lib-core
+    drop_la $CORE_DESTDIR/sw/alsa-lib-core
+    drop_debug $SHELL_DESTDIR/sw/alsa-lib-shell
+    drop_la $SHELL_DESTDIR/sw/alsa-lib-shell
+}
+
+# (No program is here to play something: CHECK does.)
+CORE_SMOKE() {
+    loads /sw/alsa-lib-core/lib/libasound.so
+    loads /sw/alsa-lib-core/lib/libatopology.so
+}
+
+SHELL_SMOKE() {
+    loads /sw/alsa-lib-shell/lib/alsa-lib/libasound_module_shell.so
+}
+
+# The module where libasound looks for it.
+SMOKE() {
+    loads /sw/*/lib/alsa-lib/libasound_module_shell.so
 }

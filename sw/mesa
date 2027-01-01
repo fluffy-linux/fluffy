@@ -4,54 +4,119 @@ VERSION=26.1.7
 
 # OpenGL and Vulkan, as BLFS 13.1-systemd builds them.  From Fluffy's
 # branch: upstream's tag, BLFS's glxinfo and glxgears, the Rust crates of
-# NVK, which meson would download, and two later fixes of upstream's (drawing
-# in software on an Arm processor whose kernel shows no SVE, with LLVM 22).
+# NVK, which meson would download, two later fixes of upstream's (drawing
+# in software on an Arm processor whose kernel shows no SVE, with LLVM 22),
+# libmesa-debug, and libXxf86vm opened late.
+#
+# mesa-core is OpenGL.  On an NVIDIA card from 2018 on (Turing) Mesa draws it
+# with Vulkan (zink): there OpenGL wants mesa-vulkan and vulkan-loader, or it
+# is drawn in software.  The Vulkan drivers, which alone want udev, are
+# mesa-vulkan.  mesa-debug is a library that the drivers open when they are
+# asked for a report (RADV_DEBUG=hang, GALLIUM_DDEBUG): it runs commands and
+# prints SPIR-V.  mesa itself is empty: all of it, and the libraries that it
+# opens.
 ARCHIVES=(
-    8559e42f46a077889fce6b22023312b36a09319c https://github.com/fluffy-linux/mesa.git#refs/heads/fluffy/mesa-$VERSION
+    c0c78d0f7c9c477ec6be2cf46ebeddda8c3cf9fa https://github.com/fluffy-linux/mesa.git#refs/heads/fluffy/mesa-$VERSION-parts
 )
 
 NEEDS=(
-    expat
-    glibc
-    libdrm
-    libelf
-    libgcc
-    libstdcpp
-    libx11
-    libxcb
-    libxext
-    libxfixes
-    libxrandr
-    libxshmfence
+    # the refresh rate, for glXGetMscRateOML.
     libxxf86vm
-    llvm-lib
-    spirv-tools
-    udev
+    mesa-core
+    mesa-debug
+    mesa-vulkan
     # programs use the Vulkan drivers through it, and so does zink, which
     # draws OpenGL with Vulkan.
     vulkan-loader
-    wayland
+)
+
+PARTS=(core debug vulkan)
+
+CORE_NEEDS=(
+    expat
+    glibc
+    libdrm-core
+    libgcc
+    libstdcpp
+    libx11
+    libxcb-core
+    libxext
+    libxshmfence
+    llvm-lib
+    wayland-core
     zlib
-    zstd
+    zstd-core
+)
+if test "$HOSTTYPE" = x86_64
+then
+    CORE_NEEDS+=(
+        # the i915 driver
+        libdrm-intel
+        # the driver for AMD's cards
+        libelf-core
+    )
+fi
+
+DEBUG_NEEDS=(
+    bash
+    # tail
+    coreutils
+    glibc
+    mesa-core
+    spirv-tools-core
+    # column, dmesg
+    util-linux-ncurses
+)
+
+VULKAN_NEEDS=(
+    expat
+    glibc
+    libdrm-core
+    libelf-core
+    libgcc
+    libstdcpp
+    libx11
+    libxcb-core
+    libxshmfence
+    llvm-lib
+    # its share/drirc.d, what some programs want done for them
+    mesa-core
+    udev-core
+    wayland-core
+    zlib
+    zstd-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     bison
     cbindgen
     coreutils
     diffutils
+    expat
     findutils
     flex
     gawk
     gcc
+    glibc
     glslang
     grep
+    libdrm
+    libelf-core
+    libgcc
+    libstdcpp
     libva
+    libx11
+    libxcb-core
+    libxext
+    libxfixes
+    libxrandr
+    libxshmfence
+    libxxf86vm
     linux-headers
     llvm
+    llvm-lib
     m4
     mako
     meson
@@ -64,9 +129,14 @@ BUILD_NEEDS=(
     rust-bindgen
     sed
     spirv-llvm-translator
+    spirv-tools-core
+    udev-core
     vulkan-headers
+    wayland
     wayland-protocols
     xorgproto
+    zlib
+    zstd-core
 )
 
 drivers=auto llvm=auto
@@ -75,11 +145,14 @@ then
     # No machine code can be made there, so no LLVM: softpipe, which draws
     # by itself, and no Vulkan.
     drivers=softpipe llvm=disabled
-    for n in cbindgen glslang libva llvm llvm-lib rust rust-bindgen spirv-llvm-translator spirv-tools vulkan-headers vulkan-loader
+    for n in cbindgen glslang libva llvm llvm-lib rust rust-bindgen spirv-llvm-translator spirv-tools-core vulkan-headers vulkan-loader
     do
         NEEDS=("${NEEDS[@]/%$n/glibc}")
+        CORE_NEEDS=("${CORE_NEEDS[@]/%$n/glibc}")
+        DEBUG_NEEDS=("${DEBUG_NEEDS[@]/%$n/glibc}")
         BUILD_NEEDS=("${BUILD_NEEDS[@]/%$n/glibc}")
     done
+    VULKAN_NEEDS=(glibc)
 fi
 
 source config_shell.common
@@ -109,7 +182,7 @@ MAKE() {
         sed -i 's/^#elif defined(__GLIBC__)$/#elif 0/' src/util/u_thread.h
     fi
     meson setup build \
-        --prefix=/sw/mesa \
+        --prefix=/sw/mesa-core \
         --sysconfdir=/etc \
         --buildtype=release \
         --wrap-mode=nodownload \
@@ -139,12 +212,43 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
+    local core=$CORE_DESTDIR/sw/mesa-core debug=$DEBUG_DESTDIR/sw/mesa-debug vulkan=$VULKAN_DESTDIR/sw/mesa-vulkan
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    drop_docs $core
+
+    mkdir -p $debug/lib
+    mv $core/lib/libmesa-debug.so $debug/lib
+
     if test "$HOSTTYPE" != wasm64
     then
+        mkdir -p $vulkan/{lib,share}
+        mv $core/lib/libvulkan_*.so $vulkan/lib
+        mv $core/share/vulkan $vulkan/share
+        sed -i 's,/sw/mesa-core/,/sw/mesa-vulkan/,' $vulkan/share/vulkan/icd.d/*.json
         # (NVK's compiler is in Rust.)
-        rust_notices $DESTDIR/sw/mesa
+        rust_notices $vulkan
     fi
-    drop_docs $DESTDIR/sw/mesa
-    drop_debug $DESTDIR/sw/mesa
+
+    drop_debug $core
+    drop_debug $debug
+    drop_debug $vulkan
+}
+
+# (glxinfo ends with -1, which refuses takes for a crash.)
+CORE_SMOKE() {
+    [[ $(glxinfo 2>&1 || true) == *"unable to open display"* ]]
+    loads /sw/mesa-core/lib/lib{EGL,GL,GLESv2,gbm,gallium-*}.so
+}
+
+DEBUG_SMOKE() {
+    loads /sw/mesa-debug/lib/libmesa-debug.so
+}
+
+VULKAN_SMOKE() {
+    loads /sw/mesa-vulkan/lib/libvulkan_*.so
+}
+
+# What mesa-core opens by name.
+SMOKE() {
+    loads /sw/*/lib/libmesa-debug.so /sw/*/lib/libvulkan.so.1 /sw/*/lib/libXxf86vm.so.1
 }
