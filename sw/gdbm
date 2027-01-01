@@ -20,10 +20,11 @@ ARCHIVES=(
     4d9227a91e2f01a18097a1db725d7b306efc5993 https://github.com/fluffy-linux/gdbm.git#refs/heads/fluffy/v$VERSION
 )
 
+# gdbm itself is empty: the libraries and the programs that copy a data base
+# out and in, and gdbmtool, which is typed at.
 NEEDS=(
-    glibc
-    ncurses
-    readline
+    gdbm-core
+    gdbm-tool
 )
 
 if test -v CROSS
@@ -45,12 +46,12 @@ then
         libgcc
         linux-headers
         make-pass1
-        ncurses
+        ncurses-core
         readline
         sed
         tar-pass1
         texinfo-pass1
-        xz
+        xz-core
     )
 else
     BUILD_NEEDS=(
@@ -70,19 +71,28 @@ else
         libgcc
         linux-headers
         make
-        ncurses
+        ncurses-core
         readline
         sed
         tar
         texinfo
-        xz
+        xz-core
     )
 fi
 
-# Its translations but English, in the build-only part gdbm-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
+PARTS=(core lang tool)
+CORE_NEEDS=(glibc)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
 LANG_NEEDS=(glibc)
+# (bash runs the pager that gdbmtool shows long lists with.)
+TOOL_NEEDS=(
+    bash
+    gdbm-core
+    glibc
+    ncurses-core
+    readline
+)
 
 source config_shell.common
 source drop.common
@@ -91,7 +101,7 @@ source lang.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/gdbm \
+        --prefix=/sw/gdbm-core \
         --disable-static \
         --enable-libgdbm-compat
     make -j$(nproc)
@@ -104,9 +114,13 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/gdbm/share/locale $LANG_DESTDIR/sw/gdbm-lang/share/locale
-    drop_docs $DESTDIR/sw/gdbm
-    drop_debug $DESTDIR/sw/gdbm
-    drop_la $DESTDIR/sw/gdbm
+    local core=$CORE_DESTDIR/sw/gdbm-core tool=$TOOL_DESTDIR/sw/gdbm-tool
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $tool/bin
+    mv $core/bin/gdbmtool $tool/bin
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gdbm-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $tool
+    drop_la $core
 }
