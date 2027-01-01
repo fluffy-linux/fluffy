@@ -4,7 +4,7 @@ VERSION=3.7
 
 # Disks partitioned, as BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    dbff0c666097feb7febd9d9084c60a8bf3fc550a https://github.com/fluffy-linux/parted.git#refs/heads/fluffy/v$VERSION-parts
+    014b0e5b49cbe7f5a45e14786a4c0116ed519ac3 https://github.com/fluffy-linux/parted.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 # parted itself is empty: the core and the two libraries that it opens.
@@ -17,7 +17,9 @@ NEEDS=(
     parted-readline
 )
 
-PARTS=(core dm readline)
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core dm lang readline)
 
 CORE_NEEDS=(
     glibc
@@ -29,6 +31,8 @@ DM_NEEDS=(
     lvm2-core
     parted-core
 )
+
+LANG_NEEDS=(glibc)
 
 READLINE_NEEDS=(
     glibc
@@ -67,6 +71,7 @@ BUILD_NEEDS=(
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
@@ -98,6 +103,7 @@ INSTALL() {
         mv $core/lib/libparted-$part.so $dir/lib
         drop_debug $dir
     done
+    split_lang $core/share/locale $LANG_DESTDIR/sw/parted-lang/share/locale
     drop_docs $core
     drop_debug $core
     drop_la $core
