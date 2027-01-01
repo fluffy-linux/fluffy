@@ -2883,8 +2883,8 @@ plan_load() {
         if test -v TOOLCHAIN
         then
             pkg_tools["$pkg_name"]="${bneeds[*]} $TOOLCHAIN"
-            linked bneeds "$pkg_name" "${BUILD_NEEDS[@]}"
-            linked links "" "${NEEDS[@]}"
+            linked bneeds "$dir" "$pkg_name" "${BUILD_NEEDS[@]}"
+            linked links "$dir" "" "${NEEDS[@]}"
             # (A recipe with no TOOLS is a world's or a system's: it is made
             # of what it names, and all that those NEED to run.)
             if (( ${#TOOLS[@]} == 0 ))
@@ -2915,7 +2915,7 @@ plan_load() {
             pkg_recipe["$p"]="$pkg_name"
             pkg_ver["$p"]="$VERSION"
             pkg_needs["$p"]="${recipe_part_needs[$part]}"
-            linked links "" ${recipe_part_needs[$part]}
+            linked links "$dir" "" ${recipe_part_needs[$part]}
             pkg_links["$p"]="${links[*]}"
             pkg_bneeds["$p"]="${bneeds[*]}"
             pkg_checks["$p"]=""
@@ -2955,16 +2955,24 @@ plan_load() {
         done
     }
 
-    # linked VAR OWN NAME...: into the array VAR, those NAMEs that aren't
+    # linked VAR DIR OWN NAME...: into the array VAR, those NAMEs that aren't
     # TOOLS alone (none are but for another architecture: sw/wasm-build),
-    # nor OWN: what a package builds with of its own name is a tool.
+    # nor OWN: what a package builds with of its own name is a tool.  Each
+    # name stands for its parts too, whose recipe, in DIR, is the longest
+    # name that theirs starts with.  (Not pkg_recipe's: reading one here
+    # would put its TOOLS in this one's place.)
     linked() {
         local -n __ln="$1"
-        local n
+        local n r
         __ln=()
-        for n in "${@:3}"
+        for n in "${@:4}"
         do
-            if [[ " ${TOOLS[*]} $2 " != *" $n "* ]]
+            r="$n"
+            while [[ "$r" == *-* ]] && ! test -f "$2/$r"
+            do
+                r="${r%-*}"
+            done
+            if [[ " ${TOOLS[*]} $3 " != *" $n "* && " ${TOOLS[*]} $3 " != *" $r "* ]]
             then
                 __ln+=("$n")
             fi
