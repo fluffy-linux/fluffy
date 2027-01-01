@@ -10,29 +10,58 @@ ARCHIVES=(
     26917fe81fe7b576f025a30a0b81dd060114e1eb https://github.com/fluffy-linux/at-spi2-core.git#refs/heads/fluffy/$VERSION
 )
 
+# at-spi2-core itself is empty: the libraries that programs use, and the bus
+# between them and a screen reader, which D-Bus starts with the first program.
 NEEDS=(
+    at-spi2-core-bus
+    at-spi2-core-core
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(bus core lang)
+# The bus's launcher, which runs a D-Bus daemon, and the registry of what is on
+# it.
+BUS_NEEDS=(
+    at-spi2-core-core
     dbus
     glib
     glibc
     gsettings-desktop-schemas
     libx11
-    libxi
-    libxres
     libxtst
 )
+# ATK, the library of screen readers (X11's keyboard and mouse are in it), and
+# the bridge between them, which GTK 3 links.
+CORE_NEEDS=(
+    dbus
+    glib
+    glibc
+    libx11
+    libxi
+    libxres
+)
+LANG_NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
+    dbus
     diffutils
     gcc
     gettext
+    glib
+    glibc
     gobject-introspection
     grep
+    gsettings-desktop-schemas
     libgcc
-    libxml2
+    libx11
+    libxi
+    libxml2-core
+    libxres
+    libxtst
     linux-headers
     meson
     ninja
@@ -42,11 +71,6 @@ BUILD_NEEDS=(
     xorgproto
 )
 
-# Its translations but English, in the build-only part at-spi2-core-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -55,10 +79,12 @@ MAKE() {
     config_shell
     # Fluffy has no systemd: the bus is D-Bus's own daemon.
     meson setup build \
-        --prefix=/sw/at-spi2-core \
+        --prefix=/sw/at-spi2-core-core \
+        --libexecdir=/sw/at-spi2-core-bus/libexec \
         --sysconfdir=/etc \
         --buildtype=release \
         -D dbus_daemon=/sw/dbus/bin/dbus-daemon \
+        -D dbus_services_dir=/sw/at-spi2-core-bus/share/dbus-1/services \
         -D default_bus=dbus-daemon \
         -D gtk2_atk_adaptor=false \
         -D introspection=enabled \
@@ -66,10 +92,45 @@ MAKE() {
     ninja -C build
 }
 
+# The core without the bus: a program is told so once, and goes on.
+check_core() {
+    cat > check.c <<'EOF'
+#include <atk/atk.h>
+#include <atk-bridge.h>
+
+static AtkObject *
+get_root (void)
+{
+  static AtkObject *root;
+
+  if (!root)
+    root = g_object_new (ATK_TYPE_OBJECT, NULL);
+  return root;
+}
+
+int
+main (int argc, char **argv)
+{
+  ATK_UTIL_CLASS (g_type_class_ref (ATK_TYPE_UTIL))->get_root = get_root;
+  return atk_bridge_adaptor_init (&argc, &argv) == -1 ? 0 : 1;
+}
+EOF
+    gcc -I. -Ibuild -Iatk-adaptor $(pkg-config --cflags gobject-2.0) -o check-core check.c \
+        -Lbuild/atk -Lbuild/atk-adaptor -latk-1.0 -latk-bridge-2.0 $(pkg-config --libs gobject-2.0) \
+        -Wl,-rpath-link,build/atspi
+    # A session's bus that has no service.
+    sed -e 's|<type>accessibility<|<type>session<|' -e /servicedir/d build/bus/accessibility.conf > session.conf
+    PATH=/sysroot/sw/dbus/bin:$PATH LD_LIBRARY_PATH=build/atk:build/atk-adaptor:build/atspi \
+        dbus-run-session --config-file=$PWD/session.conf -- ./check-core 2> check.err
+    cat check.err
+    grep -q "org.a11y.Bus was not provided" check.err
+}
+
 # BLFS installs the package first: the tests want its accessibility bus, and
 # the registry that this starts. Here both are the build's.
 CHECK() {
     config_shell
+    check_core
     # (The bus runs where its clients do: for wasm64, the world's own.)
     PATH=/sysroot/sw/dbus/bin:$PATH dbus-run-session --config-file=$PWD/build/bus/accessibility.conf -- \
         $CONFIG_SHELL -c '
@@ -81,12 +142,19 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
+    local bus=$BUS_DESTDIR/sw/at-spi2-core-bus core=$CORE_DESTDIR/sw/at-spi2-core-core
+    DESTDIR=$CORE_DESTDIR ninja -C build install
     # (Meson leaves it out of some builds without a word.)
-    test -e $DESTDIR/sw/at-spi2-core/lib/girepository-1.0/Atspi-2.0.typelib
+    test -e $core/lib/girepository-1.0/Atspi-2.0.typelib
     # Copies the bus's address to Xwayland with systemd's busctl.
-    rm -r $DESTDIR/sw/at-spi2-core/etc/xdg/Xwayland-session.d
-    split_lang $DESTDIR/sw/at-spi2-core/share/locale $LANG_DESTDIR/sw/at-spi2-core-lang/share/locale
-    drop_docs $DESTDIR/sw/at-spi2-core
-    drop_debug $DESTDIR/sw/at-spi2-core
+    rm -r $core/etc/xdg/Xwayland-session.d
+    # (The bus's two files below share stay, where its launcher looks for them.)
+    mkdir -p $bus
+    mv $CORE_DESTDIR/sw/at-spi2-core-bus/* $bus
+    rmdir $CORE_DESTDIR/sw/at-spi2-core-bus
+    mv $core/etc $bus
+    split_lang $core/share/locale $LANG_DESTDIR/sw/at-spi2-core-lang/share/locale
+    drop_docs $core
+    drop_debug $bus
+    drop_debug $core
 }
