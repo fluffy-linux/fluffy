@@ -9,24 +9,45 @@ ARCHIVES=(
     82e7676a0534f6156ac60e17adaadca63d398afb https://github.com/fluffy-linux/gnutls.git#refs/heads/fluffy/$VERSION
 )
 
+# gnutls itself is empty: the library, its C++ interface, the programs, and
+# the roots that it trusts by default, through p11-kit.  (Who uses the
+# library for its ciphers, as the terminal does, needs no roots.)
 NEEDS=(
-    # the roots it trusts by default, through p11-kit.
     ca-certificates
+    gnutls-core
+    gnutls-cxx
+    gnutls-tools
+)
+
+PARTS=(core cxx lang tools)
+CORE_NEEDS=(
     glibc
     gmp
-    # libgnutlsxx, its C++ interface.
-    libgcc
-    libstdcpp
     libtasn1
     libunistring
     nettle
     p11-kit
 )
+CXX_NEEDS=(
+    "${CORE_NEEDS[@]}"
+    gnutls-core
+    libgcc
+    libstdcpp
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+# certtool, gnutls-cli and the others.
+TOOLS_NEEDS=(
+    "${CORE_NEEDS[@]}"
+    gnutls-core
+)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    "${CORE_NEEDS[@]}"
     bash
     binutils
+    ca-certificates
     coreutils
     diffutils
     findutils
@@ -34,6 +55,8 @@ BUILD_NEEDS=(
     gcc
     gettext
     grep
+    libgcc
+    libstdcpp
     linux-headers
     make
     pkgconf
@@ -41,11 +64,6 @@ BUILD_NEEDS=(
     python
     sed
 )
-
-# Its translations but English, in the build-only part gnutls-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -58,7 +76,7 @@ source lang.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/gnutls \
+        --prefix=/sw/gnutls-core \
         --disable-static \
         --disable-doc \
         --disable-full-test-suite \
@@ -74,9 +92,16 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/gnutls/share/locale $LANG_DESTDIR/sw/gnutls-lang/share/locale
-    drop_docs $DESTDIR/sw/gnutls
-    drop_debug $DESTDIR/sw/gnutls
-    drop_la $DESTDIR/sw/gnutls
+    local core=$CORE_DESTDIR/sw/gnutls-core cxx=$CXX_DESTDIR/sw/gnutls-cxx tools=$TOOLS_DESTDIR/sw/gnutls-tools
+    make install DESTDIR=$CORE_DESTDIR
+    drop_la $core
+    mkdir -p $cxx/{include/gnutls,lib} $tools
+    mv $core/include/gnutls/gnutlsxx.h $cxx/include/gnutls
+    mv $core/lib/libgnutlsxx.so* $cxx/lib
+    mv $core/bin $tools
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gnutls-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $cxx
+    drop_debug $tools
 }
