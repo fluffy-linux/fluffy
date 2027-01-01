@@ -4,7 +4,7 @@ VERSION=3.22.0
 
 # Log files put aside before they grow too large.  As BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    b818da7c0bbad7337dd7f9dc8f5cef060d9da4d5 https://github.com/fluffy-linux/logrotate.git#refs/heads/fluffy/$VERSION-parts
+    135807599c4f5b0034135269e72665060dd69cf1 https://github.com/fluffy-linux/logrotate.git#refs/heads/fluffy/$VERSION-parts
 )
 
 # logrotate itself is empty: logrotate-core, and what it runs by default: bash
@@ -51,7 +51,7 @@ MAKE() {
         --sbindir=/sw/logrotate-core/bin \
         --with-default-mail-command=mail \
         --with-compress-command=gzip \
-        --with-uncompress-command=gunzip
+        --with-uncompress-command=gzip
     make -j$(nproc)
 }
 
@@ -81,9 +81,13 @@ CORE_SMOKE() {
 
 SMOKE() {
     umask 022
-    echo hello > log
-    printf '%s\n' "/tmp/log {" "rotate 1" compress postrotate "echo done > ran" endscript "}" > conf
+    printf '%s\n' "/tmp/log {" "rotate 1" compress maillast "mail root" postrotate "echo done > ran" endscript "}" > conf
+    echo "echo mailed > sent" > log
     logrotate -f -s state conf
-    [[ $(gzip -dc log.1.gz) == hello ]]
     [[ $(< ran) == done ]]
+    [[ $(gzip -dc log.1.gz) == "echo mailed > sent" ]]
+    # The old log is mailed uncompressed: to bash, whose script it is.
+    echo hello > log
+    logrotate -f -m bash -s state conf
+    [[ $(< sent) == mailed ]]
 }
