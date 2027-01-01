@@ -2,59 +2,182 @@ source fluffy-build
 
 VERSION=1.26.12
 
-# PDF files shown, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# PDF files and e-books shown, converted and taken apart, as BLFS 13.1-systemd
+# builds it.  mujs, jbig2dec, gumbo and its own lcms2 are upstream's submodules,
+# and go into its library.
 ARCHIVES=(
-    4b34e2ee9ed0171f16c2891fee1601bc844334ac https://github.com/fluffy-linux/mupdf.git#refs/heads/fluffy/$VERSION
+    e59d366ecab7c676d1f8fc7133b0c6103f8be7cd https://github.com/fluffy-linux/mupdf.git#refs/heads/fluffy/$VERSION-parts
+    0df0707f2f10187127e36acfbc3ba9b9ca5b5cf0 https://github.com/fluffy-linux/mujs.git mujs
+    1d1347e38a55e657dcc4c8f1c77bb3a26bfc9ff3 https://github.com/fluffy-linux/jbig2dec.git jbig2dec
+    61bd4e736c3b342e592f65be0d65ec6a0acd8dcb https://github.com/fluffy-linux/thirdparty-gumbo-parser.git gumbo-parser
+    f75fad71d53efd58d7312bea21c2bedca0b9e6da https://github.com/fluffy-linux/thirdparty-lcms2.git lcms2
+    85f609cb9dc1c4e2666f1a4a229a22e25907235d https://github.com/fluffy-linux/extract.git#refs/heads/fluffy/mupdf-$VERSION extract
 )
 
+# mupdf itself is empty: what BLFS has by default.  The library and mutool are
+# mupdf-core; the viewers are a part each, mupdf-gl (OpenGL), mupdf-x11, and
+# mupdf-curl, which is mupdf-x11 for documents by URL; signatures are a library
+# that the programs open, mupdf-sign.
 NEEDS=(
+    mupdf-core
+    mupdf-curl
+    mupdf-gl
+    mupdf-sign
+    mupdf-x11
+)
+
+PARTS=(core curl gl sign x11)
+
+CORE_NEEDS=(
     brotli
-    curl
-    freeglut
-    freetype
+    freetype-core
     glibc
-    harfbuzz
+    harfbuzz-core
     libjpeg-turbo
-    libx11
-    libxext
-    openjpeg
-    openssl
+    openjpeg-core
     zlib
 )
 
+CURL_NEEDS=(
+    curl-core
+    glibc
+    libx11
+    libxext
+    mupdf-core
+)
+
+GL_NEEDS=(
+    freeglut
+    glibc
+    mesa-core
+    mupdf-core
+)
+
+SIGN_NEEDS=(
+    glibc
+    mupdf-core
+    openssl-core
+)
+
+X11_NEEDS=(
+    glibc
+    libx11
+    libxext
+    mupdf-core
+)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
+    brotli
     coreutils
+    curl
     diffutils
     findutils
+    freeglut
+    freetype
     gawk
     gcc
+    glibc
+    glu
     grep
+    harfbuzz
     libgcc
+    libjpeg-turbo
+    libstdcpp
+    libx11
+    libxext
+    libxrandr
     linux-headers
     make
+    mesa
+    openjpeg
+    openssl
     pkgconf
     sed
     xorgproto
+    zlib
 )
 
 source config_shell.common
 source drop.common
 
+make_mupdf() {
+    make -j$(nproc) \
+        USE_SYSTEM_LIBS=yes \
+        USE_SYSTEM_GUMBO=no \
+        USE_SYSTEM_JBIG2DEC=no \
+        XCFLAGS=-fPIC \
+        XLDFLAGS=-Wl,--as-needed \
+        XLIB_LDFLAGS=-Wl,-z,defs \
+        build=release \
+        prefix=/sw/mupdf-core \
+        shared=yes \
+        "$@"
+}
+
 MAKE() {
     config_shell
-    # TODO: its submodules, of which mujs, jbig2dec, gumbo and its own lcms2
-    # are no packages of ours.
-    make -j$(nproc) USE_SYSTEM_LIBS=yes shared=yes build=release prefix=/sw/mupdf
+    local third
+    for third in extract gumbo-parser jbig2dec lcms2 mujs
+    do
+        rmdir thirdparty/$third
+        mv ../$third thirdparty
+    done
+    make_mupdf apps extra-apps libs
 }
 
 INSTALL() {
     config_shell
-    make USE_SYSTEM_LIBS=yes shared=yes build=release prefix=/sw/mupdf install
-    drop_docs $DESTDIR/sw/mupdf
-    drop_debug $DESTDIR/sw/mupdf
+    local core=$CORE_DESTDIR/sw/mupdf-core curl=$CURL_DESTDIR/sw/mupdf-curl gl=$GL_DESTDIR/sw/mupdf-gl
+    local sign=$SIGN_DESTDIR/sw/mupdf-sign x11=$X11_DESTDIR/sw/mupdf-x11 dir
+    make_mupdf install-libs install-extra-apps DESTDIR=$CORE_DESTDIR
+    mkdir -p {$curl,$gl,$x11}/bin $sign/lib
+    mv $core/bin/mupdf-x11-curl $curl/bin
+    mv $core/bin/mupdf-gl $gl/bin
+    mv $core/bin/mupdf-x11 $x11/bin
+    ln -s mupdf-x11 $x11/bin/mupdf
+    mv $core/lib/libmupdf-pkcs7.so $sign/lib
+    chmod 755 $core/lib/libmupdf.so.*.*
+    drop_docs $core
+    for dir in $core $curl $gl $sign $x11
+    do
+        drop_debug $dir
+    done
+}
+
+# A page, and a field for a signature.
+CORE_SMOKE() {
+    printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]>>>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n4 0 obj<</FT/Sig/T(s)>>endobj\ntrailer<</Root 1 0 R>>\n' > a.pdf
+    mutool draw -o a.png a.pdf
+    [[ -s a.png ]]
+    [[ $(mutool sign -s a.pfx -o b.pdf a.pdf 2>&1) == *"no signatures"* ]]
+}
+
+# (Without a display, this is all that they say.)
+CURL_SMOKE() {
+    > a.pdf
+    refuses "uncaught error" mupdf-x11-curl a.pdf
+}
+
+GL_SMOKE() {
+    > a.pdf
+    refuses "failed to open display" mupdf-gl a.pdf
+}
+
+SIGN_SMOKE() {
+    printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]>>>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\n4 0 obj<</FT/Sig/T(s)>>endobj\ntrailer<</Root 1 0 R>>\n' > a.pdf
+    [[ $(mutool sign -s a.pfx -o b.pdf a.pdf 2>&1) == *"Can't open pfx file"* ]]
+}
+
+X11_SMOKE() {
+    > a.pdf
+    refuses "uncaught error" mupdf a.pdf
+}
+
+SMOKE() {
+    printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]>>endobj\ntrailer<</Root 1 0 R>>\n' > a.pdf
+    mutool draw -o a.png a.pdf
+    refuses "uncaught error" mupdf a.pdf
+    refuses "failed to open display" mupdf-gl a.pdf
 }
