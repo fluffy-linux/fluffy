@@ -2,23 +2,45 @@ source fluffy-build
 
 VERSION=0.26.5
 
-# Built straight from Fluffy's branch (our commits on upstream's 0.26.5
-# tag, BLFS's anchor hook among them, and one that drops the
-# submodules): swbuild fetches GitHub's tarball of the pinned commit, and
-# of pkcs11-json's, its ARCHIVES entry.  Built with meson, as BLFS
-# 13.1-systemd builds it, without the man pages (meson's man option, off
-# by default: BLFS turns it on to make them with xsltproc) or the gtk-doc
-# HTML manual.
+# PKCS#11 modules for programs to share, and the certificates to trust as
+# one of them.  From Fluffy's branch: upstream's tag with our commits, one
+# of which drops the submodules (pkcs11-json has an ARCHIVES entry of its
+# own).  Built with meson, as BLFS 13.1-systemd builds it, without the man
+# pages (meson's man option, off by default: BLFS turns it on to make them
+# with xsltproc) or the gtk-doc HTML manual.
 ARCHIVES=(
-    22729557f2c72d2f176e54fa1052cec003d884c9 https://github.com/fluffy-linux/p11-kit.git#refs/heads/fluffy/$VERSION
+    277005ed044800e8f9bc1198e915e5ed0b7f21b7 https://github.com/fluffy-linux/p11-kit.git#refs/heads/fluffy/$VERSION-parts
     6d56219d6cd640f3629fb621b01068d7e768efc6 https://github.com/fluffy-linux/pkcs11-json.git pkcs11-json
 )
 
+# p11-kit itself is empty: the library, the programs, and the trusted
+# certificates.
 NEEDS=(
-    bash
+    p11-kit-core
+    p11-kit-tools
+    p11-kit-trust
+)
+
+PARTS=(core lang tools trust)
+# The library, and the client of a p11-kit server.
+CORE_NEEDS=(
     glibc
     libffi
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+# The program p11-kit, and the server and the remote that it runs.
+TOOLS_NEEDS=(
+    glibc
     libtasn1
+    p11-kit-core
+)
+# The module with the certificates to trust, and the program trust.
+TRUST_NEEDS=(
+    glibc
+    libtasn1
+    p11-kit-core
 )
 
 BUILD_NEEDS=(
@@ -47,11 +69,6 @@ BUILD_NEEDS=(
     xz
 )
 
-# Its translations but English, in the build-only part p11-kit-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -67,20 +84,41 @@ MAKE() {
     # /etc/pkcs11 is the administrator's.  The certificates to trust are the
     # administrator's anchors, and the roots that OpenSSL and curl trust: each
     # that has a hash link (sw/ca-certificates) in /etc or in a package.
+    # Each package's modules are found.
     meson setup .. \
-        --prefix=/sw/p11-kit \
+        --prefix=/sw/p11-kit-core \
+        --bindir=/sw/p11-kit-tools/bin \
+        --libexecdir=/sw/p11-kit-tools/libexec \
         --sysconfdir=/etc \
         --buildtype=release \
         --wrap-mode=nofallback \
+        -D module_config='/sw/*/share/p11-kit/modules' \
+        -D module_path='/sw/*/lib/pkcs11' \
         -D trust_module=enabled \
         -D trust_paths='/etc/pki/anchors:/etc/ssl/certs/????????.[0-9]:/sw/*/etc/ssl/certs/????????.[0-9]' \
-        -D bashcompdir=/sw/p11-kit/share/bash-completion/completions \
-        -D systemduserunitdir=/sw/p11-kit/lib/systemd/user
+        -D bashcompdir=/sw/p11-kit-tools/share/bash-completion/completions \
+        -D systemduserunitdir=/sw/p11-kit-tools/lib/systemd/user
     ninja
+}
+
+# With no trust module or program there: no modules, and a message.
+check_core() {
+    local t=$PWD/check-core
+    mkdir -p $t
+    build/p11-kit/p11-kit list-modules > $t/modules
+    test ! -s $t/modules
+    if build/p11-kit/p11-kit extract 2> $t/error
+    then
+        echo "p11-kit extract worked without the program trust"
+        exit 1
+    fi
+    cat $t/error
+    grep "couldn't run trust tool: No such file or directory" $t/error
 }
 
 CHECK() {
     config_shell
+    check_core
     local -a but=()
     if test "$HOSTTYPE" = wasm64
     then
@@ -93,12 +131,36 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    ln -sfv ../libexec/p11-kit/trust-extract-compat \
-        $DESTDIR/sw/p11-kit/bin/update-ca-certificates
-    ln -sfv ./pkcs11/p11-kit-trust.so $DESTDIR/sw/p11-kit/lib/libnssckbi.so
-    split_lang $DESTDIR/sw/p11-kit/share/locale $LANG_DESTDIR/sw/p11-kit-lang/share/locale
-    drop_docs $DESTDIR/sw/p11-kit
-    drop_debug $DESTDIR/sw/p11-kit
-    drop_la $DESTDIR/sw/p11-kit
+    local core=$CORE_DESTDIR/sw/p11-kit-core tools=$TOOLS_DESTDIR/sw/p11-kit-tools trust=$TRUST_DESTDIR/sw/p11-kit-trust
+    # What meson installs as the directories of the modules: a `*' by name.
+    local any="$CORE_DESTDIR/sw/*"
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $core/lib/pkcs11 $tools $trust/{bin,lib/pkcs11,share/{bash-completion/completions,p11-kit/modules,zsh/site-functions}}
+    mv "$any"/lib/pkcs11/p11-kit-client.so $core/lib/pkcs11
+    mv "$any"/lib/pkcs11/p11-kit-trust.so $trust/lib/pkcs11
+    mv "$any"/share/p11-kit/modules/p11-kit-trust.module $trust/share/p11-kit/modules
+    rm -r "$any" $core/share/p11-kit
+
+    mv $CORE_DESTDIR/sw/p11-kit-tools/* $tools
+    rmdir $CORE_DESTDIR/sw/p11-kit-tools
+    mkdir -p $tools/share/zsh/site-functions
+    mv $core/share/zsh/site-functions/_p11-kit $tools/share/zsh/site-functions
+
+    mv $tools/bin/trust $trust/bin
+    mv $tools/share/bash-completion/completions/trust $trust/share/bash-completion/completions
+    mv $core/share/zsh/site-functions/_trust $trust/share/zsh/site-functions
+    rm -r $core/share/zsh
+    # The name that NSS's programs look for.
+    ln -sv pkcs11/p11-kit-trust.so $trust/lib/libnssckbi.so
+    # trust extract-compat's script, which rewrites /etc/ssl with make-ca:
+    # Fluffy has none, and its programs read the certificates of every
+    # package's etc/ssl/certs as they are.
+    rm -v $tools/libexec/p11-kit/trust-extract-compat
+
+    split_lang $core/share/locale $LANG_DESTDIR/sw/p11-kit-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $tools
+    drop_debug $trust
+    drop_la $core
 }
