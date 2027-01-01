@@ -12,32 +12,74 @@ VERSION=2.47
 # release tarball ships prebuilt (the bison and flex parsers, the info
 # and man pages, the message catalogs) the build makes.
 ARCHIVES=(
-    f31005290a860d2cbb11be1ac952ba508da1d159 https://github.com/fluffy-linux/binutils-gdb.git#refs/heads/fluffy/binutils-${VERSION//./_}
+    454f5e5a9421da70e829c86cd37ae610cf33dd9d https://github.com/fluffy-linux/binutils-gdb.git#refs/heads/fluffy/binutils-${VERSION//./_}-parts
 )
 
-if test -v CROSS
+# binutils itself is empty: all the parts but the translations.
+#   core      the assembler, the linker, ar, nm, strip, objdump, gprof and the
+#             like, and the headers of their libraries
+#   gprofng   measures a program as it runs (not in the browser's world: it
+#             isn't made for a target that isn't the host)
+#   gprofng-html
+#             gprofng display html, a Perl script
+NEEDS=(binutils-core)
+PARTS=(core lang)
+CORE_NEEDS=(
+    glibc
+    zlib
+    zstd
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+
+GPROFNG=no
+if test "$HOSTTYPE" != wasm64
 then
-    NEEDS=(
-        bash-pass1
-        flex
+    # (In a cross build too: a native one takes the packages that build with
+    # each other from there, by these names.)
+    GPROFNG=yes
+    NEEDS+=(
+        binutils-gprofng
+        binutils-gprofng-html
+    )
+    PARTS+=(gprofng gprofng-html)
+    GPROFNG_NEEDS=(
+        binutils-core
         glibc
         libgcc
-        libstdcpp-pass1
-        perl-pass1
         zlib
         zstd
     )
-else
-    NEEDS=(
-        bash
-        flex
+    GPROFNG_HTML_NEEDS=(
+        binutils-core
+        binutils-gprofng
         glibc
-        libgcc
-        libstdcpp
-        perl
-        zlib
-        zstd
     )
+    if test -v CROSS
+    then
+        GPROFNG_NEEDS+=(
+            bash-pass1
+            coreutils-pass1
+            libstdcpp-pass1
+        )
+        GPROFNG_HTML_NEEDS+=(
+            bash-pass1
+            coreutils-pass1
+            perl-pass1
+        )
+    else
+        GPROFNG_NEEDS+=(
+            bash
+            coreutils
+            libstdcpp
+        )
+        GPROFNG_HTML_NEEDS+=(
+            bash
+            coreutils
+            perl
+        )
+    fi
 fi
 
 if test -v CROSS
@@ -107,11 +149,6 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part binutils-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -132,17 +169,23 @@ MAKE() {
         target=(--target=aarch64-unknown-linux-gnu --program-prefix=)
     fi
 
+    # What the build is told of other packages' directories: the compiler's
+    # plugin, by which ar and nm read LTO objects, and gprofng's settings.
+    export bfd_plugin_files='/sw/*/lib/bfd-plugins/*'
+    export system_rc_files='/etc/gprofng.rc:/sw/*/etc/gprofng.rc'
+
     mkdir -v build
     cd build
 
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ../configure \
-        --prefix=/sw/binutils \
+        --prefix=/sw/binutils-core \
         "${target[@]}" \
-        --sysconfdir=/sw/binutils/etc \
+        --sysconfdir=/sw/binutils-core/etc \
         --with-lib-path='=/sw/*/lib' \
         --enable-ld=default \
         --enable-plugins \
         --enable-shared \
+        --enable-gprofng=$GPROFNG \
         --disable-werror \
         --enable-deterministic-archives \
         --enable-64-bit-bfd \
@@ -156,7 +199,7 @@ MAKE() {
         --disable-readline \
         --disable-libdecnumber \
         --disable-libbacktrace
-    CONFIG_SITE=/sw/glibc/share/config.site make -j$(nproc) tooldir=/sw/binutils
+    CONFIG_SITE=/sw/glibc/share/config.site make -j$(nproc) tooldir=/sw/binutils-core
 }
 
 # SOURCE_DATE_EPOCH, 1 in every phase, is unset: bfd dates every archive
@@ -166,18 +209,97 @@ MAKE() {
 # member dated 1970 never is.
 CHECK() {
     config_shell
+    if test "$GPROFNG" = yes
+    then
+        (check_parts)
+    fi
     cd build
     unset SOURCE_DATE_EPOCH
     make -j$(nproc) -k check
 }
 
+# The parts as they are installed, in a directory of their own: the core with
+# no other there, then gprofng, then its Perl script.  (Not in the browser's
+# world, where they make programs for another machine than gcc does.)
+check_parts() {
+    local part d=$PWD/check-parts/sw/binutils
+    for part in "${PARTS[@]^^}"
+    do
+        export ${part//-/_}_DESTDIR=$PWD/check-parts
+    done
+    (INSTALL)
+    export LD_LIBRARY_PATH=$d-core/lib
+    cd check-parts
+
+    # The core: it assembles, archives, links, and reads what it made.
+    printf 'int three(void) { return 3; }\n' > three.c
+    printf 'int three(void); int main(void) { for (volatile long i = 0; i < 300000000; i++); return three() - 3; }\n' > main.c
+    gcc -S main.c
+    $d-core/bin/as main.s -o main.o
+    gcc -c three.c
+    $d-core/bin/ar rc libthree.a three.o
+    gcc -B$d-core/bin/ main.o libthree.a -o main
+    ./main
+    $d-core/bin/objdump -d main > listing
+    grep '<three>:' listing
+    $d-core/bin/readelf -h main > header
+    grep 'Machine: .*X86-64' header
+    # (An LTO object, by gcc's plugin, in a directory of gcc's.)
+    gcc -flto -c three.c -o lto.o
+    $d-core/bin/ar rc liblto.a lto.o
+    $d-core/bin/nm --print-armap liblto.a > index
+    grep 'three in lto.o' index
+
+    # gprofng, alone and with its script.  (-O: it replaces what is there.)
+    LD_LIBRARY_PATH+=:$d-gprofng/lib
+    # (Without MAKE's system_rc_files it looks for its settings in the
+    # core's etc alone, and says nothing when it finds none.)
+    grep --text --count --fixed-strings '/etc/gprofng.rc:/sw/*/etc/gprofng.rc' $d-gprofng/lib/libgprofng.so
+    $d-gprofng/bin/gprofng collect app -O main.er ./main
+    $d-gprofng/bin/gprofng collect app -O main.er ./main
+    $d-gprofng/bin/gprofng display text -functions main.er > functions
+    grep '\<main$' functions
+    if PATH=$d-gprofng/bin $d-gprofng/bin/gprofng display html -o report main.er 2> message
+    then
+        return 1
+    fi
+    grep 'gprofng-display-html failed: No such file' message
+    PATH=$d-gprofng-html/bin:$d-gprofng/bin:$PATH
+    $d-gprofng/bin/gprofng display html -o report main.er
+    grep '\<main\>' report/*.html > /dev/null
+}
+
+# part DIR FILE...: FILEs (from the core's directory) to the part's, DIR.
+part() {
+    local d=$1 f
+    shift
+    for f in "$@"
+    do
+        mkdir -p $d/${f%/*}
+        mv $f $d/$f
+    done
+}
+
 INSTALL() {
     config_shell
-    cd build
-    make tooldir=/sw/binutils install
-    rm -rfv $DESTDIR/sw/binutils/lib/lib{bfd,ctf,ctf-nobfd,gprofng,opcodes,sframe}.a
-    split_lang $DESTDIR/sw/binutils/share/locale $LANG_DESTDIR/sw/binutils-lang/share/locale
-    drop_docs $DESTDIR/sw/binutils
-    drop_debug $DESTDIR/sw/binutils
-    drop_la $DESTDIR/sw/binutils
+    local core=$CORE_DESTDIR/sw/binutils-core
+    make -C build tooldir=/sw/binutils-core install DESTDIR=$CORE_DESTDIR
+    split_lang $core/share/locale $LANG_DESTDIR/sw/binutils-lang/share/locale
+    drop_docs $core
+    drop_la $core
+
+    # (For another machine than its own, as in the browser's world, binutils
+    # has libbfd, libopcodes and their headers two directories further down.)
+    cd $core
+    shopt -s nullglob
+    rm -v lib/*.a */*/lib/*.a
+    if test "$GPROFNG" = yes
+    then
+        part $GPROFNG_HTML_DESTDIR/sw/binutils-gprofng-html bin/{gp,gprofng}-display-html
+        part $GPROFNG_DESTDIR/sw/binutils-gprofng bin/{gp-,gprofng}* etc/gprofng.rc lib/{gprofng,libgprofng*} \
+            include/{collectorAPI,libcollector,libfcollector}.h
+        rmdir etc
+        drop_debug $GPROFNG_DESTDIR/sw/binutils-gprofng
+    fi
+    drop_debug $core
 }
