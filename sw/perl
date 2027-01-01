@@ -10,16 +10,51 @@ VERSION=5.44.0
 # Built straight from Fluffy's branch (our commits on upstream's v5.44.0
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    a2ba6de4821b5cd7a45010763e00bc4741c72fb2 https://github.com/fluffy-linux/perl5.git#refs/heads/fluffy/v$VERSION
+    3defd1a805c0f6e02a9d822cb3de1529175879ed https://github.com/fluffy-linux/perl5.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# bash: what system(), exec(), open() and backticks run a command with that
+# has more in it than words.
 NEEDS=(
-    bzip2
-    gdbm
+    bash
     glibc
+)
+
+# A module that links a library is a part, in its own vendor_perl, which @INC
+# has for every package (otherlibdirs, below).  perl stays the core's name:
+# scripts begin with /sw/perl/bin/perl.
+# bzip2: Compress::Raw::Bzip2.
+# gdbm: GDBM_File, NDBM_File and ODBM_File.  (Without it dbmopen and
+# AnyDBM_File use SDBM_File: another file format, with short records.  So who
+# keeps files that way names perl-gdbm.)
+# zlib: Compress::Raw::Zlib, and streamzip, which does nothing without it.
+# What is written in Perl alone stays, IO::Compress and Compress::Zlib too:
+# require says which package has the module that they miss.
+# default: all of them, and what perl goes without: less, perldoc's pager, and
+# libxcrypt, which crypt() opens.
+PARTS=(bzip2 gdbm zlib default)
+BZIP2_NEEDS=(
+    bzip2-core
+    glibc
+    perl
+)
+GDBM_NEEDS=(
+    gdbm-core
+    glibc
+    perl
+)
+ZLIB_NEEDS=(
+    glibc
+    perl
+    zlib
+)
+DEFAULT_NEEDS=(
     less
     libxcrypt
-    zlib
+    perl
+    perl-bzip2
+    perl-gdbm
+    perl-zlib
 )
 
 if test -v CROSS
@@ -27,17 +62,16 @@ then
     BUILD_NEEDS=(
         bash
         binutils
-        bzip2
+        bzip2-core
         coreutils-pass1
         diffutils-pass1
         findutils-pass1
         gawk-pass1
         gcc
-        gdbm
+        gdbm-core
         glibc
         grep
         gzip-pass1
-        less
         libgcc
         libxcrypt
         linux-headers
@@ -51,18 +85,17 @@ else
     BUILD_NEEDS=(
         bash
         binutils
-        bzip2
+        bzip2-core
         coreutils
         diffutils
         findutils
         gawk
         gcc
-        gdbm
+        gdbm-core
         glibc
         grep
         gzip
         iana-etc
-        less
         libgcc
         libxcrypt
         linux-headers
@@ -137,8 +170,90 @@ MAKE() {
     make -j$(nproc)
 }
 
+# move_modules DIR MODULE...: each MODULE (Compress/Raw/Zlib) from perl to the
+# part at DIR, its library beside it, where XSLoader looks.
+move_modules() {
+    local from=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
+    local to=$1/lib/perl5/5.44/vendor_perl
+    local module
+    for module in "${@:2}"
+    do
+        mkdir -p $(dirname $to/$module) $(dirname $to/auto/$module)
+        mv $from/$module.pm $to/$module.pm
+        mv $from/auto/$module $to/auto/$module
+    done
+}
+
+# install_parts: perl and its parts, each in its DESTDIR.
+install_parts() {
+    make install
+    move_modules $BZIP2_DESTDIR/sw/perl-bzip2 Compress/Raw/Bzip2
+    move_modules $GDBM_DESTDIR/sw/perl-gdbm GDBM_File NDBM_File ODBM_File
+    move_modules $ZLIB_DESTDIR/sw/perl-zlib Compress/Raw/Zlib
+    mkdir -p $ZLIB_DESTDIR/sw/perl-zlib/bin
+    mv $DESTDIR/sw/perl/bin/streamzip $ZLIB_DESTDIR/sw/perl-zlib/bin/
+    local lib=$DESTDIR/sw/perl/lib/perl5/5.44/core_perl
+    rmdir $lib/Compress/Raw $lib/auto/Compress/Raw $lib/auto/Compress
+}
+
+# perl as installed, without its parts and libcrypt, then with them.  (Not in
+# the source's directory: tests look at every file there.)
+check_parts() {
+    local t
+    t=$(mktemp -d)
+    DESTDIR=$t BZIP2_DESTDIR=$t GDBM_DESTDIR=$t ZLIB_DESTDIR=$t install_parts
+    # A libcrypt.so.2 that can't be loaded, for none.
+    mkdir $t/no-crypt
+    : > $t/no-crypt/libcrypt.so.2
+    (
+        local perl=$t/sw/perl/bin/perl module error
+        local lib=$t/sw/perl/lib/perl5/5.44/core_perl
+        export LD_LIBRARY_PATH=$lib/CORE PERL5LIB=$lib
+        cd $t
+
+        # (Nor the modules of a perl at /sw/perl: the build tools may need one.)
+        local only='BEGIN { @INC = $ENV{PERL5LIB} }'
+        test "$($perl -e "$only" -e '
+            use POSIX "floor"; use IO::Zlib; use Archive::Tar; use AnyDBM_File;
+            print floor(2.5), `echo a; echo b`')" == $'2a\nb'
+        for module in Compress::Raw::Bzip2=perl-bzip2 GDBM_File=perl-gdbm \
+            NDBM_File=perl-gdbm ODBM_File=perl-gdbm \
+            Compress::Raw::Zlib=perl-zlib Compress::Zlib=perl-zlib
+        do
+            error=$($perl -e "$only" -e "eval { require ${module%=*} }; print \$@")
+            echo "$error"
+            [[ $error == *" module, from the package ${module#*=})"* ]]
+        done
+        error=$(LD_LIBRARY_PATH+=:$t/no-crypt \
+            $perl -e 'eval { crypt "a", "bc" }; print $@')
+        echo "$error"
+        [[ $error == "crypt() needs the library of libxcrypt: "* ]]
+
+        PERL5LIB+=":$t/sw/*/lib/perl5/5.44/vendor_perl"
+        [[ $($perl -e 'print crypt "ab", q($5$cd)') == '$5$cd$'* ]]
+        $perl -MCompress::Zlib -MIO::Compress::Bzip2=bzip2 \
+            -MIO::Uncompress::Bunzip2=bunzip2 -e '
+            my ($s, $z, $u) = "fluffy" x 99;
+            Compress::Zlib::memGunzip(Compress::Zlib::memGzip($s)) eq $s or die;
+            bzip2(\$s, \$z) && bunzip2(\$z, \$u) && $u eq $s or die'
+        for module in GDBM_File NDBM_File ODBM_File
+        do
+            $perl -MFcntl -M$module -e '
+                my ($m, %h) = shift;
+                my ($new, $old) = $m eq "GDBM_File"
+                    ? (GDBM_File::GDBM_WRCREAT(), GDBM_File::GDBM_READER())
+                    : (O_RDWR | O_CREAT, O_RDONLY);
+                tie %h, $m, $m, $new, 0600 or die; $h{a} = "b"; untie %h;
+                tie %h, $m, $m, $old, 0600 or die; $h{a} eq "b" or die' $module
+        done
+        $perl sw/perl-zlib/bin/streamzip -zipfile a.zip < no-crypt/libcrypt.so.2
+        $perl sw/perl/bin/zipdetails a.zip
+    )
+}
+
 CHECK() {
     config_shell
+    check_parts
     local -a lib=()
     if test "$HOSTTYPE" = wasm64
     then
@@ -160,7 +275,7 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
+    install_parts
     if test "$HOSTTYPE" = wasm64
     then
         # What Config says is for who builds modules there: that machine's
@@ -183,4 +298,7 @@ INSTALL() {
         -MList::Util=sum -e 'print sum 1, 2')" == 3
     drop_docs $DESTDIR/sw/perl
     drop_debug $DESTDIR/sw/perl
+    drop_debug $BZIP2_DESTDIR/sw/perl-bzip2
+    drop_debug $GDBM_DESTDIR/sw/perl-gdbm
+    drop_debug $ZLIB_DESTDIR/sw/perl-zlib
 }
