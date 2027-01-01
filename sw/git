@@ -26,6 +26,8 @@ ARCHIVES=(
 #              The pieces that scripts source (git-sh-setup) are here: they
 #              look for them in git --exec-path.
 #   http       https://, http:// and ftp://
+#   http-push  git push to an http server that knows WebDAV and not git, for
+#              which alone expat is there
 #   imap-send  git imap-send
 #   lang       its translations but English, a build-only part, which sw/lang
 #              sorts by language into its packs
@@ -36,6 +38,7 @@ ARCHIVES=(
 NEEDS=(
     git-core
     git-http
+    git-http-push
     git-imap-send
     git-p4
     git-perl
@@ -43,7 +46,7 @@ NEEDS=(
     pcre2-core
 )
 
-PARTS=(core http imap-send lang p4 perl scripts)
+PARTS=(core http http-push imap-send lang p4 perl scripts)
 CORE_NEEDS=(
     bash
     glibc
@@ -52,8 +55,16 @@ CORE_NEEDS=(
 HTTP_NEEDS=(
     bash
     curl-core
+    git-core
+    glibc
+    zlib
+)
+HTTP_PUSH_NEEDS=(
+    bash
+    curl-core
     expat
     git-core
+    git-http
     glibc
     zlib
 )
@@ -164,7 +175,8 @@ source lang.common
 # which perl searches through its /sw/*/lib/perl5/<ver>/site_perl dirs.
 # NO_TCLTK: gitk and git gui (git citool) are Tcl/Tk programs that need
 # wish, and Fluffy has no Tk, so they're not built (BLFS has Tk as an
-# option).
+# option).  --as-needed: the Makefile links git-remote-http with expat, which
+# only git-http-push calls.
 MAKE() {
     config_shell
     cat > config.mak << END
@@ -179,7 +191,7 @@ PERL_PATH = /sw/perl/bin/perl
 PYTHON_PATH = /sw/python/bin/python3
 CC = gcc
 CFLAGS = -O2 $(pkg-config --cflags zlib libcurl libpcre2-8 expat openssl)
-LDFLAGS = $(pkg-config --libs-only-L zlib libcurl libpcre2-8 expat openssl)
+LDFLAGS = -Wl,--as-needed $(pkg-config --libs-only-L zlib libcurl libpcre2-8 expat openssl)
 CURL_LDFLAGS = $(pkg-config --libs libcurl)
 USE_LIBPCRE2 = 1
 NO_RUST = 1
@@ -194,52 +206,10 @@ END
     make -j$(nproc)
 }
 
-# git alone in a directory of its own, with no part, and no pcre2.
-check_core() (
-    local t=$PWD/check-core
-    mkdir -p $t/core $t/none
-    cp git $t/core
-    # (git clone runs it by its name, through the shell.)
-    ln -s git $t/core/git-upload-pack
-    : > $t/none/libpcre2-8.so.0
-    export PATH="$t/core:$PATH" GIT_EXEC_PATH=$t/core GIT_TEMPLATE_DIR= LD_LIBRARY_PATH=$t/none
-    export GIT_CONFIG_GLOBAL=$t/config
-    git config --global user.name A
-    git config --global user.email a@example.org
-    git init -q $t/a
-    cd $t/a
-    echo "hello (world)" > f
-    git add f
-    git commit -qm "first commit"
-    git clone -q $t/a $t/b
-    test "$(git -C $t/b grep -F 'o (w')" == "f:hello (world)"
-    test "$(git -C $t/b grep -i HELLO)" == "f:hello (world)"
-    test "$(git -C $t/b log --format=%s --grep='f.*t')" == "first commit"
-    if git grep -P 'hel+o' 2> $t/err
-    then
-        echo "git grep -P without pcre2"
-        exit 1
-    fi
-    LD_LIBRARY_PATH=
-    grep "cannot use Perl-compatible regexes: .*libpcre2-8.so.0" $t/err
-    test "$(git grep -P 'hel+o')" == "f:hello (world)"
-    local command
-    for command in submodule send-email p4 "clone https://example.org/a"
-    do
-        if git $command 2> $t/err
-        then
-            echo "git $command without its part"
-            exit 1
-        fi
-        grep "is not a git command" $t/err
-    done
-)
-
 # No controlling terminal: some tests check that git fails rather than
 # prompts, and with one git would ask on /dev/tty and wait.
 CHECK() {
     config_shell
-    check_core
     GIT_UNZIP=nonexist setsid -w make -j$(nproc) test -k
 }
 if test "$HOSTTYPE" = wasm64
@@ -273,8 +243,9 @@ INSTALL() {
     local core=$CORE_DESTDIR/sw/git-core exec=libexec/git-core
     make install DESTDIR=$CORE_DESTDIR
     split_lang $core/share/locale $LANG_DESTDIR/sw/git-lang/share/locale
-    mkdir -p {$HTTP_DESTDIR/sw/git-http,$IMAP_SEND_DESTDIR/sw/git-imap-send,$P4_DESTDIR/sw/git-p4,$PERL_DESTDIR/sw/git-perl,$SCRIPTS_DESTDIR/sw/git-scripts}/$exec
-    mv $core/$exec/git-{http-{fetch,push},remote-{ftp,ftps,http,https}} $HTTP_DESTDIR/sw/git-http/$exec
+    mkdir -p {$HTTP_DESTDIR/sw/git-http,$HTTP_PUSH_DESTDIR/sw/git-http-push,$IMAP_SEND_DESTDIR/sw/git-imap-send,$P4_DESTDIR/sw/git-p4,$PERL_DESTDIR/sw/git-perl,$SCRIPTS_DESTDIR/sw/git-scripts}/$exec
+    mv $core/$exec/git-{http-fetch,remote-{ftp,ftps,http,https}} $HTTP_DESTDIR/sw/git-http/$exec
+    mv $core/$exec/git-http-push $HTTP_PUSH_DESTDIR/sw/git-http-push/$exec
     mv $core/$exec/git-imap-send $IMAP_SEND_DESTDIR/sw/git-imap-send/$exec
     mv $core/$exec/git-p4 $P4_DESTDIR/sw/git-p4/$exec
     mv $CORE_DESTDIR/sw/git-perl/* $PERL_DESTDIR/sw/git-perl
@@ -287,5 +258,76 @@ INSTALL() {
     drop_docs $PERL_DESTDIR/sw/git-perl
     drop_debug $core
     drop_debug $HTTP_DESTDIR/sw/git-http
+    drop_debug $HTTP_PUSH_DESTDIR/sw/git-http-push
     drop_debug $IMAP_SEND_DESTDIR/sw/git-imap-send
+}
+
+# (A refusal of git's own has the status 128, which refuses takes for a
+# crash.)
+CORE_SMOKE() {
+    git config --global user.name A
+    git config --global user.email a@example.org
+    git init -q a
+    echo "hello (world)" > a/f
+    git -C a add f
+    git -C a commit -qm "first commit"
+    git clone -q a b
+    [[ "$(git -C b grep -F "o (w")" == "f:hello (world)" ]]
+    [[ "$(git -C b grep -i HELLO)" == "f:hello (world)" ]]
+    [[ "$(git -C b log --format=%s --grep="f.*t")" == "first commit" ]]
+    [[ "$(git -C b grep -P "hel+o" 2>&1 || true)" == *"cannot use Perl-compatible regexes: libpcre2-8.so.0"* ]]
+    refuses "is not a git command" git submodule
+    [[ "$(git clone https://127.0.0.1:1/a c 2>&1 || true)" == *"'remote-https' is not a git command"* ]]
+}
+
+HTTP_SMOKE() {
+    [[ "$(git clone http://127.0.0.1:1/a 2>&1 || true)" == *"Could not connect to server"* ]]
+    [[ "$(git clone https://127.0.0.1:1/a 2>&1 || true)" == *"Could not connect to server"* ]]
+}
+
+HTTP_PUSH_SMOKE() {
+    git init -q a
+    refuses "Cannot access URL" git -C a http-push http://127.0.0.1:1/a main
+}
+
+IMAP_SEND_SMOKE() {
+    printf '%s\n' "From a" "From: a" "Date: b" "Subject: c" "" text > mail
+    git config --global imap.host imap://127.0.0.1
+    git config --global imap.port 1
+    git config --global imap.folder a
+    git config --global imap.user a
+    git config --global imap.pass a
+    refuses "Could not connect to server" git imap-send < mail
+}
+
+P4_SMOKE() {
+    git init -q a
+    refuses "valid commands" git -C a p4
+}
+
+PERL_SMOKE() {
+    git config --global user.name A
+    git config --global user.email a@example.org
+    printf '%s\n' "From a" "From: a@example.org" "Subject: a subject" "" text > mail
+    [[ "$(git send-email --dry-run --from=a@example.org --to=b@example.org mail)" == *"Subject: a subject"* ]]
+}
+
+SCRIPTS_SMOKE() {
+    git config --global user.name A
+    git config --global user.email a@example.org
+    git config --global protocol.file.allow always
+    git init -q a
+    git -C a commit -q --allow-empty -m "first commit"
+    git init -q b
+    git -C b submodule add /tmp/a c
+    [[ "$(git -C b submodule status)" == *" c ("* ]]
+}
+
+SMOKE() {
+    git init -q a
+    echo hello > a/f
+    git -C a add f
+    [[ "$(git -C a grep -P "hel+o")" == f:hello ]]
+    git -C a submodule status
+    [[ "$(git help -a)" == *http-push*imap-send*send-email* ]]
 }
