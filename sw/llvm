@@ -21,9 +21,23 @@ ARCHIVES=(
     81e493cad3d54144ffb317333edfe50ccb8ad942 https://github.com/fluffy-linux/llvm-project.git#refs/heads/fluffy/llvmorg-$VERSION-wasm64
 )
 
-# llvm-lib: libLLVM.so, all that Mesa and rustc load, a sixth of the whole
-# (the rest is clang, the tools, and the static libraries).
-PARTS=(lib)
+# llvm is clang, lld, the tools and the static libraries; the parts:
+#   lib         libLLVM.so, all that Mesa and rustc load, a sixth of the whole
+#   opt-viewer  opt-viewer.py and its like, which show what the optimizer
+#               says; opt-viewer.py itself wants pygments too, and says so
+#   python      clang's other scripts in Python: git-clang-format,
+#               clang-format-diff.py, scan-build-py, scan-view, hmaptool
+#   scan-build  scan-build, in Perl
+#   default     empty: llvm and all of these
+PARTS=(default lib opt-viewer python scan-build)
+
+DEFAULT_NEEDS=(
+    llvm
+    llvm-lib
+    llvm-opt-viewer
+    llvm-python
+    llvm-scan-build
+)
 
 LIB_NEEDS=(
     glibc
@@ -33,9 +47,26 @@ LIB_NEEDS=(
     zlib
 )
 
+OPT_VIEWER_NEEDS=(
+    python
+    pyyaml
+)
+
+PYTHON_NEEDS=(
+    git-core
+    llvm
+    python
+    python-ctypes
+    python-expat
+)
+
+SCAN_BUILD_NEEDS=(
+    llvm
+    perl
+)
+
 NEEDS=(
     glibc
-    libffi
     libgcc
     libstdcpp
     llvm-lib
@@ -144,6 +175,36 @@ CHECK() {
     ninja -C llvm/build check-$1
 }
 
+# install_scripts: the scripts in parts of their own, by what runs them.  Each
+# finds its own files beside it; clang it finds in PATH, but for scan-build,
+# which looks beside itself too.
+install_scripts() {
+    local llvm=$DESTDIR/sw/llvm f
+    local viewer=$OPT_VIEWER_DESTDIR/sw/llvm-opt-viewer
+    local python=$PYTHON_DESTDIR/sw/llvm-python
+    local scan=$SCAN_BUILD_DESTDIR/sw/llvm-scan-build
+    mkdir -p $viewer/share $python/{bin,lib,libexec,share/clang} $scan/{bin,libexec,share}
+
+    mv $llvm/share/opt-viewer $viewer/share
+    mv $llvm/bin/{analyze-build,git-clang-format,hmaptool,intercept-build,scan-build-py,scan-view} $python/bin
+    mv $llvm/lib/lib{ear,scanbuild} $python/lib
+    mv $llvm/libexec/{analyze,intercept}-{cc,c++} $python/libexec
+    mv $llvm/share/clang/clang-format-diff.py $python/share/clang
+    mv $llvm/share/scan-view $python/share
+    mv $llvm/bin/scan-build $scan/bin
+    mv $llvm/libexec/{ccc,c++}-analyzer $scan/libexec
+    mv $llvm/share/scan-build $scan/share
+    rmdir $llvm/libexec
+
+    for f in $viewer/share/opt-viewer/*.py $python/{bin,libexec}/* \
+        $python/share/clang/*.py $python/share/scan-view/*.py
+    do
+        sed -i '1s,^#!/usr/bin/env python3$,#!/sw/python/bin/python3,' "$f"
+    done
+    sed -i 's,"$RealBin/clang","/sw/llvm/bin/clang",g' $scan/bin/scan-build
+    grep -q '= Cwd::realpath("/sw/llvm/bin/clang") if (-f "/sw/llvm/bin/clang")' $scan/bin/scan-build
+}
+
 # FileCheck installed: the fork's BLFS commit makes it a tool.
 INSTALL() {
     DESTDIR=$DESTDIR ninja -C llvm/build install
@@ -154,6 +215,7 @@ INSTALL() {
     mv $DESTDIR/sw/llvm/lib/libLLVM.so.*.* $LIB_DESTDIR/sw/llvm-lib/lib
     local lib=$(cd $LIB_DESTDIR/sw/llvm-lib/lib && echo libLLVM.so.*)
     ln -s ../../llvm-lib/lib/$lib $DESTDIR/sw/llvm/lib/$lib
+    install_scripts
     drop_docs $DESTDIR/sw/llvm
     drop_debug $DESTDIR/sw/llvm
     drop_debug $LIB_DESTDIR/sw/llvm-lib
