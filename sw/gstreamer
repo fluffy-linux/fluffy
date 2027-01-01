@@ -4,14 +4,15 @@ VERSION=1.28.6
 
 # Plays, records and converts sound and video, through plugins: here its core
 # alone, which libcanberra plays sounds with, as BLFS 13.1-systemd builds it.
-# From Fluffy's branch: upstream's tag, without its submodule.  The repository
-# holds every plugin package too, each under subprojects.
+# From Fluffy's branch: upstream's tag, without its submodule, which finds
+# every package's plugins and presets.  The repository holds every plugin
+# package too, each under subprojects.
 ARCHIVES=(
-    379503ff92d204d2120829114c8bb1653522312c https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-wasm64
+    2e4765649b7aa02dd7c9c83d1b573435aefa9256 https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
-    glib
+    glib-core
     glibc
 )
 
@@ -25,6 +26,7 @@ BUILD_NEEDS=(
     flex
     gcc
     gettext
+    glib-devtools
     gobject-introspection
     grep
     libgcc
@@ -50,6 +52,8 @@ MAKE() {
     cd subprojects/gstreamer
     # ptp-helper, the clock shared over a network, is Rust; BLFS leaves it
     # optional.
+    CPPFLAGS='-DPLUGINDIRS="\"/sw/*/lib/gstreamer-1.0\""
+              -DPRESETDIRS="\"/sw/*/share/gstreamer-1.0/presets\""' \
     meson setup build \
         --prefix=/sw/gstreamer \
         --buildtype=release \
@@ -59,8 +63,25 @@ MAKE() {
     ninja -C build
 }
 
+# A new version of a plugin is noticed by what is in it: in a package every
+# file has the same time in every version, and here the same size too.
+check_registry() {
+    local build=$PWD/subprojects/gstreamer/build plugins=$PWD/check-registry
+    local -x GST_PLUGIN_SYSTEM_PATH=$plugins GST_REGISTRY=$plugins/registry
+    local -x LD_LIBRARY_PATH=$build/gst:$build/libs/gst/base
+    local -x GST_PLUGIN_SCANNER=$build/libs/gst/helpers/gst-plugin-scanner
+    mkdir $plugins
+    cp $build/plugins/elements/libgstcoreelements.so $plugins
+    touch -d @1 $plugins/libgstcoreelements.so
+    [[ $($build/tools/gst-inspect-1.0) == *"tee: Tee pipe fitting"* ]]
+    sed -i 's/Tee pipe fitting/New pipe fitting/' $plugins/libgstcoreelements.so
+    touch -d @1 $plugins/libgstcoreelements.so
+    [[ $($build/tools/gst-inspect-1.0) == *"tee: New pipe fitting"* ]]
+}
+
 CHECK() {
     config_shell
+    check_registry
     local -a longer=()
     if test "$HOSTTYPE" = wasm64
     then
@@ -83,4 +104,12 @@ INSTALL() {
     split_lang $DESTDIR/sw/gstreamer/share/locale $LANG_DESTDIR/sw/gstreamer-lang/share/locale
     drop_docs $DESTDIR/sw/gstreamer
     drop_debug $DESTDIR/sw/gstreamer
+}
+
+# From one file to another, by the plugin that it finds as any package's.
+SMOKE() {
+    printf hello > a
+    gst-launch-1.0 -q filesrc location=a ! filesink location=b
+    [[ $(< b) == hello ]]
+    refuses 'no element "vorbisenc"' gst-launch-1.0 fakesrc ! vorbisenc ! fakesink
 }

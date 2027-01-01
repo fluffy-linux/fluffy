@@ -2,53 +2,144 @@ source fluffy-build
 
 VERSION=1.28.6
 
-# GStreamer's basic pieces, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# GStreamer's libraries for sound and video, and its basic pieces, as BLFS
+# 13.1-systemd builds them.  What needs no other package's library is
+# gst-plugins-base-core; a plugin that needs one is a part of its own, which
+# GStreamer finds in every package (sw/gstreamer).
 ARCHIVES=(
-    379503ff92d204d2120829114c8bb1653522312c https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-wasm64
+    2e4765649b7aa02dd7c9c83d1b573435aefa9256 https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# gst-plugins-base itself is empty: what BLFS has by default.
 NEEDS=(
-    alsa-lib
+    gst-plugins-base-alsa
+    gst-plugins-base-core
+    gst-plugins-base-gl
+    gst-plugins-base-ogg
+    gst-plugins-base-pango
+    gst-plugins-base-vorbis
+    gst-plugins-base-x11
+    # the languages' names, translated.
+    iso-codes
+)
+
+# gl: the library gstgl and the plugin opengl, which draw with OpenGL.
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# pango: text on a picture.
+# x11: a window for the picture.
+PARTS=(alsa core gl lang ogg pango vorbis x11)
+
+ALSA_NEEDS=(
+    alsa-lib-core
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+)
+
+CORE_NEEDS=(
+    glib-core
     glibc
     gstreamer
-    iso-codes
+    zlib
+)
+
+GL_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    libdrm-core
     libgudev
     libjpeg-turbo
+    libpng-core
+    libx11
+    libxcb-core
+    mesa-core
+    wayland-core
+)
+
+LANG_NEEDS=(glibc)
+
+OGG_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
     libogg
-    libpng
+)
+
+PANGO_NEEDS=(
+    cairo-core
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
+    pango-core
+)
+
+VORBIS_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
     libvorbis
+)
+
+X11_NEEDS=(
+    glib-core
+    glibc
+    gst-plugins-base-core
+    gstreamer
     libx11
     libxext
-    mesa
-    pango
+    libxi
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    alsa-lib-core
     bash
     binutils
+    cairo-core
     coreutils
     diffutils
     gcc
     gettext
+    glib-core
+    glib-devtools
+    glibc
+    gobject-introspection
     grep
+    gstreamer
+    iso-codes
+    libdrm-core
     libgcc
+    libgudev
+    libjpeg-turbo
+    libogg
+    libpng-core
+    libstdcpp
+    libvorbis
+    libx11
+    libxcb-core
+    libxext
+    libxi
     linux-headers
+    mesa-core
     meson
     ninja
+    pango-core
     pkgconf
     python
     sed
+    wayland-core
     wayland-protocols
+    wayland-scanner
     xorgproto
+    xwayland-xvfb
+    zlib
 )
-
-# Its translations but English, in the build-only part gst-plugins-base-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -56,22 +147,110 @@ source lang.common
 
 MAKE() {
     config_shell
+    cd subprojects/gst-plugins-base
     meson setup build \
-        --prefix=/sw/gst-plugins-base \
+        --prefix=/sw/gst-plugins-base-core \
         --buildtype=release \
-        --wrap-mode=nodownload
+        --wrap-mode=nodownload \
+        -D alsa=enabled \
+        -D doc=disabled \
+        -D gl=enabled \
+        -D gl-jpeg=enabled \
+        -D gl-png=enabled \
+        -D introspection=enabled \
+        -D iso-codes=enabled \
+        -D ogg=enabled \
+        -D pango=enabled \
+        -D vorbis=enabled \
+        -D x11=enabled \
+        -D xi=enabled \
+        -D xshm=enabled
     ninja -C build
 }
 
+# What draws with OpenGL wants a display: Xvfb's, drawn on by Mesa itself.
 CHECK() {
     config_shell
-    meson test -C build --print-errorlogs
+    local display status=0
+    coproc exec Xvfb -displayfd 1 -nolisten tcp
+    local server=$COPROC_PID
+    read -r -t 60 display <&${COPROC[0]}
+    DISPLAY=:$display meson test -C subprojects/gst-plugins-base/build --print-errorlogs || status=$?
+    kill $server
+    return $status
+}
+
+# move_plugin PART PLUGIN: PLUGIN goes from the core to PART.
+move_plugin() {
+    local dir=${1^^}_DESTDIR plugins=lib/gstreamer-1.0
+    dir=${!dir}/sw/gst-plugins-base-$1
+    mkdir -p $dir/$plugins
+    mv $CORE_DESTDIR/sw/gst-plugins-base-core/$plugins/libgst$2.so $dir/$plugins
+    drop_debug $dir
 }
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    split_lang $DESTDIR/sw/gst-plugins-base/share/locale $LANG_DESTDIR/sw/gst-plugins-base-lang/share/locale
-    drop_docs $DESTDIR/sw/gst-plugins-base
-    drop_debug $DESTDIR/sw/gst-plugins-base
+    local core=$CORE_DESTDIR/sw/gst-plugins-base-core gl=$GL_DESTDIR/sw/gst-plugins-base-gl
+    DESTDIR=$CORE_DESTDIR ninja -C subprojects/gst-plugins-base/build install
+    move_plugin alsa alsa
+    move_plugin gl opengl
+    move_plugin ogg ogg
+    move_plugin pango pango
+    move_plugin vorbis vorbis
+    move_plugin x11 ximagesink
+    # The library gstgl, and what programs that use it are built with.
+    mkdir -p $gl/{include/gstreamer-1.0/gst,lib/{girepository-1.0,pkgconfig},share/gir-1.0}
+    mv $core/include/gstreamer-1.0/gst/gl $gl/include/gstreamer-1.0/gst
+    mv $core/lib/libgstgl-1.0.so* $gl/lib
+    mv $core/lib/girepository-1.0/GstGL*.typelib $gl/lib/girepository-1.0
+    mv $core/lib/gstreamer-1.0/include $gl/lib/gstreamer-1.0
+    mv $core/lib/pkgconfig/gstreamer-gl-*.pc $gl/lib/pkgconfig
+    mv $core/share/gir-1.0/GstGL*.gir $gl/share/gir-1.0
+    sed -i 's|/sw/gst-plugins-base-core|/sw/gst-plugins-base-gl|' $gl/lib/pkgconfig/*.pc
+    drop_debug $gl
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gst-plugins-base-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+# (gst-launch-1.0 ends with -1, which refuses takes for a crash.)
+ALSA_SMOKE() {
+    [[ $(gst-launch-1.0 audiotestsrc ! alsasink device=hw:77 2>&1 || true) == *"Playback open error"* ]]
+}
+
+CORE_SMOKE() {
+    gst-launch-1.0 -q audiotestsrc num-buffers=9 ! audioconvert ! audio/x-raw,format=S16LE,channels=2 ! filesink location=a.raw
+    gst-launch-1.0 -q videotestsrc num-buffers=1 ! videoconvert ! filesink location=a.yuv
+    refuses 'no element "vorbisenc"' gst-launch-1.0 audiotestsrc ! vorbisenc ! fakesink
+}
+
+GL_SMOKE() {
+    gst-inspect-1.0 --exists glfilterapp
+    loads /sw/gst-plugins-base-gl/lib/libgstgl-1.0.so.0
+}
+
+OGG_SMOKE() {
+    gst-inspect-1.0 --exists oggmux
+    gst-inspect-1.0 --exists oggdemux
+}
+
+PANGO_SMOKE() {
+    gst-launch-1.0 -q videotestsrc num-buffers=1 ! textoverlay text=Hello ! fakesink
+}
+
+VORBIS_SMOKE() {
+    gst-launch-1.0 -q audiotestsrc num-buffers=9 ! audioconvert ! vorbisenc ! vorbisdec ! fakesink
+}
+
+X11_SMOKE() {
+    [[ $(gst-launch-1.0 videotestsrc ! ximagesink display=:77 2>&1 || true) == *"Could not open display"* ]]
+}
+
+# A sound file written by two parts, and what they say of it.
+SMOKE() {
+    gst-launch-1.0 -q audiotestsrc num-buffers=99 ! audioconvert ! vorbisenc ! oggmux ! filesink location=a.ogg
+    [[ $(gst-discoverer-1.0 a.ogg) == *Vorbis* ]]
+    gst-inspect-1.0 --exists ximagesink
+    gst-inspect-1.0 --exists glimagesink
 }

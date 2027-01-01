@@ -3,50 +3,71 @@ source fluffy-build
 VERSION=3.6.6
 
 # HTTP for GLib, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    25eac153004f777581ca2d95e31a02ca96844332 https://github.com/fluffy-linux/libsoup.git#refs/heads/fluffy/$VERSION
+    03f5e3c0737f09487d7b5670dee7600dfa9bd665 https://github.com/fluffy-linux/libsoup.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# libsoup3 itself is empty: the library, TLS, without which it has no https,
+# and SQLite, which it opens for cookies kept in a database.
 NEEDS=(
     glib-networking
-    glibc
-    libpsl
-    libxml2
-    nghttp2
-    sqlite
+    libsoup3-core
+    sqlite-core
 )
 
+# lang: its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core lang)
+
+CORE_NEEDS=(
+    glib-core
+    glibc
+    libpsl-core
+    nghttp2
+    zlib
+)
+
+LANG_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    "${CORE_NEEDS[@]}"
     bash
     binutils
+    ca-certificates
     coreutils
     diffutils
     gcc
+    gettext
+    glib-devtools
+    glib-networking-core
+    gnutls-core
     gobject-introspection
     grep
     libgcc
     linux-headers
     meson
     ninja
+    # the tests of https want trusted roots.
+    p11-kit-trust
     pkgconf
     python
     sed
+    sqlite-core
     vala
-    xorgproto
 )
 
 source config_shell.common
 source drop.common
+source lang.common
 
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/libsoup3 \
+        --prefix=/sw/libsoup3-core \
         --buildtype=release \
-        --wrap-mode=nofallback
+        --wrap-mode=nofallback \
+        -D introspection=enabled \
+        -D vapi=enabled
     ninja -C build
 }
 
@@ -57,7 +78,19 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/libsoup3
-    drop_debug $DESTDIR/sw/libsoup3
+    local core=$CORE_DESTDIR/sw/libsoup3-core
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    split_lang $core/share/locale $LANG_DESTDIR/sw/libsoup3-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    loads /sw/libsoup3-core/lib/libsoup-3.0.so.0
+}
+
+SMOKE() {
+    loads /sw/libsoup3-core/lib/libsoup-3.0.so.0
+    loads /sw/glib-networking-core/lib/gio/modules/libgiognutls.so
+    loads /sw/sqlite-core/lib/libsqlite3.so.0
 }

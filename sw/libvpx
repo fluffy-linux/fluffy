@@ -3,20 +3,29 @@ source fluffy-build
 VERSION=1.16.0
 
 # VP8 and VP9 video, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    d286f25d80eaada5ad69b8051bd2cba90d1432b3 https://github.com/fluffy-linux/libvpx.git#refs/heads/fluffy/v$VERSION
+    02ab7c129005db657b56f76030b88f9afc467423 https://github.com/fluffy-linux/libvpx.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# libvpx itself is empty: the library, and vpxdec and vpxenc, whose WebM and
+# scaling code is in C++.
 NEEDS=(
+    libvpx-core
+    libvpx-tools
+)
+
+PARTS=(core tools)
+
+CORE_NEEDS=(glibc)
+
+TOOLS_NEEDS=(
     glibc
     libgcc
     libstdcpp
+    libvpx-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -24,7 +33,10 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
+    libgcc
+    libstdcpp
     linux-headers
     make
     nasm
@@ -39,22 +51,54 @@ source drop.common
 
 MAKE() {
     config_shell
-    $CONFIG_SHELL ./configure \
-        --prefix=/sw/libvpx \
+    mkdir ../build
+    cd ../build
+    # The library is linked as C++, which nothing in it is.
+    LDFLAGS=-Wl,--as-needed \
+    $CONFIG_SHELL ../libvpx-$VERSION/configure \
+        --prefix=/sw/libvpx-core \
         --enable-shared \
         --disable-static
     make -j$(nproc)
 }
 
+# The tests of the library's interface.  The others, and two of these, read
+# 1.7 GB of films that they download; those of its functions one by one are
+# made for a static library only; and ConfigLargeTargetBitrateVp9 wants more
+# memory than a PC may have.
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    cd ../build
+    LD_LIBRARY_PATH=. ./test_libvpx \
+        --gtest_filter='EncodeAPI.*:DecodeAPI.*-*.Vp9InvalidDecode:*.OssFuzz69906:*.ConfigLargeTargetBitrateVp9'
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/libvpx
-    drop_debug $DESTDIR/sw/libvpx
-    drop_la $DESTDIR/sw/libvpx
+    local core=$CORE_DESTDIR/sw/libvpx-core tools=$TOOLS_DESTDIR/sw/libvpx-tools
+    cd ../build
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $tools
+    mv $core/bin $tools
+    drop_docs $core
+    drop_debug $core
+    drop_debug $tools
+}
+
+CORE_SMOKE() {
+    loads /sw/libvpx-core/lib/libvpx.so.12
+}
+
+# One grey picture of 16x16 in I420, there and back.
+TOOLS_SMOKE() {
+    printf '%0384d' 0 > grey.yuv
+    vpxenc --codec=vp9 --i420 --width=16 --height=16 --limit=1 -o grey.webm grey.yuv
+    vpxdec --i420 -o back.yuv grey.webm
+    [[ $(vpxdec --summary --noblit grey.webm 2>&1) == *"1 decoded frames"* ]]
+}
+
+SMOKE() {
+    printf '%0384d' 0 > grey.yuv
+    vpxenc --codec=vp8 --i420 --width=16 --height=16 --limit=1 -o grey.webm grey.yuv
+    vpxdec --i420 -o back.yuv grey.webm
 }
