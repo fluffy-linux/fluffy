@@ -10,7 +10,9 @@ ARCHIVES=(
     2dc25a941b379663992e142cef56286af3a40cc3 https://github.com/fluffy-linux/mousepad.git#refs/heads/fluffy/mousepad-$VERSION-parts
 )
 
+# gspell-icu: the names of languages to check.
 NEEDS=(
+    gspell-icu
     mousepad-core
     mousepad-gspell
     mousepad-shortcuts
@@ -34,7 +36,6 @@ GSPELL_NEEDS=(
     glib-core
     glibc
     gspell-core
-    gspell-icu
     gtk3-core
     mousepad-core
 )
@@ -90,33 +91,7 @@ MAKE() {
     ninja -C build
 }
 
-# Which plugins the editor opens, as the loader tells it, without them and
-# with them from a second directory of a `*'.  --quit starts it, on GTK's
-# display for a web browser, to find that no other one runs.  (Its own
-# tests need an X server and a person's programs.)
-CHECK() (
-    config_shell
-    t=$PWD/check-parts
-    mkdir -p $t/{core,part,schemas}
-    cp build/plugins/libmousepad-plugin-*.so $t/part
-    cp mousepad/*.gschema.xml plugins/gspell-plugin/*.gschema.xml $t/schemas
-    glib-compile-schemas $t/schemas
-    broadwayd :9 &
-    display=$!
-    export GDK_BACKEND=broadway BROADWAY_DISPLAY=:9
-    export GSETTINGS_BACKEND=memory GSETTINGS_SCHEMA_DIR=$t/schemas
-
-    plugins() {
-        ! MOUSEPAD_PLUGIN_PATH=$1 LD_DEBUG=files build/mousepad/mousepad --quit 2> $t/log
-        grep "Failed to find a running Mousepad" $t/log
-        sed -n 's,.*calling init: .*/libmousepad-plugin-\(.*\)\.so,\1,p' $t/log | sort > $t/plugins
-    }
-    plugins $t/core
-    test "$(< $t/plugins)" == ""
-    plugins "$t/*"
-    test "$(< $t/plugins)" == $'gspell\nshortcuts'
-    kill $display
-)
+# (No CHECK: its own tests need an X server and a person's programs.)
 
 INSTALL() {
     config_shell
@@ -141,4 +116,37 @@ INSTALL() {
     split_lang $core/share/locale $LANG_DESTDIR/sw/mousepad-lang/share/locale
     drop_docs $core
     drop_debug $core
+}
+
+# --quit starts it, on GTK's display for a web browser, to find that no
+# other one runs.
+CORE_SMOKE() {
+    exec {server}< <(exec broadwayd :5)
+    read -r -u $server # "Listening on ..."
+    export GDK_BACKEND=broadway BROADWAY_DISPLAY=:5
+    refuses "Failed to find a running Mousepad" mousepad --quit
+}
+
+# The loader says which plugins it opens.
+GSPELL_SMOKE() {
+    exec {server}< <(exec broadwayd :5)
+    read -r -u $server # "Listening on ..."
+    export GDK_BACKEND=broadway BROADWAY_DISPLAY=:5
+    [[ $(LD_DEBUG=files mousepad --quit 2>&1 || true) == *"init: /sw/mousepad-gspell/"* ]]
+}
+
+SHORTCUTS_SMOKE() {
+    exec {server}< <(exec broadwayd :5)
+    read -r -u $server # "Listening on ..."
+    export GDK_BACKEND=broadway BROADWAY_DISPLAY=:5
+    [[ $(LD_DEBUG=files mousepad --quit 2>&1 || true) == *"init: /sw/mousepad-shortcuts/"* ]]
+}
+
+SMOKE() {
+    exec {server}< <(exec broadwayd :5)
+    read -r -u $server # "Listening on ..."
+    export GDK_BACKEND=broadway BROADWAY_DISPLAY=:5
+    said=$(LD_DEBUG=files mousepad --quit 2>&1 || true)
+    [[ $said == *"init: /sw/mousepad-gspell/"* ]]
+    [[ $said == *"init: /sw/mousepad-shortcuts/"* ]]
 }
