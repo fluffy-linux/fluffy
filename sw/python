@@ -10,47 +10,148 @@ VERSION=3.14.7
 # Built straight from Fluffy's branch (our commits on upstream's v3.14.7
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    19117c10455f8367546e194e708432b85a068f82 https://github.com/fluffy-linux/cpython.git#refs/heads/fluffy/v$VERSION-wasm64
+    5877f24542492259c625a451948351689a14e755 https://github.com/fluffy-linux/cpython.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# python is what needs no library but glibc: the interpreter and all of the
+# standard library but the modules that link one.  Each of those is a part, in
+# a directory that Python finds in every package (--with-dynload-path, below),
+# and to import a missing one says which part has it.  Without some of them
+# Python does the same by itself, slower: decimal, hashlib and uuid.
+#   default   empty: all the parts
+#   shell     os.system and subprocess's shell=True
+#   pip       pip, as a program and as a module
+#   test      Python's own tests
+NEEDS=(glibc)
+PARTS=(
+    bz2
+    ctypes
+    curses
+    dbm
+    decimal
+    default
+    expat
+    lzma
+    pip
+    readline
+    shell
+    sqlite3
+    ssl
+    test
+    uuid
+    zlib
+    zstd
+)
+BZ2_NEEDS=(
+    bzip2
+    glibc
+    python
+)
+CTYPES_NEEDS=(
+    glibc
+    libffi
+    python
+)
+CURSES_NEEDS=(
+    glibc
+    ncurses
+    python
+)
+DBM_NEEDS=(
+    gdbm
+    glibc
+    python
+)
+DECIMAL_NEEDS=(
+    glibc
+    mpdecimal
+    python
+)
+DEFAULT_NEEDS=(
+    python
+    python-bz2
+    python-ctypes
+    python-curses
+    python-dbm
+    python-decimal
+    python-expat
+    python-lzma
+    python-pip
+    python-readline
+    python-shell
+    python-sqlite3
+    python-ssl
+    python-test
+    python-uuid
+    python-zlib
+    python-zstd
+)
+EXPAT_NEEDS=(
+    expat
+    glibc
+    python
+)
+LZMA_NEEDS=(
+    glibc
+    python
+    xz
+)
+PIP_NEEDS=(
+    python
+    python-expat
+    python-ssl
+    python-zlib
+)
+READLINE_NEEDS=(
+    glibc
+    python
+    readline
+)
+SHELL_NEEDS=(
+    bash
+    glibc
+    python
+)
+SQLITE3_NEEDS=(
+    glibc
+    python
+    sqlite
+)
+SSL_NEEDS=(
+    glibc
+    openssl
+    python
+)
+TEST_NEEDS=(
+    bash
+    glibc
+    python
+    python-shell
+)
 if test -v CROSS
 then
-    NEEDS=(
-        bash
-        bzip2
-        expat
-        gdbm
+    UUID_NEEDS=(
         glibc
-        libffi
-        mpdecimal
-        ncurses
-        openssl
-        readline
-        sqlite
+        python
         util-linux-pass1
-        xz
-        zlib
-        zstd
     )
 else
-    NEEDS=(
-        bash
-        bzip2
-        expat
-        gdbm
+    UUID_NEEDS=(
         glibc
-        libffi
-        mpdecimal
-        ncurses
-        openssl
-        readline
-        sqlite
+        python
         util-linux
-        xz
-        zlib
-        zstd
     )
 fi
+ZLIB_NEEDS=(
+    glibc
+    python
+    zlib
+)
+ZSTD_NEEDS=(
+    glibc
+    python
+    zstd
+)
 
 if test -v CROSS
 then
@@ -123,15 +224,38 @@ fi
 if test "$HOSTTYPE" = wasm64
 then
     # x86_64's (MAKE).
-    BUILD_NEEDS+=(python)
+    BUILD_NEEDS+=(python-default)
+    TOOLS+=(python-default)
 fi
 
 source config_shell.common
 source drop.common
 
+# part_modules PART: the extension modules that it has.
+part_modules() {
+    case $1 in
+        bz2|ctypes|decimal|lzma|shell|sqlite3|uuid|zstd) echo _$1 ;;
+        curses) echo _curses _curses_panel ;;
+        dbm) echo _dbm _gdbm ;;
+        expat) echo pyexpat _elementtree ;;
+        readline|zlib) echo $1 ;;
+        ssl) echo _hashlib _ssl ;;
+    esac
+}
+
 MAKE() {
     config_shell
-    local cross=()
+    local cross=() part m sep='{'
+    # What an import of a missing module says.
+    for part in "${PARTS[@]}"
+    do
+        for m in $(part_modules $part)
+        do
+            echo "$sep\"$m\": \"No module named '$m': it is in the package python-$part\""
+            sep=,
+        done
+    done > missing.json
+    echo '}' >> missing.json
     if test "$HOSTTYPE" = wasm64
     then
         # It is built by a Python of the same version, x86_64's, without
@@ -146,10 +270,68 @@ MAKE() {
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/python \
         --enable-shared \
+        --with-dynload-path='/sw/*/lib/python3.14/lib-dynload' \
+        --with-missing-stdlib-config=$PWD/missing.json \
         --with-system-expat \
         "${cross[@]}" \
         --without-static-libpython
-    make -j$(nproc) SHELL=/sw/bash/bin/bash
+    # binascii takes one function of zlib's, for which it has its own too.
+    make -j$(nproc) SHELL=/sw/bash/bin/bash MODULE_BINASCII_CFLAGS= MODULE_BINASCII_LDFLAGS=
+}
+
+# Python in a build directory of its own, first without the parts' modules,
+# then with each part's added.
+check_parts() {
+    local t=$PWD/check-parts f part m
+    export LD_LIBRARY_PATH=$PWD
+    mkdir -p $t/lib $t/parts
+    cp python $t
+    ln -s ../Lib $t/Lib
+    echo lib > $t/pybuilddir.txt
+    cp -L build/lib.*/*.{py,json,so} $t/lib
+    for part in "${PARTS[@]}"
+    do
+        for m in $(part_modules $part)
+        do
+            mv $t/lib/$m.*.so $t/parts
+        done
+    done
+    $t/python - <<'E'
+import asyncio, binascii, decimal, email.message, ensurepip, hashlib, hmac
+import http.client, io, json, os, socket, subprocess, sys, uuid, venv, zipfile
+
+assert hashlib.sha256(b"abc").hexdigest().startswith("ba7816bf8f01cfea")
+assert hmac.digest(b"k", b"m", "sha512") == hmac.new(b"k", b"m", "sha512").digest()
+assert decimal.Decimal(1) / 8 == decimal.Decimal("0.125")
+assert uuid.uuid1().version == 1
+assert binascii.crc32(b"123456789") == 0xcbf43926
+assert subprocess.check_output([sys.executable, "-c", "print(6 * 7)"]) == b"42\n"
+with zipfile.ZipFile("check-parts/z.zip", "w") as z:
+    z.writestr("zipped.py", "x = 42")
+sys.path.insert(0, "check-parts/z.zip")
+import zipped
+assert zipped.x == 42
+E
+    for part in "${PARTS[@]}"
+    do
+        for m in $(part_modules $part)
+        do
+            if $t/python -c "import $m" 2> $t/err
+            then
+                echo "$m was imported without its part"
+                return 1
+            fi
+            grep "'$m': it is in the package python-$part\$" $t/err
+        done
+        for m in $(part_modules $part)
+        do
+            mv $t/parts/$m.*.so $t/lib
+        done
+        for m in $(part_modules $part)
+        do
+            $t/python -c "import $m"
+        done
+    done
 }
 
 # Not every test, but by name and with the reason:
@@ -163,6 +345,7 @@ MAKE() {
 CHECK() {
     config_shell
     unset SOURCE_DATE_EPOCH
+    ( check_parts )
     make -j$(nproc) test TESTOPTS="--timeout 120 -x test_urllibnet -i test_ftp_error"
 }
 if test "$HOSTTYPE" = wasm64
@@ -197,10 +380,47 @@ Fluffy's changes to Python:
 - It finds what it looks for in every package of Fluffy's: programs, its own
   modules, descriptions of terminals, OpenSSL and its certificates.  So PATH and
   other lists of directories may have wildcards.
+- Modules of the standard library may be in packages of their own, and so may
+  its tests.  The message for a missing one says where it is.
+- os.system, and subprocess's shell=True, are in such a module, _shell.
 - glob.glob matches by the C library's glob().
 - It works with OpenSSL 4, by Linux From Scratch's patch.
 - It runs on Linux on WebAssembly.
 EOF
-    drop_docs $DESTDIR/sw/python
-    drop_debug $DESTDIR/sw/python
+
+    local core=$DESTDIR/sw/python lib=lib/python3.14 part m dir
+    # python3-config as a script of Python's own, not bash's.  And without
+    # what only bash runs: two tools that build a Python, and one of ctypes'
+    # authors.
+    mv $core/$lib/config-*/python-config.py $core/bin/python3.14-config
+    rm "${core:?}"/"${lib:?}"/config-*/{install-sh,makesetup}
+    rm "${core:?}"/"${lib:?}"/ctypes/macholib/fetch_macholib
+
+    for part in "${PARTS[@]}"
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/python-$part
+        case $part in
+            default) ;;
+            pip)
+                mkdir -p $dir/bin $dir/$lib/site-packages
+                mv $core/bin/pip3* $dir/bin
+                mv $core/$lib/site-packages/pip* $dir/$lib/site-packages
+                ;;
+            test)
+                mkdir -p $dir/$lib/lib-dynload
+                mv $core/$lib/test $core/$lib/lib-dynload/{_ctypes_test,_test,_xxtestfuzz,xx}*.so $dir/$lib/lib-dynload
+                ;;
+            *)
+                mkdir -p $dir/$lib/lib-dynload
+                for m in $(part_modules $part)
+                do
+                    mv $core/$lib/lib-dynload/$m.*.so $dir/$lib/lib-dynload
+                done
+                ;;
+        esac
+        drop_debug $dir
+    done
+    drop_docs $core
+    drop_debug $core
 }
