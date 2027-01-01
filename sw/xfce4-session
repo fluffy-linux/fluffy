@@ -6,51 +6,67 @@ VERSION=4.20.4
 # it.  Built straight from Fluffy's branch (upstream's tag and the generated
 # files a release tarball has): swbuild fetches the pinned commit.
 ARCHIVES=(
-    99b23ccf62d7a46e4e47c2b8048652c56b804d6c https://github.com/fluffy-linux/xfce4-session.git#refs/heads/fluffy/xfce4-session-$VERSION
+    3fb28335fcad9c58ee1cec01aa42b5468c8bd2d7 https://github.com/fluffy-linux/xfce4-session.git#refs/heads/fluffy/xfce4-session-$VERSION-parts
 )
 
 NEEDS=(
+    # its icons and its text.
+    adwaita-icon-theme
     at-spi2-core
+    bash
     cairo
+    coreutils
+    dbus
+    dejavu-fonts
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    harfbuzz
-    pango
-    bash
-    coreutils
-    dbus
-    desktop-file-utils
-    iceauth
+    gtk3-core
     libice
     libsm
+    libx11
+    libxfce4ui
+    libxfce4util
+    libxfce4windowing
+    pango
+    xfconf
+    xrdb
+)
+
+BUILD_NEEDS=(
+    at-spi2-core
+    bash
+    binutils
+    cairo
+    coreutils
+    dbus
+    diffutils
+    findutils
+    gawk
+    gcc
+    gdk-pixbuf
+    gettext
+    glib
+    glibc
+    grep
+    gtk3-core
+    harfbuzz
+    libgcc
+    libice
+    libsm
+    # configure leaves X11 out without it, though nothing here links it.
     libwnck
     libx11
     libxfce4ui
     libxfce4util
     libxfce4windowing
-    xfconf
-    xfdesktop
-    xrdb
-    zlib
-)
-
-BUILD_NEEDS=(
-    "${NEEDS[@]}"
-    binutils
-    diffutils
-    findutils
-    gawk
-    gcc
-    gettext
-    grep
-    libgcc
     linux-headers
     make
+    pango
     pkgconf
     sed
     wayland
+    xfconf
     xorgproto
 )
 
@@ -65,12 +81,14 @@ source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
         --prefix=/sw/xfce4-session \
         --disable-static \
         --disable-legacy-sm \
         --with-wayland-session-prefix=/sw/xfce4-session \
-        --with-xsession-prefix=/sw/xfce4-session
+        --with-xsession-prefix=/sw/xfce4-session \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
