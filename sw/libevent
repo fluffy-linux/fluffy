@@ -3,20 +3,28 @@ source fluffy-build
 VERSION=2.1.13
 
 # Calls back when a file or a socket is ready.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
     61f5d6eae7294fdc5dcf16b41abea798a4ded74f https://github.com/fluffy-linux/libevent.git#refs/heads/fluffy/release-$VERSION-stable
 )
 
+# libevent itself is empty: libevent-core, TLS over its buffers (openssl),
+# and event_rpcgen.py, which writes C for messages (rpcgen).
 NEEDS=(
-    glibc
-    openssl
-    zlib
+    libevent-core
+    libevent-openssl
+    libevent-rpcgen
 )
 
+PARTS=(core openssl rpcgen)
+CORE_NEEDS=(glibc)
+OPENSSL_NEEDS=(
+    glibc
+    libevent-core
+    openssl-core
+)
+RPCGEN_NEEDS=(python)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -24,12 +32,16 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
     make
+    openssl-core
     pkgconf
+    python
     sed
+    zlib
 )
 
 source config_shell.common
@@ -38,7 +50,7 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/libevent \
+        --prefix=/sw/libevent-core \
         --disable-static
     make -j$(nproc)
 }
@@ -50,8 +62,42 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/libevent
-    drop_debug $DESTDIR/sw/libevent
-    drop_la $DESTDIR/sw/libevent
+    local core=$CORE_DESTDIR/sw/libevent-core
+    local openssl=$OPENSSL_DESTDIR/sw/libevent-openssl
+    local rpcgen=$RPCGEN_DESTDIR/sw/libevent-rpcgen
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $openssl/{include/event2,lib/pkgconfig} $rpcgen/bin
+    mv $core/include/event2/bufferevent_ssl.h $openssl/include/event2
+    mv $core/lib/libevent_openssl* $openssl/lib
+    mv $core/lib/pkgconfig/libevent_openssl.pc $openssl/lib/pkgconfig
+    sed -i 's,/sw/libevent-core,/sw/libevent-openssl,' $openssl/lib/pkgconfig/libevent_openssl.pc
+    mv $core/bin/event_rpcgen.py $rpcgen/bin
+    rmdir $core/bin
+    drop_docs $core
+    drop_debug $core
+    drop_debug $openssl
+    drop_la $core
+    drop_la $openssl
+}
+
+CORE_SMOKE() {
+    loads /sw/libevent-core/lib/libevent{,_core}.so
+}
+
+OPENSSL_SMOKE() {
+    # (It takes libevent's functions from the program that links both.)
+    [[ $(LD_BIND_NOW=1 LD_PRELOAD="/sw/libevent-core/lib/libevent_core.so /sw/libevent-openssl/lib/libevent_openssl.so" openssl version) == OpenSSL* ]]
+}
+
+RPCGEN_SMOKE() {
+    printf '%s\n' "struct msg {" "string name = 1;" "}" > msg.rpc
+    event_rpcgen.py msg.rpc
+    [[ $(< msg.gen.h) == *"struct msg {"* ]]
+}
+
+SMOKE() {
+    # (It takes libevent's functions from the program that links both.)
+    [[ $(LD_BIND_NOW=1 LD_PRELOAD="/sw/libevent-core/lib/libevent_core.so /sw/libevent-openssl/lib/libevent_openssl.so" openssl version) == OpenSSL* ]]
+    printf '%s\n' "struct msg {" "string name = 1;" "}" > msg.rpc
+    event_rpcgen.py msg.rpc
 }
