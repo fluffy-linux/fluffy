@@ -68,8 +68,9 @@ MAKE() {
     ninja -C build
 }
 
-# A file with a compressed frame, without the plugin and with it.  (The
-# tests of taglib's own need CppUnit.)
+# A file with a compressed frame, without the plugin and with it, by a
+# program made for it: taglib installs none.  (The tests of taglib's own
+# need CppUnit.)
 CHECK() (
     config_shell
     t=$PWD/check-parts
@@ -113,4 +114,21 @@ INSTALL() {
     drop_debug $ZLIB_DESTDIR/sw/taglib-zlib
     drop_docs $CORE_DESTDIR/sw/taglib-core
     drop_debug $CORE_DESTDIR/sw/taglib-core
+}
+
+CORE_SMOKE() {
+    loads /sw/taglib-core/lib/libtag.so
+}
+
+CONFIG_SMOKE() {
+    [[ $(taglib-config --libs) == "-L/sw/taglib-core/lib -ltag" ]]
+}
+
+ZLIB_SMOKE() {
+    loads /sw/taglib-zlib/lib/libtag_zlib.so
+}
+
+SMOKE() {
+    taglib-config --version
+    loads /sw/*/lib/libtag.so /sw/*/lib/libtag_zlib.so
 }
