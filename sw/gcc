@@ -61,6 +61,7 @@ CORE_NEEDS=(
     glibc
     gmp
     libgcc
+    linux-headers # (glibc's headers read them)
     mpc
     mpfr
     zlib
@@ -104,7 +105,6 @@ then
         a64run
         gcc-libs
         libstdcpp
-        linux-headers
     )
     CXX_NEEDS+=(gcc-libs)
     LTO_NEEDS+=(libstdcpp)
@@ -598,3 +598,67 @@ INSTALL() {
         rm $libs/lib/*-gdb.py
     fi
 }
+
+# What is split works recombined (ci/smoke).
+CORE_SMOKE() {
+    printf '%s\n' '#include <stdio.h>' 'int main (void) { return puts ("C") < 0; }' > c.c
+    gcc -O2 c.c -o c
+    [[ $(./c) == C ]]
+    [[ $(gcc -print-search-dirs) == 'install: /sw/gcc-core/'* ]]
+    [[ $(gcc -print-search-dirs) != *'*'* ]]
+    : > cxx.cc
+    refuses cc1plus gcc -c cxx.cc
+    refuses lto-wrapper gcc -flto c.c -o c
+}
+CXX_SMOKE() {
+    printf '%s\n' '#include <iostream>' '#include <stdexcept>' 'int main () { try { throw std::runtime_error ("C++"); } catch (std::exception &e) { std::cout << e.what () << std::endl; } }' > cxx.cc
+    g++ -O2 cxx.cc -o cxx
+    [[ $(./cxx) == C++ ]]
+}
+LTO_SMOKE() {
+    printf '%s\n' 'int main (void) { return 0; }' > c.c
+    gcc -O2 -flto c.c -o c
+    ./c
+}
+if test "$HOSTTYPE" = wasm64
+then
+    PLUGIN_SMOKE() {
+        /sw/gcc-plugin/libexec/gcc/aarch64-unknown-linux-gnu/16.2.0/plugin/gengtype -V
+    }
+    LIBS_SMOKE() {
+        loads /sw/gcc-libs/lib/libstdc++.so.6
+    }
+    SMOKE() {
+        printf '%s\n' '#include <iostream>' 'int main () { std::cout << "C++" << std::endl; }' > cxx.cc
+        g++ -O2 -flto cxx.cc -o cxx
+        [[ $(./cxx) == C++ ]]
+    }
+else
+    PLUGIN_SMOKE() {
+        loads /sw/gcc-plugin/lib/libcc1.so.0
+    }
+    ATOMIC_SMOKE() {
+        loads /sw/gcc-atomic/lib/libatomic.so.1
+    }
+    GCOV_SMOKE() {
+        [[ $(gcov-dump /dev/null 2>&1) == *'not a gcov file'* ]]
+    }
+    GOMP_SMOKE() {
+        loads /sw/gcc-gomp/lib/libgomp.so.1
+    }
+    QUADMATH_SMOKE() {
+        loads /sw/gcc-quadmath/lib/libquadmath.so.0
+    }
+    SMOKE() {
+        printf '%s\n' '#include <iostream>' 'int main () { int n = 0;' '#pragma omp parallel num_threads (3) reduction (+:n)' 'n += 2; std::cout << n << std::endl; }' > cxx.cc
+        g++ -O2 -flto -fopenmp cxx.cc -o cxx
+        [[ $(./cxx) == 6 ]]
+        printf '%s\n' '#include <quadmath.h>' 'struct { char c[64]; } a, b;' 'int main (int n, char **v) { __atomic_load (&a, &b, 5); return sqrtq (n) != 1; }' > c.c
+        gcc --coverage c.c -o cov -lquadmath
+        ./cov
+        [[ $(gcov cov-c.gcda) == *'executed:100.00% of 1'* ]]
+        printf '%s\n' '#include "gcc-plugin.h"' 'int plugin_is_GPL_compatible;' 'int plugin_init (plugin_name_args *, plugin_gcc_version *) { puts ("a plugin"); return 0; }' > plugin.cc
+        g++ -shared -fPIC -fno-rtti -I"$(gcc -print-file-name=plugin)/include" plugin.cc -o plugin.so
+        [[ $(gcc -fplugin=./plugin.so -c c.c) == 'a plugin' ]]
+    }
+fi
