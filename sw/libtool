@@ -131,19 +131,16 @@ MAKE() {
 # No documentation: the man pages (help2man's) are left out of every make.
 NO_DOCS='dist_man1_MANS='
 
-# The core without libltdl, with the programs of CORE_NEEDS and the compiler
-# alone: libtoolize gives a package its files, and libtool makes a shared and
-# a static library with a convenience library in both.
-check_core() {
+# With the programs of CORE_NEEDS and the compiler alone, which the installed
+# package's test hasn't: libtool makes a shared and a static library with a
+# convenience library in both.
+check_needs() {
     local f gcc=$(type -P gcc)
-    local -x PATH _lt_pkgdatadir=$PWD
+    local -x PATH
     printf -v PATH '/sw/%s/bin:' "${CORE_NEEDS[@]}"
     PATH+=${gcc%/*}
-    mkdir core
-    cd core
-    printf '%s\n' 'AC_INIT([core], [1])' 'AC_CONFIG_MACRO_DIRS([m4])' LT_INIT > configure.ac
-    ../libtoolize --copy --force --ltdl
-    ls ltmain.sh m4/libtool.m4 libltdl/ltdl.c
+    mkdir needs
+    cd needs
     echo 'int six(void) { return 6; }' > six.c
     echo 'int six(void); int answer(void) { return six() * 7; }' > answer.c
     echo 'int answer(void); int main(void) { return answer() != 42; }' > main.c
@@ -172,7 +169,7 @@ CHECK() {
         sed -i -E '/^AT_SETUP\(\[(build and dynamically load .*|hardcoding .*|lt_dlopenext .*|.*\<ltdl\>.*)\]\)/a AT_SKIP_IF([:])' \
             tests/{demo,lt_dlopenext,mdemo}.at
     else
-        (check_core)
+        (check_needs)
     fi
     make -j$(nproc) $NO_DOCS check TESTSUITEFLAGS=-j$(nproc)
 }
@@ -188,4 +185,24 @@ INSTALL() {
     mkdir -p $ltdl
     mv $core/{include,lib} $ltdl
     drop_debug $ltdl
+}
+
+CORE_SMOKE() {
+    printf '%s\n' 'AC_INIT([hello], [1])' 'AC_CONFIG_MACRO_DIRS([m4])' LT_INIT > configure.ac
+    libtoolize --copy --ltdl
+    test -s ltmain.sh
+    test -s m4/libtool.m4
+    test -s libltdl/ltdl.c
+    [[ "$(libtool --config)" == *'AR="ar"'* ]]
+}
+
+LTDL_SMOKE() {
+    loads /sw/libtool-ltdl/lib/libltdl.so.7
+}
+
+SMOKE() {
+    printf '%s\n' 'AC_INIT([hello], [1])' LT_INIT > configure.ac
+    libtoolize --copy
+    test -s ltmain.sh
+    loads /sw/libtool-ltdl/lib/libltdl.so.7
 }
