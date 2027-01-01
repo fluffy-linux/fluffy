@@ -87,36 +87,8 @@ MAKE() {
     make -j$(nproc)
 }
 
-# The core's programs alone: they work, and groff says which part's program
-# isn't there.
-check_core() {
-    local f device line
-    mkdir core
-    for f in groff troff grops grotty tbl eqn nroff
-    do
-        ln -s ../$f core
-    done
-    local -x GROFF_BIN_PATH=$PWD/core PATH=$PWD/core:/sw/coreutils/bin:/sw/glibc/bin
-    local -x GROFF_FONT_PATH=$PWD/font GROFF_TMAC_PATH=$PWD/tmac
-    printf '%s\n' .TS l. cell .TE '.EQ' 'x sup 2' .EN > core.roff
-    nroff -t -Tascii core.roff > core.txt
-    read -r line < core.txt
-    test "$line" == cell
-    groff -t -e -Tps core.roff > core.ps
-    test "$(head -c 4 core.ps)" == %!PS
-    for device in gropdf:-Tpdf chem:-j
-    do
-        if groff ${device#*:} core.roff > core.out 2> core.err
-        then
-            exit 1
-        fi
-        [[ "$(< core.err)" == *"couldn't exec ${device%:*}: No such file or directory"* ]]
-    done
-}
-
 CHECK() {
     config_shell
-    (check_core)
     make -j$(nproc) check
 }
 
@@ -136,4 +108,33 @@ INSTALL() {
     then
         exit 1
     fi
+}
+
+CORE_SMOKE() {
+    printf '%s\n' .TS l. cell .TE .EQ 'x sup 2' .EN > hello.roff
+    [[ "$(nroff -t -Tascii hello.roff)" == cell* ]]
+    [[ "$(groff -t -e -Tps hello.roff)" == %!PS* ]]
+    refuses "couldn't exec" groff -Tpdf hello.roff
+    refuses "couldn't exec" groff -j hello.roff
+}
+
+PDF_SMOKE() {
+    echo Hello > hello.roff
+    groff -Tpdf hello.roff > hello.pdf
+    read -r -N 5 < hello.pdf
+    test "$REPLY" == %PDF-
+}
+
+TOOLS_SMOKE() {
+    printf '%s\n' .cstart CH3 .cend > chem.roff
+    [[ "$(groff -j -Tps chem.roff)" == *CH* ]]
+    printf '%s\n' '.TH HELLO 1' '.SH NAME' 'hello \- a test' > hello.1
+    test "$(grog hello.1)" == 'groff -man hello.1'
+}
+
+SMOKE() {
+    printf '%s\n' .cstart CH3 .cend > chem.roff
+    groff -j -Tpdf chem.roff > chem.pdf
+    read -r -N 5 < chem.pdf
+    test "$REPLY" == %PDF-
 }
