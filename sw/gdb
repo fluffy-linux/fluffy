@@ -2,82 +2,175 @@ source fluffy-build
 
 VERSION=17.2
 
-# The debugger, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# The debugger, as BLFS 13.1-systemd builds it.  gdb itself is empty: the
+# default set.  gdb-core debugs programs and core files; a program is started
+# by a shell, as ever, so it needs bash.
+#   python   Python scripting (pretty printers, and source in colours with
+#            Pygments): a library that gdb-core opens when it is there
+#   scripts  gcore, gstack and gdb-add-index
+#   server   gdbserver, for gdb on another machine
+# gdb-core opens expat (a server's description of its machine, names of
+# system calls) and xz's library (.gnu_debugdata) when it needs them.
+# A library's own scripts, like libstdc++'s pretty printers, are in its
+# package's share/gdb/auto-load.
 ARCHIVES=(
-    5a54e928e4ba1cc5a911ef309696fae9eff1b9ed https://github.com/fluffy-linux/binutils-gdb.git#refs/heads/fluffy/gdb-$VERSION-release
+    a22f8ad553461e7586befb3125def5d10fb4c793 https://github.com/fluffy-linux/binutils-gdb.git#refs/heads/fluffy/gdb-$VERSION-parts
 )
 
 NEEDS=(
     expat
+    gdb-core
+    gdb-python
+    gdb-scripts
+    gdb-server
+    six
+    xz-core
+)
+
+PARTS=(core python scripts server)
+CORE_NEEDS=(
+    bash
     glibc
-    gmp
+    gmp-core
     libgcc
     libstdcpp
     mpfr
-    ncurses
+    ncurses-core
+    readline
+    zlib
+    zstd-core
+)
+PYTHON_NEEDS=(
+    gdb-core
+    glibc
+    libgcc
+    libstdcpp
     python
     readline
-    six
-    xz
-    zlib
-    zstd
+)
+SCRIPTS_NEEDS=(
+    bash
+    binutils-core
+    coreutils
+    gawk
+    gdb-core
+    grep
+    sed
+)
+SERVER_NEEDS=(
+    bash
+    glibc
+    libgcc
+    libstdcpp
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     bison
     coreutils
+    dejagnu-core
     diffutils
+    expat
     findutils
     flex
     gawk
     gcc
     gettext
+    glibc
+    gmp-core
     grep
+    libgcc
+    libstdcpp
     linux-headers
     make
+    mpfr
+    ncurses
     pkgconf
+    python
+    readline
     sed
+    xz-core
+    zlib
+    zstd-core
 )
-
-# Its translations but English, in the build-only part gdb-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
-source lang.common
 
 MAKE() {
     config_shell
-    $CONFIG_SHELL ./configure \
-        --prefix=/sw/gdb \
+    mkdir build
+    cd build
+    $CONFIG_SHELL ../configure \
+        --prefix=/sw/gdb-core \
         --disable-binutils \
         --disable-gas \
         --disable-gprof \
         --disable-gprofng \
         --disable-ld \
+        --with-auto-load-dir='$debugdir:$datadir/auto-load:/sw/*/share/gdb/auto-load' \
         --with-system-readline \
         --with-system-zlib \
         --with-python=/sw/python/bin/python3
+    export GDB_PYTHONDIR=/sw/gdb-python/share/gdb/python
     make -j$(nproc) MAKEINFO=true
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    cd build/gdb
+    export LD_LIBRARY_PATH=$PWD # (libgdb-python.so)
+    touch global.exp
+    # What the split touches: all 120,000 tests take long, and BLFS advises
+    # against them.  solib-list.exp fails without the split too: it has
+    # gdbserver run a program by glibc's loader named on the command line.
+    DEJAGNU=$PWD/global.exp make -j$(nproc) check \
+        TESTS="gdb.python/*.exp gdb.server/*.exp gdb.xml/*.exp" RUNTESTFLAGS="--ignore solib-list.exp"
 }
 
 INSTALL() {
     config_shell
-    make install MAKEINFO=true
-    split_lang $DESTDIR/sw/gdb/share/locale $LANG_DESTDIR/sw/gdb-lang/share/locale
-    drop_docs $DESTDIR/sw/gdb
-    drop_debug $DESTDIR/sw/gdb
-    drop_la $DESTDIR/sw/gdb
+    cd build
+    local core=$CORE_DESTDIR/sw/gdb-core python=$PYTHON_DESTDIR/sw/gdb-python
+    local scripts=$SCRIPTS_DESTDIR/sw/gdb-scripts server=$SERVER_DESTDIR/sw/gdb-server
+    make -C gdb install MAKEINFO=true DESTDIR=$CORE_DESTDIR
+    make -C gdbserver install prefix=/sw/gdb-server DESTDIR=$SERVER_DESTDIR
+    mkdir -p $python/{lib,share/gdb} $scripts/bin
+    install -m 755 gdb/libgdb-python.so $python/lib
+    mv $core/share/gdb/{python,system-gdbinit} $python/share/gdb
+    mv $core/bin/{gcore,gstack,gdb-add-index} $scripts/bin
+    drop_docs $core
+    drop_docs $server
+    drop_debug $core
+    drop_debug $python
+    drop_debug $server
+}
+
+CORE_SMOKE() {
+    [[ $(gdb -q -batch -ex 'break exit' -ex run -ex kill -ex 'print 6 * 7' --args /sw/bash/bin/bash -c 'exit 3') == *'Breakpoint 1,'*42 ]]
+    refuses 'needs the package gdb-python' gdb -q -batch -ex 'python print(1)'
+}
+
+# libstdc++ brings pretty printers.
+PYTHON_SMOKE() {
+    [[ $(gdb -q -batch -ex 'python print(gdb.parse_and_eval("6 * 7") + 1)') == 43 ]]
+    [[ $(gdb -q -batch -ex 'info pretty-printer' /sw/libstdcpp/lib/libstdc++.so.6) == *libstdc++-v6* ]]
+}
+
+SCRIPTS_SMOKE() {
+    cp /sw/bash/bin/bash program
+    [[ $(gdb-add-index program 2>&1) == *'No index was created'* ]]
+    refuses 'failed to create' gcore 999999
+}
+
+SERVER_SMOKE() {
+    [[ $(gdbserver --version) == *17.2* ]]
+}
+
+# With expat: names of system calls, and what gdbserver says of the machine.
+SMOKE() {
+    [[ $(gdb -q -batch -ex 'catch syscall write') == *"(syscall 'write' "* ]]
+    [[ $(gdb -q -batch -ex 'target remote | gdbserver --once - /sw/bash/bin/bash -c "exit 3"' -ex continue) == *'exited with code 03'* ]]
+    python3 -c 'import six'
 }

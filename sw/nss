@@ -3,22 +3,48 @@ source fluffy-build
 VERSION=3.126
 
 # Mozilla's cryptography and certificates, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# nss itself is empty: BLFS's default.  nss-core are the libraries and
+# certutil and pk12util.
+#   config  nss-config, a shell script
+#   sql     databases of certificates and keys (cert9.db, key4.db), which
+#           need SQLite: the core opens this library when such a one is used
+#   trust   the system's root certificates, by p11-kit's module in the place
+#           of Mozilla's own list, as BLFS has it
+# The fork has BLFS's standalone patch.
 ARCHIVES=(
-    670f6a153802bd98e7797855e71b35854f63a232 https://github.com/fluffy-linux/nss.git#refs/heads/fluffy/NSS_3_126_RTM
+    389237f629dd0a11b6bdef96297b3d4b05e57b09 https://github.com/fluffy-linux/nss.git#refs/heads/fluffy/NSS_3_126_RTM-parts
 )
 
 NEEDS=(
+    nss-config
+    nss-core
+    nss-sql
+    nss-trust
+)
+
+PARTS=(config core sql trust)
+CONFIG_NEEDS=(
+    bash
+    coreutils
+    nss-core
+    sed
+)
+CORE_NEEDS=(
     glibc
-    nspr
-    p11-kit
-    sqlite
-    zlib
+    nspr-core
+)
+SQL_NEEDS=(
+    glibc
+    nspr-core
+    nss-core
+    sqlite-core
+)
+TRUST_NEEDS=(
+    ca-certificates
+    p11-kit-trust
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -26,12 +52,17 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
     make
+    nspr-core
     pkgconf
     sed
+    sqlite-core
+    sqlite-shell
+    zlib
 )
 
 source config_shell.common
@@ -39,14 +70,81 @@ source drop.common
 
 MAKE() {
     config_shell
-    # TODO: BLFS's standalone patch, as commits on the fork.
-    cd nss
-    make BUILD_OPT=1 USE_64=1 NSS_ENABLE_WERROR=0 USE_SYSTEM_ZLIB=1 ZLIB_LIBS=-lz NSS_USE_SYSTEM_SQLITE=1
+    make -j$(nproc) \
+        BUILD_OPT=1 \
+        NSPR_INCLUDE_DIR=/sw/nspr-core/include/nspr \
+        NSS_DISABLE_GTESTS=1 \
+        NSS_ENABLE_WERROR=0 \
+        NSS_USE_SYSTEM_SQLITE=1 \
+        PREFIX=/sw/nss-core \
+        USE_64=1 \
+        USE_SYSTEM_ZLIB=1 \
+        ZLIB_LIBS=-lz
+}
+
+CHECK() {
+    config_shell
+    export BUILD_OPT=1 USE_64=1 HOST=localhost DOMSUF=localdomain
+    export NSS_SSL_TESTS=normal_normal
+    export NSS_CYCLES=standard
+    export NSS_TESTS="cipher lowhash cert dbtests tools sdr smime merge ssl policy"
+    cd tests
+    $CONFIG_SHELL all.sh
 }
 
 INSTALL() {
     config_shell
-    false # TODO
-    drop_docs $DESTDIR/sw/nss
-    drop_debug $DESTDIR/sw/nss
+    local lib core=$CORE_DESTDIR/sw/nss-core config=$CONFIG_DESTDIR/sw/nss-config
+    local sql=$SQL_DESTDIR/sw/nss-sql trust=$TRUST_DESTDIR/sw/nss-trust
+    mkdir -p $core/{bin,lib/pkgconfig,include/nss} $config/bin $sql/lib $trust/lib
+    cp -L ../dist/{public,private}/nss/* $core/include/nss
+    cd ../dist/Linux*
+    install -m 755 lib/*.so $core/lib
+    install -m 644 lib/pkgconfig/nss.pc $core/lib/pkgconfig
+    install -m 755 bin/{certutil,pk12util} $core/bin
+    install -m 755 bin/nss-config $config/bin
+    mv $core/lib/libnsssql3.so $sql/lib
+    rm $core/lib/libnssckbi{,-testlib}.so
+    ln -s /sw/p11-kit-trust/lib/pkcs11/p11-kit-trust.so $trust/lib/libnssckbi.so
+    drop_debug $core
+    drop_debug $sql
+    # Each library's checksum, for FIPS mode, made again: the build made it
+    # before the library was stripped, and with a random key.  The key is no
+    # secret, the .chk file has it.
+    for lib in $core/lib/lib{freebl3,freeblpriv3,nssdbm3,softokn3}.so
+    do
+        LD_LIBRARY_PATH=$core/lib bin/shlibsign -i $lib -K 666c75666679666c75666679666c75666679666c75666679666c756666790a0a
+    done
+}
+
+CONFIG_SMOKE() {
+    [[ $(nss-config --cflags --libs) == *-I/sw/nss-core/include/nss*-L/sw/nss-core/lib*-lnss3* ]]
+}
+
+# A database of the old kind, cert8.db, needs no SQLite.  (Not by refuses:
+# the status of a certutil that fails is 255.)
+CORE_SMOKE() {
+    printf %0100d 0 > noise
+    certutil -N -d dbm:. --empty-password
+    certutil -S -d dbm:. -n me -s CN=me -x -t C,, -z noise
+    [[ $(certutil -L -d dbm:.) == *me*Cu,u,u* ]]
+    [[ $(certutil -N -d sql:. --empty-password 2>&1 || echo refused) == *'of the package nss-sql'*refused ]]
+}
+
+SQL_SMOKE() {
+    loads /sw/nss-sql/lib/libnsssql3.so
+}
+
+TRUST_SMOKE() {
+    loads /sw/nss-trust/lib/libnssckbi.so
+}
+
+# ISRG: Let's Encrypt, whose root is among the trusted.
+SMOKE() {
+    printf %0100d 0 > noise
+    certutil -N -d sql:. --empty-password
+    certutil -S -d sql:. -n me -s CN=me -x -t C,, -z noise
+    printf 'library=libnssckbi.so\nname=Roots\n\n' >> pkcs11.txt
+    [[ $(certutil -L -d sql:. -h all) == *'ISRG Root X1'*C,* ]]
+    [[ $(nss-config --version) == 3.126.0 ]]
 }

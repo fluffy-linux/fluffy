@@ -2,36 +2,89 @@ source fluffy-build
 
 VERSION=6.1.1
 
-# XML and HTML for Python, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# XML and HTML for Python, as BLFS 13.1-systemd builds it.  lxml itself is
+# empty: lxml-core, and what it does more with when it is there: Python's
+# zlib (compressed output) and TLS (forms and includes from https), and the
+# encodings that libxml2 knows by ICU.
 ARCHIVES=(
-    b4a4c595fb875d6f50ae113449834209a364643a https://github.com/fluffy-linux/lxml.git#refs/heads/fluffy/lxml-$VERSION
+    362176fdfcfb93c49566ccddb25e9d2bdf313d7c https://github.com/fluffy-linux/lxml.git#refs/heads/fluffy/lxml-$VERSION-parts
 )
 
 NEEDS=(
-    libxml2
-    libxslt
+    libxml2-icu
+    lxml-core
+    python-ssl
+    python-zlib
+)
+
+PARTS=(core)
+CORE_NEEDS=(
+    glibc
+    libxml2-core
+    libxslt-core
     python
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
+    binutils
     coreutils
+    cython-setuptools
+    gcc
+    glibc
+    libgcc
+    libxml2-core
+    libxslt-core
+    linux-headers
+    pkgconf
+    python
+    python-pip
     setuptools
     wheel
-    xorgproto
 )
 
+source config_shell.common
 source drop.common
 source pip.common
 
+# Strings that Cython compressed would need Python's zlib at every import,
+# and setup.py names -lz though nothing calls it.
+flags() {
+    export CFLAGS="-O2 -DCYTHON_COMPRESS_STRINGS=0" LDFLAGS=-Wl,--as-needed
+}
+
 MAKE() {
+    config_shell
+    flags
     pip_wheel "$PWD"
 }
 
+CHECK() {
+    config_shell
+    flags
+    python3 setup.py build_ext --inplace
+    python3 test.py -vv
+}
+
 INSTALL() {
-    pip_install /sw/lxml lxml
-    drop_docs $DESTDIR/sw/lxml
+    local core=$CORE_DESTDIR/sw/lxml-core
+    DESTDIR=$CORE_DESTDIR pip_install /sw/lxml-core lxml
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    printf '%s\n' 'from lxml import etree, html, objectify' \
+        'x = etree.XSLT(etree.XML("<x:stylesheet version=\"1.0\" xmlns:x=\"http://www.w3.org/1999/XSL/Transform\"><x:template match=\"/\"><p><x:value-of select=\"a\"/></p></x:template></x:stylesheet>"))' \
+        'assert etree.tostring(x(etree.XML("<a>hi</a>"))) == b"<p>hi</p>"' \
+        'assert html.fromstring("<p>hi").text == "hi"' > core.py
+    python3 core.py
+    refuses 'in the package python-zlib' python3 -c 'from lxml import etree; import io; etree.ElementTree(etree.XML("<a/>")).write(io.BytesIO(), compression=9)'
+    refuses 'unknown encoding' python3 -c 'from lxml import etree; etree.tostring(etree.XML("<a/>"), encoding="SCSU")'
+}
+
+# SCSU is an encoding that ICU alone has.
+SMOKE() {
+    python3 -c 'from lxml import etree; import gzip, io, ssl; f = io.BytesIO(); etree.ElementTree(etree.XML("<a/>")).write(f, compression=9); assert gzip.decompress(f.getvalue()) == b"<a/>"'
+    python3 -c 'from lxml import etree; assert etree.tostring(etree.XML("<a>h&#233;</a>"), encoding="SCSU", xml_declaration=False) == b"<a>h\xe9</a>"'
 }

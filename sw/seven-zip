@@ -2,11 +2,11 @@ source fluffy-build
 
 VERSION=26.02
 
-# 7z archives, and many others, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# 7z archives, and many others: BLFS 13.1-systemd's programs 7z, 7za and 7zr
+# are one here, 7zz, which has the code of all three in itself.  It needs
+# only the compiler's libraries: nothing to split.
 ARCHIVES=(
-    d4dba2d9bbf945e1cd6cfb8abfab1e7ac9993597 https://github.com/fluffy-linux/7zip.git#refs/heads/fluffy/$VERSION
+    824509a622edb51b8b752cfa5414dc154e24445c https://github.com/fluffy-linux/7zip.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
@@ -36,13 +36,22 @@ source drop.common
 
 MAKE() {
     config_shell
-    make -j$(nproc) -C CPP/7zip/Bundles/Alone2 -f makefile.gcc
+    make -j$(nproc) -C CPP/7zip/Bundles/SFXCon -f makefile.gcc
+    make -j$(nproc) -C CPP/7zip/Bundles/Alone2 -f makefile.gcc \
+        CXXFLAGS_BASE2='-DkDefaultSfxModule=\"/sw/seven-zip/lib/7zCon.sfx\"'
 }
+
+# No CHECK: it has no tests.
 
 INSTALL() {
     config_shell
-    install -D CPP/7zip/Bundles/Alone2/_o/7zz $DESTDIR/sw/seven-zip/bin/7zz
-    ln -s 7zz $DESTDIR/sw/seven-zip/bin/7z
-    drop_docs $DESTDIR/sw/seven-zip
-    drop_debug $DESTDIR/sw/seven-zip
+    local dir=$DESTDIR/sw/seven-zip name
+    install -D CPP/7zip/Bundles/Alone2/_o/7zz $dir/bin/7zz
+    install -D CPP/7zip/Bundles/SFXCon/_o/7zCon $dir/lib/7zCon.sfx
+    for name in 7z 7za 7zr
+    do
+        ln -s 7zz $dir/bin/$name
+    done
+    drop_debug $dir
+    strip $dir/lib/7zCon.sfx
 }

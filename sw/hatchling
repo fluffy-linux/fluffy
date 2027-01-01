@@ -3,25 +3,38 @@ source fluffy-build
 VERSION=1.32.0
 
 # Builds Python packages, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# hatchling itself is empty: hatchling-core, and tomlkit, with which
+# `hatchling version NEW` writes a new version into pyproject.toml.
 ARCHIVES=(
     558061c5ecbe7e9b10d81965d4cdc8df05832228 https://github.com/fluffy-linux/hatch.git#refs/heads/fluffy/hatchling-v$VERSION
 )
 
 NEEDS=(
+    hatchling-core
+    tomlkit
+)
+
+PARTS=(core)
+CORE_NEEDS=(
     packaging
     pathspec
     pluggy
     python
-    tomlkit
+    python-zlib
     trove-classifiers
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     coreutils
+    packaging
+    pathspec
+    pluggy
+    python
+    python-pip
+    python-zlib
+    tomlkit
+    trove-classifiers
 )
 
 source drop.common
@@ -31,7 +44,23 @@ MAKE() {
     pip_wheel "$PWD/backend"
 }
 
+# No CHECK: its tests are hatch's, and need hatch.
+
 INSTALL() {
-    pip_install /sw/hatchling hatchling
-    drop_docs $DESTDIR/sw/hatchling
+    DESTDIR=$CORE_DESTDIR pip_install /sw/hatchling-core hatchling
+    drop_docs $CORE_DESTDIR/sw/hatchling-core
+}
+
+CORE_SMOKE() {
+    printf 'x = 1\n' > hello.py
+    printf '[build-system]\nrequires=["hatchling"]\nbuild-backend="hatchling.build"\n[project]\nname="hello"\nversion="1"\nclassifiers=["Programming Language :: Python"]\n' > pyproject.toml
+    hatchling build
+    python3 -c 'import sys; sys.path.insert(0, "dist/hello-1-py3-none-any.whl"); import hello; print(hello.x)'
+    refuses "No module named 'tomlkit'" hatchling version 2
+}
+
+SMOKE() {
+    printf '[project]\nname="hello"\nversion="1"\n' > pyproject.toml
+    hatchling version 2
+    [[ $(< pyproject.toml) == *'version="2"'* ]]
 }

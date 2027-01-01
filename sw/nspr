@@ -3,18 +3,27 @@ source fluffy-build
 VERSION=4.40
 
 # NSS's and Firefox's portable runtime, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# nspr itself is empty: the libraries, and the script nspr-config, which
+# alone wants a shell.
 ARCHIVES=(
-    a40697238e2d01a1e9c9aaed0de5609cda641f8d https://github.com/fluffy-linux/nspr.git#refs/heads/fluffy/NSPR_4_40_RTM
+    7bb34e32b04bab4193abec598c3f9ba469124390 https://github.com/fluffy-linux/nspr.git#refs/heads/fluffy/NSPR_4_40_RTM-parts
 )
 
 NEEDS=(
-    glibc
+    nspr-config
+    nspr-core
 )
 
+PARTS=(config core)
+CONFIG_NEEDS=(
+    bash
+    coreutils
+    nspr-core
+    sed
+)
+CORE_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -22,6 +31,7 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
@@ -36,7 +46,7 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/nspr \
+        --prefix=/sw/nspr-core \
         --with-mozilla \
         --with-pthreads \
         --enable-64bit
@@ -47,8 +57,24 @@ MAKE() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/nspr
-    drop_debug $DESTDIR/sw/nspr
-    drop_la $DESTDIR/sw/nspr
+    local core=$CORE_DESTDIR/sw/nspr-core config=$CONFIG_DESTDIR/sw/nspr-config
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $config/share
+    mv $core/bin $config
+    mv $core/share/aclocal $config/share # (runs nspr-config)
+    drop_docs $core
+    drop_debug $core
+}
+
+CONFIG_SMOKE() {
+    [[ $(nspr-config --cflags --libs) == *-I/sw/nspr-core/include/nspr*-L/sw/nspr-core/lib*-lnspr4* ]]
+}
+
+CORE_SMOKE() {
+    loads /sw/nspr-core/lib/libplds4.so /sw/nspr-core/lib/libplc4.so /sw/nspr-core/lib/libnspr4.so
+}
+
+SMOKE() {
+    [[ $(nspr-config --version) == 4.40.0 ]]
+    loads /sw/nspr-core/lib/libnspr4.so
 }
