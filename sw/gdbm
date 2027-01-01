@@ -124,3 +124,19 @@ INSTALL() {
     drop_debug $tool
     drop_la $core
 }
+
+CORE_SMOKE() {
+    printf '%s\n' '# GDBM dump' '#:version=1.1' '#:format=standard' '# End of header' '#:len=1' YQ== '#:len=1' Yg== '#:count=1' '# End of data' > f
+    gdbm_load f a.db
+    [[ $(gdbm_dump a.db) == *Yg==* ]]
+}
+
+TOOL_SMOKE() {
+    gdbmtool a.db store a b
+    [[ $(gdbmtool a.db fetch a) == b ]]
+}
+
+SMOKE() {
+    gdbmtool a.db store a b
+    [[ $(gdbm_dump a.db) == *Yg==* ]]
+}

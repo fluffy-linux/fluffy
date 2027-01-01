@@ -107,3 +107,29 @@ INSTALL() {
     drop_debug $core
     drop_debug $cli
 }
+
+CLI_SMOKE() {
+    echo hello > f
+    zstd -q f
+    zstd -q --format=gzip f
+    zstd -q --format=lz4 f
+    zstd -q --format=xz f
+    [[ $(zstd -dcq f.zst f.gz f.lz4 f.xz) == $'hello\nhello\nhello\nhello' ]]
+}
+
+CORE_SMOKE() {
+    loads /sw/zstd-core/lib/libzstd.so.1
+}
+
+SCRIPTS_SMOKE() {
+    echo hello > f
+    zstd -q f
+    [[ $(zstdgrep hell f.zst) == hello ]]
+    [[ $(zstdless f.zst) == hello ]]
+}
+
+SMOKE() {
+    echo hello > f
+    zstd -q f
+    [[ $(zstdgrep hell f.zst) == hello ]]
+}

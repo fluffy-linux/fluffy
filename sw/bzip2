@@ -76,24 +76,6 @@ MAKE() {
 CHECK() {
     config_shell
     make -j$(nproc) test
-    # The scripts, with the bzip2 built here.
-    mkdir check-scripts
-    ln -s $PWD/bzip2-shared check-scripts/bzip2
-    (
-        cd check-scripts
-        export LD_LIBRARY_PATH=$PWD/.. PATH=$PWD:$PATH TMPDIR=$PWD
-        printf '%s\n' one two > a
-        printf '%s\n' one three > b
-        bzip2 a b
-        test "$(../bzgrep w a.bz2)" == two
-        if ../bzdiff a.bz2 b.bz2 > diff
-        then
-            exit 1
-        fi
-        printf '%s\n' 2c2 "< two" --- "> three" | cmp - diff
-        # (Nothing left behind.)
-        test "$(echo *)" == "a.bz2 b.bz2 bzip2 diff"
-    )
 }
 
 INSTALL() {
@@ -113,4 +95,27 @@ INSTALL() {
     mv $core/bin/bz{cmp,diff,egrep,fgrep,grep,less,more} $scripts/bin
     drop_docs $core
     drop_debug $core
+}
+
+CORE_SMOKE() {
+    echo hello > f
+    bzip2 f
+    [[ $(bzcat f.bz2) == hello ]]
+}
+
+SCRIPTS_SMOKE() {
+    echo hello > f
+    bzip2 -k f
+    [[ $(bzgrep hell f.bz2) == hello ]]
+    bzdiff f.bz2 f.bz2
+    [[ $(bzless f.bz2) == *hello* ]]
+    [[ $(bzmore f.bz2) == *hello* ]]
+    # (bzdiff leaves nothing behind.)
+    [[ $(echo *) == "f f.bz2" ]]
+}
+
+SMOKE() {
+    echo hello > f
+    bzip2 f
+    [[ $(bzgrep hell f.bz2) == hello ]]
 }

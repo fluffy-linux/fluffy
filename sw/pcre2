@@ -130,3 +130,29 @@ INSTALL() {
     drop_debug $test
     drop_la $core
 }
+
+CONFIG_SMOKE() {
+    [[ $(pcre2-config --libs8) == *-lpcre2-8* ]]
+}
+
+CORE_SMOKE() {
+    loads /sw/pcre2-core/lib/libpcre2-{8,16,32,posix}.so
+}
+
+GREP_SMOKE() {
+    echo hello > f
+    bzip2 f
+    [[ $(pcre2grep 'l(?=o)' f.bz2) == hello ]]
+}
+
+TEST_SMOKE() {
+    printf '%s\n' '/h(.)/' hello > f
+    [[ $(pcre2test -q f) == *" 1: e"* ]]
+}
+
+SMOKE() {
+    printf '%s\n' '/h(.)/' hello > f
+    [[ $(pcre2-config --libs8) == *-lpcre2-8* ]]
+    [[ $(pcre2grep 'l(?=o)' f) == hello ]]
+    [[ $(pcre2test -q f) == *" 1: e"* ]]
+}
