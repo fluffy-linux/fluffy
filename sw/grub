@@ -15,10 +15,35 @@ ARCHIVES=(
     593bb25df846ddb7c3047a8b0f572fc06f110f71 https://github.com/fluffy-linux/grub.git#refs/heads/fluffy/grub-$VERSION
 )
 
+# grub itself is empty: grub-core, which installs grub and makes its images
+# (grub-install, grub-mkimage and the others, and grub's own modules), and
+# grub-scripts: grub-mkconfig, which writes a grub.cfg for what it finds,
+# and grub-reboot and grub-set-default.  Fluffy's grub.cfg is swctl's: a
+# system boots with the core.
 NEEDS=(
-    bash
+    grub-core
+    grub-scripts
+)
+
+PARTS=(core lang scripts)
+CORE_NEEDS=(
     glibc
-    xz
+    xz-core
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.  grub-install copies the catalogs for grub's own messages
+# at boot from its share/locale: now six variants of English, which nothing
+# reads.  grub at boot speaks the language grub.cfg's lang names, and
+# write_grub's names none.
+LANG_NEEDS=(glibc)
+SCRIPTS_NEEDS=(
+    bash
+    coreutils
+    gawk
+    gettext-core
+    grep
+    grub-core
+    sed
 )
 
 BUILD_NEEDS=(
@@ -43,16 +68,8 @@ BUILD_NEEDS=(
     python
     sed
     tar
-    xz
+    xz-core
 )
-
-# Its translations but English, in the build-only part grub-lang, which
-# sw/lang sorts by language into its packs.  grub-install copies the
-# catalogs for grub's own messages at boot from its share/locale: now six
-# variants of English, which nothing reads.  grub at boot speaks the
-# language grub.cfg's lang names, and write_grub's names none.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -62,9 +79,9 @@ MAKE() {
     config_shell
 
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/grub \
-        --sysconfdir=/sw/grub/etc \
-        --sbindir=/sw/grub/bin \
+        --prefix=/sw/grub-core \
+        --sysconfdir=/sw/grub-core/etc \
+        --sbindir=/sw/grub-core/bin \
         --disable-efiemu \
         --disable-werror
     # The translations as make dist merges them, with the release's
@@ -83,13 +100,46 @@ MAKE() {
 # pages are not made without help2man).
 NO_DOCS='INFO_DEPS='
 
-# No CHECK: LFS runs no tests, since most need tools LFS (and Fluffy)
-# doesn't have.
+# The core's programs, with no script of grub's: a grub.cfg read, grub's
+# environment written, and an image made, as grub-install makes it, and with
+# xz.  (LFS runs none of grub's tests: most need tools that LFS, and Fluffy,
+# doesn't have.)
+CHECK() {
+    config_shell
+    local t=$PWD/check-core format
+    mkdir -p $t
+    echo "set timeout=5" > $t/grub.cfg
+    ./grub-script-check $t/grub.cfg
+    echo "if" > $t/bad.cfg
+    if ./grub-script-check $t/bad.cfg
+    then
+        echo "grub-script-check let a wrong grub.cfg pass"
+        exit 1
+    fi
+
+    ./grub-editenv $t/grubenv create
+    ./grub-editenv $t/grubenv set a=b
+    test "$(./grub-editenv $t/grubenv list)" == "a=b"
+
+    format=$(sed -n 's/^target_cpu = //p' Makefile)-$(sed -n 's/^platform = //p' Makefile)
+    ./grub-mkimage -d grub-core -O $format -p /boot/grub -o $t/core.img part_gpt btrfs normal
+    ./grub-mkimage -d grub-core -O $format -p /boot/grub -C xz -o $t/xz.img part_gpt btrfs normal
+    test -s $t/core.img
+    test -s $t/xz.img
+}
 
 INSTALL() {
     config_shell
-    make $NO_DOCS install
-    split_lang $DESTDIR/sw/grub/share/locale $LANG_DESTDIR/sw/grub-lang/share/locale
-    drop_docs $DESTDIR/sw/grub
-    drop_debug $DESTDIR/sw/grub
+    local core=$CORE_DESTDIR/sw/grub-core scripts=$SCRIPTS_DESTDIR/sw/grub-scripts
+    make $NO_DOCS DESTDIR=$CORE_DESTDIR install
+    mkdir -p $scripts/{bin,share}
+    mv $core/bin/grub-{kbdcomp,mkconfig,reboot,set-default} $scripts/bin
+    mv $core/etc $scripts
+    mv $core/share/{bash-completion,grub} $scripts/share
+    # (The build has one prefix, the core's.)
+    sed -i 's,/sw/grub-core/\(etc\|share\),/sw/grub-scripts/\1,g' \
+        $scripts/bin/* $scripts/share/grub/* $scripts/share/bash-completion/completions/*
+    split_lang $core/share/locale $LANG_DESTDIR/sw/grub-lang/share/locale
+    drop_docs $core
+    drop_debug $core
 }
