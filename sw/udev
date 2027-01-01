@@ -17,19 +17,19 @@ VERSION=261.2
 # for udev alone: the rule that runs systemd-sysctl commented out,
 # network link files read from udev/network).
 ARCHIVES=(
-    7e75d5da0f9b37a4940f4d4fa0bbe675f61872e5 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-parts
+    8adbc0ed7e0910e631c72f532a2763b189253383 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-parts-journald
     060b7bb710021c239fd03775d5b508417aa21c377aff254641d643ca1bd20e81 file://udev.group
     b5d204ef92d1caeed20d75b300693b6ae0afd990c56cc913039273a4460885bc file://udev.nitro-udevd
     e8401f244238e2feaf355ed1a216755e897ae3454fd13bade0bf80c93e034263 file://udev.nitro-coldplug
 )
 
-# udev itself is empty: the library, the daemon, and what the daemon opens
-# when it is there, by its .note.dlopen notes:
-#   kmod              libkmod, which loads the modules of the devices found
-#   util-linux-core   libblkid, by which a disk has its label's and its
-#                     UUID's name in /dev/disk
-# (And libacl, which gives devices to the user at the seat that logind says is
-# active: Fluffy has no logind, so nothing here NEEDS it.)
+# udev itself is empty: the library, the daemon, and kmod, whose libkmod the
+# daemon opens when it is there, to load the modules of the devices found (a
+# machine whose kernel has all it needs built in does without).  Of the others
+# that it opens, by its .note.dlopen notes, the daemon NEEDS libblkid, by which
+# a disk has its label's and its UUID's name in /dev/disk, and libmount, both
+# util-linux's; and nothing here NEEDS libacl, which gives devices to the user
+# at the seat that logind says is active: Fluffy has no logind.
 #   core      libudev: all that a program links with to list devices and wait
 #             for new ones
 #   daemon    udevd and udevadm, the rules, their helpers, the hardware
@@ -38,7 +38,6 @@ NEEDS=(
     kmod
     udev-core
     udev-daemon
-    util-linux-core
 )
 
 PARTS=(core daemon)
@@ -49,6 +48,7 @@ DAEMON_NEEDS=(
     bash
     coreutils
     glibc
+    util-linux-core
 )
 
 # udev builds with util-linux's libblkid, and util-linux with udev's libudev
@@ -256,4 +256,18 @@ INSTALL() {
     drop_docs $d
     drop_debug $d
     drop_debug $core
+}
+
+CORE_SMOKE() {
+    loads /sw/udev-core/lib/libudev.so.1
+}
+
+DAEMON_SMOKE() {
+    udevadm verify
+    [[ $(udev-hwdb query usb:v046D) == *Logitech* ]]
+}
+
+SMOKE() {
+    udevadm verify
+    loads /sw/*/lib/lib{blkid.so.1,kmod.so.2,mount.so.1}
 }
