@@ -2,24 +2,79 @@ source fluffy-build
 
 VERSION=2.03.42
 
-# Disks joined and divided: logical volumes, and libdevmapper.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Disks joined and divided: libdevmapper, which talks to the kernel's device
+# mapper, and logical volumes upon it.  As BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    56bef2d3430fcc5d5b00f64c099251ea824ad16f https://github.com/fluffy-linux/lvm2.git#refs/heads/fluffy/v2_03_42
+    9c9f93f02bcef4c77edd6d9ae7f001c4d949b760 https://github.com/fluffy-linux/lvm2.git#refs/heads/fluffy/v2_03_42-parts
 )
 
+# lvm2 itself is empty: the core and the parts.
+#   core     libdevmapper, all that cryptsetup and parted are after, with
+#            dmsetup and its udev rules: they answer the library, which waits
+#            for udev whenever it makes a device
+#   lvm      logical volumes: lvm, its commands' names, liblvm2cmd
+#   resize   the scripts with which lvresize --resizefs grows and shrinks
+#            the file system in the volume, fsadm for one
+#   scripts  blkdeactivate, lvmdump, lvmpersist, lvm_import_vdo
+#   shell    lvm's own command line, a library that lvm opens: readline
 NEEDS=(
+    lvm2-core
+    lvm2-lvm
+    lvm2-resize
+    lvm2-scripts
+    lvm2-shell
+)
+
+PARTS=(core lvm resize scripts shell)
+
+CORE_NEEDS=(
+    glibc
+    udev-core
+)
+
+LVM_NEEDS=(
     glibc
     libaio
-    ncurses
+    lvm2-core
+    udev-core
+    util-linux-core
+)
+
+RESIZE_NEEDS=(
+    bash
+    coreutils
+    findutils-core
+    grep
+    lvm2-core
+    lvm2-lvm
+    util-linux-core
+    which
+)
+
+SCRIPTS_NEEDS=(
+    bash
+    coreutils
+    findutils-core
+    gawk
+    grep
+    lvm2-core
+    lvm2-lvm
+    procps-ng-core
+    sed
+    tar
+    util-linux-core
+    util-linux-udev
+    which
+)
+
+SHELL_NEEDS=(
+    glibc
+    lvm2-core
+    lvm2-lvm
     readline
-    udev
-    util-linux
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -27,38 +82,107 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
-    gettext
+    glibc
     grep
+    libaio
     libgcc
     linux-headers
     make
+    ncurses
     pkgconf
+    readline
     sed
+    udev-core
+    util-linux-core
 )
 
 source config_shell.common
 source drop.common
 
+# Where udev's rules run dmsetup.
+DM_EXEC=/sw/lvm2-core/bin
+
 MAKE() {
     config_shell
+    # LVM keeps its records in /etc/lvm, whose lvm.conf is the
+    # administrator's.  A profile may also be a package's.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/lvm2 \
+        --prefix=/sw/lvm2-lvm \
+        --sbindir=/sw/lvm2-lvm/bin \
+        --with-confdir=/etc \
         --enable-cmdlib \
         --enable-pkgconfig \
         --enable-udev_sync \
-        --with-confdir=/sw/lvm2/etc
-    make -j$(nproc)
+        CPPFLAGS='-DPACKAGE_PROFILE_DIRS=\"/sw/*/etc/lvm/profile\"'
+    # The scripts that lvm runs, by name, through PATH: they are in parts.
+    sed -i -E 's,"/sw/lvm2-lvm/[^"]*/(fsadm|lvm_import_vdo|lvmpersist|lvresize_fs_helper)","\1",' \
+        include/configure.h
+    make -j$(nproc) DM_EXEC=$DM_EXEC
 }
 
+# The unit tests: the others make devices, as root.
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make run-unit-test
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/lvm2
-    drop_debug $DESTDIR/sw/lvm2
-    drop_la $DESTDIR/sw/lvm2
+    local core=$CORE_DESTDIR/sw/lvm2-core lvm=$LVM_DESTDIR/sw/lvm2-lvm
+    local resize=$RESIZE_DESTDIR/sw/lvm2-resize
+    local scripts=$SCRIPTS_DESTDIR/sw/lvm2-scripts
+    local shell=$SHELL_DESTDIR/sw/lvm2-shell
+
+    # (The build has one prefix, lvm's.)
+    make install_device-mapper DM_EXEC=$DM_EXEC DESTDIR=$PWD/core
+    mv core/sw/lvm2-lvm/* $core
+    chmod u+w $core/lib/pkgconfig/devmapper.pc
+    sed -i 's,/sw/lvm2-lvm,/sw/lvm2-core,' $core/lib/pkgconfig/devmapper.pc
+    make install_lvm2 DM_EXEC=$DM_EXEC DESTDIR=$LVM_DESTDIR \
+        confdir=$lvm/etc/lvm
+    # All comments: every setting at its default.
+    rm $lvm/etc/lvm/lvm.conf $lvm/etc/lvm/lvmlocal.conf
+
+    mkdir -p $resize/bin $scripts/bin $shell/lib
+    mv $lvm/bin/fsadm $lvm/libexec/lvresize_fs_helper $resize/bin
+    rmdir $lvm/libexec
+    mv $core/bin/blkdeactivate $lvm/bin/{lvm_import_vdo,lvmdump,lvmpersist} \
+        $scripts/bin
+    mv $lvm/lib/liblvm-shell.so $shell/lib
+
+    drop_docs $core
+    drop_docs $lvm
+    drop_debug $core
+    drop_debug $lvm
+    drop_debug $shell
+}
+
+CORE_SMOKE() {
+    [[ $(dmsetup splitname --noheadings vg-root) == vg:root* ]]
+}
+
+LVM_SMOKE() {
+    export LVM_SYSTEM_DIR=/tmp/lvm
+    [[ $(lvmconfig --commandprofile lvmdbusd) == *report_command_log=1* ]]
+    refuses 'The LVM shell is not available' lvm
+}
+
+RESIZE_SMOKE() {
+    [[ $(fsadm --help) == *resize* ]]
+    refuses 'must be run as root' lvresize_fs_helper --fsextend --lvpath /dev/vg/lv --fstype ext4
+}
+
+SCRIPTS_SMOKE() {
+    [[ $(blkdeactivate --help) == *--dmoptions* ]]
+}
+
+SHELL_SMOKE() {
+    export LVM_SYSTEM_DIR=/tmp/lvm
+    [[ $(lvm <<< 'segtypes') == *striped* ]]
+}
+
+SMOKE() {
+    export LVM_SYSTEM_DIR=/tmp/lvm
+    [[ $(lvm <<< 'segtypes') == *striped* ]]
+    [[ $(fsadm --help) == *resize* ]]
 }
