@@ -124,3 +124,30 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
 }
+
+CORE_SMOKE() {
+    hostname
+    [[ "$(ifconfig lo)" == *127.0.0.1* ]]
+    # (An ordinary user gets no further; without iana-etc ping doesn't know
+    # the protocol, and gets less far.)
+    refuses "Lacking privilege for icmp socket" ping -c 1 127.0.0.1
+}
+
+FTP_SMOKE() {
+    [[ "$(ftp <<< "!echo hello")" == *hello* ]]
+}
+
+TALK_SMOKE() {
+    [[ "$(talk user@127.0.0.1 2>&1 || true)" == *"Standard input must be a tty"* ]]
+}
+
+TELNET_SMOKE() {
+    refuses "Connection refused" telnet 127.0.0.1 1
+}
+
+SMOKE() {
+    hostname
+    ftp --version
+    talk --version
+    telnet --version
+}
