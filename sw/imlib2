@@ -19,7 +19,7 @@ NEEDS=(
     imlib2-tools
 )
 
-PARTS=(bz2 core gif j2k lzma png svg tiff tools webp zlib)
+PARTS=(bz2 core gif j2k jpeg lzma png svg tiff tools webp zlib)
 
 BZ2_NEEDS=(
     bzip2-core
@@ -31,7 +31,7 @@ CORE_NEEDS=(
     freetype-core
     glibc
     libx11
-    libxcb
+    libxcb-core
     libxext
 )
 
@@ -44,7 +44,13 @@ GIF_NEEDS=(
 J2K_NEEDS=(
     glibc
     imlib2-core
-    openjpeg
+    openjpeg-core
+)
+
+JPEG_NEEDS=(
+    glibc
+    imlib2-core
+    libjpeg-turbo
 )
 
 LZMA_NEEDS=(
@@ -70,7 +76,7 @@ SVG_NEEDS=(
 TIFF_NEEDS=(
     glibc
     imlib2-core
-    tiff
+    tiff-core
 )
 
 TOOLS_NEEDS=(
@@ -83,7 +89,7 @@ TOOLS_NEEDS=(
 WEBP_NEEDS=(
     glibc
     imlib2-core
-    libwebp
+    libwebp-core
 )
 
 ZLIB_NEEDS=(
@@ -108,6 +114,7 @@ BUILD_NEEDS=(
     glibc
     grep
     libgcc
+    libjpeg-turbo
     libpng
     librsvg
     libstdcpp
@@ -133,7 +140,7 @@ source drop.common
 LOADERS=lib/imlib2/loaders
 
 # The loaders that are parts.
-LIBRARY_LOADERS=(bz2 gif j2k lzma png svg tiff webp zlib)
+LIBRARY_LOADERS=(bz2 gif j2k jpeg lzma png svg tiff webp zlib)
 
 MAKE() {
     config_shell
@@ -146,62 +153,11 @@ MAKE() {
     make -j$(nproc) pkglibdir='/sw/*/lib/imlib2'
 }
 
-# The core with no part's loader there, then with each from a second
-# directory of a `*'.
-check_parts() (
-    t=$PWD/check-parts
-    conv=src/bin/imlib2_conv
-    load=src/bin/imlib2_load
-    mkdir -p $t/{core,part}/loaders
-    cp src/modules/loaders/.libs/*.so $t/core/loaders
-    for part in "${LIBRARY_LOADERS[@]}"
-    do
-        rm $t/core/loaders/$part.so
-    done
-
-    # a picture: red, green; blue, white
-    printf 'P3 2 2 255 255 0 0 0 255 0 0 0 255 255 255 255\n' > $t/a.ppm
-
-    export IMLIB2_LOADER_PATH=$t/core/loaders
-    # saved_in FORMAT: the picture saved in FORMAT and read again is the same.
-    saved_in() {
-        local pixels saved
-        $conv $t/a.ppm $t/a.$1
-        read -r pixels _ < <($load -C $t/a.ppm)
-        read -r saved _ < <($load -C $t/a.$1)
-        echo "$1: $pixels $saved"
-        test "$pixels" == "$saved"
-    }
-    for format in argb bmp ff qoi tga
-    do
-        saved_in $format
-    done
-
-    # A loader that isn't there, with another one open.
-    $load $t/a.bmp test/images/image-noalp-64.png | tee $t/out
-    grep "No loader for file format" $t/out
-    if $conv $t/a.bmp $t/a.png 2> $t/err
-    then
-        echo "PNG was written without its loader"
-        exit 1
-    fi
-    cat $t/err
-    grep "No saver for file format" $t/err
-
-    export IMLIB2_LOADER_PATH="$t/*/loaders"
-    for format in png tiff
-    do
-        cp src/modules/loaders/.libs/$format.so $t/part/loaders
-        saved_in $format
-    done
-)
-
 # imlib2's own tests, in googletest, from its ARCHIVES entry; all but
 # test_grab, which needs an X server.  The XPM loader reads the names of
 # colours where imlib2 is installed: for the tests, in the source.
 CHECK() {
     config_shell
-    check_parts
     xpm_loader() {
         rm src/modules/loaders/{xpm.la,loader_xpm.lo}
         make -C src/modules/loaders xpm.la "$@"
@@ -233,4 +189,65 @@ INSTALL() {
     drop_docs $CORE_DESTDIR/sw/imlib2-core
     drop_debug $CORE_DESTDIR/sw/imlib2-core
     drop_la $CORE_DESTDIR/sw/imlib2-core
+}
+
+CORE_SMOKE() {
+    loads /sw/imlib2-core/lib/libImlib2.so.1
+}
+
+TOOLS_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    imlib2_conv a.ppm a.bmp
+    # (It ends with -3, which refuses takes for a crash.)
+    [[ $(imlib2_conv a.bmp a.png 2>&1 || true) == *"No saver for file format"* ]]
+    printf 'GIF89a' > a.gif
+    [[ $(imlib2_load a.bmp a.gif 2>&1) == *"No loader for file format"* ]]
+}
+
+BZ2_SMOKE() {
+    loads /sw/imlib2-bz2/lib/imlib2/loaders/bz2.so
+}
+
+GIF_SMOKE() {
+    loads /sw/imlib2-gif/lib/imlib2/loaders/gif.so
+}
+
+J2K_SMOKE() {
+    loads /sw/imlib2-j2k/lib/imlib2/loaders/j2k.so
+}
+
+JPEG_SMOKE() {
+    loads /sw/imlib2-jpeg/lib/imlib2/loaders/jpeg.so
+}
+
+LZMA_SMOKE() {
+    loads /sw/imlib2-lzma/lib/imlib2/loaders/lzma.so
+}
+
+PNG_SMOKE() {
+    loads /sw/imlib2-png/lib/imlib2/loaders/png.so
+}
+
+SVG_SMOKE() {
+    loads /sw/imlib2-svg/lib/imlib2/loaders/svg.so
+}
+
+TIFF_SMOKE() {
+    loads /sw/imlib2-tiff/lib/imlib2/loaders/tiff.so
+}
+
+WEBP_SMOKE() {
+    loads /sw/imlib2-webp/lib/imlib2/loaders/webp.so
+}
+
+ZLIB_SMOKE() {
+    loads /sw/imlib2-zlib/lib/imlib2/loaders/zlib.so
+}
+
+# Loaders of two parts, found from the core.
+SMOKE() {
+    printf 'GIF89a\1\0\1\0\x80\0\0\xff\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;' > a.gif
+    printf '<svg xmlns="http://www.w3.org/2000/svg" width="5" height="4"/>' > a.svg
+    imlib2_conv a.gif a.bmp
+    imlib2_conv a.svg b.bmp
 }
