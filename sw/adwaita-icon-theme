@@ -2,8 +2,10 @@ source fluffy-build
 
 VERSION=50.0
 
-# GTK's own icons and cursors, as BLFS 13.1-systemd builds it.  From Fluffy's
-# branch: upstream's tag.
+# GTK's own icons and cursors, as BLFS 13.1-systemd builds it.  The theme is
+# adwaita-icon-theme-core, pictures alone, whose cursors any program can
+# use; adwaita-icon-theme itself is empty: the theme, the older icons, and
+# what draws SVG.  From Fluffy's branch: upstream's tag.
 ARCHIVES=(
     551245ae75fdc42cde42a8cf24ca2ccab9d3a815 https://github.com/fluffy-linux/adwaita-icon-theme.git#refs/heads/fluffy/$VERSION
 )
@@ -12,13 +14,17 @@ ARCHIVES=(
 # itself (index.theme's Inherits), as Xfce's menu and file manager name some.
 # librsvg: most of its icons are SVG.
 NEEDS=(
+    adwaita-icon-theme-core
     adwaita-icon-theme-legacy
     hicolor-icon-theme
     librsvg
 )
 
+PARTS=(core)
+# hicolor-icon-theme: the last theme that index.theme's Inherits names.
+CORE_NEEDS=(hicolor-icon-theme)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     coreutils
     diffutils
@@ -34,15 +40,29 @@ source drop.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/adwaita-icon-theme \
+        --prefix=/sw/adwaita-icon-theme-core \
         --buildtype=release
     ninja -C build
 }
 
+# Its own install leaves the cache out when there is a DESTDIR.
+install_theme() {
+    DESTDIR=$1 ninja -C build install
+    gtk-update-icon-cache -qtf $1/sw/adwaita-icon-theme-core/share/icons/Adwaita
+}
+
+# The theme by itself: an icon, a cursor, and a cache that fits them.
+CHECK() {
+    config_shell
+    install_theme $PWD/check
+    cd check/sw/adwaita-icon-theme-core/share/icons/Adwaita
+    test -s scalable/places/folder.svg
+    test -s cursors/default
+    gtk-update-icon-cache --validate .
+}
+
 INSTALL() {
     config_shell
-    ninja -C build install
-    # Its own install leaves this out when there is a DESTDIR.
-    gtk-update-icon-cache -qtf $DESTDIR/sw/adwaita-icon-theme/share/icons/Adwaita
-    drop_docs $DESTDIR/sw/adwaita-icon-theme
+    install_theme $CORE_DESTDIR
+    drop_docs $CORE_DESTDIR/sw/adwaita-icon-theme-core
 }
