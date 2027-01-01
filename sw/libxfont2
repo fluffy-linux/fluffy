@@ -3,30 +3,48 @@ source fluffy-build
 VERSION=2.0.9
 
 # The X server's own fonts, as BLFS 13.1-systemd builds it.  Built straight
-# from Fluffy's branch (upstream's tag and the generated files a release
-# tarball has): swbuild fetches the pinned commit.
+# from Fluffy's branch (upstream's tag, the generated files a release tarball
+# has, and Fluffy's changes): swbuild fetches the pinned commit.
 ARCHIVES=(
-    79b6a3bf396090dc3556c62b14dcb09b5831de37 https://github.com/fluffy-linux/libxfont2.git#refs/heads/fluffy/libXfont2-$VERSION
+    345a2cef0046c87d73935034f6e04726b63e4a55 https://github.com/fluffy-linux/libxfont2.git#refs/heads/fluffy/libXfont2-$VERSION-parts
 )
 
+# libxfont2 itself is empty: the library, which reads bitmap fonts and has
+# "fixed" and "cursor" inside, without which no server starts; and its FreeType
+# code, which draws the outline fonts in a directory added to the server's font
+# path, for programs that don't draw their own text.
 NEEDS=(
-    freetype
+    libxfont2-core
+    libxfont2-freetype
+)
+
+PARTS=(core freetype)
+CORE_NEEDS=(
+    glibc
+    zlib
+)
+FREETYPE_NEEDS=(
+    freetype-core
     glibc
     libfontenc
-    zlib
+    libxfont2-core
 )
 
 BUILD_NEEDS=(
-    # python: it makes the fonts of the tests.
-    "${NEEDS[@]}"
+    # dejavu-fonts, python: the tests have an outline font, and make bitmap
+    # fonts.
     bash
     binutils
     coreutils
+    dejavu-fonts
     diffutils
     findutils
+    freetype-core
     gawk
     gcc
+    glibc
     grep
+    libfontenc
     libgcc
     linux-headers
     make
@@ -35,6 +53,7 @@ BUILD_NEEDS=(
     sed
     xorgproto
     xtrans
+    zlib
 )
 
 source config_shell.common
@@ -42,22 +61,61 @@ source drop.common
 
 MAKE() {
     config_shell
+    # Each library links what it uses, not all that libXfont2 does.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/libxfont2 \
+        --prefix=/sw/libxfont2-core \
         --disable-static \
-        --disable-devel-docs
+        --disable-devel-docs \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
 CHECK() {
     config_shell
     make -j$(nproc) check
+    local fonts
+    fonts=$(./lsfontdir built-ins)
+    grep -x fixed <<< "$fonts"
+    grep -x cursor <<< "$fonts"
+
+    # An outline font, with the FreeType code and without it: a library that
+    # can't be loaded is found first.
+    local font=-x-dejavu-medium-r-normal--20-0-0-0-p-0-iso8859-1
+    mkdir outline none
+    cp /sw/dejavu-fonts/share/fonts/dejavu/DejaVuSans.ttf outline
+    printf '%s\n' 1 "DejaVuSans.ttf ${font/--20-/--0-}" > outline/fonts.dir
+    cp outline/fonts.dir outline/fonts.scale
+    ./openfont $PWD/outline $font
+    : > none/libXfont2-freetype.so
+    if LD_LIBRARY_PATH=$PWD/none:$PWD/.libs .libs/openfont $PWD/outline $font 2> err
+    then
+        echo "opened without the FreeType code"
+        return 1
+    fi
+    grep "no font from .*/DejaVuSans.ttf" err
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/libxfont2
-    drop_debug $DESTDIR/sw/libxfont2
-    drop_la $DESTDIR/sw/libxfont2
+    local core=$CORE_DESTDIR/sw/libxfont2-core freetype=$FREETYPE_DESTDIR/sw/libxfont2-freetype
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_la $core
+    mkdir -p $freetype/lib
+    mv $core/lib/libXfont2-freetype.so $freetype/lib
+    drop_debug $core
+    drop_debug $freetype
+}
+
+# (No program: CHECK opens fonts.)
+CORE_SMOKE() {
+    loads /sw/libxfont2-core/lib/libXfont2.so.2
+}
+
+FREETYPE_SMOKE() {
+    loads /sw/libxfont2-freetype/lib/libXfont2-freetype.so
+}
+
+SMOKE() {
+    loads /sw/libxfont2-core/lib/libXfont2.so.2 /sw/libxfont2-freetype/lib/libXfont2-freetype.so
 }
