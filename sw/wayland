@@ -106,3 +106,20 @@ INSTALL() {
     drop_docs $scanner
     drop_debug $scanner
 }
+
+CORE_SMOKE() {
+    loads /sw/wayland-core/lib/libwayland-{client,cursor,egl,server}.so.?
+}
+
+SCANNER_SMOKE() {
+    wayland-scanner --strict client-header /sw/wayland-scanner/share/wayland/wayland.xml wayland.h
+    [[ $(< wayland.h) == *wl_display_get_registry* ]]
+}
+
+# The libraries' .pc files say where the scanner's wayland.xml is.
+SMOKE() {
+    local share=$(< /sw/wayland-core/lib/pkgconfig/wayland-client.pc)
+    share=${share#*datarootdir=}
+    wayland-scanner client-header ${share%%$'\n'*}/wayland/wayland.xml wayland.h
+    loads /sw/wayland-core/lib/libwayland-client.so.0
+}

@@ -108,3 +108,29 @@ INSTALL() {
     drop_debug $core
     drop_debug $reduce
 }
+
+CORE_SMOKE() {
+    spirv-as -o a.spv - <<< $'OpCapability Linkage\nOpCapability Shader\nOpMemoryModel Logical Simple'
+    spirv-opt -O -o b.spv a.spv
+    spirv-val b.spv
+    [[ $(spirv-dis b.spv) == *"OpMemoryModel Logical Simple"* ]]
+}
+
+LESSPIPE_SMOKE() {
+    spirv-as -o a.spv - <<< $'OpCapability Shader\nOpMemoryModel Logical Simple'
+    [[ $(spirv-lesspipe.sh a.spv) == *OpMemoryModel* ]]
+}
+
+# What the command, spirv-val, doesn't miss goes.
+REDUCE_SMOKE() {
+    spirv-as -o a.spv - <<< $'OpCapability Linkage\nOpCapability Shader\nOpMemoryModel Logical Simple\n%void = OpTypeVoid'
+    spirv-reduce a.spv -o b.spv -- spirv-val
+    [[ $(spirv-dis b.spv) == *OpMemoryModel* ]]
+    [[ $(spirv-dis b.spv) != *OpTypeVoid* ]]
+}
+
+SMOKE() {
+    spirv-as -o a.spv - <<< $'OpCapability Linkage\nOpCapability Shader\nOpMemoryModel Logical Simple\n%void = OpTypeVoid'
+    spirv-reduce a.spv -o b.spv -- spirv-val
+    [[ $(spirv-lesspipe.sh b.spv) == *OpMemoryModel* ]]
+}
