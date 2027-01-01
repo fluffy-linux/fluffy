@@ -24,8 +24,9 @@ PARTS=(bus core lang)
 # it.
 BUS_NEEDS=(
     at-spi2-core-core
-    dbus
-    glib
+    dbus-core
+    dbus-daemon
+    glib-core
     glibc
     gsettings-desktop-schemas
     libx11
@@ -34,8 +35,8 @@ BUS_NEEDS=(
 # ATK, the library of screen readers (X11's keyboard and mouse are in it), and
 # the bridge between them, which GTK 3 links.
 CORE_NEEDS=(
-    dbus
-    glib
+    dbus-core
+    glib-core
     glibc
     libx11
     libxi
@@ -83,7 +84,7 @@ MAKE() {
         --libexecdir=/sw/at-spi2-core-bus/libexec \
         --sysconfdir=/etc \
         --buildtype=release \
-        -D dbus_daemon=/sw/dbus/bin/dbus-daemon \
+        -D dbus_daemon=/sw/dbus-daemon/bin/dbus-daemon \
         -D dbus_services_dir=/sw/at-spi2-core-bus/share/dbus-1/services \
         -D default_bus=dbus-daemon \
         -D gtk2_atk_adaptor=false \
@@ -120,7 +121,7 @@ EOF
         -Wl,-rpath-link,build/atspi
     # A session's bus that has no service.
     sed -e 's|<type>accessibility<|<type>session<|' -e /servicedir/d build/bus/accessibility.conf > session.conf
-    PATH=/sysroot/sw/dbus/bin:$PATH LD_LIBRARY_PATH=build/atk:build/atk-adaptor:build/atspi \
+    PATH=/sysroot/sw/dbus-daemon/bin:$PATH LD_LIBRARY_PATH=build/atk:build/atk-adaptor:build/atspi \
         dbus-run-session --config-file=$PWD/session.conf -- ./check-core 2> check.err
     cat check.err
     grep -q "org.a11y.Bus was not provided" check.err
@@ -132,7 +133,7 @@ CHECK() {
     config_shell
     check_core
     # (The bus runs where its clients do: for wasm64, the world's own.)
-    PATH=/sysroot/sw/dbus/bin:$PATH dbus-run-session --config-file=$PWD/build/bus/accessibility.conf -- \
+    PATH=/sysroot/sw/dbus-daemon/bin:$PATH dbus-run-session --config-file=$PWD/build/bus/accessibility.conf -- \
         $CONFIG_SHELL -c '
             export AT_SPI_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
             build/registryd/at-spi2-registryd &
