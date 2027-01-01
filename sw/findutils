@@ -47,7 +47,7 @@ then
         bash
         binutils
         bison
-        coreutils-default
+        coreutils
         diffutils
         findutils-pass1
         gawk
@@ -55,7 +55,7 @@ then
         gettext-tools
         glibc
         gperf
-        grep-default
+        grep
         gzip-pass1
         libgcc
         linux-headers
@@ -72,7 +72,7 @@ else
         bash
         binutils
         bison
-        coreutils-default
+        coreutils
         dejagnu
         diffutils
         expect
@@ -82,7 +82,7 @@ else
         gettext-tools
         glibc
         gperf
-        grep-default
+        grep
         gzip
         libgcc
         linux-headers
@@ -90,7 +90,7 @@ else
         patch
         python
         sed
-        tar
+        tar-core
         tcl
         texinfo
         xz
@@ -152,4 +152,25 @@ INSTALL() {
     mkdir $locate/bin
     mv $core/bin/{locate,updatedb} $locate/bin
     mv $core/libexec $locate
+}
+
+CORE_SMOKE() {
+    mkdir d
+    echo hello > d/a
+    [[ $(find d -type f -name a) == d/a ]]
+    [[ $(xargs find <<< d/a) == d/a ]]
+}
+
+LOCATE_SMOKE() {
+    mkdir d
+    echo hello > d/a
+    updatedb --localpaths=/tmp/d --output=/tmp/db
+    [[ $(locate -d /tmp/db d/a) == /tmp/d/a ]]
+}
+
+SMOKE() {
+    [[ $(xargs <<< "a b") == "a b" ]]
+    mkdir d
+    updatedb --localpaths=/tmp/d --output=/tmp/db
+    [[ $(locate -d /tmp/db d) == /tmp/d ]]
 }
