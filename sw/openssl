@@ -8,12 +8,13 @@ fi
 VERSION=4.0.1
 
 ARCHIVES=(
-    832c7830434dfb694bf49b4e095be6b951855067 https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION-parts
+    06a73f96a4da6c8ba63ca649056f5bbd1902ac10 https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION-parts
     e79bbce6dc62e794eab651d4be29b3d499d6df5c https://github.com/fluffy-linux/fuzz-corpora.git corpora
 )
 
-# openssl itself is empty: openssl-core, and zlib, which libcrypto opens when
-# it is to compress something.
+# openssl itself is empty: openssl-core, and zlib, which libcrypto opens where
+# it is there: to compress something, and when a program sets up TLS, which can
+# offer compressed certificates then.
 NEEDS=(
     openssl-core
     zlib
@@ -94,29 +95,8 @@ MAKE() {
     make -j$(nproc)
 }
 
-# The program with zlib, and with one that can't be opened.
-check_core() (
-    local t=$PWD/check-core
-    mkdir -p $t/none
-    : > $t/none/libz.so
-    export LD_LIBRARY_PATH=$t/none:$PWD OPENSSL_CONF=$PWD/apps/openssl.cnf
-    echo "hello world" > $t/a
-    apps/openssl sha256 $t/a | grep a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447
-    apps/openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in $t/a |
-        apps/openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:x | cmp $t/a
-    if apps/openssl zlib -in $t/a -out $t/z 2> $t/err
-    then
-        echo "compressed without zlib"
-        exit 1
-    fi
-    grep "zlib's library can't be opened" $t/err
-    LD_LIBRARY_PATH=$PWD
-    apps/openssl zlib -in $t/a | apps/openssl zlib -d | cmp $t/a
-)
-
 CHECK() {
     config_shell
-    check_core
     HARNESS_JOBS=$(nproc) make -j$(nproc) test
 }
 if test "$HOSTTYPE" = wasm64
@@ -140,4 +120,24 @@ INSTALL() {
     # The same two files again, to compare with when the first ones were
     # changed in place, which no one does here.
     rm $core/etc/ssl/{openssl,ct_log_list}.cnf.dist
+}
+
+CORE_SMOKE() {
+    echo "hello world" > a
+    [[ "$(openssl sha256 a)" == *"= a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447" ]]
+    openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in a -out b
+    [[ "$(openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:x -in b)" == "hello world" ]]
+    refuses "library can't be opened" openssl zlib -in a -out z
+    refuses "unsupported compression algorithm" openssl cms -compress -in a -out z
+    # TLS is set up without a word about zlib, in a later error either.
+    local said
+    said="$(openssl ciphers none 2>&1 || true)"
+    [[ "$said" == *"no cipher match"* ]]
+    [[ "$said" != *DSO* ]]
+}
+
+SMOKE() {
+    echo "hello world" > a
+    openssl zlib -in a -out z
+    [[ "$(openssl zlib -d -in z)" == "hello world" ]]
 }
