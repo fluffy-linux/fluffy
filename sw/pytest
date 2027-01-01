@@ -2,23 +2,36 @@ source fluffy-build
 
 VERSION=9.1.1
 
-# Tests written in Python run, as BLFS 13.1-systemd builds it.
+# Tests written in Python run, as BLFS 13.1-systemd builds it.  pytest
+# itself is empty: pytest-core, and what it does more with when it is there:
+# Pygments (colours in the source it shows) and Python's TLS (--pastebin).
 ARCHIVES=(
-    cf470ec0bf7eb89cd97dd56df4859eae5db46447 https://github.com/fluffy-linux/pytest.git#refs/heads/fluffy/$VERSION
+    662a1bab4859578bace325dd9c81c338001e595d https://github.com/fluffy-linux/pytest.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
+    pygments
+    pytest-core
+    python-ssl
+)
+
+PARTS=(core)
+CORE_NEEDS=(
+    iniconfig
+    packaging
+    pluggy
+    python
+)
+
+BUILD_NEEDS=(
+    bash
+    coreutils
     iniconfig
     packaging
     pluggy
     pygments
     python
-)
-
-BUILD_NEEDS=(
-    "${NEEDS[@]}"
-    bash
-    coreutils
+    python-pip
     setuptools
     setuptools-scm
     vcs-versioning
@@ -33,7 +46,30 @@ MAKE() {
     pip_wheel "$PWD"
 }
 
+CHECK() {
+    # Without what imports Python packages which aren't here (attr,
+    # xmlschema, hypothesis), and a test that wants a /usr.
+    PYTHONPATH=$PWD/src python3 -m pytest testing \
+        --ignore=testing/test_assertion.py \
+        --ignore=testing/test_junitxml.py \
+        --ignore=testing/python/metafunc.py \
+        --deselect='testing/test_error_diffs.py::test_error_diff[Compare attrs classes]' \
+        --deselect=testing/test_argcomplete.py::TestArgComplete::test_remove_dir_prefix
+}
+
 INSTALL() {
-    pip_install /sw/pytest pytest
-    drop_docs $DESTDIR/sw/pytest
+    DESTDIR=$CORE_DESTDIR pip_install /sw/pytest-core pytest
+    drop_docs $CORE_DESTDIR/sw/pytest-core
+}
+
+CORE_SMOKE() {
+    printf 'def test_sum(): assert 1 + 1 == 2\ndef test_bad(): assert 1 + 1 == 3\n' > test_it.py
+    refuses '1 failed, 1 passed' pytest --color=no test_it.py
+}
+
+# 94: Pygments' colour of a number.
+SMOKE() {
+    printf 'def test_bad(): assert 1 + 1 == 3\n' > test_it.py
+    refuses $'\e[94m1' pytest --color=yes test_it.py
+    python3 -c 'import ssl'
 }
