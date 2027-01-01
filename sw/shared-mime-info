@@ -63,20 +63,6 @@ MAKE() {
     ninja -C build
 }
 
-# The core alone, the files without their source, tells GLib what a file is,
-# by its name and by what is in it.
-CHECK() {
-    mkdir -p check/mime/packages
-    cp build/data/freedesktop.org.xml check/mime/packages
-    build/src/update-mime-database check/mime
-    rm -r check/mime/packages
-    echo "a" > check/a.odt
-    printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > check/b
-    export XDG_DATA_DIRS=$PWD/check XDG_DATA_HOME=$PWD/check/home
-    gio info -a standard::content-type check/a.odt | grep "application/vnd.oasis.opendocument.text"
-    gio info -a standard::content-type check/b | grep "image/png"
-}
-
 INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/shared-mime-info-core tools=$TOOLS_DESTDIR/sw/shared-mime-info-tools
@@ -92,4 +78,27 @@ INSTALL() {
     split_lang $core/share/locale $LANG_DESTDIR/sw/shared-mime-info-lang/share/locale
     drop_docs $core
     drop_debug $tools
+}
+
+CORE_SMOKE() {
+    [[ $(< /sw/shared-mime-info-core/share/mime/globs2) == *:application/vnd.oasis.opendocument.text:*.odt* ]]
+    [[ -s /sw/shared-mime-info-core/share/mime/mime.cache ]]
+}
+
+# The file types of a user's own, compiled.  (gio is GLib's.)
+TOOLS_SMOKE() {
+    gio mkdir -p mime/packages
+    printf '%s\n' '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">' \
+        '<mime-type type="text/x-smoke"><glob pattern="*.smoke"/></mime-type></mime-info>' > mime/packages/smoke.xml
+    update-mime-database mime
+    [[ $(< mime/globs2) == *:text/x-smoke:*.smoke* ]]
+}
+
+# GLib tells from the core's database what a file is, by its name and by what
+# is in it.
+SMOKE() {
+    echo a > a.odt
+    printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > b
+    [[ $(gio info -a standard::content-type a.odt) == *application/vnd.oasis.opendocument.text* ]]
+    [[ $(gio info -a standard::content-type b) == *image/png* ]]
 }
