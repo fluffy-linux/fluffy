@@ -3,33 +3,69 @@ source fluffy-build
 VERSION=4.7.2
 
 # TIFF pictures, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    d01a94be176f5f6a87f7ee1c0b32e65416aa2b4d https://github.com/fluffy-linux/libtiff.git#refs/heads/fluffy/v$VERSION
+    dc959cad48b0c48008c0dbb63c80c0491bdd52ee https://github.com/fluffy-linux/libtiff.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# tiff itself is empty: what BLFS has by default.  The library and the programs
+# are tiff-core; a codec that needs a library of its own, which few files use,
+# is a part that libtiff opens (its tif_codec.c).
 NEEDS=(
+    tiff-core
+    tiff-cxx
+    tiff-lzma
+    tiff-zstd
+)
+
+PARTS=(core cxx jpeg lzma zstd)
+
+CORE_NEEDS=(
     glibc
-    libgcc
-    libstdcpp
-    xz
     zlib
-    zstd
+)
+
+CXX_NEEDS=(
+    glibc
+    libstdcpp
+    tiff-core
+)
+
+JPEG_NEEDS=(
+    glibc
+    libjpeg-turbo
+    tiff-core
+)
+
+LZMA_NEEDS=(
+    glibc
+    tiff-core
+    xz-core
+)
+
+ZSTD_NEEDS=(
+    glibc
+    tiff-core
+    zstd-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     cmake
     coreutils
     diffutils
     gcc
+    glibc
     grep
+    libgcc
+    libjpeg-turbo
+    libstdcpp
     linux-headers
     ninja
     sed
+    xz
+    zlib
+    zstd
 )
 
 source config_shell.common
@@ -37,20 +73,80 @@ source drop.common
 
 MAKE() {
     config_shell
+    # Upstream links the programs as C++, which they aren't.
+    LDFLAGS=-Wl,--as-needed \
     cmake -G Ninja -B build \
-        -D CMAKE_INSTALL_PREFIX=/sw/tiff \
+        -D CMAKE_INSTALL_PREFIX=/sw/tiff-core \
         -D CMAKE_BUILD_TYPE=Release
     ninja -C build
 }
 
 CHECK() {
     config_shell
+    # libtiff finds its plugins.
+    LD_LIBRARY_PATH=$PWD/build/libtiff \
     ctest --test-dir build --output-on-failure -j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/tiff
-    drop_debug $DESTDIR/sw/tiff
+    local core=$CORE_DESTDIR/sw/tiff-core cxx=$CXX_DESTDIR/sw/tiff-cxx part dir
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    drop_docs $core
+    mkdir -p $cxx/{include,lib/cmake}
+    mv $core/include/tiffio.hxx $cxx/include
+    mv $core/lib/libtiffxx.so* $cxx/lib
+    mv $core/lib/cmake/tiffxx $cxx/lib/cmake
+    drop_debug $cxx
+    for part in jpeg lzma zstd
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/tiff-$part
+        mkdir -p $dir/lib
+        mv $core/lib/libtiff-$part.so $dir/lib
+        drop_debug $dir
+    done
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    ppm2tiff -c zip a.ppm a.tif
+    tiffcp -c lzw a.tif b.tif
+    tiffcmp a.tif b.tif
+    refuses "LZMA compression support is not configured" tiffcp -c lzma a.tif c.tif
+    tiffset -s 259 50000 a.tif # says that it is compressed with Zstandard
+    refuses "ZSTD compression support is not configured" tiffcp -c none a.tif c.tif
+}
+
+CXX_SMOKE() {
+    loads /sw/tiff-cxx/lib/libtiffxx.so
+}
+
+JPEG_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    ppm2tiff -c jpeg a.ppm a.tif
+    tiff2rgba a.tif b.tif
+}
+
+LZMA_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    ppm2tiff -c none a.ppm a.tif
+    tiffcp -c lzma a.tif b.tif
+    tiffcmp a.tif b.tif
+}
+
+ZSTD_SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    ppm2tiff -c none a.ppm a.tif
+    tiffcp -c zstd a.tif b.tif
+    tiffcmp a.tif b.tif
+}
+
+SMOKE() {
+    printf 'P6\n2 2\n255\nabcdefghijkl' > a.ppm
+    ppm2tiff -c none a.ppm a.tif
+    tiffcp -c lzma a.tif b.tif
+    tiffcp -c zstd b.tif c.tif
+    tiffcmp a.tif c.tif
 }

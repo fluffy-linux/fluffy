@@ -2,81 +2,130 @@ source fluffy-build
 
 VERSION=7.1.2.13
 
-# Pictures converted and changed from the command line.  The program and
-# the formats that need no library are imagemagick-core; a format that
-# needs one is a module in a part of its own, found in every package's
-# module directory (MODULES).  imagemagick itself is empty: what BLFS
-# 13.1-systemd has by default.
+# Pictures converted and changed from the command line.  imagemagick-core has
+# the program, its libraries and the formats that need no library.  A format
+# that needs one is a module in a part of its own, found in every package's
+# module directory (MODULES); windows, and the user's shell commands, are
+# libraries that the core opens when it is asked for them.  So it opens
+# bzip2's, freetype's, fontconfig's, lcms2's and libxml2's (its
+# MagickCore/late-private.h): .bz2 files, text, fonts by their names, colour
+# profiles, and XMP data to be checked.
 ARCHIVES=(
-    b66331320b481ec4790ed8932a815b54f352e6c7 https://github.com/fluffy-linux/ImageMagick.git#refs/heads/fluffy/${VERSION%.*}-${VERSION##*.}-parts
+    bd818f13a0d0308d80e2d9b1ff16123db33f07c1 https://github.com/fluffy-linux/ImageMagick.git#refs/heads/fluffy/${VERSION%.*}-${VERSION##*.}-x11
 )
 
+# imagemagick itself is empty: what BLFS 13.1-systemd has by default.
 NEEDS=(
+    bzip2-core
+    fontconfig
+    freetype-core
+    imagemagick-config
     imagemagick-core
+    imagemagick-cxx
     imagemagick-miff
+    imagemagick-shell
+    imagemagick-x11
 )
 
-PARTS=(core jp2 miff pango png svg tiff)
+PARTS=(config core cxx jp2 jpeg miff msl pango png shell svg tiff webp x11)
+
+CONFIG_NEEDS=(
+    bash
+    imagemagick-core
+    pkgconf
+    sed
+)
 
 CORE_NEEDS=(
-    bash
-    bzip2
-    fontconfig
-    freetype
+    gcc-gomp
     glibc
-    lcms2
+    libgcc
+    zlib
+)
+
+CXX_NEEDS=(
+    glibc
+    imagemagick-core
     libgcc
     libstdcpp
-    libtool
-    libx11
-    libxext
-    libxml2
-    zlib
 )
 
 JP2_NEEDS=(
     glibc
     imagemagick-core
-    openjpeg
+    openjpeg-core
+)
+
+JPEG_NEEDS=(
+    glibc
+    imagemagick-core
+    libjpeg-turbo
 )
 
 MIFF_NEEDS=(
-    bzip2
+    bzip2-core
     glibc
     imagemagick-core
-    xz
+    xz-core
     zlib
 )
 
-PANGO_NEEDS=(
-    cairo
-    glib
+MSL_NEEDS=(
     glibc
     imagemagick-core
-    pango
+    libxml2-core
+)
+
+PANGO_NEEDS=(
+    cairo-core
+    glib-core
+    glibc
+    imagemagick-core
+    pango-core
 )
 
 PNG_NEEDS=(
     glibc
     imagemagick-core
-    libpng
+    libpng-core
     zlib
+)
+
+SHELL_NEEDS=(
+    bash
+    glibc
+    imagemagick-core
 )
 
 SVG_NEEDS=(
-    cairo
-    glib
+    cairo-core
+    glib-core
     glibc
     imagemagick-core
-    librsvg
-    libxml2
+    librsvg-core
+    libxml2-core
 )
 
 TIFF_NEEDS=(
+    gcc-gomp
     glibc
     imagemagick-core
-    tiff
+    libgcc
+    tiff-core
     zlib
+)
+
+WEBP_NEEDS=(
+    glibc
+    imagemagick-core
+    libwebp-core
+)
+
+X11_NEEDS=(
+    glibc
+    imagemagick-core
+    libx11
+    libxext
 )
 
 BUILD_NEEDS=(
@@ -96,20 +145,22 @@ BUILD_NEEDS=(
     grep
     lcms2
     libgcc
+    libjpeg-turbo
     libpng
     librsvg
     libstdcpp
     libtool
+    libwebp-core
     libx11
     libxext
     libxml2
     linux-headers
     make
-    openjpeg
+    openjpeg-core
     pango
     pkgconf
     sed
-    tiff
+    tiff-core
     xorgproto
     xz
     zlib
@@ -124,76 +175,148 @@ MODULES=lib/ImageMagick-${VERSION%.*}/modules-Q16HDRI
 MAKE() {
     config_shell
     # Each file links what it uses, not all the libraries configure found.
-    # No OpenMP: libgomp is in the package gcc, all of it.
     $CONFIG_SHELL ./configure \
         --prefix=/sw/imagemagick-core \
         --enable-hdri \
         --with-modules \
         --with-rsvg \
         --without-perl \
-        --disable-openmp \
         --disable-static \
         CC='gcc -Wl,--as-needed' \
         CXX='g++ -Wl,--as-needed'
     make -j$(nproc) DEFS="-DHAVE_CONFIG_H '-DMAGICKCORE_CODER_PATH=\"/sw/*/$MODULES/coders\"' '-DMAGICKCORE_FILTER_PATH=\"/sw/*/$MODULES/filters\"'"
 }
 
-# The core with no part's module there, then with one from a second
-# directory of a `*'.
-check_parts() {
-    local part t=$PWD/check-parts
-    mkdir -p $t/core/coders $t/png/coders
-    cp coders/.libs/*.so $t/core/coders
-    for part in jp2 miff pango png svg tiff
-    do
-        rm $t/core/coders/$part.so
-    done
-    cp coders/.libs/png.so $t/png/coders
-
-    (
-        LD_LIBRARY_PATH=${LD_LIBRARY_PATH:-}
-        source ./common.shi
-        MAGICK_CODER_MODULE_PATH=$t/core/coders
-        $MAGICK -size 8x8 gradient:red-blue $t/a.bmp
-        $MAGICK $t/a.bmp $t/a.gif
-        test "$($MAGICK identify -format '%m %wx%h' $t/a.gif)" == "GIF 8x8"
-
-        MAGICK_CODER_MODULE_PATH="$t/*/coders"
-        $MAGICK $t/a.bmp $t/a.png
-        test "$($MAGICK identify -format '%m %wx%h' $t/a.png)" == "PNG 8x8"
-        test "$($MAGICK $t/a.png -format '%#' info:)" == "$($MAGICK $t/a.bmp -format '%#' info:)"
-        $MAGICK -list format | grep '^ *PNG'
-
-        MAGICK_CODER_MODULE_PATH=$t/core/coders
-        if $MAGICK $t/a.png $t/b.bmp 2> $t/err
-        then
-            echo "PNG was read without its module"
-            exit 1
-        fi
-        cat $t/err
-        grep -q "no decode delegate" $t/err
-    )
-}
-
 CHECK() {
     config_shell
-    check_parts
     make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    local part dir
+    local core=$CORE_DESTDIR/sw/imagemagick-core part dir to files f
     make install DESTDIR=$CORE_DESTDIR
-    for part in jp2 miff pango png svg tiff
+    drop_docs $core
+    drop_la $core
+    for part in "${PARTS[@]}"
     do
+        files=()
+        case $part in
+            core) ;;
+            config) files=(bin/*-config) ;;
+            cxx) files=(include/ImageMagick-7/Magick++{,.h} lib/libMagick++* lib/pkgconfig/Magick++*) ;;
+            shell) files=(lib/libMagickShell*) ;;
+            x11) files=(bin/{animate,display,import} lib/libMagickX11* $MODULES/coders/{x,xwd}.so) ;;
+            *) files=($MODULES/coders/$part.so) ;;
+        esac
         dir=${part^^}_DESTDIR
-        dir=${!dir}/sw/imagemagick-$part/$MODULES/coders
-        mkdir -p $dir
-        mv $CORE_DESTDIR/sw/imagemagick-core/$MODULES/coders/$part.so $dir
-        drop_debug ${dir%/lib/*}
+        dir=${!dir}/sw/imagemagick-$part
+        for f in "${files[@]}"
+        do
+            for f in $core/$f
+            do
+                to=$dir/${f#$core/}
+                mkdir -p ${to%/*}
+                mv $f $to
+            done
+        done
+        drop_debug $dir
     done
-    drop_docs $CORE_DESTDIR/sw/imagemagick-core
-    drop_debug $CORE_DESTDIR/sw/imagemagick-core
-    drop_la $CORE_DESTDIR/sw/imagemagick-core
+    # Names of the core's program, which shows pictures with this part.
+    for f in animate display import
+    do
+        ln -sf /sw/imagemagick-core/bin/magick $X11_DESTDIR/sw/imagemagick-x11/bin/$f
+    done
+}
+
+CORE_SMOKE() {
+    magick -size 8x8 gradient:red-blue a.bmp
+    magick a.bmp -resize 4x4 a.gif
+    [[ $(magick identify -format '%m %wx%h' a.gif) == 'GIF 4x4' ]]
+    refuses "no encode delegate for this image format" magick a.bmp a.png
+    [[ ! -e a.png ]]
+    refuses "no encode delegate for this image format" magick a.bmp png8:b
+    refuses "no encode delegate for this image format" magick a.bmp a.xwd
+    printf '\211PNG\r\n\032\n' > b.png
+    refuses "no decode delegate for this image format" magick b.png b.bmp
+    refuses "(X11)" magick display a.bmp
+    printf '<delegatemap><delegate decode="foo" command="echo %%i &gt; %%o"/></delegatemap>' > delegates.xml
+    > a.foo
+    MAGICK_CONFIGURE_PATH=/tmp refuses "(shell)" magick a.foo b.bmp
+    refuses "(BZLIB)" magick a.bmp a.bmp.bz2
+    refuses "(Freetype)" magick label:a b.bmp
+}
+
+CONFIG_SMOKE() {
+    [[ $(MagickCore-config --libs) == *-lMagickCore-7.Q16HDRI* ]]
+}
+
+CXX_SMOKE() {
+    loads /sw/imagemagick-cxx/lib/libMagick++-7.Q16HDRI.so
+}
+
+JP2_SMOKE() {
+    magick -size 16x16 xc:red a.jp2
+    [[ $(magick a.jp2 -format '%m %[pixel:p{8,8}]' info:) == 'JP2 '* ]]
+}
+
+JPEG_SMOKE() {
+    magick -size 16x16 xc:red a.jpg
+    [[ $(magick a.jpg -format '%m %[pixel:p{8,8}]' info:) == 'JPEG '* ]]
+}
+
+MIFF_SMOKE() {
+    magick -size 16x16 xc:red a.miff
+    [[ $(magick a.miff -format '%m %[pixel:p{8,8}]' info:) == 'MIFF '* ]]
+}
+
+MSL_SMOKE() {
+    magick -size 8x8 xc:red a.bmp
+    printf '<image><read filename="a.bmp"/><write filename="gif:b.gif"/></image>' > a.msl
+    magick msl:a.msl null:
+    [[ $(magick identify -format %m b.gif) == GIF ]]
+}
+
+PANGO_SMOKE() {
+    [[ $(magick -list format) == *'PANGO*'* ]]
+}
+
+PNG_SMOKE() {
+    magick -size 16x16 xc:red a.png
+    [[ $(magick a.png -format '%m %[pixel:p{8,8}]' info:) == 'PNG '* ]]
+}
+
+SHELL_SMOKE() {
+    printf '<delegatemap><delegate decode="foo" command="echo P1 1 1 0 &gt; %%o"/></delegatemap>' > delegates.xml
+    > a.foo
+    [[ $(MAGICK_CONFIGURE_PATH=/tmp magick a.foo -format %wx%h info:) == 1x1 ]]
+}
+
+SVG_SMOKE() {
+    printf '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>' > a.svg
+    [[ $(magick a.svg -format '%wx%h %[pixel:p{4,4}]' info:) == '8x8 srgba(255,0,0,1)' ]]
+}
+
+TIFF_SMOKE() {
+    magick -size 16x16 xc:red a.tif
+    [[ $(magick a.tif -format '%m %[pixel:p{8,8}]' info:) == 'TIFF '* ]]
+}
+
+WEBP_SMOKE() {
+    magick -size 16x16 xc:red a.webp
+    [[ $(magick a.webp -format '%m %[pixel:p{8,8}]' info:) == 'WEBP '* ]]
+}
+
+X11_SMOKE() {
+    magick -size 8x8 xc:red a.bmp
+    refuses "unable to open X server" display -display :9 a.bmp
+    refuses "unable to open X server" import -display :9 -window root b.bmp
+}
+
+SMOKE() {
+    magick -size 8x8 xc:red a.miff
+    magick a.miff a.bmp.bz2
+    [[ $(magick a.bmp.bz2 -format '%m' info:) == BMP ]]
+    [[ $(Magick++-config --libs) == *-lMagick++* ]]
+    refuses "unable to open X server" display -display :9 a.miff
 }

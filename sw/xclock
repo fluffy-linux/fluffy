@@ -3,8 +3,6 @@ source fluffy-build
 VERSION=1.2.1
 
 # A clock, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
     25320e70ea321605ced9f3b786eb60c33fe7106b https://github.com/fluffy-linux/xclock.git#refs/heads/fluffy/xclock-$VERSION
 )
@@ -12,11 +10,15 @@ ARCHIVES=(
 NEEDS=(
     glibc
     libx11
-    libxext
+    libxaw-core
+    libxft
+    libxkbfile
+    libxmu
+    libxrender
+    libxt
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -24,8 +26,17 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    gettext
+    glibc
     grep
     libgcc
+    libx11
+    libxaw
+    libxft
+    libxkbfile
+    libxmu
+    libxrender
+    libxt
     linux-headers
     make
     pkgconf
@@ -39,7 +50,9 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xclock
+        --prefix=/sw/xclock \
+        --with-appdefaultdir=/sw/xclock/share/X11/app-defaults \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 

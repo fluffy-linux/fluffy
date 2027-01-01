@@ -3,26 +3,39 @@ source fluffy-build
 VERSION=0.5.4.27
 
 # A window for archives, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    fbc3330ff6b6e4330190ecebd490cfc27941555c https://github.com/fluffy-linux/xarchiver.git#refs/heads/fluffy/$VERSION
+    68fed90a432cfbacdfc2f2352406f54cbf54ff4e https://github.com/fluffy-linux/xarchiver.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# xarchiver itself is empty: the window is xarchiver-core, which copies, moves
+# and removes files with coreutils, and by the shell; the programs that read and
+# write the archives are looked for, and the formats of those that aren't there
+# aren't offered.  Here, those that BLFS has for it.
 NEEDS=(
-    at-spi2-core
-    cairo
-    gdk-pixbuf
-    glib
-    glibc
-    gtk3
-    harfbuzz
-    pango
-    zlib
+    bzip2-core
+    gzip-core
+    tar
+    xarchiver-core
+    xz-core
+    zstd-cli
 )
+
+# Its translations but English are in the build-only part xarchiver-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(core lang)
+
+CORE_NEEDS=(
+    bash
+    coreutils
+    gdk-pixbuf-core
+    glib-core
+    glibc
+    gtk3-core
+)
+
+LANG_NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -31,7 +44,9 @@ BUILD_NEEDS=(
     gawk
     gcc
     gettext
+    glibc
     grep
+    gtk3
     intltool
     libgcc
     linux-headers
@@ -41,11 +56,6 @@ BUILD_NEEDS=(
     xorgproto
 )
 
-# Its translations but English, in the build-only part xarchiver-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -53,8 +63,9 @@ source lang.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xarchiver \
-        --disable-doc
+        --prefix=/sw/xarchiver-core \
+        --disable-doc \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
@@ -65,9 +76,18 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/xarchiver/share/locale $LANG_DESTDIR/sw/xarchiver-lang/share/locale
-    drop_docs $DESTDIR/sw/xarchiver
-    drop_debug $DESTDIR/sw/xarchiver
-    drop_la $DESTDIR/sw/xarchiver
+    local core=$CORE_DESTDIR/sw/xarchiver-core
+    make install DESTDIR=$CORE_DESTDIR
+    split_lang $core/share/locale $LANG_DESTDIR/sw/xarchiver-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+# (It says nothing before it has a display.)
+CORE_SMOKE() {
+    refuses "annot open display" xarchiver --version
+}
+
+SMOKE() {
+    refuses "annot open display" xarchiver --version
 }

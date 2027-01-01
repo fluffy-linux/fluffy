@@ -3,32 +3,47 @@ source fluffy-build
 VERSION=2.5.4
 
 # JPEG 2000 pictures, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    6c4a29b00211eb0430fa0e5e890f1ce5c80f409f https://github.com/fluffy-linux/openjpeg.git#refs/heads/fluffy/v$VERSION
+    2f19090098a76383186a1646902107e4529972cc https://github.com/fluffy-linux/openjpeg.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# openjpeg itself is empty: the library is openjpeg-core; opj_compress,
+# opj_decompress and opj_dump, which read and write other pictures, are
+# openjpeg-tools.
 NEEDS=(
+    openjpeg-core
+    openjpeg-tools
+)
+
+PARTS=(core tools)
+
+CORE_NEEDS=(glibc)
+
+TOOLS_NEEDS=(
     glibc
     lcms2
-    libpng
-    zlib
+    libpng-core
+    openjpeg-core
+    tiff-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     cmake
     coreutils
     diffutils
     gcc
+    glibc
     grep
+    lcms2
     libgcc
+    libpng
     linux-headers
     ninja
     sed
+    tiff-core
+    zlib
 )
 
 source config_shell.common
@@ -36,21 +51,47 @@ source drop.common
 
 MAKE() {
     config_shell
+    LDFLAGS=-Wl,--as-needed \
     cmake -G Ninja -B build \
-        -D CMAKE_INSTALL_PREFIX=/sw/openjpeg \
+        -D CMAKE_INSTALL_PREFIX=/sw/openjpeg-core \
         -D CMAKE_BUILD_TYPE=Release \
         -D BUILD_STATIC_LIBS=OFF
     ninja -C build
 }
 
+# The tests that need no pictures: the others want upstream's openjpeg-data,
+# which we don't have.
 CHECK() {
     config_shell
-    ctest --test-dir build --output-on-failure -j$(nproc)
+    cmake -B build -D BUILD_TESTING=ON
+    ninja -C build
+    ctest --test-dir build --output-on-failure -R '^(tte|ttd|rta|tda|testempty)'
 }
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/openjpeg
-    drop_debug $DESTDIR/sw/openjpeg
+    local core=$CORE_DESTDIR/sw/openjpeg-core tools=$TOOLS_DESTDIR/sw/openjpeg-tools
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $tools
+    mv $core/bin $tools
+    drop_docs $core
+    drop_debug $core
+    drop_debug $tools
+}
+
+CORE_SMOKE() {
+    loads /sw/openjpeg-core/lib/libopenjp2.so
+}
+
+TOOLS_SMOKE() {
+    printf 'P6\n32 32\n255\n%3072s' > a.ppm
+    opj_compress -i a.ppm -o a.jp2
+    opj_decompress -i a.jp2 -o a.png
+    opj_decompress -i a.jp2 -o a.tif
+}
+
+SMOKE() {
+    printf 'P6\n32 32\n255\n%3072s' > a.ppm
+    opj_compress -i a.ppm -o a.jp2
+    opj_dump -i a.jp2
 }
