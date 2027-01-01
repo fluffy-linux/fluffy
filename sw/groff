@@ -13,12 +13,43 @@ ARCHIVES=(
     bf488ea7cc1ff2acaafcd59b69e618f1a14018cb https://github.com/fluffy-linux/groff.git#refs/heads/fluffy/$VERSION
 )
 
+# groff itself is empty.  groff-core formats for a terminal, PostScript, HTML,
+# DVI and printers; what is written in Perl, and the scripts beside groff, are
+# parts:
+#   pdf    gropdf, which groff -Tpdf runs, and pdfmom
+#   tools  chem, which groff -j runs, grog, gdiffmk, mmroff, afmtodit and
+#          the like
+# The data of all is groff-core's.
 NEEDS=(
+    groff-core
+    groff-pdf
+    groff-tools
+)
+
+PARTS=(core pdf tools)
+# bash, coreutils: nroff and neqn are scripts, and troff, pic and
+# pre-grohtml run commands by a shell.
+CORE_NEEDS=(
     bash
+    coreutils
     glibc
     libgcc
     libstdcpp
+)
+PDF_NEEDS=(
+    bash
+    grep
+    groff-core
     perl
+)
+TOOLS_NEEDS=(
+    bash
+    coreutils
+    diffutils
+    grep
+    groff-core
+    perl
+    sed
 )
 
 BUILD_NEEDS=(
@@ -52,18 +83,55 @@ source drop.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site PAGE=letter $CONFIG_SHELL ./configure \
-        --prefix=/sw/groff
+        --prefix=/sw/groff-core
     make -j$(nproc)
+}
+
+# The core's programs alone: they work, and groff says which part's program
+# isn't there.
+check_core() {
+    local f device
+    mkdir core
+    for f in groff troff grops grotty tbl eqn nroff
+    do
+        ln -s ../$f core
+    done
+    local -x GROFF_BIN_PATH=$PWD/core PATH=$PWD/core:/sw/coreutils/bin:/sw/glibc/bin
+    local -x GROFF_FONT_PATH=$PWD/font GROFF_TMAC_PATH=$PWD/tmac
+    printf '%s\n' .TS l. cell .TE '.EQ' 'x sup 2' .EN > core.roff
+    test "$(nroff -t -Tascii core.roff | { read -r line; echo "$line"; })" == cell
+    groff -t -e -Tps core.roff > core.ps
+    test "$(head -c 4 core.ps)" == %!PS
+    for device in gropdf:-Tpdf chem:-j
+    do
+        if groff ${device#*:} core.roff > core.out 2> core.err
+        then
+            exit 1
+        fi
+        [[ "$(< core.err)" == *"couldn't exec ${device%:*}: No such file or directory"* ]]
+    done
 }
 
 CHECK() {
     config_shell
+    (check_core)
     make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/groff
-    drop_debug $DESTDIR/sw/groff
+    local core=$CORE_DESTDIR/sw/groff-core
+    local pdf=$PDF_DESTDIR/sw/groff-pdf tools=$TOOLS_DESTDIR/sw/groff-tools
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_debug $core
+    mkdir -p {$pdf,$tools}/bin
+    mv $core/bin/{gropdf,pdfmom} $pdf/bin
+    mv $core/bin/{afmtodit,chem,gdiffmk,glilypond,gperl,gpinyin,grog,mmroff} $tools/bin
+    mv $core/bin/{eqn,grap,pic}2graph $tools/bin
+    # Nothing of Perl's left.
+    if grep -l '^#!.*perl' $core/bin/*
+    then
+        exit 1
+    fi
 }
