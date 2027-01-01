@@ -4,21 +4,25 @@ VERSION=3.8.13
 
 # TLS for the desktop (the terminal encrypts its scrollback with it), as
 # BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's tag, its
-# generated files, and no submodules.
+# generated files, no submodules, and a note of each library that it opens
+# late.
 ARCHIVES=(
-    82e7676a0534f6156ac60e17adaadca63d398afb https://github.com/fluffy-linux/gnutls.git#refs/heads/fluffy/$VERSION
+    224d058b15f2d06e487e6b5a5183cef6a9add445 https://github.com/fluffy-linux/gnutls.git#refs/heads/fluffy/$VERSION-parts
 )
 
-# gnutls itself is empty: the library, its C++ interface, the programs, and
-# the roots that it trusts by default, which p11-kit's trust module reads.
-# (Who uses the library for its ciphers, as the terminal does, needs no
-# roots.)
+# gnutls itself is empty: the library, its C++ interface, the programs, the
+# roots that it trusts by default, which p11-kit's trust module reads, and
+# zlib and zstd, which the library opens when certificates are to be
+# compressed.  (Who uses the library for its ciphers, as the terminal does,
+# needs neither.)
 NEEDS=(
     ca-certificates
     gnutls-core
     gnutls-cxx
     gnutls-tools
     p11-kit-trust
+    zlib
+    zstd-core
 )
 
 PARTS=(core cxx lang tools)
@@ -26,7 +30,6 @@ CORE_NEEDS=(
     glibc
     gmp-core
     libtasn1
-    libunistring
     nettle
     p11-kit-core
 )
@@ -66,12 +69,16 @@ BUILD_NEEDS=(
     procps-ng
     python
     sed
+    zlib
+    zstd-core
 )
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# libunistring's few functions that it uses are its own copy.  zlib and zstd
+# are named, so that a build without one of them fails.
 # The certificates it trusts are p11-kit's (pkcs11:), as BLFS has it.
 # The full test suite is the git tree's alone (a release tarball lacks it,
 # and BLFS builds that): it needs libev and other TLS programs.
@@ -83,6 +90,9 @@ MAKE() {
         --disable-static \
         --disable-doc \
         --disable-full-test-suite \
+        --with-included-unistring \
+        --with-zlib=dlopen \
+        --with-zstd=dlopen \
         --with-default-trust-store-pkcs11="pkcs11:" \
         --with-system-priority-file=/etc/gnutls/config
     make -j$(nproc)
