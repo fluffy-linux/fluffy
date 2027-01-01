@@ -21,16 +21,27 @@ ARCHIVES=(
     38e5f6d2abc8da5a72c0fe917f5f9ef5e6ccd250 https://github.com/fluffy-linux/gmp.git#refs/heads/fluffy/gmp-$VERSION
 )
 
+# gmp itself is empty: libgmp is the core, and libgmpxx, the C++ interface,
+# which alone wants libstdcpp, a part.
+NEEDS=(
+    gmp-core
+    gmp-cxx
+)
+
+PARTS=(core cxx)
+CORE_NEEDS=(glibc)
 if test -v CROSS
 then
-    NEEDS=(
+    CXX_NEEDS=(
         glibc
+        gmp-core
         libgcc
         libstdcpp-pass1
     )
 else
-    NEEDS=(
+    CXX_NEEDS=(
         glibc
+        gmp-core
         libgcc
         libstdcpp
     )
@@ -96,11 +107,11 @@ MAKE() {
     # run on an older one.  config.guess then names only the build
     # machine, whose CPU doesn't change the image.
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/gmp \
+        --prefix=/sw/gmp-core \
         --host=none-linux-gnu \
         --enable-cxx \
         --disable-static \
-        --docdir=/sw/gmp/share/doc/gmp-$VERSION
+        --docdir=/sw/gmp-core/share/doc/gmp-$VERSION
     # doc/version.texi, which the tarball ships: outside maintainer mode
     # make doesn't write it by itself.
     make -j$(nproc) -C doc stamp-vti
@@ -115,8 +126,15 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/gmp
-    drop_debug $DESTDIR/sw/gmp
-    drop_la $DESTDIR/sw/gmp
+    local core=$CORE_DESTDIR/sw/gmp-core cxx=$CXX_DESTDIR/sw/gmp-cxx
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_la $core
+    mkdir -p $cxx/{include,lib/pkgconfig}
+    mv $core/include/gmpxx.h $cxx/include
+    mv $core/lib/libgmpxx.* $cxx/lib
+    mv $core/lib/pkgconfig/gmpxx.pc $cxx/lib/pkgconfig
+    sed -i 's|/sw/gmp-core|/sw/gmp-cxx|' $cxx/lib/pkgconfig/gmpxx.pc
+    drop_debug $core
+    drop_debug $cxx
 }

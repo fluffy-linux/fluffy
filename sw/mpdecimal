@@ -13,10 +13,20 @@ ARCHIVES=(
     8212711fde9438b82639baba48cace61bec7583d https://github.com/fluffy-linux/mpdecimal.git#refs/heads/fluffy/$VERSION
 )
 
+# mpdecimal itself is empty: libmpdec is the core, and libmpdec++, the C++
+# interface, which alone wants libstdcpp, a part.
 NEEDS=(
+    mpdecimal-core
+    mpdecimal-cxx
+)
+
+PARTS=(core cxx)
+CORE_NEEDS=(glibc)
+CXX_NEEDS=(
     glibc
     libgcc
     libstdcpp
+    mpdecimal-core
 )
 
 if test -v CROSS
@@ -63,9 +73,9 @@ MAKE() {
 
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/mpdecimal \
+        --prefix=/sw/mpdecimal-core \
         --disable-static \
-        --docdir=/sw/mpdecimal/share/doc/mpdecimal-$VERSION
+        --docdir=/sw/mpdecimal-core/share/doc/mpdecimal-$VERSION
     make -j$(nproc)
 }
 
@@ -76,7 +86,14 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/mpdecimal
-    drop_debug $DESTDIR/sw/mpdecimal
+    local core=$CORE_DESTDIR/sw/mpdecimal-core cxx=$CXX_DESTDIR/sw/mpdecimal-cxx
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    mkdir -p $cxx/{include,lib/pkgconfig}
+    mv $core/include/decimal.hh $cxx/include
+    mv $core/lib/libmpdec++.* $cxx/lib
+    mv $core/lib/pkgconfig/libmpdec++.pc $cxx/lib/pkgconfig
+    sed -i 's|/sw/mpdecimal-core|/sw/mpdecimal-cxx|' $cxx/lib/pkgconfig/libmpdec++.pc
+    drop_debug $core
+    drop_debug $cxx
 }
