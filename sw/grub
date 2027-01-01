@@ -15,10 +15,32 @@ ARCHIVES=(
     593bb25df846ddb7c3047a8b0f572fc06f110f71 https://github.com/fluffy-linux/grub.git#refs/heads/fluffy/grub-$VERSION
 )
 
+# grub itself is empty: grub-core, which installs grub and makes its images
+# (grub-install, grub-mkimage and the others, and grub's own modules), and
+# grub-scripts: grub-mkconfig, which writes a grub.cfg for what it finds,
+# and grub-reboot and grub-set-default.  Fluffy's grub.cfg is swctl's: a
+# system boots with the core.
 NEEDS=(
+    grub-core
+    grub-scripts
+)
+
+PARTS=(core lang scripts)
+CORE_NEEDS=(glibc)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.  grub-install copies the catalogs for grub's own messages
+# at boot from its share/locale: now six variants of English, which nothing
+# reads.  grub at boot speaks the language grub.cfg's lang names, and
+# write_grub's names none.
+LANG_NEEDS=(glibc)
+SCRIPTS_NEEDS=(
     bash
-    glibc
-    xz
+    coreutils
+    gawk
+    gettext-core
+    grep
+    grub-core
+    sed
 )
 
 BUILD_NEEDS=(
@@ -43,29 +65,23 @@ BUILD_NEEDS=(
     python
     sed
     tar
-    xz
 )
-
-# Its translations but English, in the build-only part grub-lang, which
-# sw/lang sorts by language into its packs.  grub-install copies the
-# catalogs for grub's own messages at boot from its share/locale: now six
-# variants of English, which nothing reads.  grub at boot speaks the
-# language grub.cfg's lang names, and write_grub's names none.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# Not liblzma: it would be for mips's images alone.  (x86's are compressed
+# by grub's own LZMA.)
 MAKE() {
     config_shell
 
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/grub \
-        --sysconfdir=/sw/grub/etc \
-        --sbindir=/sw/grub/bin \
+        --prefix=/sw/grub-core \
+        --sysconfdir=/sw/grub-core/etc \
+        --sbindir=/sw/grub-core/bin \
         --disable-efiemu \
+        --disable-liblzma \
         --disable-werror
     # The translations as make dist merges them, with the release's
     # grub.pot: update-po's update of each translation and of en@quot and
@@ -83,13 +99,43 @@ MAKE() {
 # pages are not made without help2man).
 NO_DOCS='INFO_DEPS='
 
-# No CHECK: LFS runs no tests, since most need tools LFS (and Fluffy)
-# doesn't have.
-
 INSTALL() {
     config_shell
-    make $NO_DOCS install
-    split_lang $DESTDIR/sw/grub/share/locale $LANG_DESTDIR/sw/grub-lang/share/locale
-    drop_docs $DESTDIR/sw/grub
-    drop_debug $DESTDIR/sw/grub
+    local core=$CORE_DESTDIR/sw/grub-core scripts=$SCRIPTS_DESTDIR/sw/grub-scripts
+    make $NO_DOCS DESTDIR=$CORE_DESTDIR install
+    mkdir -p $scripts/{bin,share}
+    mv $core/bin/grub-{kbdcomp,mkconfig,reboot,set-default} $scripts/bin
+    mv $core/etc $scripts
+    mv $core/share/{bash-completion,grub} $scripts/share
+    # (The build has one prefix, the core's.)
+    sed -i 's,/sw/grub-core/\(etc\|share\),/sw/grub-scripts/\1,g' \
+        $scripts/bin/* $scripts/etc/grub.d/* $scripts/share/grub/* \
+        $scripts/share/bash-completion/completions/*
+    split_lang $core/share/locale $LANG_DESTDIR/sw/grub-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+# An image as grub-install makes it.
+CORE_SMOKE() {
+    local modules=(/sw/grub-core/lib/grub/*)
+    grub-mkimage -O "${modules##*/}" -p /boot/grub -o core.img part_gpt btrfs normal
+    test -s core.img
+    echo "set timeout=5" > grub.cfg
+    grub-script-check grub.cfg
+    grub-editenv grubenv create
+}
+
+# (grub-mkconfig asks for root before all else.)
+SCRIPTS_SMOKE() {
+    mkdir grub
+    grub-set-default --boot-directory=/tmp 3
+    [[ $(< grub/grubenv) == *saved_entry=3* ]]
+    refuses "You must run this as root" grub-mkconfig
+}
+
+SMOKE() {
+    mkdir grub
+    grub-reboot --boot-directory=/tmp 3
+    [[ $(grub-editenv grub/grubenv list) == *next_entry=3* ]]
 }

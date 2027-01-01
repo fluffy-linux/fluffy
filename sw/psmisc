@@ -13,9 +13,21 @@ ARCHIVES=(
     0d1c6ee60dfafd6a9c24afbd24c58380d813a0ea https://github.com/fluffy-linux/psmisc.git#refs/heads/fluffy/v$VERSION
 )
 
+# psmisc itself is empty: killall, fuser, peekfd, prtstat and pslog, and
+# pstree, which asks what the terminal can draw.
 NEEDS=(
+    psmisc-core
+    psmisc-pstree
+)
+
+PARTS=(core lang pstree)
+CORE_NEEDS=(glibc)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+PSTREE_NEEDS=(
     glibc
-    ncurses
+    ncurses-core
 )
 
 BUILD_NEEDS=(
@@ -34,17 +46,12 @@ BUILD_NEEDS=(
     libgcc
     linux-headers
     make
-    ncurses
+    ncurses-core
     patch
     sed
     tcl
     xz
 )
-
-# Its translations but English, in the build-only part psmisc-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -53,7 +60,7 @@ source lang.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/psmisc
+        --prefix=/sw/psmisc-core
     make -j$(nproc)
 }
 
@@ -64,8 +71,27 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/psmisc/share/locale $LANG_DESTDIR/sw/psmisc-lang/share/locale
-    drop_docs $DESTDIR/sw/psmisc
-    drop_debug $DESTDIR/sw/psmisc
+    local core=$CORE_DESTDIR/sw/psmisc-core pstree=$PSTREE_DESTDIR/sw/psmisc-pstree
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $pstree/bin
+    mv $core/bin/pstree{,.x11} $pstree/bin
+    split_lang $core/share/locale $LANG_DESTDIR/sw/psmisc-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $pstree
+}
+
+CORE_SMOKE() {
+    [[ $(prtstat $$) == *"Process: bash"* ]]
+    refuses "no process found" killall nobody
+    [[ $(fuser /tmp 2>&1) == /tmp:* ]]
+}
+
+PSTREE_SMOKE() {
+    [[ $(pstree) == bash*pstree ]]
+}
+
+SMOKE() {
+    [[ $(prtstat $$) == *"Process: bash"* ]]
+    [[ $(pstree) == bash*pstree ]]
 }

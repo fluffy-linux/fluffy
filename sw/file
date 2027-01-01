@@ -7,40 +7,35 @@ fi
 
 VERSION=5.48
 
-# Built straight from Fluffy's branch (upstream's FILE5_48 tag and one
-# commit of ours: the generated files a release tarball has, configure
+# Built straight from Fluffy's branch (upstream's FILE5_48 tag and two
+# commits of ours: the generated files a release tarball has, configure
 # and Makefile.in, made with the autoconf, automake and libtool the
 # release tarball was made with (2.72, 1.18, 2.4.7), from their Fluffy
-# branches): swbuild fetches GitHub's tarball of the pinned commit.
+# branches; and the decompression libraries opened when a file needs
+# them): swbuild fetches GitHub's tarball of the pinned commit.
 ARCHIVES=(
-    1e06ea604d5c6147fcbfcd33f57cc1687165f1fe https://github.com/fluffy-linux/file.git#refs/heads/fluffy/FILE${VERSION//./_}
+    fbb9110243d2848535d4ced954f5c16d7105f993 https://github.com/fluffy-linux/file.git#refs/heads/fluffy/FILE${VERSION//./_}-parts
 )
 
-if test -v CROSS
-then
-    NEEDS=(
-        bzip2
-        glibc
-        xz
-        zlib
-        zstd-pass1
-    )
-else
-    NEEDS=(
-        bzip2
-        glibc
-        xz
-        zlib
-        zstd
-    )
-fi
+# file itself is empty: file-core, which says what a file is, and the
+# libraries that it opens to look inside compressed ones (file -z).
+NEEDS=(
+    bzip2-core
+    file-core
+    xz-core
+    zlib
+    zstd-core
+)
+
+PARTS=(core)
+CORE_NEEDS=(glibc)
 
 if test -v CROSS
 then
     BUILD_NEEDS=(
         bash-pass1
         binutils-pass2
-        bzip2
+        bzip2-core
         coreutils-pass1
         diffutils-pass1
         findutils-pass1
@@ -54,7 +49,7 @@ then
         patch-pass1
         sed-pass1
         tar-pass1
-        xz
+        xz-core
         zlib
         zstd-pass1
     )
@@ -62,7 +57,7 @@ else
     BUILD_NEEDS=(
         bash
         binutils
-        bzip2
+        bzip2-core
         coreutils
         diffutils
         findutils
@@ -70,22 +65,24 @@ else
         gcc
         glibc
         grep
+        gzip
         libgcc
         linux-headers
         make
         patch
         sed
         tar
-        xz
+        xz-core
         zlib
-        zstd
+        zstd-cli
+        zstd-core
     )
 fi
 
 if test "$HOSTTYPE" = wasm64
 then
     # x86_64's (MAKE).
-    BUILD_NEEDS+=(file)
+    BUILD_NEEDS+=(file-core)
 fi
 
 source config_shell.common
@@ -97,22 +94,54 @@ MAKE() {
     if test "$HOSTTYPE" = wasm64
     then
         # Its data base is made by a file of the same version: x86_64's.
-        with=(FILE_COMPILE=/sw/file/bin/file)
+        with=(FILE_COMPILE=/sw/file-core/bin/file)
     fi
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/file
+        --prefix=/sw/file-core
     make -j$(nproc) "${with[@]}"
+}
+
+# Each kind of compressed file, which upstream's tests have none of.
+check_compressed() {
+    local t=$PWD/check-compressed suffix
+    mkdir -p $t
+    echo "hello world" > $t/a
+    bzip2 -k $t/a
+    gzip -k $t/a
+    xz -k $t/a
+    zstd -q $t/a
+    for suffix in bz2 gz xz zst
+    do
+        test "$(src/file -m magic/magic.mgc -Zb $t/a.$suffix)" == "ASCII text"
+    done
 }
 
 CHECK() {
     config_shell
+    check_compressed
     make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/file
-    drop_debug $DESTDIR/sw/file
-    drop_la $DESTDIR/sw/file
+    local core=$CORE_DESTDIR/sw/file-core
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+# The library that a kind of compressed file needs is opened by its name.
+CORE_SMOKE() {
+    echo hello > hello
+    [[ $(file -b hello) == "ASCII text" ]]
+    printf '\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x48\xcd\xc9\xc9\xe7\x02\0\x20\x30\x3a\x36\x06\0\0\0' > hello.gz
+    [[ $(file -b hello.gz) == "gzip compressed data"* ]]
+    [[ $(file -bz hello.gz) == *"libz.so.1: cannot open shared object file"* ]]
+}
+
+SMOKE() {
+    printf '\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x48\xcd\xc9\xc9\xe7\x02\0\x20\x30\x3a\x36\x06\0\0\0' > hello.gz
+    [[ $(file -bz hello.gz) == "ASCII text (gzip"* ]]
+    loads /sw/*/lib/lib{bz2.so.1.0,lzma.so.5,zstd.so.1}
 }

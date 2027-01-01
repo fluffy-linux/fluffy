@@ -6,25 +6,32 @@ VERSION=261.2
 # built straight from Fluffy's branch of systemd, fluffy/v261.2, as
 # sw/udev builds udev from it (Fluffy's service supervisor is nitro, not
 # systemd).  The branch's commits it relies on: journald.conf read from
-# every package's etc (/sw/*/etc/systemd/journald.conf), /etc's last.
+# every package's etc (/sw/*/etc/systemd/journald.conf), /etc's last; and
+# /var/log/journal, which systemd's tmpfiles would make, made by journald.
 ARCHIVES=(
-    11aace42fa23dc044a1d9285276769aa7d4f5480 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-wasm64
+    8adbc0ed7e0910e631c72f532a2763b189253383 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-parts-journald
     2b3122b19b2b95ed98195effe6fda453e9d54d85fc9ebf5612fa5d89c298ad21 file://journald.conf
-    ef4e479fd76a74899ee41a8db8eb9f8ad174f28b940deed04445f7918deb35b9 file://journald.nitro-journald
+    784f59233546fb7f208d3f36ff1e8545712b18be188ecf5b8e5b22c914788194 file://journald.nitro-journald
 )
 
-# What the programs load: libsystemd-shared links glibc alone and loads
-# the rest by dlopen when it needs them: zstd, which journald compresses
-# the journal's files with, and acl, with which it lets each user read
-# their own journal.  The service's run script: bash, coreutils' mkdir
-# and ctypes.sh (/var/log/journal made without copy-on-write).
+# journald itself is empty: journald-core, and the libraries that it opens
+# when they are there, by libsystemd-shared's .note.dlopen notes:
+#   acl         lets each user read their own journal
+#   pcre2-core  journalctl --grep
+#   zstd-core   compresses what is long in the journal's files; a journal
+#               written with it is read with it
 NEEDS=(
     acl
+    journald-core
+    pcre2-core
+    zstd-core
+)
+
+PARTS=(core)
+# libsystemd-shared links glibc alone.  The service's run script: bash.
+CORE_NEEDS=(
     bash
-    coreutils
-    ctypes-sh
     glibc
-    zstd
 )
 
 BUILD_NEEDS=(
@@ -49,11 +56,12 @@ BUILD_NEEDS=(
     meson
     ninja
     openssl
+    pcre2-core
     pkgconf
     python
     sed
-    util-linux
-    zstd
+    util-linux-core
+    zstd-core
 )
 
 source config_shell.common
@@ -69,7 +77,7 @@ MAKE() {
     # nor xz, which journald only reads; journalctl linked to
     # libsystemd-shared as journald and systemd-cat must be.
     meson setup .. \
-        --prefix=/sw/journald \
+        --prefix=/sw/journald-core \
         --buildtype=release \
         -Dmode=release \
         -Dlogind=false \
@@ -80,6 +88,7 @@ MAKE() {
         -Dlibcrypt=enabled \
         -Dlibmount=enabled \
         -Dopenssl=enabled \
+        -Dpcre2=enabled \
         -Dzstd=enabled \
         -Dlz4=disabled \
         -Dxz=disabled \
@@ -93,14 +102,20 @@ MAKE() {
     ninja systemd-journald journalctl systemd-cat
 }
 
-# The fork's test of the stream it keeps in its socket until each line is
-# in the journal (test-journald-stream: killed with SIGKILL again and
+# The journal's own test, with libzstd and with one that can't be opened;
+# and the fork's test of the stream it keeps in its socket until each line
+# is in the journal (test-journald-stream: killed with SIGKILL again and
 # again, it loses no line), what install-test's kill -9 of journald
 # relies on.
 CHECK() {
     config_shell
     cd build
-    ninja test-journald-stream
+    local t=$PWD/check-none
+    ninja test-journal test-journald-stream
+    ./test-journal
+    mkdir -p $t
+    : > $t/libzstd.so.1
+    LD_LIBRARY_PATH=$t ./test-journal
     ./test-journald-stream
 }
 
@@ -112,7 +127,7 @@ CHECK() {
 INSTALL() {
     config_shell
     cd build
-    local d=$DESTDIR/sw/journald
+    local d=$CORE_DESTDIR/sw/journald-core
     install -vdm755 $d/{bin,lib,etc/systemd}
     install -vm755 systemd-journald journalctl systemd-cat $d/bin/
     install -vm755 src/shared/libsystemd-shared-${VERSION%%.*}.so $d/lib/
@@ -123,11 +138,31 @@ INSTALL() {
     then
         # A file is mapped by one window, of 2 MB (mmap-cache.c in our fork).
         printf 'SystemMaxFileSize=2M\nRuntimeMaxFileSize=2M\n' >> $d/etc/systemd/journald.conf
-        # ioctl's third argument is one of its "...", which are passed in
-        # memory: dlcall has to know.
-        sed -i 's,dlcall ioctl,dlcall -f 2 ioctl,; s,dlcall -n r -r int ioctl,dlcall -f 2 -n r -r int ioctl,' \
-            $d/etc/nitro/journald/run
     fi
     drop_docs $d
     drop_debug $d
+}
+
+# journald in two directories of an ordinary user's, until it is up: its first
+# and last lines are in the journal.
+CORE_SMOKE() {
+    export RUNTIME_DIRECTORY=/tmp/run LOGS_DIRECTORY=/tmp/log/id SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=debug
+    local said line=""
+    exec {said}< <(exec systemd-journald 2>&1)
+    until [[ $line == *"running as PID"* ]]; do read -r -t 60 line <&$said; done
+    kill $!
+    wait $!
+    [[ $(SYSTEMD_LOG_LEVEL=info journalctl --directory=/tmp/log/id -o cat) == *"Journal started"*"Journal stopped"* ]]
+    refuses "is not available" journalctl --directory=/tmp/log/id --grep=started
+}
+
+SMOKE() {
+    export RUNTIME_DIRECTORY=/tmp/run LOGS_DIRECTORY=/tmp/log/id SYSTEMD_LOG_TARGET=console SYSTEMD_LOG_LEVEL=debug
+    local said line=""
+    exec {said}< <(exec systemd-journald 2>&1)
+    until [[ $line == *"running as PID"* ]]; do read -r -t 60 line <&$said; done
+    kill $!
+    wait $!
+    [[ $(SYSTEMD_LOG_LEVEL=info journalctl --directory=/tmp/log/id -o cat --grep=started) == "Journal started" ]]
+    loads /sw/*/lib/lib{acl.so.1,zstd.so.1}
 }

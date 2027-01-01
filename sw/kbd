@@ -3,7 +3,7 @@ source fluffy-build
 VERSION=2.10.0
 
 # Built straight from Fluffy's branch (our commits on upstream's v2.10.0
-# tag, LFS's backspace patch and resizecons edits among them, the last of
+# tag, LFS's backspace patch and resizecons edits among them, one of
 # them the generated files a release tarball has: configure, Makefile.in
 # and gettext's files, made by autogen.sh, as upstream makes its release
 # tarball, with the autoconf, automake and libtool the release was made
@@ -12,12 +12,17 @@ VERSION=2.10.0
 # make writes the parser and scanner with bison and flex, and the
 # charset headers with perl.
 ARCHIVES=(
-    f0b373fe9e58874467083c558d81d5ac0fa02814 https://github.com/fluffy-linux/kbd.git#refs/heads/fluffy/v$VERSION
+    3581a0dc8826280b54a41293464b3f89e474092e https://github.com/fluffy-linux/kbd.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# kbd itself is empty: the programs with their keymaps and fonts, and
+# unicode_start and unicode_stop, scripts.  zlib is for keymaps and fonts
+# of the user's own, often compressed with gzip (loadkeys and setfont open
+# it then, as they do bzip2's, xz's and zstd's libraries).
 NEEDS=(
-    bash
-    glibc
+    kbd-core
+    kbd-unicode
+    zlib
 )
 
 BUILD_NEEDS=(
@@ -25,6 +30,7 @@ BUILD_NEEDS=(
     bash
     binutils
     bison
+    bzip2-core
     coreutils
     diffutils
     findutils
@@ -45,21 +51,33 @@ BUILD_NEEDS=(
     sed
     tar
     which
+    xz-core
+    zlib
+    zstd-core
 )
 
-# Its translations but English, in the build-only part kbd-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
+PARTS=(core lang unicode)
+CORE_NEEDS=(glibc)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
 LANG_NEEDS=(glibc)
+UNICODE_NEEDS=(
+    bash
+    coreutils
+    kbd-core
+)
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# The keymaps and fonts as they are: the image is compressed, and kbd-core
+# reads them with no library.
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/kbd \
+        --prefix=/sw/kbd-core \
+        --disable-compress \
         --disable-vlock
     make -j$(nproc)
 }
@@ -71,8 +89,31 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/kbd/share/locale $LANG_DESTDIR/sw/kbd-lang/share/locale
-    drop_docs $DESTDIR/sw/kbd
-    drop_debug $DESTDIR/sw/kbd
+    local core=$CORE_DESTDIR/sw/kbd-core unicode=$UNICODE_DESTDIR/sw/kbd-unicode
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $unicode/bin
+    mv $core/bin/unicode_{start,stop} $unicode/bin
+    split_lang $core/share/locale $LANG_DESTDIR/sw/kbd-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+# (--bkeymap writes a keymap out: what else loadkeys does wants a console.)
+CORE_SMOKE() {
+    loadkeys --bkeymap de > de.bkeymap
+    test -s de.bkeymap
+    printf '\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x4e\xad\x4c\xce\x4f\x49\x55\x30\x36\x50\xb0\x55\x48\xe4\x02\0\x61\xeb\x67\x2f\x0f\0\0\0' > a.map.gz
+    refuses "can't load and resolve symbols" loadkeys --bkeymap a.map.gz
+}
+
+UNICODE_SMOKE() {
+    [[ $(unicode_start 2>&1) == *"skipped on not a tty"* ]]
+    [[ $(unicode_stop 2>&1) == *"skipped on not a tty"* ]]
+}
+
+SMOKE() {
+    printf '\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x4e\xad\x4c\xce\x4f\x49\x55\x30\x36\x50\xb0\x55\x48\xe4\x02\0\x61\xeb\x67\x2f\x0f\0\0\0' > a.map.gz
+    loadkeys --bkeymap a.map.gz > a.bkeymap
+    test -s a.bkeymap
+    [[ $(unicode_start 2>&1) == *"skipped on not a tty"* ]]
 }

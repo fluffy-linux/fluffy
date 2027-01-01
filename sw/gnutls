@@ -4,29 +4,55 @@ VERSION=3.8.13
 
 # TLS for the desktop (the terminal encrypts its scrollback with it), as
 # BLFS 13.1-systemd builds it.  From Fluffy's branch: upstream's tag, its
-# generated files, and no submodules.
+# generated files, no submodules, and a note of each library that it opens
+# late.
 ARCHIVES=(
-    82e7676a0534f6156ac60e17adaadca63d398afb https://github.com/fluffy-linux/gnutls.git#refs/heads/fluffy/$VERSION
+    224d058b15f2d06e487e6b5a5183cef6a9add445 https://github.com/fluffy-linux/gnutls.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# gnutls itself is empty: the library, its C++ interface, the programs, the
+# roots that it trusts by default, which p11-kit's trust module reads, and
+# zlib and zstd, which the library opens when certificates are to be
+# compressed.  (Who uses the library for its ciphers, as the terminal does,
+# needs neither.)
 NEEDS=(
-    # the roots it trusts by default, through p11-kit.
     ca-certificates
+    gnutls-core
+    gnutls-cxx
+    gnutls-tools
+    p11-kit-trust
+    zlib
+    zstd-core
+)
+
+PARTS=(core cxx lang tools)
+CORE_NEEDS=(
     glibc
-    gmp
-    # libgnutlsxx, its C++ interface.
+    gmp-core
+    libtasn1
+    nettle
+    p11-kit-core
+)
+CXX_NEEDS=(
+    "${CORE_NEEDS[@]}"
+    gnutls-core
     libgcc
     libstdcpp
-    libtasn1
-    libunistring
-    nettle
-    p11-kit
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
+# certtool, gnutls-cli and the others.
+TOOLS_NEEDS=(
+    "${CORE_NEEDS[@]}"
+    gnutls-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    "${CORE_NEEDS[@]}"
     bash
     binutils
+    ca-certificates
     coreutils
     diffutils
     findutils
@@ -34,23 +60,25 @@ BUILD_NEEDS=(
     gcc
     gettext
     grep
+    libgcc
+    libstdcpp
     linux-headers
     make
+    p11-kit-trust
     pkgconf
     procps-ng
     python
     sed
+    zlib
+    zstd-core
 )
-
-# Its translations but English, in the build-only part gnutls-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# libunistring's few functions that it uses are its own copy.  zlib and zstd
+# are named, so that a build without one of them fails.
 # The certificates it trusts are p11-kit's (pkcs11:), as BLFS has it.
 # The full test suite is the git tree's alone (a release tarball lacks it,
 # and BLFS builds that): it needs libev and other TLS programs.
@@ -58,10 +86,13 @@ source lang.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/gnutls \
+        --prefix=/sw/gnutls-core \
         --disable-static \
         --disable-doc \
         --disable-full-test-suite \
+        --with-included-unistring \
+        --with-zlib=dlopen \
+        --with-zstd=dlopen \
         --with-default-trust-store-pkcs11="pkcs11:" \
         --with-system-priority-file=/etc/gnutls/config
     make -j$(nproc)
@@ -69,14 +100,46 @@ MAKE() {
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    # p11-kit-trust.sh asks pkg-config for the directory of the module that it
+    # tests: p11-kit's answer is a wildcard.
+    PKG_CONFIG_P11_KIT_1_P11_MODULE_PATH=/sw/p11-kit-trust/lib/pkcs11 \
+        make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/gnutls/share/locale $LANG_DESTDIR/sw/gnutls-lang/share/locale
-    drop_docs $DESTDIR/sw/gnutls
-    drop_debug $DESTDIR/sw/gnutls
-    drop_la $DESTDIR/sw/gnutls
+    local core=$CORE_DESTDIR/sw/gnutls-core cxx=$CXX_DESTDIR/sw/gnutls-cxx tools=$TOOLS_DESTDIR/sw/gnutls-tools
+    make install DESTDIR=$CORE_DESTDIR
+    drop_la $core
+    mkdir -p $cxx/{include/gnutls,lib} $tools
+    mv $core/include/gnutls/gnutlsxx.h $cxx/include/gnutls
+    mv $core/lib/libgnutlsxx.so* $cxx/lib
+    mv $core/bin $tools
+    split_lang $core/share/locale $LANG_DESTDIR/sw/gnutls-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $cxx
+    drop_debug $tools
+}
+
+CORE_SMOKE() {
+    loads /sw/gnutls-core/lib/libgnutls.so.30
+}
+
+CXX_SMOKE() {
+    loads /sw/gnutls-cxx/lib/libgnutlsxx.so.30
+}
+
+# A certificate that vouches for itself, and with no roots here for nobody else.
+TOOLS_SMOKE() {
+    printf '%s\n' "cn = localhost" ca cert_signing_key > template
+    certtool --generate-privkey --key-type ed25519 --outfile key
+    certtool --generate-self-signed --load-privkey key --template template --outfile certificate
+    certtool --verify --load-ca-certificate certificate --infile certificate
+    refuses "issuer is unknown" certtool --verify --infile certificate
+}
+
+SMOKE() {
+    [[ $(p11tool --list-all-certs pkcs11:) == *CKA_TRUSTED* ]]
+    loads /sw/*/lib/lib{z.so.1,zstd.so.1}
 }

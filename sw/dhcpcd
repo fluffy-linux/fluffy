@@ -5,29 +5,38 @@ VERSION=10.5.2
 # Roy Marples' DHCP client, as BLFS's sysvinit edition builds it
 # ("dhcpcd-10.5.2", with privilege separation), straight from Fluffy's
 # branch (our commits on upstream's v10.5.2 tag: the resolv.conf hook
-# writes the file $resolv_conf names, and dhcpcd-run-hooks is run by
-# /sw/bash/bin/bash, Fluffy having no /bin/sh): swbuild fetches the
+# writes the file $resolv_conf names, dhcpcd-run-hooks is run by
+# /sw/bash/bin/bash, Fluffy having no /bin/sh, and plugins are looked for
+# in every package's lib/dhcpcd/dev): swbuild fetches the
 # pinned commit with git.  The tag is the release, configure included.
 # Its nitro service, and the dhcpcd user and group privilege separation
 # runs as.
 ARCHIVES=(
-    77fd65d9da9c2558d9268eb36cc6d9367b6602ff https://github.com/fluffy-linux/dhcpcd.git#refs/heads/fluffy/v$VERSION-wasm64
-    ec2b32b148b89ce991c874039f00b953fc8138f301647d86163149c5b062566c file://dhcpcd.nitro-run
+    4149c2d33d17b160025cb6f9789de4d5ede27ab8 https://github.com/fluffy-linux/dhcpcd.git#refs/heads/fluffy/v$VERSION-parts
+    b4eb4651de1a278ba62b93f4231a13a204675cfc285bf5915fb5bd4104d1b98d file://dhcpcd.nitro-run
     1658e412b7cdaeb5e2814470b6995356b190987fc173001ebdb99b1d36e123f7 file://dhcpcd.passwd
     0de2aaaa8f408347a62bbbb67587fa6d297bf4b228119fe11b5e4ed8d244cd15 file://dhcpcd.group
 )
 
-# The hooks (bash, and coreutils', diffutils' cmp and sed's programs),
-# and udev's library, with which dhcpcd waits for udev to name an
-# interface before using it (its udev plugin).
+# dhcpcd itself is empty: dhcpcd-core, and its plugin dhcpcd-udev, which
+# has it wait for udev to name an interface before using it.
 NEEDS=(
+    dhcpcd-core
+    dhcpcd-udev
+)
+
+PARTS=(core udev)
+# The hooks are bash, with coreutils' programs.  (They run sed and cmp where
+# there are any, and do the same work themselves where there aren't.)
+CORE_NEEDS=(
     bash
     coreutils
-    diffutils
     glibc
-    openssl
-    sed
-    udev
+)
+UDEV_NEEDS=(
+    dhcpcd-core
+    glibc
+    udev-core
 )
 
 BUILD_NEEDS=(
@@ -41,33 +50,36 @@ BUILD_NEEDS=(
     libgcc
     linux-headers
     make
-    openssl
     pkgconf
     sed
-    udev
+    udev-core
 )
 
 source config_shell.common
 source drop.common
 
-# BLFS's configure line with privilege separation, under /sw/dhcpcd (no
+# BLFS's configure line with privilege separation, under /sw/dhcpcd-core (no
 # sbin: its program in bin), the administrator's dhcpcd.conf and hooks
 # in /etc, its leases and the privilege-separated processes' chroot in
 # /var/lib/dhcpcd (the dhcpcd user's home), its state in /run/dhcpcd.
 # The hostname DHCP gives replaces fluffy, init's default when
 # /etc/hostname has none (--with-default-hostname): the hostname hook
 # sets the kernel's, writing nothing to /etc.  No NTP, timesyncd or
-# ypbind hook: configure finds none of their programs.
+# ypbind hook: configure finds none of their programs.  Not OpenSSL: it
+# would be for two sums, HMAC-MD5 and SHA-256, which dhcpcd has itself
+# (CHECK tests both).
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/dhcpcd \
-        --sbindir=/sw/dhcpcd/bin \
+        --prefix=/sw/dhcpcd-core \
+        --sbindir=/sw/dhcpcd-core/bin \
         --sysconfdir=/etc \
-        --libexecdir=/sw/dhcpcd/lib/dhcpcd \
+        --libexecdir=/sw/dhcpcd-core/lib/dhcpcd \
+        --devdir='/sw/*/lib/dhcpcd/dev' \
         --dbdir=/var/lib/dhcpcd \
         --runstatedir=/run \
         --privsepuser=dhcpcd \
+        --without-openssl \
         --with-default-hostname=fluffy
     # HOST_SH: the shell the build runs its generators with, /bin/sh
     # unless given, and Fluffy has none.
@@ -81,7 +93,7 @@ CHECK() {
 
 # make install would put dhcpcd.conf in /etc and make /var/lib/dhcpcd,
 # outside the package: told otherwise for the install alone (dhcpcd
-# keeps configure's paths, built in), dhcpcd.conf goes to /sw/dhcpcd/etc
+# keeps configure's paths, built in), dhcpcd.conf goes to /sw/dhcpcd-core/etc
 # as the package's default (the nitro service's -f without /etc's), and
 # the database directory, made in the package, is removed again (the
 # nitro service makes /var/lib/dhcpcd, the dhcpcd user's).  The resolv.conf glibc reads when
@@ -89,13 +101,32 @@ CHECK() {
 # passed over) until DHCP gives servers.
 INSTALL() {
     config_shell
-    local d=$DESTDIR/sw/dhcpcd
-    make HOST_SH=$CONFIG_SHELL SYSCONFDIR=/sw/dhcpcd/etc DBDIR=/sw/dhcpcd/db install
+    local d=$CORE_DESTDIR/sw/dhcpcd-core udev=$UDEV_DESTDIR/sw/dhcpcd-udev
+    make HOST_SH=$CONFIG_SHELL SYSCONFDIR=/sw/dhcpcd-core/etc DBDIR=/sw/dhcpcd-core/db DESTDIR=$CORE_DESTDIR install
     rmdir $d/db
+    mkdir -p $udev/lib/dhcpcd
+    mv $d/lib/dhcpcd/dev $udev/lib/dhcpcd
     ln -sv /run/dhcpcd/resolv.conf $d/etc/resolv.conf
     install -m 644 ../dhcpcd.passwd $d/etc/passwd
     install -m 644 ../dhcpcd.group $d/etc/group
     install -Dm0755 ../dhcpcd.nitro-run $d/etc/nitro/dhcpcd/run
     drop_docs $d
     drop_debug $d
+    drop_debug $udev
+}
+
+# (More than its hooks wants root.)
+CORE_SMOKE() {
+    [[ $(dhcpcd --version) == *" PRIVSEP"* ]]
+    [[ $(interface=lo reason=TEST /sw/dhcpcd-core/lib/dhcpcd/dhcpcd-run-hooks) == *"reason=TEST"* ]]
+}
+
+# The plugin finds its library: what it lacks is a function of dhcpcd's own.
+UDEV_SMOKE() {
+    refuses "undefined symbol: log_" enable -f /sw/dhcpcd-udev/lib/dhcpcd/dev/udev.so udev
+}
+
+SMOKE() {
+    [[ $(dhcpcd --version) == *" PRIVSEP"* ]]
+    refuses "undefined symbol: log_" enable -f /sw/*/lib/dhcpcd/dev/udev.so udev
 }

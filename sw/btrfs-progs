@@ -3,7 +3,7 @@ source fluffy-build
 VERSION=7.1
 
 # Built straight from Fluffy's branch (our commits on upstream's v7.1
-# tag, the last of them the generated files a release tarball has:
+# tag, one of them the generated files a release tarball has:
 # configure, include/config.h.in and the config/ helpers, made by
 # autogen.sh with the autoconf and automake the release tarball was made
 # with (2.73, 1.18.1)): swbuild fetches GitHub's tarball of the pinned
@@ -11,26 +11,46 @@ VERSION=7.1
 # Fluffy doesn't have) aren't on the branch; this recipe never installed
 # them (BLFS does).
 ARCHIVES=(
-    683cc0fd10ee09dfbd83ac42ef8e5e95ce5a2aaa https://github.com/fluffy-linux/btrfs-progs.git#refs/heads/fluffy/v$VERSION
+    0aaf8040ea9595cbc48b5bc518ccf0fc37ffaa9f https://github.com/fluffy-linux/btrfs-progs.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# btrfs-progs itself is empty: all its parts.
+#   convert   btrfs-convert, which makes a btrfs of an ext file system
+#   core      btrfs, mkfs.btrfs and the others, and the libraries.  (zlib
+#             and zstd are btrfs's own compression.)
+#   fsck      fsck.btrfs, a script that fsck runs at boot and that does
+#             nothing, by design
+# (libgcc, which nothing links: glibc opens it for pthread_cancel, by which
+# a conversion's, a check's or a scrub's progress display ends.  Without it
+# the program aborts.)
 NEEDS=(
-    bash
-    e2fsprogs
+    btrfs-progs-convert
+    btrfs-progs-core
+    btrfs-progs-fsck
+)
+
+PARTS=(convert core fsck)
+CONVERT_NEEDS=(
+    e2fsprogs-core
     glibc
     libgcc
-    udev
-    util-linux
-    zlib
-    zstd
+    util-linux-core
 )
+CORE_NEEDS=(
+    glibc
+    libgcc
+    util-linux-core
+    zlib
+    zstd-core
+)
+FSCK_NEEDS=(bash)
 
 BUILD_NEEDS=(
     bash
     binutils
     coreutils
     diffutils
-    e2fsprogs
+    e2fsprogs-core
     findutils
     gawk
     gcc
@@ -44,11 +64,10 @@ BUILD_NEEDS=(
     pkgconf
     sed
     tar
-    udev
-    util-linux
+    util-linux-core
     xz
     zlib
-    zstd
+    zstd-core
 )
 
 source config_shell.common
@@ -58,19 +77,52 @@ MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/btrfs-progs \
-        --sbindir=/sw/btrfs-progs/bin \
+        --prefix=/sw/btrfs-progs-core \
+        --sbindir=/sw/btrfs-progs-core/bin \
         --disable-static \
         --disable-documentation \
         --disable-python \
+        --disable-libudev \
         --disable-lzo
     make -j$(nproc)
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/btrfs-progs
-    drop_debug $DESTDIR/sw/btrfs-progs
-    drop_la $DESTDIR/sw/btrfs-progs
+    local core=$CORE_DESTDIR/sw/btrfs-progs-core
+    local convert=$CONVERT_DESTDIR/sw/btrfs-progs-convert
+    local fsck=$FSCK_DESTDIR/sw/btrfs-progs-fsck
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $convert/bin $fsck/bin
+    mv $core/bin/btrfs-convert $convert/bin
+    mv $core/bin/fsck.btrfs $fsck/bin
+    drop_docs $core
+    drop_debug $core
+    drop_debug $convert
+    drop_la $core
+}
+
+# (The library's directory, for one that is there.)
+CORE_SMOKE() {
+    mkfs.btrfs -q --compress zstd --rootdir /sw/btrfs-progs-core/lib disk
+    btrfs check -p disk
+    btrfs restore -S disk .
+    test -s libbtrfsutil.so.1
+}
+
+CONVERT_SMOKE() {
+    mke2fs -q -t ext4 -b 4096 disk 300M
+    btrfs-convert disk
+}
+
+FSCK_SMOKE() {
+    true > disk
+    [[ $(fsck.btrfs disk) == *"If you wish to check"* ]]
+}
+
+SMOKE() {
+    mke2fs -q -t ext4 -b 4096 disk 300M
+    btrfs-convert disk
+    btrfs check -p disk
+    [[ $(fsck.btrfs disk) == *"If you wish to check"* ]]
 }
