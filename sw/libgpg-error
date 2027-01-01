@@ -17,11 +17,9 @@ NEEDS=(
 )
 
 PARTS=(config core lang)
-# (It runs env and expr, too.)
 CONFIG_NEEDS=(
     bash
     coreutils
-    coreutils-bignum
     grep
     libgpg-error-core
 )
@@ -80,4 +78,17 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
     drop_la $core
+}
+
+CORE_SMOKE() {
+    [[ $(gpg-error 11) == *GPG_ERR_BAD_PASSPHRASE* ]]
+}
+
+CONFIG_SMOKE() {
+    [[ $(gpgrt-config gpg-error --libs) == *-lgpg-error* ]]
+}
+
+SMOKE() {
+    [[ $(gpg-error 11) == *GPG_ERR_BAD_PASSPHRASE* ]]
+    [[ $(gpgrt-config gpg-error --modversion) == 1.61 ]]
 }
