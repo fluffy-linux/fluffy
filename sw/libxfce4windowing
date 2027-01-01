@@ -14,24 +14,23 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    at-spi2-core
     cairo
     gdk-pixbuf
     glib
     glibc
     gtk3
-    harfbuzz
     pango
     libdisplay-info
     libwnck
     libx11
     libxrandr
     wayland
-    zlib
 )
 
+# at-spi2-core, harfbuzz and zlib: GTK's headers and .pc files name them.
 BUILD_NEEDS=(
     "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
     coreutils
@@ -42,6 +41,7 @@ BUILD_NEEDS=(
     gettext
     gobject-introspection
     grep
+    harfbuzz
     libgcc
     libxfce4util
     linux-headers
@@ -51,6 +51,7 @@ BUILD_NEEDS=(
     sed
     wayland-protocols
     xorgproto
+    zlib
 )
 
 # Its translations but English, in the build-only part libxfce4windowing-lang, which
@@ -66,12 +67,14 @@ MAKE() {
     config_shell
     # Upstream's submodules, from their ARCHIVES entries.
     mv ../wlr-protocols ../xfce-wayland-protocols protocols/
+    # Each library links what it uses, not all that GTK's .pc files name.
     $CONFIG_SHELL ./configure \
         --prefix=/sw/libxfce4windowing \
         --disable-static \
         --disable-debug \
         --enable-introspection \
-        --enable-x11
+        --enable-x11 \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 

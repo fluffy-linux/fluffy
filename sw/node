@@ -9,25 +9,18 @@ VERSION=24.24.0
 # from git (user, 2026-12-13: Zig and Node as pinned binaries, "and we
 # make a note in our notes to do it from Source eventually"; NOTES).
 # Its program interpreter is /lib64/ld-linux-x86-64.so.2, which Fluffy
-# doesn't have: Fluffy's loader is glibc's, /sw/glibc/lib/<the same name>,
-# and the interpreter's path in the binary has no room for that longer
-# name.  So the binary is libexec/node, and bin/node a script that runs it
-# with the loader.  A known flaw of that: node's process.execPath is the
-# loader (it reads /proc/self/exe), so a program that starts node again by
-# execPath (a worker forked as a process, npm's scripts) fails; Unkernel's
-# build tools don't.  npm, npx and corepack (#!/usr/bin/env node scripts;
-# Fluffy has no /usr/bin/env) are not installed.  Of the headers for native
-# modules, those of Node-API and libuv are, whose functions stay the same
-# from version to version (sw/wasm-toolchain's machine is such a module);
-# V8's are not.
+# doesn't have: MAKE writes Fluffy's there, by glibc's short name for its
+# loader, which is no longer than the path it replaces.  npm, npx and
+# corepack (#!/usr/bin/env node scripts; Fluffy has no /usr/bin/env) are
+# not installed.  Of the headers for native modules, those of Node-API and
+# libuv are, whose functions stay the same from version to version
+# (sw/wasm-toolchain's machine is such a module); V8's are not.
 ARCHIVES=(
     e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 https://nodejs.org/dist/v$VERSION/node-v$VERSION-linux-x64.tar.xz
 )
-loader=ld-linux-x86-64.so.2
 
-# The binary links libstdc++, libgcc_s and glibc; bin/node is bash's.
+# The binary links libstdc++, libgcc_s and glibc.
 NEEDS=(
-    bash
     glibc
     libgcc
     libstdcpp
@@ -40,26 +33,27 @@ BUILD_NEEDS=(
     glibc
     libgcc
     libstdcpp
+    sed
 )
 
 source drop.common
 
+# The rest of the old path, the program header's 28 bytes, is zeros.
 MAKE() {
-    true
+    sed -i 's|/lib64/ld-linux-x86-64\.so\.2\x00|/sw/glibc/bin/ld.so\x00\x00\x00\x00\x00\x00\x00\x00\x00|' bin/node
 }
 
-# The binary runs with Fluffy's loader and libraries, and says its
-# version.
+# The binary runs by itself, with Fluffy's loader and libraries, says its
+# version, and starts itself again by its own path.
 CHECK() {
-    test "$(/sw/glibc/lib/$loader bin/node --version)" == "v$VERSION"
-    test "$(/sw/glibc/lib/$loader bin/node -e 'console.log(6 * 7)')" == 42
+    test "$(bin/node --version)" == "v$VERSION"
+    test "$(bin/node -p '6*7')" == 42
+    test "$(bin/node -p process.execPath)" == "$(realpath bin/node)"
+    test "$(bin/node -p 'child_process.execFileSync(process.execPath, ["-p", "6*7"]).toString().trim()')" == 42
 }
 
 INSTALL() {
-    install -vDm755 bin/node "$DESTDIR/sw/node/libexec/node"
-    mkdir -p "$DESTDIR/sw/node/bin"
-    printf '%s\n' '#!/sw/bash/bin/bash' "exec /sw/glibc/lib/$loader /sw/node/libexec/node \"\$@\"" > "$DESTDIR/sw/node/bin/node"
-    chmod 755 "$DESTDIR/sw/node/bin/node"
+    install -vDm755 bin/node "$DESTDIR/sw/node/bin/node"
     mkdir -p "$DESTDIR/sw/node/include/node"
     cp -Rv include/node/{js_native_api,js_native_api_types,node_api,node_api_types,uv}.h include/node/uv "$DESTDIR/sw/node/include/node/"
     install -vDm644 LICENSE "$DESTDIR/sw/node/share/licenses/node/LICENSE"

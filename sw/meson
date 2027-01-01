@@ -7,15 +7,37 @@ fi
 
 VERSION=1.12.0
 
+# Meson itself is meson-core, with what configuring, building, testing and
+# installing take.  meson is empty: meson-core, and the parts of Python that
+# a few of its features import when they are used.
+
 # Built straight from Fluffy's branch (our commits on upstream's 1.12.0
 # tag): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    ec9be745b4b3ce91c8cc9739fad4ba973dca313d https://github.com/fluffy-linux/meson.git#refs/heads/fluffy/$VERSION
+    8b3d9e4fde1d1d42bbc94f6c138a80f616ca3f15 https://github.com/fluffy-linux/meson.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# python-bz2, python-lzma, python-zstd: the archives that meson wrap unpacks,
+# and but for zstd those that meson dist makes.  python-expat: meson test, the
+# results of a test that uses GoogleTest, and the qt modules, which read .qrc
+# files.  python-ssl: meson wrap, which downloads over https.
 NEEDS=(
+    meson-core
+    python-bz2
+    python-expat
+    python-lzma
+    python-ssl
+    python-zstd
+)
+
+PARTS=(core)
+# bash: meson devenv's shell where $SHELL isn't set.  python-zlib: every
+# start of meson imports gzip.
+CORE_NEEDS=(
+    bash
     ninja
     python
+    python-zlib
 )
 
 if test -v CROSS
@@ -31,6 +53,8 @@ then
         ninja
         packaging
         python
+        python-pip
+        python-zlib
         setuptools
         wheel
     )
@@ -46,6 +70,7 @@ else
         ninja
         packaging
         python
+        python-default
         setuptools
         wheel
     )
@@ -77,9 +102,46 @@ fi
 
 INSTALL() {
     config_shell
-    pip_install /sw/meson meson
-    install -vDm644 data/shell-completions/bash/meson "$DESTDIR/sw/meson/share/bash-completion/completions/meson"
-    install -vDm644 data/shell-completions/zsh/_meson "$DESTDIR/sw/meson/share/zsh/site-functions/_meson"
-    drop_docs $DESTDIR/sw/meson
-    drop_debug $DESTDIR/sw/meson
+    DESTDIR=$CORE_DESTDIR pip_install /sw/meson-core meson
+    install -vDm644 data/shell-completions/bash/meson "$CORE_DESTDIR/sw/meson-core/share/bash-completion/completions/meson"
+    install -vDm644 data/shell-completions/zsh/_meson "$CORE_DESTDIR/sw/meson-core/share/zsh/site-functions/_meson"
+    drop_docs $CORE_DESTDIR/sw/meson-core
+    drop_debug $CORE_DESTDIR/sw/meson-core
+}
+
+# The project runs programs and builds none, as the package brings no compiler:
+# one test by its exit status, one that leaves GoogleTest's results, which
+# still passes without what reads them.  Then it says which module meson dist,
+# a wrap's archive and a download want.
+CORE_SMOKE() {
+    printf '%s\n' "project('p')" "bash = find_program('bash')" "test('status', bash, args: ['-c', 'true'])" \
+        "test('gtest', bash, args: ['-c', 'echo \"<testsuites/>\" > \"\${0#*xml:}\"'], protocol: 'gtest')" > meson.build
+    meson setup b
+    meson test -C b > said
+    [[ $(< said) == *"No module named expat"* ]]
+    refuses "No module named '_lzma'" meson dist -C b
+    python3 -c 'import os; os.makedirs("subprojects/packagefiles")'
+    printf '%s\n' '[wrap-file]' 'source_filename = foo.tar.xz' > subprojects/foo.wrap
+    echo > subprojects/packagefiles/foo.tar.xz
+    refuses "No module named '_lzma'" meson subprojects download
+    refuses 'SSL module not available' meson wrap install zlib
+}
+
+# The same with each module there.  (A download gets as far as the network.)
+SMOKE() {
+    printf '%s\n' "project('p')" "bash = find_program('bash')" \
+        "test('gtest', bash, args: ['-c', 'echo \"<testsuites/>\" > \"\${0#*xml:}\"'], protocol: 'gtest')" > meson.build
+    meson setup b
+    meson test -C b > said
+    [[ $(< said) != *expat* ]]
+    python3 -c '
+import os, shutil
+for x, kind in ("bz2", "bztar"), ("xz", "xztar"), ("zst", "zstdtar"):
+    os.makedirs(f"new/{x}")
+    shutil.copy("meson.build", f"new/{x}")
+    shutil.make_archive(f"subprojects/packagefiles/{x}", kind, "new", x)
+    print("[wrap-file]", f"source_filename = {x}.tar.{x}", sep="\n", file=open(f"subprojects/{x}.wrap", "w"))
+'
+    meson subprojects download
+    refuses 'name resolution' meson wrap install zlib
 }

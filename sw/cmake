@@ -1,6 +1,8 @@
 # CMake: one of Unkernel's build tools (LLVM's and binaryen's build
 # system), and sw/ccache's, the native build's compile cache, which a
-# cross build makes too (sw/swbuild NEEDS it).
+# cross build makes too (sw/swbuild NEEDS it).  cmake, ctest and cpack are
+# cmake-core, and ccmake, the one program that needs ncurses, is
+# cmake-ccmake; cmake itself is empty, and brings both.
 if test -v CROSS
 then
     source cross-build
@@ -12,22 +14,32 @@ VERSION=4.4.2
 
 # Built straight from Fluffy's branch (our commits on upstream's v4.4.2
 # tag: Beyond Linux From Scratch's lib64 edit and its test, and
-# wildcard PATH entries searched, as execvp searches them, and /sw/* as
-# the system's prefixes): swbuild
+# wildcard PATH entries searched, as execvp searches them, /sw/* as the
+# system's prefixes, and ccmake in a package of its own): swbuild
 # fetches the pinned commit with git.
 ARCHIVES=(
-    c6bc6084693eca4348d164dd0f95a849efd98f4c https://github.com/fluffy-linux/cmake.git#refs/heads/fluffy/v$VERSION
+    82384b681bb744b7b6f3dc27396132edb90b3884 https://github.com/fluffy-linux/cmake.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-NEEDS=(
+NEEDS=(cmake-core)
+PARTS=(core)
+CORE_NEEDS=(
     glibc
     libgcc
     libstdcpp
 )
-# (ccmake; the cross build has no ncurses, and makes none.)
+# (The cross build has no ncurses, and makes no ccmake.)
 if ! test -v CROSS
 then
-    NEEDS+=(ncurses)
+    NEEDS+=(cmake-ccmake)
+    PARTS+=(ccmake)
+    CCMAKE_NEEDS=(
+        cmake-core
+        glibc
+        libgcc
+        libstdcpp
+        ncurses
+    )
 fi
 
 # Cross, the final libstdcpp: libstdcpp-pass1, gcc-pass1's, has no
@@ -84,7 +96,7 @@ source drop.common
 # loudly).  bootstrap is a #!/bin/sh script: run by bash.
 MAKE() {
     config_shell
-    bash ./bootstrap --prefix=/sw/cmake --no-system-libs --parallel=$(nproc) -- -DCMAKE_USE_OPENSSL=OFF
+    bash ./bootstrap --prefix=/sw/cmake-core --no-system-libs --parallel=$(nproc) -- -DCMAKE_USE_OPENSSL=OFF
     make -j$(nproc)
 }
 
@@ -97,7 +109,35 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install DESTDIR=$DESTDIR
-    drop_docs $DESTDIR/sw/cmake
-    drop_debug $DESTDIR/sw/cmake
+    make install DESTDIR=$CORE_DESTDIR
+    if ! test -v CROSS
+    then
+        mkdir -p $CCMAKE_DESTDIR/sw/cmake-ccmake/bin
+        mv $CORE_DESTDIR/sw/cmake-core/bin/ccmake $CCMAKE_DESTDIR/sw/cmake-ccmake/bin
+        drop_debug $CCMAKE_DESTDIR/sw/cmake-ccmake
+    fi
+    drop_docs $CORE_DESTDIR/sw/cmake-core
+    drop_debug $CORE_DESTDIR/sw/cmake-core
+}
+
+# (The package brings no make, which only a build wants.)
+CORE_SMOKE() {
+    printf '%s\n' 'cmake_minimum_required(VERSION 4.0)' 'project(p NONE)' 'enable_testing()' \
+        'add_test(p ${CMAKE_COMMAND} -E true)' > CMakeLists.txt
+    cmake -B b -DCMAKE_MAKE_PROGRAM=none
+    ctest --test-dir b
+    [[ $(< b/Makefile) == *"No interactive CMake dialog available"* ]]
+}
+
+# It finds the core's modules.  (More of it wants a terminal.)
+CCMAKE_SMOKE() {
+    ccmake --help 2> said
+    [[ $(< said) != *CMAKE_ROOT* ]]
+}
+
+# cmake finds ccmake, for the target edit_cache.
+SMOKE() {
+    printf '%s\n' 'cmake_minimum_required(VERSION 4.0)' 'project(p NONE)' > CMakeLists.txt
+    cmake -B b -DCMAKE_MAKE_PROGRAM=none
+    [[ $(< b/CMakeCache.txt) == *CMAKE_EDIT_COMMAND:INTERNAL=/sw/cmake-ccmake/bin/ccmake* ]]
 }
