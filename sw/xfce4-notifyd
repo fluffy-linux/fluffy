@@ -6,55 +6,102 @@ VERSION=0.9.7
 # the xfce4-dev-tools it requires: they make the generated files, which
 # Fluffy's branch has, as a release tarball does.  Built straight from that
 # branch: swbuild fetches the pinned commit.
+#
+# The service that shows them is xfce4-notifyd-core; xfce4-notifyd itself is
+# empty: that, the window for its settings, and the button in Xfce's panel.
 ARCHIVES=(
     2b20d899fedc9dc5d0490f5a2632c7e30a6c6008 https://github.com/fluffy-linux/xfce4-notifyd.git#refs/heads/fluffy/xfce4-notifyd-$VERSION
 )
 
 NEEDS=(
+    # its icons and its text.
+    adwaita-icon-theme
+    dejavu-fonts
+    xfce4-notifyd-core
+    xfce4-notifyd-panel
+    xfce4-notifyd-settings
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# panel: the button in Xfce's panel for the last notifications.
+# settings: the window for how they look.
+PARTS=(core lang panel settings)
+
+CORE_NEEDS=(
     at-spi2-core
     cairo
-    dbus
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    harfbuzz
+    gtk3-core
     libcanberra
-    libnotify
     libx11
     libxfce4ui
     libxfce4util
-    pango
     sqlite
-    xfce4-panel
     xfconf
-    zlib
+)
+
+LANG_NEEDS=(glibc)
+
+PANEL_NEEDS=(
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3-core
+    libxfce4util
+    xfce4-panel-lib
+    xfconf
+)
+
+SETTINGS_NEEDS=(
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3-core
+    libnotify
+    libxfce4ui
+    libxfce4util
+    xfconf
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
+    cairo
     coreutils
     diffutils
     findutils
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     grep
+    gtk3-core
+    harfbuzz
+    libcanberra
     libgcc
+    libnotify
+    libx11
+    libxfce4ui
+    libxfce4util
     linux-headers
     make
+    pango
     pkgconf
     sed
+    sqlite
     wayland
+    xfce4-panel-lib
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part xfce4-notifyd-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -62,18 +109,38 @@ source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xfce4-notifyd \
+        --prefix=/sw/xfce4-notifyd-core \
         --disable-static \
-        --disable-systemd
+        --disable-systemd \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
+}
+
+# move_file FILE DIRECTORY: FILE, a path in this directory, to the same path in
+# DIRECTORY, and no empty directory left behind.
+move_file() {
+    mkdir -p $2/${1%/*}
+    mv $1 $2/$1
+    rmdir -p --ignore-fail-on-non-empty ${1%/*}
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/xfce4-notifyd/share/locale $LANG_DESTDIR/sw/xfce4-notifyd-lang/share/locale
-    drop_docs $DESTDIR/sw/xfce4-notifyd
-    drop_debug $DESTDIR/sw/xfce4-notifyd
-    drop_la $DESTDIR/sw/xfce4-notifyd
+    make install DESTDIR=$CORE_DESTDIR
+    cd $CORE_DESTDIR/sw/xfce4-notifyd-core
+    split_lang share/locale $LANG_DESTDIR/sw/xfce4-notifyd-lang/share/locale
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_la $PWD
+    local file
+    for file in lib/xfce4/panel share/xfce4/panel
+    do
+        move_file $file $PANEL_DESTDIR/sw/xfce4-notifyd-panel
+    done
+    for file in bin/xfce4-notifyd-config share/applications
+    do
+        move_file $file $SETTINGS_DESTDIR/sw/xfce4-notifyd-settings
+    done
 }
