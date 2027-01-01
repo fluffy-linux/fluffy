@@ -3,38 +3,50 @@ source fluffy-build
 VERSION=1.61
 
 # GnuPG's error codes and common code, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# The library is libgpg-error-core; libgpg-error-config is gpgrt-config, a
+# shell script, which tells a build the flags of this library and of the
+# others of GnuPG's (from their .pc files, so they need no such script).
 ARCHIVES=(
-    055f47ff11788c67a6f7f0081cb859db552e4b18 https://github.com/fluffy-linux/libgpg-error.git#refs/heads/fluffy/libgpg-error-$VERSION
+    ff97e81fbd1f9228407ec695159a5abfcd1d5ed9 https://github.com/fluffy-linux/libgpg-error.git#refs/heads/fluffy/libgpg-error-$VERSION-parts
 )
 
+# libgpg-error itself is empty.
 NEEDS=(
-    glibc
+    libgpg-error-config
+    libgpg-error-core
 )
+
+PARTS=(config core lang)
+# (It runs env and expr, too.)
+CONFIG_NEEDS=(
+    bash
+    coreutils
+    coreutils-bignum
+    grep
+    libgpg-error-core
+)
+CORE_NEEDS=(glibc)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
-    coreutils
+    coreutils-default
     diffutils
     findutils
     gawk
     gcc
-    gettext
-    grep
+    gettext-tools
+    glibc
+    grep-default
     libgcc
     linux-headers
     make
     pkgconf
     sed
 )
-
-# Its translations but English, in the build-only part libgpg-error-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -44,21 +56,28 @@ MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
         --disable-doc \
-        --prefix=/sw/libgpg-error \
-        INSTALLSHELLPATH=/sw/bash/bin/sh
+        --prefix=/sw/libgpg-error-core \
+        PKGCONFIGDIRS='/sw/*/lib/pkgconfig'
     make -j$(nproc) MAKEINFO=true
 }
 
 CHECK() {
     config_shell
     make -j$(nproc) check MAKEINFO=true
+    # The program says what a number means, and gpgrt-config finds another
+    # package's .pc file.
+    src/gpg-error 11 | grep GPG_ERR_BAD_PASSPHRASE
+    src/gpgrt-config libpkgconf --modversion
 }
 
 INSTALL() {
     config_shell
-    make install MAKEINFO=true
-    split_lang $DESTDIR/sw/libgpg-error/share/locale $LANG_DESTDIR/sw/libgpg-error-lang/share/locale
-    drop_docs $DESTDIR/sw/libgpg-error
-    drop_debug $DESTDIR/sw/libgpg-error
-    drop_la $DESTDIR/sw/libgpg-error
+    local core=$CORE_DESTDIR/sw/libgpg-error-core config=$CONFIG_DESTDIR/sw/libgpg-error-config
+    make install DESTDIR=$CORE_DESTDIR MAKEINFO=true
+    mkdir -p $config/bin
+    mv $core/bin/gpgrt-config $config/bin
+    split_lang $core/share/locale $LANG_DESTDIR/sw/libgpg-error-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
 }
