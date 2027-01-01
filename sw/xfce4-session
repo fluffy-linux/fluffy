@@ -3,21 +3,37 @@ source fluffy-build
 VERSION=4.20.4
 
 # Starts an Xfce session and saves it: startxfce4, as BLFS 13.1-systemd builds
-# it.  Built straight from Fluffy's branch (upstream's tag and the generated
-# files a release tarball has): swbuild fetches the pinned commit.
+# it: xfce4-session-core.  xfce4-session itself is empty: that, and a desktop
+# for it to start.  Built straight from Fluffy's branch (upstream's tag and the
+# generated files a release tarball has): swbuild fetches the pinned commit.
 ARCHIVES=(
-    3fb28335fcad9c58ee1cec01aa42b5468c8bd2d7 https://github.com/fluffy-linux/xfce4-session.git#refs/heads/fluffy/xfce4-session-$VERSION-parts
+    dcb116d778253d6a2071362784f3d49c31f9b390 https://github.com/fluffy-linux/xfce4-session.git#refs/heads/fluffy/xfce4-session-$VERSION-parts
 )
 
 NEEDS=(
     # its icons and its text.
     adwaita-icon-theme
+    dejavu-fonts
+    # tells which programs open which files.
+    desktop-file-utils
+    shared-mime-info
+    xfce4-session-core
+    # the background, the icons and the menu of the session it starts.
+    xfdesktop
+    # X resources, for programs that are not GTK's.
+    xrdb
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core lang)
+
+CORE_NEEDS=(
     at-spi2-core
     bash
     cairo
     coreutils
     dbus
-    dejavu-fonts
     gdk-pixbuf
     glib
     glibc
@@ -30,8 +46,9 @@ NEEDS=(
     libxfce4windowing
     pango
     xfconf
-    xrdb
 )
+
+LANG_NEEDS=(glibc)
 
 BUILD_NEEDS=(
     at-spi2-core
@@ -70,11 +87,6 @@ BUILD_NEEDS=(
     xorgproto
 )
 
-# Its translations but English, in the build-only part xfce4-session-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -83,20 +95,30 @@ MAKE() {
     config_shell
     # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xfce4-session \
+        --prefix=/sw/xfce4-session-core \
         --disable-static \
         --disable-legacy-sm \
-        --with-wayland-session-prefix=/sw/xfce4-session \
-        --with-xsession-prefix=/sw/xfce4-session \
+        --with-wayland-session-prefix=/sw/xfce4-session-core \
+        --with-xsession-prefix=/sw/xfce4-session-core \
         CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
+CORE_SMOKE() {
+    refuses 'annot open display' xfce4-session
+}
+SMOKE() {
+    refuses 'annot open display' xfce4-session
+    refuses 'annot open display' xfdesktop
+    refuses "an't open display" xrdb -query
+}
+
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/xfce4-session/share/locale $LANG_DESTDIR/sw/xfce4-session-lang/share/locale
-    drop_docs $DESTDIR/sw/xfce4-session
-    drop_debug $DESTDIR/sw/xfce4-session
-    drop_la $DESTDIR/sw/xfce4-session
+    make install DESTDIR=$CORE_DESTDIR
+    cd $CORE_DESTDIR/sw/xfce4-session-core
+    split_lang share/locale $LANG_DESTDIR/sw/xfce4-session-lang/share/locale
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_la $PWD
 }
