@@ -3,29 +3,42 @@ source fluffy-build
 VERSION=3.24.52
 
 # GTK 3, the toolkit Xfce's windows are made with, as BLFS 13.1-systemd builds
-# it.  From Fluffy's branch: upstream's tag and our changes, which find every
-# package's modules, and give /etc, the administrator's, the last word.
+# it.  The library is gtk3-core; gtk3 itself is empty: the library, and what
+# BLFS gives its windows to look as they should.  From Fluffy's branch:
+# upstream's tag and our changes, which find every package's modules, and give
+# /etc, the administrator's, the last word.
 ARCHIVES=(
-    18cde1a41d4a6fd329653eab5e8c1ae5c4b6f35e https://github.com/fluffy-linux/gtk.git#refs/heads/fluffy/$VERSION-wasm64
+    071b8e8628815407466c59b5ca0afb896cf7b980 https://github.com/fluffy-linux/gtk.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
+    # its icons: GTK has only a few of its own.
     adwaita-icon-theme
-    at-spi2-core
-    cairo
     # its text: GTK draws none without a font.
     dejavu-fonts
+    # the desktop's settings, which it reads under Wayland.
+    gsettings-desktop-schemas
+    gtk3-core
+    gtk3-update-icon-cache
+)
+
+# lang: its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+#
+# update-icon-cache: gtk-update-icon-cache, with which the icon themes are
+# built.
+PARTS=(core lang update-icon-cache)
+
+CORE_NEEDS=(
+    at-spi2-core
+    cairo
     fontconfig
-    freetype
     fribidi
     gdk-pixbuf
     glib
     glibc
-    gsettings-desktop-schemas
-    gtk3-update-icon-cache
     harfbuzz
     hicolor-icon-theme
-    iso-codes
     libepoxy
     libx11
     libxcomposite
@@ -34,29 +47,23 @@ NEEDS=(
     libxext
     libxfixes
     libxi
-    libxinerama
     libxkbcommon
     libxrandr
     pango
+    # the file types by which its file chooser filters.
     shared-mime-info
     wayland
-    zlib
 )
 
-# Its translations but English, in the build-only part gtk3-lang, which
-# sw/lang sorts by language into its packs.
-#
-# gtk-update-icon-cache, in the part gtk3-update-icon-cache: the icon theme
-# that GTK NEEDS is built with it.
-PARTS=(lang update-icon-cache)
 LANG_NEEDS=(glibc)
+
 UPDATE_ICON_CACHE_NEEDS=(
     gdk-pixbuf
     glib
     glibc
 )
 
-# All it NEEDS but the icon theme and the font.
+# (No icon theme, no font and no settings: CHECK is of a GTK without.)
 BUILD_NEEDS=(
     at-spi2-core
     bash
@@ -74,10 +81,8 @@ BUILD_NEEDS=(
     glibc
     gobject-introspection
     grep
-    gsettings-desktop-schemas
     harfbuzz
     hicolor-icon-theme
-    iso-codes
     libepoxy
     libgcc
     libx11
@@ -87,7 +92,6 @@ BUILD_NEEDS=(
     libxext
     libxfixes
     libxi
-    libxinerama
     libxkbcommon
     libxrandr
     linux-headers
@@ -102,7 +106,6 @@ BUILD_NEEDS=(
     wayland
     wayland-protocols
     xorgproto
-    zlib
 )
 
 source config_shell.common
@@ -120,7 +123,7 @@ MAKE() {
     CPPFLAGS='-DGTK_MODULE_DIRS="\"/sw/*/lib/gtk-3.0\""
               -DMULTIPRESS_CONF_FILES="\"/sw/*/etc/gtk-3.0/im-multipress.conf:/etc/gtk-3.0/im-multipress.conf\""' \
     meson setup build \
-        --prefix=/sw/gtk3 \
+        --prefix=/sw/gtk3-core \
         --sysconfdir=/etc \
         --buildtype=release \
         --wrap-mode=nofallback \
@@ -132,16 +135,63 @@ MAKE() {
     ninja -C build
 }
 
+# A window without an icon theme, a font or a screen: GTK's server for web
+# browsers shows it.
+CHECK() {
+    config_shell
+    cat > check-core.c << "END"
+#include <gtk/gtk.h>
+
+int
+main (int argc, char **argv)
+{
+  GtkWidget *window, *button;
+  GtkIconTheme *icons;
+
+  gtk_init (&argc, &argv);
+
+  /* It has a few icons of its own, in the library. */
+  icons = gtk_icon_theme_get_default ();
+  g_assert_true (gtk_icon_theme_has_icon (icons, "window-close-symbolic"));
+  g_assert_false (gtk_icon_theme_has_icon (icons, "utilities-terminal"));
+
+  window = gtk_offscreen_window_new ();
+  button = gtk_button_new_with_label ("Hello");
+  gtk_container_add (GTK_CONTAINER (window), button);
+  gtk_widget_show_all (window);
+  while (gtk_events_pending ())
+    gtk_main_iteration ();
+  g_assert_cmpint (gtk_widget_get_allocated_width (button), >, 10);
+  g_assert_nonnull (gtk_offscreen_window_get_pixbuf (GTK_OFFSCREEN_WINDOW (window)));
+
+  g_print ("a window of %d x %d\n", gtk_widget_get_allocated_width (button),
+           gtk_widget_get_allocated_height (button));
+  return 0;
+}
+END
+    (
+        export XDG_RUNTIME_DIR=$PWD/check-run
+        mkdir -m 700 $XDG_RUNTIME_DIR
+        gcc check-core.c -o check-core -I. -Ibuild \
+            $(pkgconf --cflags --libs gio-2.0 pangocairo gdk-pixbuf-2.0 atk) \
+            -Lbuild/gtk -Lbuild/gdk -lgtk-3 -lgdk-3 -Wl,-rpath,$PWD/build/gtk:$PWD/build/gdk
+        exec {server}< <(exec ./build/gdk/broadway/broadwayd :5)
+        trap "kill $!" EXIT
+        read -r -u $server # "Listening on ..."
+        GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 ./check-core
+    )
+}
+
 INSTALL() {
     config_shell
-    ninja -C build install
+    DESTDIR=$CORE_DESTDIR ninja -C build install
     # A package's settings are compiled in its own share: GLib reads every
     # package's.
-    glib-compile-schemas $DESTDIR/sw/gtk3/share/glib-2.0/schemas
+    glib-compile-schemas $CORE_DESTDIR/sw/gtk3-core/share/glib-2.0/schemas
     install -d $UPDATE_ICON_CACHE_DESTDIR/sw/gtk3-update-icon-cache/bin
-    mv $DESTDIR/sw/gtk3/bin/gtk-update-icon-cache $UPDATE_ICON_CACHE_DESTDIR/sw/gtk3-update-icon-cache/bin
-    split_lang $DESTDIR/sw/gtk3/share/locale $LANG_DESTDIR/sw/gtk3-lang/share/locale
-    drop_docs $DESTDIR/sw/gtk3
-    drop_debug $DESTDIR/sw/gtk3
+    mv $CORE_DESTDIR/sw/gtk3-core/bin/gtk-update-icon-cache $UPDATE_ICON_CACHE_DESTDIR/sw/gtk3-update-icon-cache/bin
+    split_lang $CORE_DESTDIR/sw/gtk3-core/share/locale $LANG_DESTDIR/sw/gtk3-lang/share/locale
+    drop_docs $CORE_DESTDIR/sw/gtk3-core
+    drop_debug $CORE_DESTDIR/sw/gtk3-core
     drop_debug $UPDATE_ICON_CACHE_DESTDIR/sw/gtk3-update-icon-cache
 }
