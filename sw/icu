@@ -111,7 +111,7 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    local core=$CORE_DESTDIR/sw/icu-core tools=$TOOLS_DESTDIR/sw/icu-tools
+    local core=$CORE_DESTDIR/sw/icu-core tools=$TOOLS_DESTDIR/sw/icu-tools data=/sw/icu-core/share/icu/$VERSION
     cd icu4c/source
     make install DESTDIR=$CORE_DESTDIR
     mkdir -p $core/bin $tools/{lib,share/icu/$VERSION}
@@ -120,8 +120,9 @@ INSTALL() {
     mv $tools/bin/uconv $core/bin
     mv $core/lib/{icu,libicutest.so*,libicutu.so*} $tools/lib
     mv $core/share/icu/$VERSION/{LICENSE,config,install-sh,mkinstalldirs} $tools/share/icu/$VERSION
-    # (Where those are now.)
+    # (Where those are now; the data itself is the library's.)
     sed -i \
+        -e "/^ICUDATA_DIR/s|\$[({]pkgdatadir[)}]|$data|" \
         -e '/^pkglibdir/s|\$[({]libdir[)}]|/sw/icu-tools/lib|' \
         -e '/^pkgdatadir/s|\$[({]datadir[)}]|/sw/icu-tools/share|' \
         $tools/bin/icu-config $tools/lib/icu/$VERSION/Makefile.inc $core/lib/pkgconfig/icu-*.pc
@@ -131,7 +132,7 @@ INSTALL() {
         chmod -R a-x+X $core/share/icu/$VERSION/icudt*
         # The library is built without an error if it doesn't know where they
         # will be.
-        grep -q /sw/icu-core/share/icu/$VERSION $core/lib/libicuuc.so
+        grep -q $data $core/lib/libicuuc.so
     fi
     # The data are installed, a library or files, and can be read.
     test "$(LD_LIBRARY_PATH=$core/lib ICU_DATA=$core/share/icu/$VERSION \
@@ -139,4 +140,22 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
     drop_debug $tools
+}
+
+CORE_SMOKE() {
+    [[ $(uconv -x Any-Latin <<< Москва) == Moskva ]]
+}
+
+TOOLS_SMOKE() {
+    echo 'root { a { "b" } }' > in.txt
+    genrb in.txt
+    test -s root.res
+    # (The data's directory is the library's.)
+    [[ $(icu-config --icudatadir) == /sw/icu-core/share/icu/* ]]
+    [[ $(icu-config --ldflags) == *-L/sw/icu-core/lib* ]]
+}
+
+SMOKE() {
+    [[ $(uconv -x Any-Latin <<< Москва) == Moskva ]]
+    [[ $(icu-config --icudatadir) == /sw/icu-core/share/icu/* ]]
 }
