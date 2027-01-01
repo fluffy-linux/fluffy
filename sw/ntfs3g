@@ -6,11 +6,13 @@ VERSION=2026.7.7
 # 13.1-systemd builds it.  (Of the name ntfs-3g a package's file name would
 # have "3g" for the version.)
 ARCHIVES=(
-    13a1f9a9c5be3df88c004c873f090edfb70128f7 https://github.com/fluffy-linux/ntfs-3g.git#refs/heads/fluffy/$VERSION-parts
+    943dc8fc0f57d01419cd50bf86378857fffb17b4 https://github.com/fluffy-linux/ntfs-3g.git#refs/heads/fluffy/$VERSION-parts
 )
 
+# (kmod: with FUSE as a module of the kernel, the drivers load it.)
 NEEDS=(
     glibc
+    kmod
 )
 
 BUILD_NEEDS=(
@@ -62,6 +64,8 @@ INSTALL() {
     # The mount helpers, which go to /sbin whatever configure is told.
     mv $DESTDIR/sbin/* $DESTDIR/sw/ntfs3g/bin
     rmdir $DESTDIR/sbin
+    # What mount -t ntfs runs.
+    ln -s ntfs-3g $DESTDIR/sw/ntfs3g/bin/mount.ntfs
     drop_docs $DESTDIR/sw/ntfs3g
     drop_debug $DESTDIR/sw/ntfs3g
     drop_la $DESTDIR/sw/ntfs3g
