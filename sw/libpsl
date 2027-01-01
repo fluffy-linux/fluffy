@@ -2,28 +2,45 @@ source fluffy-build
 
 VERSION=0.23.3
 
-# Which domain names anybody may register under.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Which domain names anybody may register under, as BLFS 13.1-systemd builds
+# it.  The library, with its list built in, and the program psl are
+# libpsl-core.
 ARCHIVES=(
-    ec4d52b9872251d3b0a4cdfb869ced06907a7f6a https://github.com/fluffy-linux/libpsl.git#refs/heads/fluffy/$VERSION
+    09e674682e6415fc089e61abe7573b57c6bf6cc7 https://github.com/fluffy-linux/libpsl.git#refs/heads/fluffy/$VERSION-parts
+    e1b8015c3b2f0f4f8c18659c2480fc1a22c07b20 https://github.com/fluffy-linux/list.git list
 )
 
 NEEDS=(
+    libpsl-core
+    libpsl-dafsa
+    libpsl-idn
+)
+
+# dafsa: psl-make-dafsa, which makes the library's form of a list.
+# idn: the module for names that aren't ASCII, which libpsl opens.
+PARTS=(core dafsa idn)
+
+CORE_NEEDS=(glibc)
+
+DAFSA_NEEDS=(python)
+
+IDN_NEEDS=(
     glibc
     libidn2
     libunistring
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
     gcc
+    glibc
     grep
     libgcc
+    libidn2
+    libunistring
     linux-headers
     meson
     ninja
@@ -37,8 +54,11 @@ source drop.common
 
 MAKE() {
     config_shell
+    # list, upstream's submodule, from its ARCHIVES entry.
+    rmdir list
+    mv ../list list
     meson setup build \
-        --prefix=/sw/libpsl \
+        --prefix=/sw/libpsl-core \
         --buildtype=release
     ninja -C build
 }
@@ -50,7 +70,33 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/libpsl
-    drop_debug $DESTDIR/sw/libpsl
+    local core=$CORE_DESTDIR/sw/libpsl-core dafsa=$DAFSA_DESTDIR/sw/libpsl-dafsa idn=$IDN_DESTDIR/sw/libpsl-idn
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $dafsa/bin $idn/lib
+    mv $core/bin/psl-make-dafsa $dafsa/bin
+    mv $core/lib/libpsl-idn.so $idn/lib
+    drop_docs $core
+    drop_debug $core
+    drop_debug $idn
+}
+
+# The list built in has the suffixes in punycode too.
+CORE_SMOKE() {
+    [[ $(psl --print-reg-domain www.example.co.uk) == *": example.co.uk" ]]
+    [[ $(psl <<< www.Örtchen.de 2>&1) == *"Failed to convert to lowercase"* ]]
+}
+
+DAFSA_SMOKE() {
+    printf 'de\nco.uk\n' > list
+    psl-make-dafsa --output-format=binary list list.dafsa
+    read -r magic < list.dafsa
+    [[ $magic == .DAFSA@PSL_* ]]
+}
+
+IDN_SMOKE() {
+    loads /sw/libpsl-idn/lib/libpsl-idn.so
+}
+
+SMOKE() {
+    [[ $(psl --print-reg-domain <<< www.Örtchen.de) == *": örtchen.de" ]]
 }
