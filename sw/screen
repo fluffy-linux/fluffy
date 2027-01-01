@@ -6,7 +6,7 @@ VERSION=5.0.2
 # is empty: what BLFS 13.1-systemd has by default, with libxcrypt, which
 # screen opens to check a password (auth on).
 ARCHIVES=(
-    874d7b6acf2ce679461aabdc990eda0277c2d357 https://github.com/fluffy-linux/screen.git#refs/heads/fluffy/v.$VERSION-parts
+    1c7632332c3d21a7e854da33bef4534afc752bfb https://github.com/fluffy-linux/screen.git#refs/heads/fluffy/v.$VERSION-parts
 )
 
 NEEDS=(
@@ -52,7 +52,7 @@ MAKE() {
         --prefix=/sw/screen-core \
         --disable-pam \
         --with-pty-group=5 \
-        --with-system_screenrc=/etc/screenrc \
+        '--with-system_screenrc=/sw/*/etc/screenrc:/etc/screenrc' \
         LDFLAGS=-Wl,--as-needed
     make -j$(nproc) SHELL=$CONFIG_SHELL
 }
@@ -68,6 +68,8 @@ INSTALL() {
     local core=$CORE_DESTDIR/sw/screen-core
     cd src
     make install SHELL=$CONFIG_SHELL DESTDIR=$CORE_DESTDIR
+    mkdir $core/etc
+    install -m 644 etc/etcscreenrc $core/etc/screenrc
     drop_docs $core
     drop_debug $core
     # Setuid root, as make install makes it where it is root: for a session
