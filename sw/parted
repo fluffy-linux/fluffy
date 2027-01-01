@@ -3,68 +3,126 @@ source fluffy-build
 VERSION=3.7
 
 # Disks partitioned, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    d21e900c458f8cddeaf909b32e23cb9af5e47ac4 https://github.com/fluffy-linux/parted.git#refs/heads/fluffy/v$VERSION
+    dbff0c666097feb7febd9d9084c60a8bf3fc550a https://github.com/fluffy-linux/parted.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# parted itself is empty: the core and the two libraries that it opens.
+#   core      libparted, parted and partprobe
+#   dm        partitions on the device mapper's devices: libdevmapper
+#   readline  the command line edited, and its history
 NEEDS=(
+    parted-core
+    parted-dm
+    parted-readline
+)
+
+PARTS=(core dm readline)
+
+CORE_NEEDS=(
     glibc
-    lvm2
-    ncurses
+    util-linux-core
+)
+
+DM_NEEDS=(
+    glibc
+    lvm2-core
+    parted-core
+)
+
+READLINE_NEEDS=(
+    glibc
+    ncurses-core
+    parted-core
     readline
-    util-linux
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
+    dosfstools
+    e2fsprogs-core
     findutils
     gawk
     gcc
     gettext
+    glibc
     gperf
     grep
     libgcc
     linux-headers
+    lvm2-core
     make
+    ncurses
+    perl
     pkgconf
     python
+    readline
     sed
     texinfo
+    util-linux-core
 )
-
-# Its translations but English, in the build-only part parted-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
-source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all that libparted does too.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/parted \
-        --disable-static
+        --prefix=/sw/parted-core \
+        --sbindir=/sw/parted-core/bin \
+        --disable-static \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
+# (mke2fs and mkfs.vfat are for the tests, half of which want root.)
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    # Where parted finds the libraries that it opens.
+    LD_LIBRARY_PATH=$PWD/parted/.libs:$PWD/libparted/.libs make -j$(nproc) check
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/parted/share/locale $LANG_DESTDIR/sw/parted-lang/share/locale
-    drop_docs $DESTDIR/sw/parted
-    drop_debug $DESTDIR/sw/parted
-    drop_la $DESTDIR/sw/parted
+    local core=$CORE_DESTDIR/sw/parted-core part
+    make install DESTDIR=$CORE_DESTDIR
+    for part in dm readline
+    do
+        local dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/parted-$part
+        mkdir -p $dir/lib
+        mv $core/lib/libparted-$part.so $dir/lib
+        drop_debug $dir
+    done
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+# A disk of 4 MB in a file.
+CORE_SMOKE() {
+    printf '%4194304s' '' > disk
+    parted -s disk mklabel gpt mkpart data 1MiB 3MiB
+    [[ $(parted disk <<< print) == *data* ]]
+}
+
+DM_SMOKE() {
+    loads /sw/parted-dm/lib/libparted-dm.so
+}
+
+READLINE_SMOKE() {
+    printf '%4194304s' '' > disk
+    parted -s disk mklabel gpt mkpart data 1MiB 3MiB
+    [[ $(parted disk <<< print) == *data* ]]
+    loads /sw/parted-readline/lib/libparted-readline.so
+}
+
+SMOKE() {
+    printf '%4194304s' '' > disk
+    parted -s disk mklabel gpt mkpart data 1MiB 3MiB
+    [[ $(parted disk <<< print) == *data* ]]
 }
