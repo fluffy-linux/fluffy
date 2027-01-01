@@ -3,25 +3,38 @@ source fluffy-build
 VERSION=3.5.0
 
 # Copies only what differs, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    48a9604793e1adbbb3bd719f6c5b6ea28fcb1bba https://github.com/fluffy-linux/rsync.git#refs/heads/fluffy/v$VERSION
+    da18be67e7013317f5c6e3e78d0f1dd5b7b55f80 https://github.com/fluffy-linux/rsync.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# rsync itself is empty: rsync-core, the libraries that it opens when a
+# transfer needs them (-A, -z, faster checksums), bash for a daemon's
+# commands, and rsync-ssl, a script (ssl).
 NEEDS=(
     acl
-    attr
-    glibc
+    bash
     lz4
-    openssl
-    popt
+    openssl-core
+    rsync-core
+    rsync-ssl
     zlib
-    zstd
+    zstd-core
+)
+
+PARTS=(core ssl)
+CORE_NEEDS=(
+    glibc
+    popt
+)
+SSL_NEEDS=(
+    bash
+    openssl-core
+    rsync-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    acl
+    attr
     bash
     binutils
     coreutils
@@ -29,12 +42,18 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
+    lz4
     make
-    pkgconf
+    openssl-core
+    popt
+    python
     sed
+    zlib
+    zstd-core
 )
 
 source config_shell.common
@@ -43,7 +62,7 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/rsync \
+        --prefix=/sw/rsync-core \
         --disable-md2man \
         --disable-xxhash \
         --without-included-zlib
@@ -57,8 +76,33 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/rsync
-    drop_debug $DESTDIR/sw/rsync
-    drop_la $DESTDIR/sw/rsync
+    local core=$CORE_DESTDIR/sw/rsync-core ssl=$SSL_DESTDIR/sw/rsync-ssl
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $ssl/bin
+    mv $core/bin/rsync-ssl $ssl/bin
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    echo hello > file
+    rsync -a file copy
+    [[ $(< copy) == hello ]]
+    refuses "libz.so.1: cannot open shared object file" rsync -az file copy2
+}
+
+# (A server of TLS would need more than the script: that it finds openssl.)
+SSL_SMOKE() {
+    refuses "Connection refused" rsync-ssl --type=openssl rsync://127.0.0.1/
+}
+
+SMOKE() {
+    local compression
+    echo hello > file
+    for compression in zlib zstd lz4
+    do
+        rsync -aA --compress-choice=$compression --checksum-choice=sha1 file $compression
+        [[ $(< $compression) == hello ]]
+    done
+    refuses "Connection refused" rsync-ssl --type=openssl rsync://127.0.0.1/
 }
