@@ -2,45 +2,64 @@ source fluffy-build
 
 VERSION=2.9.3
 
-# A web browser for the terminal, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A web browser for the terminal.  lynx itself is empty: what BLFS
+# 13.1-systemd has by default, with the libraries that lynx-core opens to
+# decompress a page.  (brotli, which BLFS doesn't name, is opened too where it
+# is installed.)
 ARCHIVES=(
-    bf39a4f6c05ed874b63fdde5efd9b8369818feb5 https://github.com/fluffy-linux/lynx-snapshots.git#refs/heads/fluffy/v2-9-3
+    815599c92f975d4ba9b8b4c05c9986c2102f0491 https://github.com/fluffy-linux/lynx-snapshots.git#refs/heads/fluffy/v2-9-3-parts
 )
 
 NEEDS=(
-    brotli
-    bzip2
-    glibc
-    ncurses
-    openssl
-    zlib
-    zstd
-)
-
-BUILD_NEEDS=(
-    "${NEEDS[@]}"
-    bash
-    binutils
-    coreutils
-    diffutils
-    findutils
-    gawk
-    gcc
-    gettext
-    grep
-    libgcc
-    linux-headers
-    make
-    pkgconf
-    sed
+    bzip2-core
+    lynx-core
+    lynx-shell
+    zstd-core
 )
 
 # Its translations but English, in the build-only part lynx-lang, which
 # sw/lang sorts by language into its packs.
-PARTS=(lang)
+PARTS=(core lang shell)
+
+CORE_NEEDS=(
+    glibc
+    ncurses-core
+    openssl-core
+    zlib
+)
+
 LANG_NEEDS=(glibc)
+
+# The library that the core opens to run a command.
+SHELL_NEEDS=(
+    bash
+    glibc
+    lynx-core
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    brotli
+    bzip2-core
+    coreutils
+    diffutils
+    gawk
+    gcc
+    gettext
+    glibc
+    grep
+    libgcc
+    linux-headers
+    make
+    ncurses-core
+    openssl-core
+    pkgconf
+    sed
+    tar
+    zlib
+    zstd-core
+)
 
 source config_shell.common
 source drop.common
@@ -48,29 +67,54 @@ source lang.common
 
 MAKE() {
     config_shell
+    # The programs it runs are found by PATH, whatever this build has of
+    # them.
+    ac_cv_path_BROTLI=brotli ac_cv_path_BZIP2=bzip2 ac_cv_path_GZIP=gzip \
+    ac_cv_path_RLOGIN=rlogin ac_cv_path_TELNET=telnet \
+    ac_cv_path_UNCOMPRESS=gunzip ac_cv_path_UNZIP=unzip \
+    ac_cv_path_ZIP=zip ac_cv_path_ZSTD=zstd \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/lynx \
+        --prefix=/sw/lynx-core \
+        --disable-full-paths \
         --with-zlib \
         --with-bzlib \
-        --with-ssl=/sw/openssl \
+        --with-ssl=/sw/openssl-core \
         --with-screen=ncursesw \
         --enable-ipv6 \
         --enable-locale-charset \
         --enable-nls \
-        --datadir=/sw/lynx/share/doc/lynx
+        LDFLAGS=-Wl,--as-needed
     make -j$(nproc) SHELL=$CONFIG_SHELL
 }
 
-CHECK() {
-    config_shell
-    make -j$(nproc) check
-}
+# (It has no tests.)
 
 INSTALL() {
     config_shell
-    make install SHELL=$CONFIG_SHELL DESTDIR=$DESTDIR
-    split_lang $DESTDIR/sw/lynx/share/locale $LANG_DESTDIR/sw/lynx-lang/share/locale
-    drop_docs $DESTDIR/sw/lynx
-    drop_debug $DESTDIR/sw/lynx
-    drop_la $DESTDIR/sw/lynx
+    local core=$CORE_DESTDIR/sw/lynx-core shell=$SHELL_DESTDIR/sw/lynx-shell
+    make install SHELL=$CONFIG_SHELL DESTDIR=$CORE_DESTDIR
+    split_lang $core/share/locale $LANG_DESTDIR/sw/lynx-lang/share/locale
+    mkdir $shell/lib
+    mv $core/bin/liblynx-shell.so $shell/lib
+    # The administrator's settings come after the package's.
+    echo 'INCLUDE:/etc/lynx/lynx.cfg' >> $core/etc/lynx.cfg
+    drop_docs $core
+    drop_debug $core
+    drop_debug $shell
+}
+
+CORE_SMOKE() {
+    printf '<p>one' > a.html
+    [[ $(lynx -dump a.html) == *one* ]]
+    printf '\x28\xb5\x2f\xfd\x00\x58\x31\x00\x00<p>one' > a.html.zst
+    [[ $(lynx -dump a.html.zst 2>&1) == *libzstd.so.1* ]]
+}
+
+SHELL_SMOKE() {
+    loads /sw/lynx-shell/lib/liblynx-shell.so
+}
+
+SMOKE() {
+    printf '\x28\xb5\x2f\xfd\x00\x58\x31\x00\x00<p>one' > a.html.zst
+    [[ $(lynx -dump a.html.zst) == *one* ]]
 }
