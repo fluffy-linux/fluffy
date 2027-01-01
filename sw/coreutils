@@ -17,17 +17,41 @@ VERSION=9.11
 # own, where TP's no longer give them), merged as the release's make
 # dist did.
 ARCHIVES=(
-    37530e5dda1c9077e8fb9e7e4ce002d3d2f5063d https://github.com/fluffy-linux/coreutils.git#refs/heads/fluffy/v$VERSION
+    a6351eb9808e1258061c9b2c0b24e45fa82d88a0 https://github.com/fluffy-linux/coreutils.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# The programs that alone want a library are parts:
+#   bignum    those that calculate with numbers of any size, by GMP
+#   checksum  those that hash by OpenSSL (b2sum and sum do it themselves)
+# coreutils-default, empty, is all of them, and what two programs of
+# coreutils want for one option each: sort -R opens libcrypto, and split
+# --filter runs a shell if SHELL names none.
 NEEDS=(
     acl
     attr
     glibc
-    gmp
     libcap
+)
+
+PARTS=(bignum checksum default lang)
+BIGNUM_NEEDS=(
+    glibc
+    gmp
+)
+CHECKSUM_NEEDS=(
+    glibc
     openssl
 )
+DEFAULT_NEEDS=(
+    bash
+    coreutils
+    coreutils-bignum
+    coreutils-checksum
+    openssl
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -43,7 +67,7 @@ then
         findutils-pass1
         gawk-pass1
         gcc
-        gettext
+        gettext-tools
         glibc
         gmp
         gperf
@@ -71,12 +95,12 @@ else
         binutils
         bison
         bzip2
-        coreutils
+        coreutils-default
         diffutils
         findutils
         gawk
         gcc
-        gettext
+        gettext-tools
         glibc
         gmp
         gperf
@@ -98,16 +122,14 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part coreutils-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 # The build makes with bison and gperf what the release tarball ships
 # made (gnulib's parse-datetime, lookup tables).
 source config_shell.common
 source drop.common
 source lang.common
+
+BIGNUM=(basenc expr factor)
+CHECKSUM=(cksum md5sum sha1sum sha224sum sha256sum sha384sum sha512sum)
 
 MAKE() {
     config_shell
@@ -118,8 +140,36 @@ MAKE() {
     make -j$(nproc)
 }
 
+# Of coreutils' own programs none links a part's library, and sort without
+# libcrypto (one that can't be opened, before the real one) sorts, and says
+# what sort -R lacks.
+check_core() {
+    local program part parts=" ${BIGNUM[*]} ${CHECKSUM[*]} " dir=$PWD/check-core
+    for program in $(make -s -f Makefile -f - programs <<< 'programs:; @echo $(bin_PROGRAMS)')
+    do
+        part=${program#src/}
+        if test "${parts/ $part /}" == "$parts" &&
+            readelf -d $program | grep -E 'NEEDED.*lib(gmp|crypto)'
+        then
+            echo "$program is in no part"
+            exit 1
+        fi
+    done
+
+    mkdir $dir
+    : > $dir/$(sed -n 's/^#define LIBCRYPTO_SONAME "\(.*\)"/\1/p' lib/config.h)
+    test "$(printf 'b\na\n' | LD_LIBRARY_PATH=$dir src/sort)" == $'a\nb'
+    if LD_LIBRARY_PATH=$dir src/sort -R /dev/null 2> $dir/err
+    then
+        echo "sort -R worked without libcrypto"
+        exit 1
+    fi
+    grep "libcrypto" $dir/err
+}
+
 CHECK() {
     config_shell
+    check_core
     make -j$(nproc) RUN_EXPENSIVE_TESTS=yes check < /dev/null
 }
 if test "$HOSTTYPE" = wasm64
@@ -134,4 +184,7 @@ INSTALL() {
     drop_docs $DESTDIR/sw/coreutils
     drop_debug $DESTDIR/sw/coreutils
     drop_la $DESTDIR/sw/coreutils
+    mkdir $BIGNUM_DESTDIR/sw/coreutils-bignum/bin $CHECKSUM_DESTDIR/sw/coreutils-checksum/bin
+    mv ${BIGNUM[@]/#/$DESTDIR/sw/coreutils/bin/} $BIGNUM_DESTDIR/sw/coreutils-bignum/bin
+    mv ${CHECKSUM[@]/#/$DESTDIR/sw/coreutils/bin/} $CHECKSUM_DESTDIR/sw/coreutils-checksum/bin
 }
