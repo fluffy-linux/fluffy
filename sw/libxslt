@@ -8,15 +8,28 @@ VERSION=1.1.45
 # the release tarball was made with (2.71, 1.16.5, 2.4.7), from their
 # Fluffy branches): swbuild fetches GitHub's tarball of the pinned
 # commit.  It matches the release tarball, docs included.  As BLFS
-# 13.1-systemd builds it.
+# 13.1-systemd builds it.  libxslt itself is empty: the libraries and
+# xsltproc, and the script xslt-config, which alone wants a shell.
 ARCHIVES=(
     3c534730c233242cb57a14127a324b5d17e8cb44 https://github.com/fluffy-linux/libxslt.git#refs/heads/fluffy/v$VERSION-wasm64
 )
 
 NEEDS=(
+    libxslt-config
+    libxslt-core
+)
+
+PARTS=(config core)
+CONFIG_NEEDS=(
     bash
+    coreutils
+    libxml2-core
+    libxslt-core
+    sed
+)
+CORE_NEEDS=(
     glibc
-    libxml2
+    libxml2-core
 )
 
 BUILD_NEEDS=(
@@ -30,7 +43,8 @@ BUILD_NEEDS=(
     glibc
     grep
     libgcc
-    libxml2
+    libxml2-config
+    libxml2-core
     linux-headers
     make
     pkgconf
@@ -43,7 +57,7 @@ source drop.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/libxslt \
+        --prefix=/sw/libxslt-core \
         --disable-static \
         --without-python \
         --docdir=/sw/libxslt/share/doc/libxslt-$VERSION
@@ -57,10 +71,32 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
+    local core=$CORE_DESTDIR/sw/libxslt-core config=$CONFIG_DESTDIR/sw/libxslt-config
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $config/{bin,lib}
+    mv $core/bin/xslt-config $config/bin
+    mv $core/lib/xsltConf.sh $config/lib
     # Where a build for another machine found libxml2 is no place there.
-    sed -i 's,/sysroot/sw/,/sw/,g' $DESTDIR/sw/libxslt/bin/xslt-config
-    drop_docs $DESTDIR/sw/libxslt
-    drop_debug $DESTDIR/sw/libxslt
-    drop_la $DESTDIR/sw/libxslt
+    sed -i 's,/sysroot/sw/,/sw/,g' $config/bin/xslt-config
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+CONFIG_SMOKE() {
+    [[ $(xslt-config --cflags --libs) == *-I/sw/libxml2-core/include/libxml2*-L/sw/libxslt-core/lib*-lxslt* ]]
+}
+
+# The style sheet calls a function of EXSLT's library too.
+CORE_SMOKE() {
+    printf '<a>World</a>' > a.xml
+    printf '<x:stylesheet version="1.0" xmlns:x="http://www.w3.org/1999/XSL/Transform" xmlns:s="http://exslt.org/strings"><x:output method="text"/><x:template match="/">Hello, <x:value-of select="a"/><x:value-of select="s:padding(3, %s)"/></x:template></x:stylesheet>' "'!'" > a.xsl
+    [[ $(xsltproc a.xsl a.xml) == 'Hello, World!!!' ]]
+}
+
+SMOKE() {
+    printf '<a>World</a>' > a.xml
+    printf '<x:stylesheet version="1.0" xmlns:x="http://www.w3.org/1999/XSL/Transform"><x:output method="text"/><x:template match="/"><x:value-of select="a"/></x:template></x:stylesheet>' > a.xsl
+    [[ $(xsltproc a.xsl a.xml) == World ]]
+    [[ $(xslt-config --version) == 1.1.45 ]]
 }
