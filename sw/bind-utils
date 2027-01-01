@@ -2,26 +2,30 @@ source fluffy-build
 
 VERSION=9.20.27
 
-# Dig, host and nslookup, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Dig, host and nslookup, which ask name servers, nsupdate and rndc, as
+# BLFS 13.1-systemd builds them: BIND without its server.
 ARCHIVES=(
-    e51f3c9a72317abab8a234995e6bd8744ed776fc https://github.com/fluffy-linux/bind9.git#refs/heads/fluffy/v$VERSION
+    631735f8be127055a6ad525f3421f78b1f7b076e https://github.com/fluffy-linux/bind9.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# bind-utils itself is empty: bind-utils-core, and the libraries that its
+# programs open: dig nghttp2 for DNS over HTTPS (+https), nslookup and nsupdate
+# readline to edit the lines that are typed.
 NEEDS=(
+    bind-utils-core
+    nghttp2
+    readline
+)
+
+PARTS=(core)
+CORE_NEEDS=(
     glibc
-    json-c
-    libcap
     liburcu
     libuv
-    nghttp2
-    openssl
-    zlib
+    openssl-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -29,33 +33,64 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
+    libcap
     libgcc
+    liburcu
+    libuv
     linux-headers
     make
+    nghttp2
+    openssl-core
+    perl
     pkgconf
+    readline
     sed
 )
 
 source config_shell.common
 source drop.common
 
+dirs=(lib/isc lib/dns lib/ns lib/isccfg lib/isccc bin/dig bin/nsupdate bin/rndc)
+
 MAKE() {
     config_shell
+    local dir
+    # BLFS has json-c (and zlib, if it is there): the server's alone, for its
+    # page of statistics.  The programs here would link it and never call it.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/bind-utils
-    make -j$(nproc)
+        --prefix=/sw/bind-utils-core \
+        --sbindir=/sw/bind-utils-core/bin \
+        --sysconfdir=/etc \
+        --without-json-c \
+        --without-zlib
+    for dir in "${dirs[@]}"
+    do
+        make -j$(nproc) -C $dir
+    done
 }
 
-CHECK() {
-    config_shell
-    make -j$(nproc) check
-}
+# (No CHECK: the tests of BIND are its server's, and want cmocka.)
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/bind-utils
-    drop_debug $DESTDIR/sw/bind-utils
-    drop_la $DESTDIR/sw/bind-utils
+    local dir core=$CORE_DESTDIR/sw/bind-utils-core
+    for dir in "${dirs[@]}"
+    do
+        make -C $dir install DESTDIR=$CORE_DESTDIR
+    done
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+CORE_SMOKE() {
+    refuses "connection refused" dig +tries=1 +time=1 @127.0.0.1 example.org
+    refuses "connection refused" dig +tls +tries=1 +time=1 @127.0.0.1 example.org
+    refuses "libnghttp2.so.14: cannot open shared object file" dig +https @127.0.0.1 example.org
+}
+
+SMOKE() {
+    refuses "connection refused" dig +https +tries=1 +time=1 @127.0.0.1 example.org
 }
