@@ -5,7 +5,7 @@ VERSION=2.03.42
 # Disks joined and divided: libdevmapper, which talks to the kernel's device
 # mapper, and logical volumes upon it.  As BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    9c9f93f02bcef4c77edd6d9ae7f001c4d949b760 https://github.com/fluffy-linux/lvm2.git#refs/heads/fluffy/v2_03_42-parts
+    da22a778dcaf9654013c729f0ff60384ee1dde53 https://github.com/fluffy-linux/lvm2.git#refs/heads/fluffy/v2_03_42-parts
 )
 
 # lvm2 itself is empty: the core and the parts.
@@ -34,6 +34,7 @@ CORE_NEEDS=(
 
 LVM_NEEDS=(
     glibc
+    kmod
     libaio
     lvm2-core
     udev-core
@@ -62,6 +63,7 @@ SCRIPTS_NEEDS=(
     procps-ng-core
     sed
     tar
+    udev-daemon
     util-linux-core
     util-linux-udev
     which
@@ -110,12 +112,19 @@ MAKE() {
         --prefix=/sw/lvm2-lvm \
         --sbindir=/sw/lvm2-lvm/bin \
         --with-confdir=/etc \
+        --with-modulesdir=/run/kernel/modules \
         --enable-cmdlib \
         --enable-pkgconfig \
         --enable-udev_sync \
-        CPPFLAGS='-DPACKAGE_PROFILE_DIRS=\"/sw/*/etc/lvm/profile\"'
-    # The scripts that lvm runs, by name, through PATH: they are in parts.
-    sed -i -E 's,"/sw/lvm2-lvm/[^"]*/(fsadm|lvm_import_vdo|lvmpersist|lvresize_fs_helper)","\1",' \
+        CPPFLAGS='-DPACKAGE_PROFILE_DIRS=\"/sw/*/etc/lvm/profile\"' \
+        MODPROBE_CMD=/sw/kmod/bin/modprobe
+    # What lvm runs, by name, through PATH: its scripts, which are in parts,
+    # and the tools for thin, cache and VDO volumes, which Fluffy lacks yet.
+    # (Told of these, configure would ask them for their version, and have
+    # lvm take them for old ones.)
+    sed -i -E \
+        -e 's,"/sw/lvm2-lvm/[^"]*/(fsadm|lvm_import_vdo|lvmpersist|lvresize_fs_helper)","\1",' \
+        -e 's,"/usr/s?bin/((thin|cache)_[a-z]+|vdoformat)","\1",' \
         include/configure.h
     make -j$(nproc) DM_EXEC=$DM_EXEC
 }
