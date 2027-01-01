@@ -53,13 +53,15 @@ each FSTAB and in each --images; with --fetch, others come from the registry
 and are deleted once read.  As root, each is mounted to be read; else
 fsck.erofs (erofs-utils) unpacks it, one that knows zstd.
 
-Status 1 if it found an error, 2 if it couldn't check.
+Status 3 if it found an error; any other but 0, it couldn't check (1 is
+Python's own, for a fault of this program).
 """
-import argparse, collections, concurrent.futures, contextlib, fnmatch, functools, gzip, hashlib, http.client, json, os, re, struct, subprocess, sys, tempfile, urllib.request
+import argparse, collections, concurrent.futures, contextlib, fnmatch, functools, gzip, hashlib, http.client, json, os, re, struct, subprocess, sys, tempfile, time, urllib.request
 
 FACTS = 5 # the facts' format
 REGISTRY = "https://ghcr.io/v2/fluffy-linux/sw/"
 TOKEN = "https://ghcr.io/token?scope=repository:fluffy-linux/sw:pull"
+PAUSES = 2, 10, 60, 120 # seconds before each new try
 
 
 def die(text):
@@ -232,23 +234,46 @@ def facts_file(cache, image):
     return f"{cache}/{image}.{FACTS}.json.gz"
 
 
-def keep_facts(image, where, cache, token):
-    """Put an image's facts into the cache; false if there is no image."""
-    path = next((f"{d}/{image}" for d in where if os.path.exists(f"{d}/{image}")), None)
-    with tempfile.TemporaryDirectory(dir=cache) as d: # (others may share the cache)
-        if not path:
-            if not token:
-                return False
-            path = f"{d}/image"
-            sha = image.split(".")[-2]
-            req = urllib.request.Request(REGISTRY + "blobs/sha256:" + sha, headers={"Authorization": "Bearer " + token})
+@functools.cache
+def token():
+    with urllib.request.urlopen(TOKEN, timeout=30) as r:
+        return json.load(r)["token"]
+
+
+def fetch_image(image, path):
+    """An image from the registry into PATH, or the end.  In hundreds of
+    requests one is refused now and then (429, 5xx) or its connection cut:
+    each is tried again, with a new token, as the old one may have run out."""
+    sha = image.split(".")[-2]
+    for pause in *PAUSES, None:
+        try:
+            req = urllib.request.Request(REGISTRY + "blobs/sha256:" + sha, headers={"Authorization": "Bearer " + token()})
             h = hashlib.sha256()
             with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
                 while b := r.read(1 << 20):
                     h.update(b)
                     f.write(b)
-            if h.hexdigest() != sha:
-                die(f"{image}: the registry sent something else")
+            if h.hexdigest() == sha:
+                return
+            why = "cut short, or something else"
+        except (OSError, http.client.HTTPException) as x:
+            why = x
+        if pause is None:
+            die(f"{image}: from the registry: {why}")
+        print(f"needs-check: {image}: from the registry: {why}; again in {pause} s", file=sys.stderr)
+        token.cache_clear()
+        time.sleep(pause)
+
+
+def keep_facts(image, where, cache, fetch):
+    """Put an image's facts into the cache; false if there is no image."""
+    path = next((f"{d}/{image}" for d in where if os.path.exists(f"{d}/{image}")), None)
+    with tempfile.TemporaryDirectory(dir=cache) as d: # (others may share the cache)
+        if not path:
+            if not fetch:
+                return False
+            path = f"{d}/image"
+            fetch_image(image, path)
         with gzip.open(d + "/facts", "wt", compresslevel=1) as f:
             json.dump(read_image(path, d), f)
         os.rename(d + "/facts", facts_file(cache, image))
@@ -271,11 +296,7 @@ class World:
     def read(self, where, cache, fetch):
         new = [i for i in self.images.values() if not os.path.exists(facts_file(cache, i))]
         if new:
-            token = None
-            if fetch:
-                with urllib.request.urlopen(TOKEN, timeout=30) as r:
-                    token = json.load(r)["token"]
-            keep = functools.partial(keep_facts, where=where, cache=cache, token=token)
+            keep = functools.partial(keep_facts, where=where, cache=cache, fetch=fetch)
             with concurrent.futures.ProcessPoolExecutor(3) as ex:
                 lost = [i for i, ok in zip(new, ex.map(keep, new)) if not ok]
             if lost: # without them, what they have would be said to be absent
@@ -517,11 +538,11 @@ def main():
         if opt.v and not opt.only and k not in hit:
             print(f"known    {' '.join(k)}: isn't so in this world")
     print(f"{len(only)} packages checked against {len(w.needs)}: " + (", ".join(f"{v} {k}" for k, v in sorted(count.items())) or "nothing found"), file=sys.stderr)
-    sys.exit(1 if count else 0)
+    sys.exit(3 if count else 0)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, http.client.HTTPException) as x: # no such file or program, no network
+    except (OSError, http.client.HTTPException) as x: # no such file or program
         die(x)

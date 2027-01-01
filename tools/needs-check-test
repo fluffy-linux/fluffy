@@ -7,7 +7,7 @@ Usage: tools/needs-check-test [CASE...]
 
 Unprivileged, a few seconds.  Needs cc, mkfs.erofs and fsck.erofs.
 """
-import atexit, hashlib, os, shutil, subprocess, sys, tempfile
+import atexit, hashlib, http.server, os, shutil, subprocess, sys, tempfile, threading
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 TOP = tempfile.mkdtemp(prefix="needs-check-test.")
@@ -71,22 +71,26 @@ def world(d, packages, needs):
 
 
 bad = []
-def case(name, packages, needs, expected, status=None, known="", args=(), change=None):
+def case(name, packages, needs, expected, status=None, known="", args=(), change=None, edit=None):
     """needs-check of the world must print EXPECTED's lines, sorted, and end
-    with STATUS: 1 if it is to find something, else 0."""
+    with STATUS: 3 if it is to find something, else 0.  CHANGE changes the
+    world's directory, EDIT the text of needs-check."""
     if sys.argv[1:] and name not in sys.argv[1:]:
         return
     d = f"{TOP}/{name}"
     world(d, packages, needs)
     if change:
         change(d)
-    shutil.copy(HERE + "/needs-check", d)
+    with open(HERE + "/needs-check") as f:
+        tool = f.read()
+    with open(d + "/needs-check", "w") as f:
+        f.write(edit(tool) if edit else tool)
     with open(d + "/needs-check.known", "w") as f:
         f.write(known)
     r = subprocess.run([sys.executable, "-I", d + "/needs-check", "--cache", d + "/cache", *args, d + "/fstab"], capture_output=True, text=True)
     got = sorted(" ".join(l.split()) for l in r.stdout.splitlines())
     if status is None:
-        status = 1 if expected else 0
+        status = 3 if expected else 0
     if got == sorted(expected) and r.returncode == status:
         print(f"{name}: as expected")
     else:
@@ -234,6 +238,57 @@ def drop(d):
             os.unlink(d + "/" + n)
 case("unread", {"libc": LIBC, "foo": FOO, "app": {"bin/app": USES_FOO}}, {}, [], status=2, change=drop, args=["--only", "app"])
 case("empty", {}, {}, [], status=2)
+
+# Images from a registry that fails at first, each in another way, or for good;
+# and a fault of the tool's own, whose status mustn't look like findings.
+class Registry(http.server.BaseHTTPRequestHandler):
+    images, tokens, asked, gone = {}, 0, {}, ()
+
+    def do_GET(self):
+        sha = self.path.split(":")[-1]
+        if self.path.startswith("/token"):
+            Registry.tokens += 1
+            return self.answer(200, b'{"token": "%d"}' % Registry.tokens)
+        n = Registry.asked[sha] = Registry.asked.get(sha, 0) + 1
+        name, body = Registry.images[sha]
+        if name in Registry.gone:
+            self.answer(404, b"")
+        elif n == 1: # cut short; refused
+            self.answer(200, body[:-9], len(body)) if name == "libc" else self.answer(429, b"")
+        elif n == 2: # (the token has run out)
+            self.answer(401, b"")
+        else:
+            self.answer(200, body)
+
+    def answer(self, status, body, size=None):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body) if size is None else size))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+def upload(d):
+    Registry.asked.clear()
+    for n in os.listdir(d):
+        if n.endswith(".erofs"):
+            with open(d + "/" + n, "rb") as f:
+                Registry.images[n.split(".")[-2]] = n.split("-1.")[0], f.read()
+            os.unlink(d + "/" + n)
+
+def local(text):
+    assert text.count("https://ghcr.io/") == 2 and "\nPAUSES = 2, 10, 60, 120 " in text
+    return text.replace("https://ghcr.io/", f"http://127.0.0.1:{server.server_port}/").replace("\nPAUSES = 2, 10, 60, 120 ", "\nPAUSES = 0, 0 ")
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+FETCHED = {"libc": LIBC, "foo": FOO, "app": {"bin/app": USES_FOO}}
+case("fetched", FETCHED, {"app": ["libc"]}, ["MISSING app: foo (libfoo.so.1) for bin/app"], change=upload, args=["--fetch"], edit=local)
+Registry.gone = "foo",
+case("refused", FETCHED, {"app": ["libc"]}, [], status=2, change=upload, args=["--fetch"], edit=local)
+case("fault", FETCHED, {"app": ["libc"]}, [], status=1, edit=lambda text: text.replace("def check(w, n):\n", "def check(w, n):\n    raise KeyError(n)\n"))
+
 case("no-fstab", {}, {}, [], status=2, change=lambda d: os.unlink(d + "/fstab"))
 
 if bad:

@@ -94,7 +94,7 @@ step's, or a converged step's), after its steps:
                 removes it, each booted
   needs-check   each end state's, once it is published: whether what its
                 files use is named in their packages' NEEDS
-                (tools/needs-check).  It reports: findings (status 1) are
+                (tools/needs-check).  It reports: findings (status 3) are
                 an annotation and a soft failure (NEEDS_CHECK)
   advance       each end state's, once every end state's promote, its
                 needs-check and the install test have passed: promote
@@ -201,9 +201,10 @@ from fluffyci import fatal, world  # noqa: E402
 # answers a runner's address with 403 now and then): all are retried, the
 # latter on another runner, as one that failed takes no more jobs.
 RETRY = {"automatic": [{"exit_status": [-1, 128], "limit": 2}]}
-# needs-check's findings (status 1) don't stop the build yet: there are
-# some in every world.  Once there are none, this goes, and they do.
-NEEDS_CHECK = {"soft_fail": [{"exit_status": 1}]}
+# needs-check's findings (status 3, which no failure to check has) don't
+# stop the build yet: there are some in every world.  Once there are none,
+# this goes, and they do.
+NEEDS_CHECK = {"soft_fail": [{"exit_status": 3}]}
 # A step builds or checks one package.  The slowest is llvm's build with an
 # empty compile cache, about 140 minutes on an x86_64 runner (worked out: a
 # kernel takes 2.3 times as long there as on the PC where llvm's took 56),
