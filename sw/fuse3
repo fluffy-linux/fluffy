@@ -3,10 +3,8 @@ source fluffy-build
 VERSION=3.18.2
 
 # File systems written as ordinary programs.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    033844748010a3b8265bf1c90b9ae8ffe4cd9ca7 https://github.com/fluffy-linux/libfuse.git#refs/heads/fluffy/fuse-$VERSION
+    8ef40f730d2f56d26d84a040caa3459388c8c1f3 https://github.com/fluffy-linux/libfuse.git#refs/heads/fluffy/fuse-$VERSION-parts
 )
 
 NEEDS=(
@@ -37,10 +35,15 @@ source drop.common
 
 MAKE() {
     config_shell
+    # Fluffy has no /etc/mtab to be written.  /dev/fuse is everybody's by
+    # udev's own rules.
     meson setup build \
         --prefix=/sw/fuse3 \
         --buildtype=release \
-        -D udevrulesdir=/sw/fuse3/lib/udev/rules.d \
+        --sbindir=bin \
+        --sysconfdir=/etc \
+        -D disable-mtab=true \
+        -D useroot=false \
         -D initscriptdir=
     ninja -C build
 }
@@ -53,6 +56,10 @@ CHECK() {
 INSTALL() {
     config_shell
     ninja -C build install
+    # All comments: every setting at its default.
+    rm -r $DESTDIR/etc
     drop_docs $DESTDIR/sw/fuse3
     drop_debug $DESTDIR/sw/fuse3
+    # By it users other than root mount.
+    chmod u+s $DESTDIR/sw/fuse3/bin/fusermount3
 }
