@@ -3,26 +3,37 @@ source fluffy-build
 VERSION=62
 
 # .ini files read, for C and C++, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
     26254ee9de7681f8825433415443e7116ff24b98 https://github.com/fluffy-linux/inih.git#refs/heads/fluffy/r$VERSION
 )
 
+# inih itself is empty: libinih, and cxx, INIReader, its C++ class.
 NEEDS=(
+    inih-core
+    inih-cxx
+)
+
+PARTS=(core cxx)
+
+CORE_NEEDS=(glibc)
+
+CXX_NEEDS=(
     glibc
+    inih-core
     libgcc
     libstdcpp
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
     gcc
+    glibc
     grep
+    libgcc
+    libstdcpp
     linux-headers
     meson
     ninja
@@ -37,7 +48,7 @@ source drop.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/inih \
+        --prefix=/sw/inih-core \
         --buildtype=release
     ninja -C build
 }
@@ -49,7 +60,26 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/inih
-    drop_debug $DESTDIR/sw/inih
+    local core=$CORE_DESTDIR/sw/inih-core cxx=$CXX_DESTDIR/sw/inih-cxx
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    mkdir -p $cxx/{include,lib/pkgconfig}
+    mv $core/include/INIReader.h $cxx/include
+    mv $core/lib/libINIReader.* $cxx/lib
+    mv $core/lib/pkgconfig/INIReader.pc $cxx/lib/pkgconfig
+    sed -i 's,/sw/inih-core,/sw/inih-cxx,' $cxx/lib/pkgconfig/INIReader.pc
+    drop_docs $core
+    drop_debug $core
+    drop_debug $cxx
+}
+
+CORE_SMOKE() {
+    loads /sw/inih-core/lib/libinih.so
+}
+
+CXX_SMOKE() {
+    loads /sw/inih-cxx/lib/libINIReader.so
+}
+
+SMOKE() {
+    loads /sw/inih-core/lib/libinih.so /sw/inih-cxx/lib/libINIReader.so
 }
