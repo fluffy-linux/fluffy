@@ -26,10 +26,7 @@ NEEDS=(
 )
 
 PARTS=(core lang scripts)
-CORE_NEEDS=(
-    glibc
-    xz-core
-)
+CORE_NEEDS=(glibc)
 # Its translations but English, build-only, which sw/lang sorts by language
 # into its packs.  grub-install copies the catalogs for grub's own messages
 # at boot from its share/locale: now six variants of English, which nothing
@@ -68,13 +65,14 @@ BUILD_NEEDS=(
     python
     sed
     tar
-    xz-core
 )
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# Not liblzma: it would be for mips's images alone.  (x86's are compressed
+# by grub's own LZMA.)
 MAKE() {
     config_shell
 
@@ -83,6 +81,7 @@ MAKE() {
         --sysconfdir=/sw/grub-core/etc \
         --sbindir=/sw/grub-core/bin \
         --disable-efiemu \
+        --disable-liblzma \
         --disable-werror
     # The translations as make dist merges them, with the release's
     # grub.pot: update-po's update of each translation and of en@quot and
@@ -101,8 +100,8 @@ MAKE() {
 NO_DOCS='INFO_DEPS='
 
 # The core's programs, with no script of grub's: a grub.cfg read, grub's
-# environment written, and an image made, as grub-install makes it, and with
-# xz.  (LFS runs none of grub's tests: most need tools that LFS, and Fluffy,
+# environment written, and an image made, as grub-install makes it.
+# (LFS runs none of grub's tests: most need tools that LFS, and Fluffy,
 # doesn't have.)
 CHECK() {
     config_shell
@@ -123,9 +122,7 @@ CHECK() {
 
     format=$(sed -n 's/^target_cpu = //p' Makefile)-$(sed -n 's/^platform = //p' Makefile)
     ./grub-mkimage -d grub-core -O $format -p /boot/grub -o $t/core.img part_gpt btrfs normal
-    ./grub-mkimage -d grub-core -O $format -p /boot/grub -C xz -o $t/xz.img part_gpt btrfs normal
     test -s $t/core.img
-    test -s $t/xz.img
 }
 
 INSTALL() {
