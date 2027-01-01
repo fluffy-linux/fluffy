@@ -14,11 +14,38 @@ ARCHIVES=(
     38e52d2da95aef797250e97c1e8a6e7a5f3c9d4a https://github.com/fluffy-linux/inetutils.git#refs/heads/fluffy/v$VERSION
 )
 
+# iana-etc: ping asks for icmp's number, and the others for their ports'.
+# inetutils itself is empty: inetutils-core (hostname, ifconfig, ping, tftp,
+# traceroute), and the programs for which one library is there.  ftp's and
+# telnet's ! runs the user's commands by the shell.
 NEEDS=(
+    inetutils-core
+    inetutils-ftp
+    inetutils-talk
+    inetutils-telnet
+)
+
+PARTS=(core ftp talk telnet)
+CORE_NEEDS=(
     glibc
-    libxcrypt
-    ncurses
+    iana-etc
+)
+FTP_NEEDS=(
+    bash
+    glibc
+    iana-etc
     readline
+)
+TALK_NEEDS=(
+    glibc
+    iana-etc
+    ncurses-core
+)
+TELNET_NEEDS=(
+    bash
+    glibc
+    iana-etc
+    ncurses-core
 )
 
 BUILD_NEEDS=(
@@ -34,10 +61,9 @@ BUILD_NEEDS=(
     grep
     gzip
     libgcc
-    libxcrypt
     linux-headers
     make
-    ncurses
+    ncurses-core
     patch
     readline
     sed
@@ -59,17 +85,19 @@ MAKE() {
         # doesn't look for it when it builds for another machine.
         with=(--with-path-procnet-dev=/proc/net/dev)
     fi
+    # --as-needed: telnet takes libcrypt if it finds it, and uses nothing of it.
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/inetutils \
+        --prefix=/sw/inetutils-core \
         "${with[@]}" \
-        --localstatedir=/sw/inetutils/var \
+        --localstatedir=/sw/inetutils-core/var \
         --disable-logger \
         --disable-whois \
         --disable-rcp \
         --disable-rexec \
         --disable-rlogin \
         --disable-rsh \
-        --disable-servers
+        --disable-servers \
+        LDFLAGS=-Wl,--as-needed
     make -j$(nproc) $NO_DOCS
 }
 
@@ -83,7 +111,16 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make $NO_DOCS SUIDMODE="-m 4755" install
-    drop_docs $DESTDIR/sw/inetutils
-    drop_debug $DESTDIR/sw/inetutils
+    local core=$CORE_DESTDIR/sw/inetutils-core part dir
+    make $NO_DOCS SUIDMODE="-m 4755" install DESTDIR=$CORE_DESTDIR
+    for part in ftp talk telnet
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/inetutils-$part
+        mkdir -p $dir/bin
+        mv $core/bin/$part $dir/bin
+        drop_debug $dir
+    done
+    drop_docs $core
+    drop_debug $core
 }
