@@ -16,11 +16,13 @@ ARCHIVES=(
 # journald itself is empty: journald-core, and the libraries that it opens
 # when they are there, by libsystemd-shared's .note.dlopen notes:
 #   acl         lets each user read their own journal
+#   pcre2-core  journalctl --grep
 #   zstd-core   compresses what is long in the journal's files; a journal
 #               written with it is read with it
 NEEDS=(
     acl
     journald-core
+    pcre2-core
     zstd-core
 )
 
@@ -57,6 +59,7 @@ BUILD_NEEDS=(
     meson
     ninja
     openssl
+    pcre2-core
     pkgconf
     python
     sed
@@ -88,6 +91,7 @@ MAKE() {
         -Dlibcrypt=enabled \
         -Dlibmount=enabled \
         -Dopenssl=enabled \
+        -Dpcre2=enabled \
         -Dzstd=enabled \
         -Dlz4=disabled \
         -Dxz=disabled \
@@ -101,12 +105,12 @@ MAKE() {
     ninja systemd-journald journalctl systemd-cat
 }
 
-# journald without the two libraries: the journal's own test, with them and
-# with ones that can't be opened; and the notes name both.
+# journald without the three libraries: the journal's own test, with them and
+# with ones that can't be opened; and the notes name all three.
 check_core() {
     local t=$PWD/check-core library
     mkdir -p $t
-    for library in libacl.so.1 libzstd.so.1
+    for library in libacl.so.1 libpcre2-8.so.0 libzstd.so.1
     do
         : > $t/$library
         if test "$HOSTTYPE" != wasm64 # (whose programs have no notes)
