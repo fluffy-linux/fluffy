@@ -124,3 +124,26 @@ INSTALL() {
     drop_debug $core
     drop_debug $svg
 }
+
+CORE_SMOKE() {
+    printf 'P3 1 1 255\n255 0 0\n' > a.ppm
+    glycin-thumbnailer --input file:///tmp/a.ppm --output /tmp/a.png --size 16
+    test -s a.png
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    # (Its status is 0 always.)
+    [[ $(glycin-thumbnailer --input file:///tmp/a.svg --output /tmp/b.png --size 16 2>&1) == *"Unknown image format"* ]]
+    test ! -e b.png
+}
+
+SVG_SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    glycin-thumbnailer --input file:///tmp/a.svg --output /tmp/a.png --size 16
+    test -s a.png
+}
+
+SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    glycin-thumbnailer --input file:///tmp/a.svg --output /tmp/a.png --size 16
+    glycin-thumbnailer --input file:///tmp/a.png --output /tmp/b.png --size 16
+    test -s b.png
+}

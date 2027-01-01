@@ -153,3 +153,38 @@ INSTALL() {
         drop_debug $part/sw/*
     done
 }
+
+CORE_SMOKE() {
+    loads /sw/harfbuzz-core/lib/libharfbuzz{,-gpu,-subset}.so.0
+}
+
+GLIB_SMOKE() {
+    loads /sw/harfbuzz-glib/lib/libharfbuzz-{glib,gobject}.so.0
+}
+
+ICU_SMOKE() {
+    loads /sw/harfbuzz-icu/lib/libharfbuzz-icu.so.0
+}
+
+RASTER_SMOKE() {
+    loads /sw/harfbuzz-raster/lib/libharfbuzz-raster.so.0
+}
+
+VECTOR_SMOKE() {
+    loads /sw/harfbuzz-vector/lib/libharfbuzz-vector.so.0
+}
+
+TOOLS_SMOKE() {
+    # A font of one glyph, without an outline.
+    printf '\0\x01\0\0\0\x01\0\0\0\0\0\0maxp\0\0\0\0\0\0\0\x1c\0\0\0\x06\0\0P\0\0\x01' > a.ttf
+    [[ $(hb-shape a.ttf a) == *=0+* ]]
+    [[ $(hb-vector a.ttf a) == *svg* ]]
+    hb-raster -O png -o a.png a.ttf a
+    test -s a.png
+}
+
+SMOKE() {
+    printf '\0\x01\0\0\0\x01\0\0\0\0\0\0maxp\0\0\0\0\0\0\0\x1c\0\0\0\x06\0\0P\0\0\x01' > a.ttf
+    [[ $(hb-shape a.ttf a) == *=0+* ]]
+    loads /sw/graphite/lib/libgraphite2.so.3 /sw/harfbuzz-{glib/lib/libharfbuzz-gobject,icu/lib/libharfbuzz-icu}.so.0
+}

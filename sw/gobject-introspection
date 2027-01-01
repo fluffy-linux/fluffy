@@ -113,3 +113,25 @@ INSTALL() {
     drop_debug $core
     drop_debug $scanner
 }
+
+CORE_SMOKE() {
+    [[ $(g-ir-inspect --print-shlibs --version 2.0 GObject) == *libgobject-2.0.so.0* ]]
+    printf '%s\n' '<repository version="1.2" xmlns="http://www.gtk.org/introspection/core/1.0"' \
+        'xmlns:c="http://www.gtk.org/introspection/c/1.0"><namespace name="Smoke" version="1.0">' \
+        '<constant name="A" value="42" c:type="SMOKE_A"><type name="gint" c:type="gint"/></constant>' \
+        '</namespace></repository>' > Smoke-1.0.gir
+    g-ir-compiler -o Smoke-1.0.typelib Smoke-1.0.gir
+    [[ $(g-ir-generate Smoke-1.0.typelib) == *42* ]]
+}
+
+# (g-ir-scanner itself asks for a C compiler.)
+SCANNER_SMOKE() {
+    printf '%s\n' '/**' ' * smoke:' ' * @a: (nullable): hello' ' */' 'void smoke(void *a) {}' > a.c
+    [[ $(g-ir-annotation-tool --extract a.c) == *nullable* ]]
+}
+
+SMOKE() {
+    [[ $(g-ir-inspect --print-shlibs --version 2.0 GObject) == *libgobject-2.0.so.0* ]]
+    printf '%s\n' '/**' ' * smoke:' ' * @a: (nullable): hello' ' */' 'void smoke(void *a) {}' > a.c
+    [[ $(g-ir-annotation-tool --extract a.c) == *nullable* ]]
+}

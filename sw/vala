@@ -91,3 +91,21 @@ INSTALL() {
     drop_debug $introspect
     drop_la $core
 }
+
+CORE_SMOKE() {
+    echo 'void main() { print("hello"); }' > a.vala
+    valac -C a.vala
+    [[ $(< a.c) == *hello* ]]
+}
+
+INTROSPECT_SMOKE() {
+    echo 'int smoke_a(void);' > a.h
+    [[ $(/sw/vala-introspect/lib/vala-0.56/gen-introspect-0.56 --namespace=Smoke /tmp/a.h) == *smoke_a* ]]
+}
+
+SMOKE() {
+    echo 'void main() { print("hello"); }' > a.vala
+    valac -C a.vala
+    [[ $(< a.c) == *hello* ]]
+    refuses "PKGNAME BASEPATH" vala-gen-introspect
+}

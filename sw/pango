@@ -126,3 +126,26 @@ INSTALL() {
     drop_debug $tools
     drop_debug $xft
 }
+
+CORE_SMOKE() {
+    loads /sw/pango-core/lib/libpango{,ft2,cairo}-1.0.so.0
+}
+
+TOOLS_SMOKE() {
+    echo 'hello world' > a
+    [[ $(pango-segmentation --kind=word a) == *hello* ]]
+    pango-view --no-display --backend=cairo --output=a.png --text=hello
+    test -s a.png
+}
+
+XFT_SMOKE() {
+    loads /sw/pango-xft/lib/libpangoxft-1.0.so.0
+}
+
+SMOKE() {
+    pango-view --no-display --backend=cairo --output=a.png --text=hello
+    test -s a.png
+    # What Pango's typelib names, and Graphite's shaper.
+    test -e /sw/*/lib/girepository-1.0/HarfBuzz-0.0.typelib
+    loads /sw/graphite/lib/libgraphite2.so.3
+}

@@ -117,3 +117,20 @@ INSTALL() {
     drop_debug $core
     drop_debug $convert
 }
+
+CORE_SMOKE() {
+    loads /sw/librsvg-core/lib/librsvg-2.so.2
+}
+
+CONVERT_SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    rsvg-convert -o a.png a.svg
+    read -rd '' < a.png
+    [[ $REPLY == *PNG* ]]
+}
+
+SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><text y="9">a</text></svg>' > a.svg
+    [[ $(rsvg-convert -f svg a.svg) == *'<svg'* ]]
+    loads /sw/librsvg-core/lib/librsvg-2.so.2
+}

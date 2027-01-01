@@ -153,3 +153,30 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
 }
+
+CORE_SMOKE() {
+    loads /sw/gdk-pixbuf-core/lib/libgdk_pixbuf-2.0.so.0
+    printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR' > a.png
+    refuses "No loader is installed for the type image/png" gdk-pixbuf-csource a.png
+    echo '/* hello */' > a.c
+    refuses "recognize the image file format" gdk-pixbuf-csource a.c
+}
+
+GLYCIN_SMOKE() {
+    printf 'P3 1 1 255\n97 98 99\n' > a.ppm
+    [[ $(gdk-pixbuf-csource --raw a.ppm) == *abc* ]]
+}
+
+PNG_SMOKE() {
+    printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\0\0\0\0:~\x9bU\0\0\0\rIDATx\x01\x01\x02\0\xfd\xff\0\xff\x01\x01\x01\0\x60\x87\x12\xb5\0\0\0\0IEND\xae\x42\x60\x82' > a.png
+    [[ $(gdk-pixbuf-csource --raw a.png) == *GdkP* ]]
+    printf 'GIF89a' > a.gif
+    refuses "No loader is installed for the type image/gif" gdk-pixbuf-csource a.gif
+}
+
+SMOKE() {
+    echo '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>' > a.svg
+    [[ $(gdk-pixbuf-csource --raw a.svg) == *GdkP* ]]
+    echo '/* hello */' > a.c
+    refuses "recognize the image file format" gdk-pixbuf-csource a.c
+}

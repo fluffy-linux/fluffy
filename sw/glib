@@ -151,3 +151,30 @@ INSTALL() {
     drop_debug $core
     drop_debug $devtools
 }
+
+CORE_SMOKE() {
+    printf '%s\n' '<schemalist><schema id="smoke" path="/smoke/"><key name="a" type="s">' \
+        "<default>'hello'</default></key></schema></schemalist>" > smoke.gschema.xml
+    glib-compile-schemas .
+    [[ $(gsettings --schemadir . get smoke a) == "'hello'" ]]
+}
+
+DEVTOOLS_SMOKE() {
+    printf '%s\n' 'typedef enum {' SMOKE_A '} Smoke;' > a.h
+    [[ $(glib-mkenums --vprod @VALUENAME@ a.h) == *SMOKE_A* ]]
+    echo VOID:INT > a.list
+    [[ $(glib-genmarshal --header a.list) == *_VOID__INT* ]]
+    echo '<node><interface name="smoke.A"/></node>' > a.xml
+    gdbus-codegen --header --output b.h a.xml
+    [[ $(< b.h) == *smoke_a_* ]]
+    echo '<gresources><gresource prefix="/smoke"><file>a.h</file></gresource></gresources>' > a.gresource.xml
+    glib-compile-resources a.gresource.xml
+    [[ $(gresource list a.gresource) == /smoke/a.h ]]
+}
+
+SMOKE() {
+    echo hello > a
+    [[ $(gio cat a) == hello ]]
+    printf '%s\n' 'typedef enum {' SMOKE_A '} Smoke;' > a.h
+    [[ $(glib-mkenums --vprod @VALUENAME@ a.h) == *SMOKE_A* ]]
+}
