@@ -9,7 +9,7 @@ VERSION=0.60.8.2
 # 13.1-systemd has by default, but for a dictionary.  A dictionary is
 # found in every package's DICTIONARIES.
 ARCHIVES=(
-    72d1762bf78900408b9753faca8564c6f35602f1 https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION-parts
+    61a5811557c8576bcb2d87ee2a1cc91aca0df54f https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION-parts
 )
 
 NEEDS=(
@@ -133,6 +133,8 @@ CHECK() (
     gcc -o $t/list-dicts examples/list-dicts.c -Iinterfaces/cc -L.libs -laspell
     LD_LIBRARY_PATH=.libs ASPELL_CONF="word-list-path $d" $t/list-dicts | tee $t/dicts
     grep en_US $t/dicts
+    # A mistake in the settings is the speller's to report.
+    LD_LIBRARY_PATH=.libs ASPELL_CONF="no-such-key 1" $t/list-dicts
 
     # A word list, compressed by a script and back.
     PATH=$PWD:$PATH
@@ -157,4 +159,46 @@ INSTALL() {
     drop_docs $core
     drop_debug $core
     drop_la $core
+}
+
+CORE_SMOKE() {
+    loads /sw/aspell-core/lib/libaspell.so.15
+}
+
+TOOLS_SMOKE() {
+    echo 'hello wrold' > a.txt
+    refuses "No word lists can be found" aspell --lang=en check a.txt
+    printf 'name en\ncharset iso8859-1\n' > en.dat
+    printf 'hello\nworld\n' > words
+    aspell --local-data-dir=/tmp --lang=en create master ./en.rws < words
+    echo 'add en.rws' > en.multi
+    [[ $(aspell --word-list-path=/tmp -d en list < a.txt) == wrold ]]
+}
+
+SCRIPTS_SMOKE() {
+    printf 'spell\nspelled\nspelling\n' > words
+    prezip --stdout words > words.cwl
+    [[ $(preunzip -c words.cwl) == "$(< words)" ]]
+}
+
+# A word of ispell's personal list, in aspell's then.
+IMPORT_SMOKE() {
+    printf 'name en\ncharset iso8859-1\n' > en.dat
+    printf 'personal_ws-1.1 en 1\nhello\n' > en.pws
+    echo 'add en.pws' > en.multi
+    echo fluffy > .ispell_english
+    export ASPELL_CONF='word-list-path /tmp'
+    aspell-import
+    [[ $(< .aspell.en.pws) == *fluffy* ]]
+}
+
+# A script, which runs the program by the library.
+SMOKE() {
+    printf 'name en\ncharset iso8859-1\n' > en.dat
+    printf 'personal_ws-1.1 en 1\nhello\n' > en.pws
+    echo 'add en.pws' > en_US.multi
+    echo 'hello wrold' > a.txt
+    export ASPELL_CONF='word-list-path /tmp'
+    [[ $(spell a.txt) == wrold ]]
+    aspell-import
 }
