@@ -2,23 +2,36 @@ source fluffy-build
 
 VERSION=2.8.19
 
-# One interface to several spelling checkers.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# One interface to several spelling checkers.  The library and its
+# programs are enchant-core; a checker behind it is a provider, a module
+# in a part of its own, found in every package's provider directory
+# (PROVIDERS).  enchant itself is empty: what BLFS 13.1-systemd has by
+# default.
 ARCHIVES=(
-    9782e0e7a6338b8eb4673676b4090b115b12f8a3 https://github.com/fluffy-linux/enchant.git#refs/heads/fluffy/v$VERSION
+    ec0ed49f8a19e4da1007146dc34c7f7474bb3927 https://github.com/fluffy-linux/enchant.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 NEEDS=(
-    aspell
-    glib
+    enchant-aspell
+    enchant-core
+)
+
+PARTS=(aspell core)
+
+ASPELL_NEEDS=(
+    aspell-core
+    enchant-core
+    glib-core
     glibc
-    libgcc
-    libstdcpp
+)
+
+CORE_NEEDS=(
+    glib-core
+    glibc
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    aspell
     bash
     binutils
     coreutils
@@ -26,35 +39,82 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glib
+    glibc
     grep
+    libgcc
+    libstdcpp
     linux-headers
     make
     pkgconf
     sed
-    texinfo
     vala
 )
 
 source config_shell.common
 source drop.common
 
+# Where a package has its providers, below its own directory.
+PROVIDERS=lib/enchant-2
+
 MAKE() {
     config_shell
+    # Doxygen is asked for, but only a release runs it.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/enchant \
-        --disable-static
-    make -j$(nproc)
+        --prefix=/sw/enchant-core \
+        --sysconfdir=/etc \
+        --disable-static \
+        ac_cv_path_DOXYGEN=none
+    # Where providers are looked for, which is not where ours go.  The
+    # library appends the -2.
+    make -C libgnu configmake.h pkglibdir="/sw/*/${PROVIDERS%-2}"
+    # Not its manual.
+    make -j$(nproc) nodist_doc_DATA=
 }
 
-CHECK() {
+# enchant's own tests need UnitTest++, and hunspell for their dictionary.
+# Here the core without a provider, then with aspell's from a second
+# directory of a `*', and a dictionary of three words.
+CHECK() (
     config_shell
-    make -j$(nproc) check
-}
+    t=$PWD/check-parts
+    d=$t/en
+    mkdir -p $d $t/{core,part}/$PROVIDERS
+    cp providers/.libs/enchant_aspell.so $t/part/$PROVIDERS
+    enchant=src/enchant-2
+    lsmod=src/enchant-lsmod-2
+    printf 'hello wrold\n' > $t/text
+
+    export ENCHANT_MODULE_DIR=$t/core/$PROVIDERS
+    $enchant -v
+    test "$($lsmod)" == ""
+    if $enchant -d en -l $t/text 2> $t/err
+    then
+        echo "it checked without a provider"
+        exit 1
+    fi
+    cat $t/err
+    grep "No dictionary available for 'en'" $t/err
+
+    printf '%s\n' 'name en' 'charset iso8859-1' "special ' -*-" 'soundslike none' > $d/en.dat
+    printf '%s\n' hello world spelling |
+        aspell --local-data-dir=$d --lang=en create master $d/en-words.rws
+    echo 'add en-words.rws' > $d/en.multi
+    export ASPELL_CONF="word-list-path $d"
+    export ENCHANT_MODULE_DIR="$t/*/$PROVIDERS"
+    test "$($lsmod)" == "aspell (Aspell Provider)"
+    test "$($lsmod -lang en)" == "en (aspell)"
+    test "$($enchant -d en -l $t/text)" == wrold
+    $enchant -d en -a $t/text | grep '^& wrold .* world'
+)
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/enchant
-    drop_debug $DESTDIR/sw/enchant
-    drop_la $DESTDIR/sw/enchant
+    make install nodist_doc_DATA= DESTDIR=$CORE_DESTDIR
+    mkdir -p $ASPELL_DESTDIR/sw/enchant-aspell/$PROVIDERS
+    mv $CORE_DESTDIR/sw/enchant-core/$PROVIDERS/enchant_aspell.so $ASPELL_DESTDIR/sw/enchant-aspell/$PROVIDERS
+    drop_debug $ASPELL_DESTDIR/sw/enchant-aspell
+    drop_docs $CORE_DESTDIR/sw/enchant-core
+    drop_debug $CORE_DESTDIR/sw/enchant-core
+    drop_la $CORE_DESTDIR/sw/enchant-core
 }
