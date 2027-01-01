@@ -2,17 +2,16 @@ source fluffy-build
 
 VERSION=2.0.9
 
-# The X server's own fonts, as BLFS 13.1-systemd builds it.  Built straight
-# from Fluffy's branch (upstream's tag and the generated files a release
-# tarball has): swbuild fetches the pinned commit.
+# The X server's own fonts, as BLFS 13.1-systemd builds it, but without
+# FreeType.  Built straight from Fluffy's branch (upstream's tag, the generated
+# files a release tarball has, and Fluffy's change): swbuild fetches the pinned
+# commit.
 ARCHIVES=(
-    79b6a3bf396090dc3556c62b14dcb09b5831de37 https://github.com/fluffy-linux/libxfont2.git#refs/heads/fluffy/libXfont2-$VERSION
+    468203091bf020ccca371dfef261bf81c815ea3b https://github.com/fluffy-linux/libxfont2.git#refs/heads/fluffy/libXfont2-$VERSION-parts
 )
 
 NEEDS=(
-    freetype
     glibc
-    libfontenc
     zlib
 )
 
@@ -42,16 +41,24 @@ source drop.common
 
 MAKE() {
     config_shell
+    # No FreeType: it draws outline fonts in the server, for programs that
+    # don't draw their own text.  The bitmap fonts stay, and "fixed" and
+    # "cursor" are inside the library: no server starts without them.
     $CONFIG_SHELL ./configure \
         --prefix=/sw/libxfont2 \
         --disable-static \
-        --disable-devel-docs
+        --disable-devel-docs \
+        --disable-freetype
     make -j$(nproc)
 }
 
 CHECK() {
     config_shell
     make -j$(nproc) check
+    local fonts
+    fonts=$(./lsfontdir built-ins)
+    grep -x fixed <<< "$fonts"
+    grep -x cursor <<< "$fonts"
 }
 
 INSTALL() {
