@@ -1,0 +1,65 @@
+source fluffy-build
+
+VERSION=1.12.6
+
+# Pictures loaded, scaled and drawn, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    8d06e4e48f72ccd08513954e150ca318c1c66074 https://github.com/fluffy-linux/legacy-imlib2.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    bzip2
+    freetype
+    giflib
+    glibc
+    libpng
+    librsvg
+    libx11
+    libxext
+    xz
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/imlib2 \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/imlib2
+    drop_debug $DESTDIR/sw/imlib2
+    drop_la $DESTDIR/sw/imlib2
+}

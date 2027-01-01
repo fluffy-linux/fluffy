@@ -1,0 +1,63 @@
+source fluffy-build
+
+VERSION=3.6.6
+
+# HTTP for GLib, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    25eac153004f777581ca2d95e31a02ca96844332 https://github.com/fluffy-linux/libsoup.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib-networking
+    glibc
+    libpsl
+    libxml2
+    nghttp2
+    sqlite
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    vala
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/libsoup3 \
+        --buildtype=release \
+        --wrap-mode=nofallback
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/libsoup3
+    drop_debug $DESTDIR/sw/libsoup3
+}

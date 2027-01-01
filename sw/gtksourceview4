@@ -1,0 +1,78 @@
+source fluffy-build
+
+VERSION=4.8.4
+
+# A text widget for GTK 3 that colours source code.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    7fd3adb3134bbec167167bb6400e018e4f781eb9 https://github.com/fluffy-linux/gtksourceview.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    fribidi
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    libxml2
+    pango
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    gobject-introspection
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part gtksourceview4-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/gtksourceview4 \
+        --buildtype=release \
+        -Dvapi=false
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    # Its tests open windows: on GTK's display for a web browser, with none
+    # there.
+    broadwayd :9 &
+    local display=$!
+    GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 meson test -C build --print-errorlogs
+    kill $display
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/gtksourceview4/share/locale $LANG_DESTDIR/sw/gtksourceview4-lang/share/locale
+    drop_docs $DESTDIR/sw/gtksourceview4
+    drop_debug $DESTDIR/sw/gtksourceview4
+}

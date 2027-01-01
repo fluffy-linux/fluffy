@@ -1,0 +1,60 @@
+source fluffy-build
+
+VERSION=2.8.19
+
+# One interface to several spelling checkers.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    9782e0e7a6338b8eb4673676b4090b115b12f8a3 https://github.com/fluffy-linux/enchant.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    aspell
+    glib
+    glibc
+    libgcc
+    libstdcpp
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    linux-headers
+    make
+    pkgconf
+    sed
+    texinfo
+    vala
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/enchant \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/enchant
+    drop_debug $DESTDIR/sw/enchant
+    drop_la $DESTDIR/sw/enchant
+}

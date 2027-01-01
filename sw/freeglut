@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=3.8.0
+
+# A window for OpenGL programs, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    3db1649ce1f5e42f1338b51e3fa14849be547d5d https://github.com/fluffy-linux/freeglut.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    glu
+    mesa
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    ninja
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -G Ninja -B build \
+        -D CMAKE_INSTALL_PREFIX=/sw/freeglut \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D FREEGLUT_BUILD_DEMOS=OFF \
+        -D FREEGLUT_BUILD_STATIC_LIBS=OFF
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/freeglut
+    drop_debug $DESTDIR/sw/freeglut
+}

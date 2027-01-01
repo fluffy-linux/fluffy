@@ -1,0 +1,64 @@
+source fluffy-build
+
+VERSION=3.5.0
+
+# Copies only what differs, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    48a9604793e1adbbb3bd719f6c5b6ea28fcb1bba https://github.com/fluffy-linux/rsync.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    acl
+    attr
+    glibc
+    lz4
+    openssl
+    popt
+    zlib
+    zstd
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/rsync \
+        --disable-md2man \
+        --disable-xxhash \
+        --without-included-zlib
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/rsync
+    drop_debug $DESTDIR/sw/rsync
+    drop_la $DESTDIR/sw/rsync
+}

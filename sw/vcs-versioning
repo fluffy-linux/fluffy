@@ -1,0 +1,37 @@
+source fluffy-build
+
+VERSION=2.2.4
+
+# A Python package's version taken from git.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    100aa30d9d5212a663d286dbb5accdfc3de3310c https://github.com/fluffy-linux/setuptools-scm.git#refs/heads/fluffy/vcs-versioning-v$VERSION
+)
+
+NEEDS=(
+    packaging
+    python
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    setuptools
+    wheel
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    # Its version, which it would ask git for.
+    export SETUPTOOLS_SCM_PRETEND_VERSION=$VERSION
+    pip_wheel "$PWD/vcs-versioning"
+}
+
+INSTALL() {
+    pip_install /sw/vcs-versioning vcs-versioning
+    drop_docs $DESTDIR/sw/vcs-versioning
+}

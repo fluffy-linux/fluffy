@@ -1,0 +1,62 @@
+source fluffy-build
+
+VERSION=5.9.2
+
+# A shell, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    ac76d2280bb794f263a494b2ae1786e08aa0a3cf https://github.com/fluffy-linux/zsh.git#refs/heads/fluffy/zsh-$VERSION
+)
+
+NEEDS=(
+    gdbm
+    glibc
+    libcap
+    ncurses
+    pcre2
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/zsh \
+        --enable-etcdir=/etc/zsh \
+        --enable-cap \
+        --enable-gdbm \
+        --enable-pcre
+    make -j$(nproc) SHELL=$CONFIG_SHELL
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check SHELL=$CONFIG_SHELL
+}
+
+INSTALL() {
+    config_shell
+    make install SHELL=$CONFIG_SHELL
+    drop_docs $DESTDIR/sw/zsh
+    drop_debug $DESTDIR/sw/zsh
+    drop_la $DESTDIR/sw/zsh
+}

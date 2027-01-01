@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=2.5.4
+
+# JPEG 2000 pictures, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    6c4a29b00211eb0430fa0e5e890f1ce5c80f409f https://github.com/fluffy-linux/openjpeg.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    lcms2
+    libpng
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    ninja
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -G Ninja -B build \
+        -D CMAKE_INSTALL_PREFIX=/sw/openjpeg \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D BUILD_STATIC_LIBS=OFF
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/openjpeg
+    drop_debug $DESTDIR/sw/openjpeg
+}

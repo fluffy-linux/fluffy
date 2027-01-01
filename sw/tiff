@@ -1,0 +1,56 @@
+source fluffy-build
+
+VERSION=4.7.2
+
+# TIFF pictures, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    d01a94be176f5f6a87f7ee1c0b32e65416aa2b4d https://github.com/fluffy-linux/libtiff.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    xz
+    zlib
+    zstd
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    diffutils
+    gcc
+    grep
+    linux-headers
+    ninja
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -G Ninja -B build \
+        -D CMAKE_INSTALL_PREFIX=/sw/tiff \
+        -D CMAKE_BUILD_TYPE=Release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/tiff
+    drop_debug $DESTDIR/sw/tiff
+}

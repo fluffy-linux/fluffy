@@ -1,0 +1,63 @@
+source fluffy-build
+
+VERSION=1.10.8
+
+# JSON for GLib, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    8273a7d2539c115c0eb1bcc9e8cd9d26fcde204a https://github.com/fluffy-linux/json-glib.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+# Its translations but English, in the build-only part json-glib-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/json-glib \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/json-glib/share/locale $LANG_DESTDIR/sw/json-glib-lang/share/locale
+    drop_docs $DESTDIR/sw/json-glib
+    drop_debug $DESTDIR/sw/json-glib
+}

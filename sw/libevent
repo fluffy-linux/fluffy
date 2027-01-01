@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=2.1.13
+
+# Calls back when a file or a socket is ready.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    61f5d6eae7294fdc5dcf16b41abea798a4ded74f https://github.com/fluffy-linux/libevent.git#refs/heads/fluffy/release-$VERSION-stable
+)
+
+NEEDS=(
+    glibc
+    openssl
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libevent \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libevent
+    drop_debug $DESTDIR/sw/libevent
+    drop_la $DESTDIR/sw/libevent
+}

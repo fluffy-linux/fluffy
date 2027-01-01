@@ -1,0 +1,63 @@
+source fluffy-build
+
+VERSION=3.18.2
+
+# File systems written as ordinary programs.  As BLFS 13.1-systemd builds it.
+ARCHIVES=(
+    8ef40f730d2f56d26d84a040caa3459388c8c1f3 https://github.com/fluffy-linux/libfuse.git#refs/heads/fluffy/fuse-$VERSION-parts
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    pytest
+    python
+    sed
+    which
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # Fluffy has no /etc/mtab to be written.  No setuid fusermount3: packages
+    # are mounted nosuid, so only root mounts.
+    meson setup build \
+        --prefix=/sw/fuse3 \
+        --buildtype=release \
+        --sbindir=bin \
+        --sysconfdir=/etc \
+        -D disable-mtab=true \
+        -D useroot=false \
+        -D initscriptdir=
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    python3 -m pytest build/test
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    # All comments: every setting at its default.
+    rm -r $DESTDIR/etc
+    drop_docs $DESTDIR/sw/fuse3
+    drop_debug $DESTDIR/sw/fuse3
+}

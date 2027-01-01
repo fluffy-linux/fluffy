@@ -1,0 +1,73 @@
+source fluffy-build
+
+VERSION=0.5.4.27
+
+# A window for archives, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    fbc3330ff6b6e4330190ecebd490cfc27941555c https://github.com/fluffy-linux/xarchiver.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    at-spi2-core
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    harfbuzz
+    pango
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    intltool
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part xarchiver-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xarchiver \
+        --disable-doc
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/xarchiver/share/locale $LANG_DESTDIR/sw/xarchiver-lang/share/locale
+    drop_docs $DESTDIR/sw/xarchiver
+    drop_debug $DESTDIR/sw/xarchiver
+    drop_la $DESTDIR/sw/xarchiver
+}

@@ -1,0 +1,118 @@
+source fluffy-build
+
+VERSION=2.8.7
+
+# Encrypted disks (LUKS), as BLFS 13.1-systemd builds it.
+ARCHIVES=(
+    c5e95da040c3fc4ba6af7276dfe5fd65125039e7 https://github.com/fluffy-linux/cryptsetup.git#refs/heads/fluffy/v$VERSION
+)
+
+# cryptsetup itself is empty: the core, which is the library, all that
+# another program is after, and tools, the commands cryptsetup, veritysetup
+# and integritysetup, which alone need popt.
+NEEDS=(
+    cryptsetup-core
+    cryptsetup-tools
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core lang tools)
+
+CORE_NEEDS=(
+    glibc
+    json-c
+    lvm2-core
+    openssl-core
+    util-linux-core
+)
+
+LANG_NEEDS=(glibc)
+
+TOOLS_NEEDS=(
+    cryptsetup-core
+    glibc
+    popt
+    util-linux-core
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    glibc
+    grep
+    json-c
+    libgcc
+    linux-headers
+    lvm2-core
+    make
+    openssl-core
+    pkgconf
+    popt
+    sed
+    tar
+    util-linux-core
+    xz
+)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    # Each file links what it uses, not all that the library does too.
+    # No ssh token: Fluffy has no libssh.
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/cryptsetup-core \
+        --sbindir=/sw/cryptsetup-tools/bin \
+        --disable-ssh-token \
+        --disable-asciidoc \
+        CC='gcc -Wl,--as-needed'
+    make -j$(nproc)
+}
+
+# Most of the tests make devices, as root, and skip themselves here.
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    local core=$CORE_DESTDIR/sw/cryptsetup-core
+    local tools=$TOOLS_DESTDIR/sw/cryptsetup-tools
+    make install DESTDIR=$CORE_DESTDIR
+    mv $CORE_DESTDIR/sw/cryptsetup-tools/bin $tools
+    rmdir $CORE_DESTDIR/sw/cryptsetup-tools
+    split_lang $core/share/locale $LANG_DESTDIR/sw/cryptsetup-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_debug $tools
+    drop_la $core
+}
+
+CORE_SMOKE() {
+    loads /sw/cryptsetup-core/lib/libcryptsetup.so
+}
+
+# A LUKS header on a disk of 20 MB in a file.
+TOOLS_SMOKE() {
+    printf '%20971520s' '' > disk
+    printf secret > key
+    cryptsetup luksFormat --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 disk key
+    cryptsetup luksOpen --test-passphrase --key-file key disk
+}
+
+SMOKE() {
+    printf '%20971520s' '' > disk
+    printf secret > key
+    cryptsetup luksFormat --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 disk key
+    cryptsetup luksOpen --test-passphrase --key-file key disk
+}

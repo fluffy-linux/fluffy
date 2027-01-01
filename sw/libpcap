@@ -1,0 +1,53 @@
+source fluffy-build
+
+VERSION=1.10.6
+
+# Network packets captured, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    3d00eb223ed949fb9401fa2bba823bbfb0d7f96c https://github.com/fluffy-linux/libpcap.git#refs/heads/fluffy/libpcap-$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    bison
+    coreutils
+    diffutils
+    findutils
+    flex
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libpcap
+    make -j$(nproc)
+}
+
+# No CHECK: it has no tests that need no network.
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libpcap
+    drop_debug $DESTDIR/sw/libpcap
+    drop_la $DESTDIR/sw/libpcap
+}

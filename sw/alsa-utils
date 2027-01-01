@@ -1,0 +1,73 @@
+source fluffy-build
+
+VERSION=1.2.16
+
+# ALSA's programs: alsamixer, amixer, aplay, arecord.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    3a74e6c4205f2cdfd78f59db17fa3898ebc745a8 https://github.com/fluffy-linux/alsa-utils.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    alsa-lib
+    bash
+    glibc
+    ncurses
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+# Its translations but English, in the build-only part alsa-utils-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/alsa-utils \
+        --with-udev-rules-dir=/sw/alsa-utils/lib/udev/rules.d \
+        --with-asound-state-dir=/var/lib/alsa \
+        --with-systemdsystemunitdir=no \
+        --disable-alsaconf \
+        --disable-bat \
+        --disable-xmlto \
+        --with-curses=ncursesw
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    # (The state directory is made when the machine runs: not in the image.)
+    make install ASOUND_STATE_DIR=/sw/alsa-utils/share/alsa
+    split_lang $DESTDIR/sw/alsa-utils/share/locale $LANG_DESTDIR/sw/alsa-utils-lang/share/locale
+    drop_docs $DESTDIR/sw/alsa-utils
+    drop_debug $DESTDIR/sw/alsa-utils
+    drop_la $DESTDIR/sw/alsa-utils
+}

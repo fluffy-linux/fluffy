@@ -1,0 +1,52 @@
+source fluffy-build
+
+VERSION=3.126
+
+# Mozilla's cryptography and certificates, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    670f6a153802bd98e7797855e71b35854f63a232 https://github.com/fluffy-linux/nss.git#refs/heads/fluffy/NSS_3_126_RTM
+)
+
+NEEDS=(
+    glibc
+    nspr
+    p11-kit
+    sqlite
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # TODO: BLFS's standalone patch, as commits on the fork.
+    cd nss
+    make BUILD_OPT=1 USE_64=1 NSS_ENABLE_WERROR=0 USE_SYSTEM_ZLIB=1 ZLIB_LIBS=-lz NSS_USE_SYSTEM_SQLITE=1
+}
+
+INSTALL() {
+    config_shell
+    false # TODO
+    drop_docs $DESTDIR/sw/nss
+    drop_debug $DESTDIR/sw/nss
+}

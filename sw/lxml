@@ -1,0 +1,37 @@
+source fluffy-build
+
+VERSION=6.1.1
+
+# XML and HTML for Python, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    b4a4c595fb875d6f50ae113449834209a364643a https://github.com/fluffy-linux/lxml.git#refs/heads/fluffy/lxml-$VERSION
+)
+
+NEEDS=(
+    libxml2
+    libxslt
+    python
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    setuptools
+    wheel
+    xorgproto
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    pip_wheel "$PWD"
+}
+
+INSTALL() {
+    pip_install /sw/lxml lxml
+    drop_docs $DESTDIR/sw/lxml
+}

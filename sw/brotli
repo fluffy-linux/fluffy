@@ -1,0 +1,52 @@
+source fluffy-build
+
+VERSION=1.2.0
+
+# A compressor much used on the web, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    028fb5a23661f123017c060daa546b55cf4bde29 https://github.com/fluffy-linux/brotli.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    ninja
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -G Ninja -B build \
+        -D CMAKE_INSTALL_PREFIX=/sw/brotli \
+        -D CMAKE_BUILD_TYPE=Release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/brotli
+    drop_debug $DESTDIR/sw/brotli
+}

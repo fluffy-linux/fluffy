@@ -1,0 +1,39 @@
+source fluffy-build
+
+VERSION=1.6.0
+
+# Pytest's plugins, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    fd08ab5f811a9b2fa9124ae8cbbd393221151e2c https://github.com/fluffy-linux/pluggy.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    python
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    packaging
+    setuptools
+    setuptools-scm
+    vcs-versioning
+    wheel
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    # Its version, which it would ask git for.
+    export SETUPTOOLS_SCM_PRETEND_VERSION=$VERSION
+    pip_wheel "$PWD"
+}
+
+INSTALL() {
+    pip_install /sw/pluggy pluggy
+    drop_docs $DESTDIR/sw/pluggy
+}

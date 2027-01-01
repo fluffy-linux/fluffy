@@ -1,0 +1,58 @@
+source fluffy-build
+
+VERSION=2.80.1
+
+# TLS for GLib's network code, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    1417a8dd98c46c208853c5ed95de61c384acea21 https://github.com/fluffy-linux/glib-networking.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glib
+    glibc
+    gnutls
+    gsettings-desktop-schemas
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/glib-networking \
+        --buildtype=release \
+        -D libproxy=disabled
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/glib-networking
+    drop_debug $DESTDIR/sw/glib-networking
+}

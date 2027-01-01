@@ -1,0 +1,63 @@
+source fluffy-build
+
+VERSION=2.3.3
+
+# A small language and its library for the terminal's screen.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    ad9df4886518d23f897dc18208f70b6732082237 https://github.com/fluffy-linux/slang.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libpng
+    pcre2
+    readline
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    ncurses
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # (ncurses says where terminfo is, or it links the old termcap library.)
+    ac_cv_path_nc5config=/sw/ncurses/bin/ncursesw6-config \
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/slang \
+        --with-readline=gnu
+    # -j1: its Makefiles need it.  Programs it names by their paths.
+    make -j1 RPATH= LN="ln -sf" CP="cp -p"
+}
+
+CHECK() {
+    config_shell
+    make -j1 RPATH= LN="ln -sf" CP="cp -p" check
+}
+
+INSTALL() {
+    config_shell
+    make RPATH= LN="ln -sf" CP="cp -p" install
+    drop_docs $DESTDIR/sw/slang
+    drop_debug $DESTDIR/sw/slang
+    drop_la $DESTDIR/sw/slang
+}

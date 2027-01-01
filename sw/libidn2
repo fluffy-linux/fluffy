@@ -1,0 +1,65 @@
+source fluffy-build
+
+VERSION=2.3.8
+
+# Domain names in any script, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    f2fd4b43ce36de39bb367a519c2be0dfef70b15e https://github.com/fluffy-linux/libidn2.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libunistring
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    gperf
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+# Its translations but English, in the build-only part libidn2-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libidn2 \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/libidn2/share/locale $LANG_DESTDIR/sw/libidn2-lang/share/locale
+    drop_docs $DESTDIR/sw/libidn2
+    drop_debug $DESTDIR/sw/libidn2
+    drop_la $DESTDIR/sw/libidn2
+}

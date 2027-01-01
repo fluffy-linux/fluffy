@@ -1,0 +1,55 @@
+source fluffy-build
+
+VERSION=0.15.6
+
+# Read-copy-update for programs, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    e038cc0d29289d9651f9188c9cf5e658be470330 https://github.com/fluffy-linux/userspace-rcu.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/liburcu \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/liburcu
+    drop_debug $DESTDIR/sw/liburcu
+    drop_la $DESTDIR/sw/liburcu
+}

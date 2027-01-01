@@ -1,0 +1,69 @@
+source fluffy-build
+
+VERSION=4.20.0
+
+# Xfce's player for films and music, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    d3af86ed693bb75f9edec8c8d4a1cc87cbc21647 https://github.com/fluffy-linux/parole.git#refs/heads/fluffy/parole-$VERSION
+)
+
+NEEDS=(
+    dbus-glib
+    glibc
+    gst-plugins-base
+    gst-plugins-good
+    libnotify
+    libxfce4ui
+    taglib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part parole-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/parole \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/parole/share/locale $LANG_DESTDIR/sw/parole-lang/share/locale
+    drop_docs $DESTDIR/sw/parole
+    drop_debug $DESTDIR/sw/parole
+}

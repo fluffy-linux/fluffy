@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=0.114
+
+# D-Bus for GLib's older programs, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    7f8f62448cb570f7da1d7165ce3b873fcc782b6b https://github.com/fluffy-linux/dbus-glib.git#refs/heads/fluffy/dbus-glib-$VERSION
+)
+
+NEEDS=(
+    dbus
+    glib
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/dbus-glib \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/dbus-glib
+    drop_debug $DESTDIR/sw/dbus-glib
+    drop_la $DESTDIR/sw/dbus-glib
+}

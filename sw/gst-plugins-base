@@ -1,0 +1,77 @@
+source fluffy-build
+
+VERSION=1.28.6
+
+# GStreamer's basic pieces, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    379503ff92d204d2120829114c8bb1653522312c https://github.com/fluffy-linux/gstreamer.git#refs/heads/fluffy/$VERSION-wasm64
+)
+
+NEEDS=(
+    alsa-lib
+    glibc
+    gstreamer
+    iso-codes
+    libgudev
+    libjpeg-turbo
+    libogg
+    libpng
+    libvorbis
+    libx11
+    libxext
+    mesa
+    pango
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    wayland-protocols
+    xorgproto
+)
+
+# Its translations but English, in the build-only part gst-plugins-base-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/gst-plugins-base \
+        --buildtype=release \
+        --wrap-mode=nodownload
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/gst-plugins-base/share/locale $LANG_DESTDIR/sw/gst-plugins-base-lang/share/locale
+    drop_docs $DESTDIR/sw/gst-plugins-base
+    drop_debug $DESTDIR/sw/gst-plugins-base
+}

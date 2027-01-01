@@ -1,0 +1,34 @@
+source fluffy-build
+
+VERSION=1.17.0
+
+# One Python source for versions 2 and 3, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    ebd9b3af90247b8858d415a05e96e9ee61e48d07 https://github.com/fluffy-linux/six.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    python
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    setuptools
+    wheel
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    pip_wheel "$PWD"
+}
+
+INSTALL() {
+    pip_install /sw/six six
+    drop_docs $DESTDIR/sw/six
+}

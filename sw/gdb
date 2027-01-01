@@ -1,0 +1,83 @@
+source fluffy-build
+
+VERSION=17.2
+
+# The debugger, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    5a54e928e4ba1cc5a911ef309696fae9eff1b9ed https://github.com/fluffy-linux/binutils-gdb.git#refs/heads/fluffy/gdb-$VERSION-release
+)
+
+NEEDS=(
+    expat
+    glibc
+    gmp
+    libgcc
+    libstdcpp
+    mpfr
+    ncurses
+    python
+    readline
+    six
+    xz
+    zlib
+    zstd
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    bison
+    coreutils
+    diffutils
+    findutils
+    flex
+    gawk
+    gcc
+    gettext
+    grep
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+# Its translations but English, in the build-only part gdb-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/gdb \
+        --disable-binutils \
+        --disable-gas \
+        --disable-gprof \
+        --disable-gprofng \
+        --disable-ld \
+        --with-system-readline \
+        --with-system-zlib \
+        --with-python=/sw/python/bin/python3
+    make -j$(nproc) MAKEINFO=true
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install MAKEINFO=true
+    split_lang $DESTDIR/sw/gdb/share/locale $LANG_DESTDIR/sw/gdb-lang/share/locale
+    drop_docs $DESTDIR/sw/gdb
+    drop_debug $DESTDIR/sw/gdb
+    drop_la $DESTDIR/sw/gdb
+}

@@ -1,0 +1,57 @@
+source fluffy-build
+
+VERSION=3.02
+
+# An assembler for x86, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    ab8948a039ba2085f369434a9b2dc33ed4052a05 https://github.com/fluffy-linux/nasm.git#refs/heads/fluffy/nasm-$VERSION
+)
+
+NEEDS=(
+    glibc
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    perl
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/nasm
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) test
+}
+
+INSTALL() {
+    config_shell
+    touch nasm.1 ndisasm.1 # (the man pages, which nothing keeps)
+    make install
+    drop_docs $DESTDIR/sw/nasm
+    drop_debug $DESTDIR/sw/nasm
+    drop_la $DESTDIR/sw/nasm
+}

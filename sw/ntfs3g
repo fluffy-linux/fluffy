@@ -1,0 +1,72 @@
+source fluffy-build
+
+VERSION=2026.7.7
+
+# Windows' NTFS file systems read and written: NTFS-3G, as BLFS
+# 13.1-systemd builds it.  (Of the name ntfs-3g a package's file name would
+# have "3g" for the version.)
+ARCHIVES=(
+    943dc8fc0f57d01419cd50bf86378857fffb17b4 https://github.com/fluffy-linux/ntfs-3g.git#refs/heads/fluffy/$VERSION-parts
+)
+
+# (kmod: with FUSE as a module of the kernel, the drivers load it.)
+NEEDS=(
+    glibc
+    kmod
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # Fluffy has no /etc/mtab to be written.
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/ntfs3g \
+        --exec-prefix=/sw/ntfs3g \
+        --sbindir=/sw/ntfs3g/bin \
+        --disable-ldconfig \
+        --disable-mtab \
+        --disable-static \
+        --with-fuse=internal
+    make -j$(nproc)
+}
+
+# It has no test suite.  A file system made, a file put into it and read.
+CHECK() {
+    config_shell
+    truncate -s 16M disk
+    ntfsprogs/mkntfs --fast --force disk
+    ntfsprogs/ntfscp --force disk README README
+    ntfsprogs/ntfscat --force disk README | cmp - README
+}
+
+INSTALL() {
+    config_shell
+    make install
+    # The mount helpers, which go to /sbin whatever configure is told.
+    mv $DESTDIR/sbin/* $DESTDIR/sw/ntfs3g/bin
+    rmdir $DESTDIR/sbin
+    # What mount -t ntfs runs.
+    ln -s ntfs-3g $DESTDIR/sw/ntfs3g/bin/mount.ntfs
+    drop_docs $DESTDIR/sw/ntfs3g
+    drop_debug $DESTDIR/sw/ntfs3g
+    drop_la $DESTDIR/sw/ntfs3g
+}

@@ -1,0 +1,131 @@
+source fluffy-build
+
+VERSION=7.1.1
+
+# XFS file systems made, checked and grown, as BLFS 13.1-systemd builds it.
+ARCHIVES=(
+    41e49710ed849e8ea1a02324bc55d3f17c8d2d2e https://github.com/fluffy-linux/xfsprogs-dev.git#refs/heads/fluffy/v$VERSION-parts
+)
+
+# xfsprogs itself is empty: the core, the parts, and the library that the
+# core opens when it needs it.
+#   core       the programs: mkfs.xfs, xfs_repair, xfs_growfs, xfs_db, xfs_io...
+#   scripts    bash: fsck.xfs, which fsck runs, xfs_admin, xfs_info...
+#   python     python: xfs_protofile, xfs_scrub_all
+#   inih-core  libinih, for mkfs.xfs -c options=FILE
+NEEDS=(
+    inih-core
+    xfsprogs-core
+    xfsprogs-python
+    xfsprogs-scripts
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core lang python scripts)
+
+CORE_NEEDS=(
+    glibc
+    liburcu
+    util-linux-core
+)
+
+LANG_NEEDS=(glibc)
+
+PYTHON_NEEDS=(
+    python
+    util-linux-udev
+    xfsprogs-core
+)
+
+SCRIPTS_NEEDS=(
+    bash
+    coreutils
+    util-linux-core
+    util-linux-udev
+    xfsprogs-core
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    glibc
+    grep
+    inih-core
+    libgcc
+    liburcu
+    linux-headers
+    make
+    pkgconf
+    python
+    sed
+    util-linux-core
+)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xfsprogs-core \
+        --sbindir=/sw/xfsprogs-core/bin \
+        --localstatedir=/var \
+        --with-udev-rule-dir=/sw/xfsprogs-core/lib/udev/rules.d \
+        --with-systemd-unit-dir=no \
+        --with-crond-dir=no
+    make -j$(nproc) DEBUG=-DNDEBUG
+}
+
+INSTALL() {
+    config_shell
+    local core=$CORE_DESTDIR/sw/xfsprogs-core
+    local python=$PYTHON_DESTDIR/sw/xfsprogs-python
+    local scripts=$SCRIPTS_DESTDIR/sw/xfsprogs-scripts
+
+    make DEBUG=-DNDEBUG DIST_ROOT=$CORE_DESTDIR install install-dev
+    rm -r $CORE_DESTDIR/var
+    rm $core/lib/libhandle.a
+
+    mkdir -p $python/bin $scripts/bin
+    mv $core/bin/xfs_{protofile,scrub_all} $python/bin
+    mv $core/bin/fsck.xfs \
+        $core/bin/xfs_{admin,bmap,freeze,info,metadump,mkfile,ncheck,property} \
+        $scripts/bin
+
+    split_lang $core/share/locale $LANG_DESTDIR/sw/xfsprogs-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+# A file system in a file, which is sparse.
+CORE_SMOKE() {
+    mkfs.xfs -d file,name=disk,size=300m
+    xfs_repair -n -f disk
+    printf '[metadata]\ncrc=1\n' > options
+    refuses 'needs a library' mkfs.xfs -c options=options -d file,name=disk2,size=300m
+}
+
+PYTHON_SMOKE() {
+    printf hello > file
+    [[ $(xfs_protofile /tmp) == *file* ]]
+}
+
+SCRIPTS_SMOKE() {
+    mkfs.xfs -d file,name=disk,size=300m
+    [[ $(xfs_info disk) == *bsize=4096* ]]
+}
+
+SMOKE() {
+    printf '[metadata]\ncrc=1\n' > options
+    mkfs.xfs -c options=options -d file,name=disk,size=300m
+    [[ $(xfs_info disk) == *crc=1* ]]
+}

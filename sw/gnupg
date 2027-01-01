@@ -1,0 +1,73 @@
+source fluffy-build
+
+VERSION=2.5.21
+
+# Encrypts and signs: gpg, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    0916a25c4e1c85460a088ec2646b5f4959f3fc1f https://github.com/fluffy-linux/gnupg.git#refs/heads/fluffy/gnupg-$VERSION
+)
+
+NEEDS=(
+    bzip2
+    glibc
+    gnutls
+    libassuan
+    libgcrypt
+    libksba
+    npth
+    pinentry
+    readline
+    sqlite
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+# Its translations but English, in the build-only part gnupg-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --disable-doc \
+        --prefix=/sw/gnupg
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/gnupg/share/locale $LANG_DESTDIR/sw/gnupg-lang/share/locale
+    drop_docs $DESTDIR/sw/gnupg
+    drop_debug $DESTDIR/sw/gnupg
+    drop_la $DESTDIR/sw/gnupg
+}

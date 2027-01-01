@@ -1,0 +1,48 @@
+source fluffy-build
+
+VERSION=3.0
+
+# Zip archives made, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    23272ed4b210fab5760981280331b1cdb9c3dd78 https://github.com/fluffy-linux/zip.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    bzip2
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    # -std=gnu89: it declares functions the old way.
+    make -j$(nproc) -f unix/Makefile CC="gcc -std=gnu89" generic
+}
+
+INSTALL() {
+    config_shell
+    make -f unix/Makefile prefix=$DESTDIR/sw/zip MANDIR=$DESTDIR/sw/zip/share/man/man1 install
+    drop_docs $DESTDIR/sw/zip
+    drop_debug $DESTDIR/sw/zip
+}

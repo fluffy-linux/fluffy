@@ -1,0 +1,39 @@
+source fluffy-build
+
+VERSION=9.1.1
+
+# Tests written in Python run, as BLFS 13.1-systemd builds it.
+ARCHIVES=(
+    cf470ec0bf7eb89cd97dd56df4859eae5db46447 https://github.com/fluffy-linux/pytest.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    iniconfig
+    packaging
+    pluggy
+    pygments
+    python
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    coreutils
+    setuptools
+    setuptools-scm
+    vcs-versioning
+)
+
+source drop.common
+source pip.common
+
+MAKE() {
+    # Its version, which it would ask git for.
+    export SETUPTOOLS_SCM_PRETEND_VERSION=$VERSION
+    pip_wheel "$PWD"
+}
+
+INSTALL() {
+    pip_install /sw/pytest pytest
+    drop_docs $DESTDIR/sw/pytest
+}

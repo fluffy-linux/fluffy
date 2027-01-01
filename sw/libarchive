@@ -1,0 +1,64 @@
+source fluffy-build
+
+VERSION=3.8.9
+
+# Archives of many formats read and written: bsdtar, bsdcpio, bsdunzip.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    831e1f9eff71de0d3176c28e9c7dc8ad56ddd67a https://github.com/fluffy-linux/libarchive.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    acl
+    attr
+    bzip2
+    expat
+    glibc
+    lz4
+    openssl
+    xz
+    zlib
+    zstd
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libarchive \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libarchive
+    drop_debug $DESTDIR/sw/libarchive
+    drop_la $DESTDIR/sw/libarchive
+}

@@ -1,0 +1,67 @@
+source fluffy-build
+
+VERSION=4.8.33
+
+# A file manager for the terminal, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    12e8d03810275eb22bde6c9167b45a99ef67f4bc https://github.com/fluffy-linux/mc.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    e2fsprogs
+    glib
+    glibc
+    ncurses
+    slang
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+# Its translations but English, in the build-only part mc-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/mc \
+        --enable-charset
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/mc/share/locale $LANG_DESTDIR/sw/mc-lang/share/locale
+    drop_docs $DESTDIR/sw/mc
+    drop_debug $DESTDIR/sw/mc
+    drop_la $DESTDIR/sw/mc
+}

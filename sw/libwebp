@@ -1,0 +1,63 @@
+source fluffy-build
+
+VERSION=1.6.0
+
+# WebP pictures, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    a4baeae0aad2457a78626464ea6cbf79cb6f14b7 https://github.com/fluffy-linux/libwebp.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libjpeg-turbo
+    libpng
+    tiff
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/libwebp \
+        --enable-libwebpmux \
+        --enable-libwebpdemux \
+        --enable-libwebpdecoder \
+        --enable-libwebpextras \
+        --enable-swap-16bit-csp \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/libwebp
+    drop_debug $DESTDIR/sw/libwebp
+    drop_la $DESTDIR/sw/libwebp
+}

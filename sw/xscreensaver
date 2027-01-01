@@ -1,0 +1,67 @@
+source fluffy-build
+
+VERSION=6.15
+
+# What the screen shows when nobody is there.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    906693799e4fb7581436590cf84ecb2d3c9186ba https://github.com/fluffy-linux/xscreensaver.git#refs/heads/fluffy/$VERSION
+)
+
+NEEDS=(
+    glibc
+    glu
+    gtk3
+    intltool
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part xscreensaver-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/xscreensaver \
+        --with-systemd
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/xscreensaver/share/locale $LANG_DESTDIR/sw/xscreensaver-lang/share/locale
+    drop_docs $DESTDIR/sw/xscreensaver
+    drop_debug $DESTDIR/sw/xscreensaver
+    drop_la $DESTDIR/sw/xscreensaver
+}

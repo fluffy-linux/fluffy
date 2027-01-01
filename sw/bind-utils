@@ -1,0 +1,61 @@
+source fluffy-build
+
+VERSION=9.20.27
+
+# Dig, host and nslookup, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    e51f3c9a72317abab8a234995e6bd8744ed776fc https://github.com/fluffy-linux/bind9.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    json-c
+    libcap
+    liburcu
+    libuv
+    nghttp2
+    openssl
+    zlib
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/bind-utils
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/bind-utils
+    drop_debug $DESTDIR/sw/bind-utils
+    drop_la $DESTDIR/sw/bind-utils
+}

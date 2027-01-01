@@ -1,0 +1,64 @@
+source fluffy-build
+
+VERSION=1.4.3
+
+# Ogg Vorbis from the command line: oggenc, oggdec, ogg123.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    cbd1450b433dd8cc627eaa2f7e0e497205ea46f3 https://github.com/fluffy-linux/vorbis-tools.git#refs/heads/fluffy/v$VERSION
+)
+
+NEEDS=(
+    glibc
+    libvorbis
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+# Its translations but English, in the build-only part vorbis-tools-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/vorbis-tools \
+        --enable-vcut
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/vorbis-tools/share/locale $LANG_DESTDIR/sw/vorbis-tools-lang/share/locale
+    drop_docs $DESTDIR/sw/vorbis-tools
+    drop_debug $DESTDIR/sw/vorbis-tools
+    drop_la $DESTDIR/sw/vorbis-tools
+}

@@ -1,0 +1,61 @@
+source fluffy-build
+
+VERSION=5.0.2
+
+# Several terminals in one, which survive a lost connection.  As BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    e9206eff9c9c97bdae4809c97c801e221fcf641c https://github.com/fluffy-linux/screen.git#refs/heads/fluffy/v.$VERSION
+)
+
+NEEDS=(
+    glibc
+    libxcrypt
+    ncurses
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+    xorgproto
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/screen \
+        --disable-pam \
+        --enable-socket-dir=/run/screen \
+        --with-pty-group=5 \
+        --with-system_screenrc=/etc/screenrc
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    drop_docs $DESTDIR/sw/screen
+    drop_debug $DESTDIR/sw/screen
+    drop_la $DESTDIR/sw/screen
+}

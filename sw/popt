@@ -1,0 +1,62 @@
+source fluffy-build
+
+VERSION=1.19
+
+# Command lines read, as BLFS 13.1-systemd builds it.
+ARCHIVES=(
+    d2c8dee98f30215a85403cefb61bc111210b8f3c https://github.com/fluffy-linux/popt.git#refs/heads/fluffy/popt-$VERSION-release
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    make
+    pkgconf
+    sed
+)
+
+# Its translations but English, in the build-only part popt-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    $CONFIG_SHELL ./configure \
+        --prefix=/sw/popt \
+        --sysconfdir=/etc \
+        --disable-static
+    make -j$(nproc)
+}
+
+CHECK() {
+    config_shell
+    make -j$(nproc) check
+}
+
+INSTALL() {
+    config_shell
+    make install
+    split_lang $DESTDIR/sw/popt/share/locale $LANG_DESTDIR/sw/popt-lang/share/locale
+    drop_docs $DESTDIR/sw/popt
+    drop_debug $DESTDIR/sw/popt
+    drop_la $DESTDIR/sw/popt
+}

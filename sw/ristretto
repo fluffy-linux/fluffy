@@ -1,0 +1,75 @@
+source fluffy-build
+
+VERSION=0.14.0
+
+# Xfce's picture viewer, as BLFS 13.1-systemd builds it.
+# TODO: a shell, never built.  To settle at its first build: what it
+# really links to, its generated files on the fork, its tests.
+ARCHIVES=(
+    b86c41c21ad7946b1da3f90b4569d9a460714fd7 https://github.com/fluffy-linux/ristretto.git#refs/heads/fluffy/ristretto-$VERSION
+)
+
+NEEDS=(
+    cairo
+    exo
+    file
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3
+    libexif
+    libx11
+    libxfce4ui
+    libxfce4util
+    pango
+    xfconf
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    coreutils
+    diffutils
+    gcc
+    gettext
+    grep
+    libgcc
+    linux-headers
+    meson
+    ninja
+    pkgconf
+    python
+    sed
+    xorgproto
+)
+
+# Its translations but English, in the build-only part ristretto-lang, which
+# sw/lang sorts by language into its packs.
+PARTS=(lang)
+LANG_NEEDS=(glibc)
+
+source config_shell.common
+source drop.common
+source lang.common
+
+MAKE() {
+    config_shell
+    meson setup build \
+        --prefix=/sw/ristretto \
+        --buildtype=release
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    meson test -C build --print-errorlogs
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    split_lang $DESTDIR/sw/ristretto/share/locale $LANG_DESTDIR/sw/ristretto-lang/share/locale
+    drop_docs $DESTDIR/sw/ristretto
+    drop_debug $DESTDIR/sw/ristretto
+}

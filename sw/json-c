@@ -1,0 +1,52 @@
+source fluffy-build
+
+VERSION=0.19
+
+# JSON for C, as BLFS 13.1-systemd builds it.
+ARCHIVES=(
+    6d733d95927145114c3973469a9a3ec82b9c9d23 https://github.com/fluffy-linux/json-c.git#refs/heads/fluffy/json-c-$VERSION-20260627
+)
+
+NEEDS=(
+    glibc
+)
+
+BUILD_NEEDS=(
+    "${NEEDS[@]}"
+    bash
+    binutils
+    cmake
+    coreutils
+    diffutils
+    gcc
+    grep
+    libgcc
+    linux-headers
+    ninja
+    sed
+    vim-core
+)
+
+source config_shell.common
+source drop.common
+
+MAKE() {
+    config_shell
+    cmake -G Ninja -B build \
+        -D CMAKE_INSTALL_PREFIX=/sw/json-c \
+        -D CMAKE_BUILD_TYPE=Release \
+        -D BUILD_STATIC_LIBS=OFF
+    ninja -C build
+}
+
+CHECK() {
+    config_shell
+    ctest --test-dir build --output-on-failure -j$(nproc)
+}
+
+INSTALL() {
+    config_shell
+    ninja -C build install
+    drop_docs $DESTDIR/sw/json-c
+    drop_debug $DESTDIR/sw/json-c
+}
