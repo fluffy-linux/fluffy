@@ -15,9 +15,11 @@ ARCHIVES=(
 #   tools  what Vim has in $VIMRUNTIME/tools, to try by hand: scripts that
 #          want perl, gawk or python (and two that want spell, or csh, which
 #          Fluffy hasn't)
+# The smallest worlds name vim-core.
 NEEDS=(
     bash
     vim-core
+    vim-tools
     vim-tutor
 )
 
@@ -170,4 +172,33 @@ EOF
 
     drop_docs $core
     drop_debug $core
+}
+
+CORE_SMOKE() {
+    echo "a line" > a
+    vim -u NONE -es -c "%s/line/longer line/" -c x a
+    [[ "$(< a)" == "a longer line" ]]
+    vim -es -c "redir! > b" -c "version" -c "qa!"
+    [[ "$(< b)" == *"Modified by Fluffy Linux"* ]]
+    [[ "$(xxd -p a)" == 61206c6f6e676572206c696e650a ]]
+}
+
+TOOLS_SMOKE() {
+    local tools=/sw/vim-tools/share/vim/vim92/tools
+    echo "sub hello { }" > a.pl
+    $tools/pltags.pl a.pl
+    [[ "$(< tags)" == *hello*a.pl* ]]
+    printf '%s\n' "cfe: Error: a.c, line 3: a fault" "---^" > log
+    [[ "$($tools/mve.awk log)" == *"a.c, line 3, col "*"a fault" ]]
+}
+
+TUTOR_SMOKE() {
+    # Its vim shows the lesson, and ends for want of keys.
+    vimtutor > screen 2>&1 || true
+    [[ "$(< screen)" == *"W e l c o m e"* ]]
+}
+
+SMOKE() {
+    vim -es -c "call writefile([system('echo hello')], 'a')" -c "qa!"
+    [[ "$(< a)" == hello* ]]
 }
