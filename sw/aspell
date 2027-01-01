@@ -2,22 +2,55 @@ source fluffy-build
 
 VERSION=0.60.8.2
 
-# A spelling checker and its library, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A spelling checker.  The library, its filters and character sets are
+# aspell-core; the programs, one of which shows a file on the whole
+# terminal, are aspell-tools; aspell-scripts has the small scripts and
+# aspell-import the one in Perl.  aspell itself is empty: what BLFS
+# 13.1-systemd has by default, but for a dictionary.  A dictionary is
+# found in every package's DICTIONARIES.
 ARCHIVES=(
-    9f27641ef006d9c5688c4709eb31d6ee794192eb https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION
+    881d1a6e3c0f737a2de73b7c5e99206ce7459e82 https://github.com/fluffy-linux/aspell.git#refs/heads/fluffy/rel-$VERSION-parts
 )
 
 NEEDS=(
+    aspell-core
+    aspell-import
+    aspell-scripts
+    aspell-tools
+)
+
+# lang: its translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core import lang scripts tools)
+
+CORE_NEEDS=(
     glibc
     libgcc
     libstdcpp
-    ncurses
+)
+
+IMPORT_NEEDS=(
+    aspell-tools
+    perl
+)
+
+LANG_NEEDS=(glibc)
+
+SCRIPTS_NEEDS=(
+    aspell-tools
+    bash
+    coreutils
+)
+
+TOOLS_NEEDS=(
+    aspell-core
+    glibc
+    libgcc
+    libstdcpp
+    ncurses-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -26,39 +59,97 @@ BUILD_NEEDS=(
     gawk
     gcc
     gettext
+    glibc
     grep
+    libgcc
+    libstdcpp
     linux-headers
     make
+    ncurses
+    perl
     pkgconf
     sed
 )
-
-# Its translations but English, in the build-only part aspell-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
 source lang.common
 
+# Where a package has its dictionaries, below its own directory.
+DICTIONARIES=lib/aspell-0.60
+
 MAKE() {
     config_shell
+    # What upstream's autogen makes, and its tarball has ready.
+    mkdir -p interfaces/cc
+    (
+        cd auto
+        perl -I. mk-src.pl
+    )
+    ln -s prezip scripts/preunzip
+    ln -s prezip scripts/precat
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/aspell
-    make -j$(nproc)
+        --prefix=/sw/aspell-core \
+        --sysconfdir=/etc
+    # Not its manual.
+    make -j$(nproc) SUBDIRS='. po' CPPFLAGS="-DWORD_LIST_PATH='\"/sw/*/$DICTIONARIES\"'"
 }
 
-CHECK() {
+# aspell's own tests need its English dictionary, a package of its own.
+# Here a dictionary of three words, in the directory of another package.
+CHECK() (
     config_shell
-    make -j$(nproc) check
-}
+    t=$PWD/check-parts
+    d=$t/en/$DICTIONARIES
+    mkdir -p $d
+    aspell() {
+        ./aspell --data-dir=$PWD/data "$@"
+    }
+
+    # The core with no dictionary there.
+    aspell --version
+    if echo hello | aspell --lang=en list 2> $t/err
+    then
+        echo "it checked without a dictionary"
+        exit 1
+    fi
+    cat $t/err
+    grep 'No word lists can be found for the language "en"' $t/err
+
+    printf '%s\n' 'name en' 'charset iso8859-1' "special ' -*-" 'soundslike none' > $d/en.dat
+    printf '%s\n' hello world spelling |
+        aspell --local-data-dir=$d --lang=en create master $d/en-words.rws
+    echo 'add en-words.rws' > $d/en.multi
+    echo 'add en-words.rws' > $d/en_US.multi
+
+    path="--lset-word-list-path=$t/*/$DICTIONARIES"
+    test "$(aspell "$path" dicts)" == $'en\nen_US'
+    test "$(echo 'hello wrold' | aspell "$path" --lang=en list)" == wrold
+    test "$(echo 'hello wrold' | aspell "$path" -d en_US list)" == wrold
+    echo wrold | aspell "$path" -d en_US -a | grep '^& wrold .* world'
+    test "$(echo hello | aspell "$path" --lang=en munch)" == hello
+
+    # A word list, compressed by a script and back.
+    PATH=$PWD:$PATH
+    printf '%s\n' spell spelled spelling > $t/words
+    bash scripts/prezip --stdout $t/words > $t/words.cwl
+    bash scripts/preunzip -c $t/words.cwl | cmp - $t/words
+)
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/aspell/share/locale $LANG_DESTDIR/sw/aspell-lang/share/locale
-    drop_docs $DESTDIR/sw/aspell
-    drop_debug $DESTDIR/sw/aspell
-    drop_la $DESTDIR/sw/aspell
+    local core=$CORE_DESTDIR/sw/aspell-core scripts=$SCRIPTS_DESTDIR/sw/aspell-scripts
+    make install SUBDIRS='. po' DESTDIR=$CORE_DESTDIR
+    split_lang $core/share/locale $LANG_DESTDIR/sw/aspell-lang/share/locale
+    mkdir -p $IMPORT_DESTDIR/sw/aspell-import/bin $scripts/bin $TOOLS_DESTDIR/sw/aspell-tools/bin
+    mv $core/bin/{aspell,prezip-bin,word-list-compress} $TOOLS_DESTDIR/sw/aspell-tools/bin
+    mv $core/bin/aspell-import $IMPORT_DESTDIR/sw/aspell-import/bin
+    mv $core/bin/* $core/$DICTIONARIES/{ispell,spell} $scripts/bin
+    rmdir $core/bin
+    # It puts the directory of ispell and spell first.
+    sed -i 's,^PATH=[^:]*:,PATH=/sw/aspell-scripts/bin:,' $scripts/bin/run-with-aspell
+    drop_debug $TOOLS_DESTDIR/sw/aspell-tools
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
 }
