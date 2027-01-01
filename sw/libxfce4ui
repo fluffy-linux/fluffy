@@ -12,43 +12,50 @@ ARCHIVES=(
 
 NEEDS=(
     at-spi2-core
-    cairo
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    harfbuzz
-    pango
-    libepoxy
-    libgudev
+    gtk3-core
     libice
     libsm
     libx11
     libxfce4util
     startup-notification
     xfconf
-    zlib
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
+    cairo
     coreutils
     diffutils
     findutils
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     gobject-introspection
     grep
+    gtk3-core
+    harfbuzz
     libgcc
+    libice
+    libsm
+    libx11
+    libxfce4util
     linux-headers
     make
+    pango
     pkgconf
     python
     sed
+    startup-notification
     wayland
+    xfconf
     xorgproto
 )
 
@@ -63,12 +70,14 @@ source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
         --prefix=/sw/libxfce4ui \
         --disable-static \
         --disable-vala \
         --enable-introspection \
-        --with-vendor-info=Fluffy
+        --with-vendor-info=Fluffy \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
@@ -78,6 +87,10 @@ CHECK_STARTS_NONE=1
 CHECK() {
     config_shell
     make -j$(nproc) check NM='nm -D'
+}
+
+SMOKE() {
+    refuses 'annot open display' xfce4-about
 }
 
 INSTALL() {

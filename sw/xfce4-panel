@@ -3,58 +3,141 @@ source fluffy-build
 VERSION=4.20.8
 
 # Xfce's panel, with its menu, window buttons and clock, as BLFS 13.1-systemd
-# builds it.  Built straight from Fluffy's branch (upstream's tag and the
-# generated files a release tarball has): swbuild fetches the pinned commit.
+# builds it.  The panel, and the plugins that need nothing more, are
+# xfce4-panel-core; xfce4-panel itself is empty: all of it.  Built straight
+# from Fluffy's branch (upstream's tag and the generated files a release
+# tarball has): swbuild fetches the pinned commit.
 ARCHIVES=(
-    0957f5f7954db1c0d454801b9c8dbc6bbd0e4a0d https://github.com/fluffy-linux/xfce4-panel.git#refs/heads/fluffy/xfce4-panel-$VERSION-wasm64
+    4438265f0fb0a153e7a6883a85bd09dd63adc4f4 https://github.com/fluffy-linux/xfce4-panel.git#refs/heads/fluffy/xfce4-panel-$VERSION-parts
 )
 
 NEEDS=(
+    # its icons and its text.
+    adwaita-icon-theme
+    dejavu-fonts
+    xfce4-panel-core
+    xfce4-panel-launcher
+    xfce4-panel-menus
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# launcher: buttons that start programs, chosen from Xfce's menu.
+# lib: the library that plugins link, other packages' too.
+# menus: the menus of programs, folders and windows, and the commands that open
+# them, for keyboard shortcuts.
+PARTS=(core lang launcher lib menus)
+
+CORE_NEEDS=(
     at-spi2-core
     cairo
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    pango
-    bash
-    coreutils
-    exo
-    garcon
+    gtk3-core
     libwnck
     libx11
     libxext
     libxfce4ui
     libxfce4util
     libxfce4windowing
+    pango
     wayland
+    xfce4-panel-lib
+    xfconf
+)
+
+LANG_NEEDS=(glibc)
+
+LAUNCHER_NEEDS=(
+    at-spi2-core
+    cairo
+    exo-edit
+    garcon-core
+    garcon-gtk3
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3-core
+    libxfce4ui
+    libxfce4util
+    libxfce4windowing
+    wayland
+    xfce4-panel-core
+    xfce4-panel-lib
+    xfconf
+)
+
+LIB_NEEDS=(
+    cairo
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3-core
+    libxfce4ui
+    libxfce4util
+)
+
+MENUS_NEEDS=(
+    at-spi2-core
+    bash
+    cairo
+    exo-core
+    garcon-core
+    garcon-gtk3
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3-core
+    libxfce4ui
+    libxfce4util
+    libxfce4windowing
+    pango
+    wayland
+    xfce4-panel-core
+    xfce4-panel-lib
     xfconf
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
+    bash
     binutils
+    cairo
+    coreutils
     desktop-file-utils
     diffutils
+    exo-core
     findutils
+    garcon-core
+    garcon-gtk3
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     gobject-introspection
     grep
+    gtk3-core
+    harfbuzz
     libgcc
+    libwnck
+    libx11
+    libxext
+    libxfce4ui
+    libxfce4util
+    libxfce4windowing
     linux-headers
     make
+    pango
     pkgconf
     python
     sed
+    wayland
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part xfce4-panel-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -65,20 +148,71 @@ MAKE() {
     # The time zones that the clock knows are glibc's.
     CPPFLAGS='-DZONEINFO_DIR="\"/sw/glibc/share/zoneinfo/\""' \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xfce4-panel \
+        --prefix=/sw/xfce4-panel-core \
         --disable-static \
         --disable-vala \
         --enable-introspection
     make -j$(nproc)
 }
 
+CORE_SMOKE() {
+    refuses 'annot open display' xfce4-panel
+    loads /sw/xfce4-panel-core/lib/xfce4/panel/plugins/*.so
+}
+LAUNCHER_SMOKE() {
+    loads /sw/xfce4-panel-launcher/lib/xfce4/panel/plugins/liblauncher.so
+    refuses 'annot open display' exo-desktop-item-edit .
+}
+LIB_SMOKE() {
+    loads /sw/xfce4-panel-lib/lib/libxfce4panel-2.0.so.4
+}
+MENUS_SMOKE() {
+    loads /sw/xfce4-panel-menus/lib/xfce4/panel/plugins/*.so
+    refuses 'annot open display' xfce4-popup-windowmenu
+}
+SMOKE() {
+    refuses 'annot open display' xfce4-panel
+    loads /sw/*/lib/xfce4/panel/plugins/lib{applicationsmenu,clock,launcher}.so
+}
+
+# move_file FILE DIRECTORY: FILE, a path in this directory, to the same path in
+# DIRECTORY, and no empty directory left behind.
+move_file() {
+    mkdir -p $2/${1%/*}
+    mv $1 $2/$1
+    rmdir -p --ignore-fail-on-non-empty ${1%/*}
+}
+
 INSTALL() {
     config_shell
-    make install
+    make install DESTDIR=$CORE_DESTDIR
     # Which program opens a file of which type: GIO reads each package's list.
-    update-desktop-database $DESTDIR/sw/xfce4-panel/share/applications
-    split_lang $DESTDIR/sw/xfce4-panel/share/locale $LANG_DESTDIR/sw/xfce4-panel-lang/share/locale
-    drop_docs $DESTDIR/sw/xfce4-panel
-    drop_debug $DESTDIR/sw/xfce4-panel
-    drop_la $DESTDIR/sw/xfce4-panel
+    update-desktop-database $CORE_DESTDIR/sw/xfce4-panel-core/share/applications
+    cd $CORE_DESTDIR/sw/xfce4-panel-core
+    local file name
+    for file in lib/libxfce4panel-2.0.so* lib/{pkgconfig,girepository-1.0} share/gir-1.0 include/xfce4
+    do
+        move_file $file $LIB_DESTDIR/sw/xfce4-panel-lib
+    done
+    sed -i 's:^prefix=.*:prefix=/sw/xfce4-panel-lib:' $LIB_DESTDIR/sw/xfce4-panel-lib/lib/pkgconfig/*.pc
+    # (The panel looks for a plugin's file in lib of the package that has its
+    # .desktop file in share.)
+    for file in lib/xfce4/panel/plugins/liblauncher.so share/xfce4/panel/plugins/launcher.desktop
+    do
+        move_file $file $LAUNCHER_DESTDIR/sw/xfce4-panel-launcher
+    done
+    for name in applicationsmenu directorymenu windowmenu
+    do
+        for file in bin/xfce4-popup-$name lib/xfce4/panel/plugins/lib$name.so share/xfce4/panel/plugins/$name.desktop
+        do
+            move_file $file $MENUS_DESTDIR/sw/xfce4-panel-menus
+        done
+    done
+    split_lang share/locale $LANG_DESTDIR/sw/xfce4-panel-lang/share/locale
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_debug $LAUNCHER_DESTDIR/sw/xfce4-panel-launcher
+    drop_debug $LIB_DESTDIR/sw/xfce4-panel-lib
+    drop_debug $MENUS_DESTDIR/sw/xfce4-panel-menus
+    drop_la $PWD
 }

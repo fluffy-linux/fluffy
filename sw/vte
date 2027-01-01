@@ -3,55 +3,84 @@ source fluffy-build
 VERSION=0.84.1
 
 # The terminal inside Xfce's terminal window, as BLFS 13.1-systemd builds
-# it.  From Fluffy's branch: upstream's tag and Fluffy's changes.
+# it: vte-core.  vte itself is empty: that, and encodings other than UTF-8.
+# From Fluffy's branch: upstream's tag and Fluffy's changes.
 ARCHIVES=(
-    991df3d7199632519d85c4d7585f13b70c3a21da https://github.com/fluffy-linux/vte.git#refs/heads/fluffy/$VERSION-wasm64
+    91cf141f1abdaff673141274f351fa6067bd2442 https://github.com/fluffy-linux/vte.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
+    vte-core
+    vte-icu
+)
+
+# icu: a program set to a legacy encoding, converted by ICU.
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core icu lang)
+
+CORE_NEEDS=(
     at-spi2-core
+    # runs a script that has no #! line.
+    bash
     cairo
-    fmt
     fribidi
-    gdk-pixbuf
     glib
     glibc
-    gnutls
-    gtk3
-    icu
+    gtk3-core
     libgcc
     libstdcpp
     lz4
+    nettle
     pango
     pcre2
-    simdutf
 )
 
+ICU_NEEDS=(
+    glib
+    glibc
+    icu
+    libgcc
+    libstdcpp
+)
+
+LANG_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
+    cairo
     coreutils
     diffutils
     fast_float
+    fmt
+    fribidi
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     gobject-introspection
     grep
+    gtk3-core
+    harfbuzz
+    icu
+    libgcc
+    libstdcpp
     libxml2
     linux-headers
+    lz4
     meson
+    nettle
     ninja
+    pango
+    pcre2
     pkgconf
     python
     sed
     xorgproto
 )
-
-# Its translations but English, in the build-only part vte-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -63,7 +92,7 @@ MAKE() {
     # them.  Nor its demonstration, a program for the widget's own authors
     # that every desktop's menu would show beside the user's terminal.
     meson setup build \
-        --prefix=/sw/vte \
+        --prefix=/sw/vte-core \
         --buildtype=release \
         -D _systemd=false \
         -D app=false \
@@ -78,11 +107,27 @@ CHECK() {
     meson test -C build --print-errorlogs
 }
 
+CORE_SMOKE() {
+    loads /sw/vte-core/lib/libvte-2.91.so.0
+}
+ICU_SMOKE() {
+    loads /sw/vte-icu/lib/libvte-2.91-icu.so.0
+}
+SMOKE() {
+    loads /sw/*/lib/libvte-2.91{,-icu}.so.0
+}
+
 INSTALL() {
     config_shell
-    ninja -C build install
-    rm $DESTDIR/sw/vte/etc/profile.d/vte.*
-    split_lang $DESTDIR/sw/vte/share/locale $LANG_DESTDIR/sw/vte-lang/share/locale
-    drop_docs $DESTDIR/sw/vte
-    drop_debug $DESTDIR/sw/vte
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    cd $CORE_DESTDIR/sw/vte-core
+    rm etc/profile.d/vte.*
+    # libvte opens it by its soname: nothing is linked with it.
+    rm lib/libvte-2.91-icu.so
+    mkdir $ICU_DESTDIR/sw/vte-icu/lib
+    mv lib/libvte-2.91-icu.so.0 $ICU_DESTDIR/sw/vte-icu/lib
+    split_lang share/locale $LANG_DESTDIR/sw/vte-lang/share/locale
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_debug $ICU_DESTDIR/sw/vte-icu
 }

@@ -2,25 +2,83 @@ source fluffy-build
 
 VERSION=4.20.0
 
-# Xfce's window manager, as BLFS 13.1-systemd builds it.  Built straight from
-# Fluffy's branch (upstream's tag and the generated files a release tarball
-# has): swbuild fetches the pinned commit.
+# Xfce's window manager, as BLFS 13.1-systemd builds it: xfwm4-core.  xfwm4
+# itself is empty: that, and the window for the workspaces.  Built straight
+# from Fluffy's branch (upstream's tag and the generated files a release
+# tarball has): swbuild fetches the pinned commit.
 ARCHIVES=(
-    8fab7a5701959abea9ee355e64ccfe0e7847e4dd https://github.com/fluffy-linux/xfwm4.git#refs/heads/fluffy/xfwm4-$VERSION-wasm64
+    25e845c34d82eefdd13ae2a8dddb87b7c5bed4a3 https://github.com/fluffy-linux/xfwm4.git#refs/heads/fluffy/xfwm4-$VERSION-parts
 )
 
 NEEDS=(
-    at-spi2-core
+    # its icons and its text.
+    adwaita-icon-theme
+    dejavu-fonts
+    xfwm4-core
+    xfwm4-workspaces
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# workspaces: the window for how many there are, and their names.
+PARTS=(core lang workspaces)
+
+CORE_NEEDS=(
     cairo
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    harfbuzz
-    libice
-    libsm
-    pango
+    gtk3-core
     libepoxy
+    libx11
+    libxcomposite
+    libxdamage
+    libxext
+    libxfce4ui
+    libxfce4util
+    libxfixes
+    libxi
+    libxpresent
+    libxrandr
+    libxrender
+    libxres
+    pango
+    startup-notification
+    xfconf
+)
+
+LANG_NEEDS=(glibc)
+
+WORKSPACES_NEEDS=(
+    gdk-pixbuf
+    glib
+    glibc
+    gtk3-core
+    libwnck
+    libxfce4ui
+    libxfce4util
+    xfconf
+)
+
+BUILD_NEEDS=(
+    at-spi2-core
+    bash
+    binutils
+    cairo
+    coreutils
+    diffutils
+    findutils
+    gawk
+    gcc
+    gdk-pixbuf
+    gettext
+    glib
+    glibc
+    grep
+    gtk3-core
+    harfbuzz
+    libepoxy
+    libgcc
     libwnck
     libx11
     libxcomposite
@@ -30,40 +88,20 @@ NEEDS=(
     libxfce4util
     libxfixes
     libxi
-    libxinerama
     libxpresent
     libxrandr
     libxrender
     libxres
-    startup-notification
-    xfconf
-    zlib
-)
-
-BUILD_NEEDS=(
-    "${NEEDS[@]}"
-    bash
-    binutils
-    coreutils
-    diffutils
-    findutils
-    gawk
-    gcc
-    gettext
-    grep
-    libgcc
     linux-headers
     make
+    pango
     pkgconf
     sed
+    startup-notification
     wayland
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part xfwm4-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -71,17 +109,44 @@ source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xfwm4 \
-        --disable-static
+        --prefix=/sw/xfwm4-core \
+        --disable-static \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
+}
+
+CORE_SMOKE() {
+    refuses 'annot open display' xfwm4
+}
+WORKSPACES_SMOKE() {
+    refuses 'annot open display' xfwm4-workspace-settings
+}
+SMOKE() {
+    refuses 'annot open display' xfwm4
+    refuses 'annot open display' xfwm4-workspace-settings
+}
+
+# move_file FILE DIRECTORY: FILE, a path in this directory, to the same path in
+# DIRECTORY, and no empty directory left behind.
+move_file() {
+    mkdir -p $2/${1%/*}
+    mv $1 $2/$1
+    rmdir -p --ignore-fail-on-non-empty ${1%/*}
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/xfwm4/share/locale $LANG_DESTDIR/sw/xfwm4-lang/share/locale
-    drop_docs $DESTDIR/sw/xfwm4
-    drop_debug $DESTDIR/sw/xfwm4
-    drop_la $DESTDIR/sw/xfwm4
+    make install DESTDIR=$CORE_DESTDIR
+    cd $CORE_DESTDIR/sw/xfwm4-core
+    split_lang share/locale $LANG_DESTDIR/sw/xfwm4-lang/share/locale
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_la $PWD
+    local file
+    for file in bin/xfwm4-workspace-settings share/applications/xfce-workspaces-settings.desktop
+    do
+        move_file $file $WORKSPACES_DESTDIR/sw/xfwm4-workspaces
+    done
 }

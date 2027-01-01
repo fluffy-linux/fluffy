@@ -3,36 +3,50 @@ source fluffy-build
 VERSION=4.20.5
 
 # Xfce's settings windows and the service that applies them, as BLFS
-# 13.1-systemd builds it.  Built straight from Fluffy's branch (upstream's tag
+# 13.1-systemd builds it: xfce4-settings-core.  xfce4-settings itself is empty:
+# all of it.  Built straight from Fluffy's branch (upstream's tag
 # and the generated files a release tarball has): swbuild fetches the pinned
 # commit.
 ARCHIVES=(
-    2f5ae834efaa94c883dffa670c227a42a2d806aa https://github.com/fluffy-linux/xfce4-settings.git#refs/heads/fluffy/xfce4-settings-$VERSION-wasm64
+    7e7f8dcf8e9c6eae9763aefaa6400e3f1a290250 https://github.com/fluffy-linux/xfce4-settings.git#refs/heads/fluffy/xfce4-settings-$VERSION-parts
     4264185db3b7e961e7f157e1cc4fd0ab75137568 https://github.com/fluffy-linux/wlr-protocols.git wlr-protocols
 )
 
 NEEDS=(
+    # its icons and its text.
+    adwaita-icon-theme
+    dejavu-fonts
+    # the sounds that it turns on and off.
+    libcanberra
+    # another icon theme to choose.
+    lxde-icon-theme
+    xfce4-settings-core
+    xfce4-settings-mail
+    xfce4-settings-manager
+    xfce4-settings-themes
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# mail: a mailto: link for the mail programs that take one in a form of their
+# own.
+# manager: the window with all the settings.
+# themes: installs the archive of a theme that is dropped on the window for the
+# desktop's look.
+PARTS=(core lang mail manager themes)
+
+CORE_NEEDS=(
     at-spi2-core
-    bash
-    # bzip2, findutils, gawk, grep, gzip, tar and xz: appearance-install-theme
-    # unpacks a theme and looks at what is in it.
-    bzip2
     cairo
-    coreutils
-    exo
-    findutils
+    exo-core
     fontconfig
-    garcon
-    gawk
     gdk-pixbuf
     glib
     glibc
-    grep
-    gtk3
-    gzip
+    gsettings-desktop-schemas
+    gtk3-core
     # the screens' makers, by the codes a screen gives.
     hwdata
-    libcanberra
     libnotify
     libx11
     libxcursor
@@ -42,34 +56,83 @@ NEEDS=(
     libxi
     libxklavier
     libxrandr
-    lxde-icon-theme
     pango
-    python
-    tar
     wayland
     xfconf
+)
+
+LANG_NEEDS=(glibc)
+
+MAIL_NEEDS=(
+    python
+)
+
+MANAGER_NEEDS=(
+    exo-core
+    garcon-core
+    glib
+    glibc
+    gtk3-core
+    libxfce4ui
+    libxfce4util
+    pango
+    xfconf
+)
+
+THEMES_NEEDS=(
+    bash
+    bzip2
+    coreutils
+    findutils
+    grep
+    gtk3-update-icon-cache
+    gzip
+    tar
     xz
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
+    bash
     binutils
+    cairo
+    coreutils
     diffutils
+    exo-core
+    findutils
+    fontconfig
+    garcon-core
+    gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
+    grep
+    gtk3-core
+    harfbuzz
+    hwdata
     libgcc
+    libnotify
+    libx11
+    libxcursor
+    libxext
+    libxfce4ui
+    libxfce4util
+    libxi
+    libxklavier
+    libxrandr
     linux-headers
     make
+    pango
     pkgconf
+    python
     sed
+    wayland
     wayland-protocols
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part xfce4-settings-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -79,19 +142,68 @@ MAKE() {
     config_shell
     # Upstream's submodule, from its ARCHIVES entry.
     mv ../wlr-protocols protocols/
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/xfce4-settings \
+        --prefix=/sw/xfce4-settings-core \
         --disable-static \
         --enable-sound-settings \
-        --with-pnp-ids-path=/sw/hwdata/share/hwdata/pnp.ids
-    make -j$(nproc)
+        --with-pnp-ids-path=/sw/hwdata/share/hwdata/pnp.ids \
+        CC='gcc -Wl,--as-needed'
+    make -j$(nproc) installthemepath='/sw/*/lib/xfce4/settings'
+}
+
+CORE_SMOKE() {
+    refuses 'nable to open display' xfsettingsd
+    refuses 'annot open display' xfce4-appearance-settings
+}
+MAIL_SMOKE() {
+    # (python3 in place of mutt: what it is given, `-s said.py -- a@b'.)
+    printf 'import sys; print(sys.argv[2])' > said.py
+    [[ $(/sw/xfce4-settings-mail/lib/xfce4/xfce4-compose-mail mutt python3 'mailto:a@b?subject=said.py') == a@b ]]
+}
+MANAGER_SMOKE() {
+    refuses 'annot open display' xfce4-settings-manager
+}
+# The archive of a small icon theme.
+THEMES_SMOKE() {
+    mkdir -p a/apps
+    printf '[Icon Theme]\nName=A\nDirectories=apps\n\n[apps]\nSize=16\n' > a/index.theme
+    true > a/apps/b.svg
+    tar -cJf a.tar.xz a
+    /sw/xfce4-settings-themes/lib/xfce4/settings/appearance-install-theme $PWD/a.tar.xz
+    gtk-update-icon-cache --validate .icons/a
+}
+SMOKE() {
+    refuses 'nable to open display' xfsettingsd
+    refuses 'annot open display' xfce4-settings-manager
+    [[ -x $(echo /sw/*/lib/xfce4/settings/appearance-install-theme) ]]
+}
+
+# move_file FILE DIRECTORY: FILE, a path in this directory, to the same path in
+# DIRECTORY, and no empty directory left behind.
+move_file() {
+    mkdir -p $2/${1%/*}
+    mv $1 $2/$1
+    rmdir -p --ignore-fail-on-non-empty ${1%/*}
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/xfce4-settings/share/locale $LANG_DESTDIR/sw/xfce4-settings-lang/share/locale
-    drop_docs $DESTDIR/sw/xfce4-settings
-    drop_debug $DESTDIR/sw/xfce4-settings
-    drop_la $DESTDIR/sw/xfce4-settings
+    make install DESTDIR=$CORE_DESTDIR installthemepath='/sw/*/lib/xfce4/settings'
+    cd $CORE_DESTDIR/sw/xfce4-settings-core
+    split_lang share/locale $LANG_DESTDIR/sw/xfce4-settings-lang/share/locale
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_la $PWD
+    local file
+    for file in lib/xfce4/xfce4-compose-mail $(grep -l xfce4-compose-mail share/xfce4/helpers/*)
+    do
+        move_file $file $MAIL_DESTDIR/sw/xfce4-settings-mail
+    done
+    sed -i 's:/sw/xfce4-settings-core/:/sw/xfce4-settings-mail/:g' $MAIL_DESTDIR/sw/xfce4-settings-mail/share/xfce4/helpers/*
+    for file in bin/xfce4-settings-manager share/applications/xfce-settings-manager.desktop etc/xdg/menus/xfce-settings-manager.menu
+    do
+        move_file $file $MANAGER_DESTDIR/sw/xfce4-settings-manager
+    done
+    move_file lib/xfce4/settings/appearance-install-theme $THEMES_DESTDIR/sw/xfce4-settings-themes
 }
