@@ -4,24 +4,40 @@ VERSION=2.4.134
 
 # The kernel's graphics interface (DRM) from programs, Mesa's way to it, as
 # BLFS 13.1-systemd builds it.  From Fluffy's branch, upstream's tag.
+#
+# libdrm and the libraries for AMD's and NVIDIA's cards are libdrm-core.
+# libdrm_intel, for X's old Intel driver, alone wants libpciaccess: a part.
+# libdrm itself is empty: both.
 ARCHIVES=(
     e984d448b8b17aab853369e6c203e53719f46de1 https://github.com/fluffy-linux/libdrm.git#refs/heads/fluffy/libdrm-$VERSION
 )
 
 NEEDS=(
+    libdrm-core
+    libdrm-intel
+)
+
+PARTS=(core intel)
+
+CORE_NEEDS=(
     glibc
-    # libdrm_intel, of an x86_64 machine
-    libpciaccess
+)
+
+INTEL_NEEDS=(
+    glibc
+    libdrm-core
+    libpciaccess-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
     gcc
+    glibc
     libgcc
+    libpciaccess-core
     linux-headers
     meson
     ninja
@@ -38,7 +54,7 @@ source drop.common
 MAKE() {
     config_shell
     meson setup build \
-        --prefix=/sw/libdrm \
+        --prefix=/sw/libdrm-core \
         --buildtype=release \
         -D udev=true \
         -D valgrind=disabled \
@@ -61,7 +77,17 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    drop_docs $DESTDIR/sw/libdrm
-    drop_debug $DESTDIR/sw/libdrm
+    DESTDIR=$CORE_DESTDIR ninja -C build install
+    drop_docs $CORE_DESTDIR/sw/libdrm-core
+    drop_debug $CORE_DESTDIR/sw/libdrm-core
+    # (Intel's graphics are in no other machine.)
+    if test "$HOSTTYPE" == x86_64
+    then
+        local core=$CORE_DESTDIR/sw/libdrm-core intel=$INTEL_DESTDIR/sw/libdrm-intel
+        mkdir -p $intel/{include/libdrm,lib/pkgconfig}
+        mv $core/include/libdrm/intel_*.h $intel/include/libdrm
+        mv $core/lib/libdrm_intel.so* $intel/lib
+        mv $core/lib/pkgconfig/libdrm_intel.pc $intel/lib/pkgconfig
+        sed -i 's,^prefix=.*,prefix=/sw/libdrm-intel,' $intel/lib/pkgconfig/libdrm_intel.pc
+    fi
 }
