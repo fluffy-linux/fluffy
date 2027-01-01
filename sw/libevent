@@ -4,7 +4,7 @@ VERSION=2.1.13
 
 # Calls back when a file or a socket is ready.  As BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    61f5d6eae7294fdc5dcf16b41abea798a4ded74f https://github.com/fluffy-linux/libevent.git#refs/heads/fluffy/release-$VERSION-stable
+    9ea1c15d8feb6946ccc1a6e3a7c87c52ad2b16bb https://github.com/fluffy-linux/libevent.git#refs/heads/fluffy/release-$VERSION-stable-parts
 )
 
 # libevent itself is empty: libevent-core, TLS over its buffers (openssl),
@@ -81,12 +81,11 @@ INSTALL() {
 }
 
 CORE_SMOKE() {
-    loads /sw/libevent-core/lib/libevent{,_core}.so
+    loads /sw/libevent-core/lib/libevent{,_core,_extra,_pthreads}.so
 }
 
 OPENSSL_SMOKE() {
-    # (It takes libevent's functions from the program that links both.)
-    [[ $(LD_BIND_NOW=1 LD_PRELOAD="/sw/libevent-core/lib/libevent_core.so /sw/libevent-openssl/lib/libevent_openssl.so" openssl version) == OpenSSL* ]]
+    loads /sw/libevent-openssl/lib/libevent_openssl.so
 }
 
 RPCGEN_SMOKE() {
@@ -96,8 +95,7 @@ RPCGEN_SMOKE() {
 }
 
 SMOKE() {
-    # (It takes libevent's functions from the program that links both.)
-    [[ $(LD_BIND_NOW=1 LD_PRELOAD="/sw/libevent-core/lib/libevent_core.so /sw/libevent-openssl/lib/libevent_openssl.so" openssl version) == OpenSSL* ]]
+    loads /sw/libevent-openssl/lib/libevent_openssl.so
     printf '%s\n' "struct msg {" "string name = 1;" "}" > msg.rpc
     event_rpcgen.py msg.rpc
 }
