@@ -9,12 +9,14 @@ VERSION=1.1.45
 # Fluffy branches): swbuild fetches GitHub's tarball of the pinned
 # commit.  It matches the release tarball, docs included.  As BLFS
 # 13.1-systemd builds it.  libxslt itself is empty: the libraries and
-# xsltproc, and the script xslt-config, which alone wants a shell.
+# xsltproc, the script xslt-config, which alone wants a shell, and the
+# encodings that libxml2 knows by ICU.
 ARCHIVES=(
-    3c534730c233242cb57a14127a324b5d17e8cb44 https://github.com/fluffy-linux/libxslt.git#refs/heads/fluffy/v$VERSION-wasm64
+    da2dcc79a8c6a290dcda8ef2d075c47e906033db https://github.com/fluffy-linux/libxslt.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 NEEDS=(
+    libxml2-icu
     libxslt-config
     libxslt-core
 )
@@ -59,8 +61,7 @@ MAKE() {
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
         --prefix=/sw/libxslt-core \
         --disable-static \
-        --without-python \
-        --docdir=/sw/libxslt/share/doc/libxslt-$VERSION
+        --without-python
     make -j$(nproc)
 }
 
@@ -92,11 +93,14 @@ CORE_SMOKE() {
     printf '<a>World</a>' > a.xml
     printf '<x:stylesheet version="1.0" xmlns:x="http://www.w3.org/1999/XSL/Transform" xmlns:s="http://exslt.org/strings"><x:output method="text"/><x:template match="/">Hello, <x:value-of select="a"/><x:value-of select="s:padding(3, %s)"/></x:template></x:stylesheet>' "'!'" > a.xsl
     [[ $(xsltproc a.xsl a.xml) == 'Hello, World!!!' ]]
+    printf '<x:stylesheet version="1.0" xmlns:x="http://www.w3.org/1999/XSL/Transform"><x:output method="text" encoding="SCSU"/></x:stylesheet>' > scsu.xsl
+    [[ $(xsltproc scsu.xsl a.xml 2>&1) == *'in the package libxml2-icu'* ]]
 }
 
+# SCSU is an encoding that ICU alone has.
 SMOKE() {
-    printf '<a>World</a>' > a.xml
-    printf '<x:stylesheet version="1.0" xmlns:x="http://www.w3.org/1999/XSL/Transform"><x:output method="text"/><x:template match="/"><x:value-of select="a"/></x:template></x:stylesheet>' > a.xsl
-    [[ $(xsltproc a.xsl a.xml) == World ]]
+    printf '<a>h&#233;</a>' > a.xml
+    printf '<x:stylesheet version="1.0" xmlns:x="http://www.w3.org/1999/XSL/Transform"><x:output method="text" encoding="SCSU"/><x:template match="/"><x:value-of select="a"/></x:template></x:stylesheet>' > a.xsl
+    [[ $(xsltproc a.xsl a.xml) == $'h\xe9' ]]
     [[ $(xslt-config --version) == 1.1.45 ]]
 }
