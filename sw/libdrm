@@ -28,6 +28,11 @@ INTEL_NEEDS=(
     libdrm-core
     libpciaccess-core
 )
+if test "$HOSTTYPE" != x86_64
+then
+    # Nothing is in it: Intel's graphics are in no other machine.
+    INTEL_NEEDS=(glibc)
+fi
 
 BUILD_NEEDS=(
     bash
@@ -80,7 +85,6 @@ INSTALL() {
     DESTDIR=$CORE_DESTDIR ninja -C build install
     drop_docs $CORE_DESTDIR/sw/libdrm-core
     drop_debug $CORE_DESTDIR/sw/libdrm-core
-    # (Intel's graphics are in no other machine.)
     if test "$HOSTTYPE" == x86_64
     then
         local core=$CORE_DESTDIR/sw/libdrm-core intel=$INTEL_DESTDIR/sw/libdrm-intel
@@ -89,5 +93,24 @@ INSTALL() {
         mv $core/lib/libdrm_intel.so* $intel/lib
         mv $core/lib/pkgconfig/libdrm_intel.pc $intel/lib/pkgconfig
         sed -i 's,^prefix=.*,prefix=/sw/libdrm-intel,' $intel/lib/pkgconfig/libdrm_intel.pc
+    fi
+}
+
+CORE_SMOKE() {
+    loads /sw/libdrm-core/lib/lib*.so
+}
+
+INTEL_SMOKE() {
+    if test "$HOSTTYPE" == x86_64
+    then
+        loads /sw/libdrm-intel/lib/libdrm_intel.so
+    fi
+}
+
+SMOKE() {
+    loads /sw/*/lib/libdrm.so.2
+    if test "$HOSTTYPE" == x86_64
+    then
+        loads /sw/*/lib/libdrm_intel.so.1
     fi
 }
