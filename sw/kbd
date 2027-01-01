@@ -83,15 +83,16 @@ MAKE() {
 }
 
 # A keymap that is compressed, with zlib and with one that can't be opened.
+# (--bkeymap writes it out as a table: what else loadkeys does wants a console.)
 check_core() {
     local t=$PWD/check-core
     mkdir -p $t/none
     : > $t/none/libz.so.1
     echo "keycode 30 = a" > $t/a.map
     gzip -k $t/a.map
-    LD_LIBRARY_PATH=$t/none src/loadkeys --parse $t/a.map
-    src/loadkeys --parse $t/a.map.gz
-    if LD_LIBRARY_PATH=$t/none src/loadkeys --parse $t/a.map.gz 2> $t/err
+    LD_LIBRARY_PATH=$t/none src/loadkeys --bkeymap $t/a.map > $t/table
+    src/loadkeys --bkeymap $t/a.map.gz | cmp - $t/table
+    if LD_LIBRARY_PATH=$t/none src/loadkeys --bkeymap $t/a.map.gz 2> $t/err
     then
         echo "a compressed keymap was read without zlib"
         exit 1
