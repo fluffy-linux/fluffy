@@ -173,21 +173,6 @@ MAKE() {
 # No documentation: the man pages (help2man's and pod2man's) are left out of every make.
 NO_DOCS='man_MANS='
 
-# The core without texinfo-dvi: it says so, and fails.  (TEXINFO_XS, here and
-# below: a module in C that can't be loaded is an error, and not a reason to
-# do its work in Perl.)
-check_core() {
-    local -x TEXINFO_XS=required TEXINFO_DEV_SOURCE=1
-    local -x t2a_srcdir=$PWD/tta t2a_builddir=$PWD/tta
-    printf '%s\n' '\input texinfo' '@node Top' '@top Hello' '@bye' > core.texi
-    test "$(perl tta/perl/texi2any --plaintext core.texi)" == $'Hello\n*****'
-    if perl tta/perl/texi2any --pdf -c TEXI2DVI=no-texi2dvi core.texi 2> core.err
-    then
-        exit 1
-    fi
-    grep "Can't exec \"no-texi2dvi\"" core.err
-}
-
 CHECK() {
     config_shell
     if test "$HOSTTYPE" = wasm64
@@ -196,9 +181,9 @@ CHECK() {
         # run there, from their shell on.
         sed -i 's,^LOG_COMPILE = ,&/sysroot/sw/bash/bin/bash ,' info/Makefile
         export TEXINFO_INFO_TESTS_TIMEOUT=100
-    else
-        check_core
     fi
+    # (TEXINFO_XS: a module in C that can't be loaded is an error, and not a
+    # reason to do its work in Perl.)
     TEXINFO_XS=required make -j$(nproc) $NO_DOCS check
 }
 
@@ -220,4 +205,44 @@ INSTALL() {
     mv $core/bin/{info,install-info} $info/bin
     drop_debug $core
     drop_debug $info
+}
+
+CORE_SMOKE() {
+    export TEXINFO_XS=required
+    printf '%s\n' '\input texinfo' '@node Top' '@top Hello' '@bye' > hello.texi
+    [[ "$(makeinfo --plaintext hello.texi)" == Hello* ]]
+    makeinfo --html --no-split hello.texi
+    test -s hello.html
+    refuses "Can't exec" makeinfo --pdf hello.texi
+}
+
+# (Fluffy has no TeX.)
+DVI_SMOKE() {
+    printf '%s\n' '@entry{b}{2}{b}' '@entry{a}{1}{a}' > hello.cp
+    texindex hello.cp
+    [[ "$(< hello.cps)" == *'@entry{a}'*'@entry{b}'* ]]
+    printf '%s\n' '\input texinfo' '@bye' > hello.texi
+    refuses "don't have a working TeX binary" texi2dvi hello.texi
+}
+
+INFO_SMOKE() {
+    printf '%s\n' 'INFO-DIR-SECTION Tests' START-INFO-DIR-ENTRY '* Hello: (hello).  A test.' \
+        END-INFO-DIR-ENTRY '' $'\x1f' 'File: hello.info,  Node: Top,  Up: (dir)' '' 'Good morning.' > hello.info
+    install-info hello.info dir
+    [[ "$(< dir)" == *'* Hello: (hello).'* ]]
+    [[ "$(info -f ./hello.info)" == *'Good morning.'* ]]
+    XDG_CONFIG_DIRS=/etc/xdg refuses 'No menu item' info bash
+}
+
+# (info looks for a hook only where XDG_CONFIG_DIRS is set, as the desktop's.)
+HOOKS_SMOKE() {
+    [[ "$(XDG_CONFIG_DIRS=/etc/xdg info bash)" == *https://www.gnu.org/software/bash/manual* ]]
+}
+
+SMOKE() {
+    printf '%s\n' '\input texinfo' '@node Top' '@top Hello' '@bye' > hello.texi
+    makeinfo hello.texi
+    [[ "$(info -f ./hello.info)" == *Hello* ]]
+    refuses "don't have a working TeX binary" makeinfo --pdf hello.texi
+    [[ "$(XDG_CONFIG_DIRS=/etc/xdg info bash)" == *https://www.gnu.org/software/bash/manual* ]]
 }
