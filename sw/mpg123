@@ -58,43 +58,9 @@ MAKE() {
     make -j$(nproc) moduledirs="/sw/*/$MODULES"
 }
 
-# The core with no part's module there, then with one from a second
-# directory of a `*'.
-check_parts() (
-    t=$PWD/check-parts
-    mkdir -p $t/{core,part}/$MODULES
-    cp src/libout123/modules/.libs/*.so $t/core/$MODULES
-    mv $t/core/$MODULES/output_alsa.so $t/part/$MODULES
-
-    export MPG123_MODDIR=$t/core/$MODULES
-    src/out123 --list-modules > $t/modules
-    cat $t/modules
-    grep dummy $t/modules
-    if grep alsa $t/modules
-    then
-        exit 1
-    fi
-    src/mpg123 -q -w $t/a.wav src/tests/sweep.mp3
-    test -s $t/a.wav
-    src/mpg123 -q -o dummy src/tests/sweep.mp3
-    if src/mpg123 -q -o alsa src/tests/sweep.mp3 2> $t/err
-    then
-        echo "it played by ALSA without its module"
-        exit 1
-    fi
-    cat $t/err
-    grep "Failed to open module alsa" $t/err
-
-    export MPG123_MODDIR="$t/*/$MODULES"
-    src/out123 --list-modules > $t/modules
-    grep alsa $t/modules
-    grep dummy $t/modules
-)
-
 CHECK() {
     config_shell
     make -j$(nproc) moduledirs="/sw/*/$MODULES" check
-    check_parts
 }
 
 INSTALL() {
@@ -106,4 +72,25 @@ INSTALL() {
     drop_docs $CORE_DESTDIR/sw/mpg123-core
     drop_debug $CORE_DESTDIR/sw/mpg123-core
     drop_la $CORE_DESTDIR/sw/mpg123-core
+}
+
+# a.mp3: 20 frames of silence.
+CORE_SMOKE() {
+    for i in {1..20}
+    do
+        printf '\xff\xfb\x90\xc4'
+        printf '\0%.0s' {1..413}
+    done > a.mp3
+    mpg123 -q -w a.wav a.mp3
+    [[ $(out123 --list-modules) != *alsa* ]]
+    # (It ends with -1, which refuses takes for a crash.)
+    [[ $(mpg123 -q -o alsa a.mp3 2>&1 || true) == *"Failed to open module alsa"* ]]
+}
+
+ALSA_SMOKE() {
+    [[ $(out123 --list-modules) == *alsa* ]]
+}
+
+SMOKE() {
+    [[ $(out123 --list-modules) == *alsa* ]]
 }
