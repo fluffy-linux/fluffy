@@ -4,12 +4,14 @@ VERSION=6.1.1
 
 # XML and HTML for Python, as BLFS 13.1-systemd builds it.  lxml itself is
 # empty: lxml-core, and what it does more with when it is there: Python's
-# zlib (compressed output) and TLS (forms and includes from https).
+# zlib (compressed output) and TLS (forms and includes from https), and the
+# encodings that libxml2 knows by ICU.
 ARCHIVES=(
     362176fdfcfb93c49566ccddb25e9d2bdf313d7c https://github.com/fluffy-linux/lxml.git#refs/heads/fluffy/lxml-$VERSION-parts
 )
 
 NEEDS=(
+    libxml2-icu
     lxml-core
     python-ssl
     python-zlib
@@ -78,8 +80,11 @@ CORE_SMOKE() {
         'assert html.fromstring("<p>hi").text == "hi"' > core.py
     python3 core.py
     refuses 'in the package python-zlib' python3 -c 'from lxml import etree; import io; etree.ElementTree(etree.XML("<a/>")).write(io.BytesIO(), compression=9)'
+    refuses 'unknown encoding' python3 -c 'from lxml import etree; etree.tostring(etree.XML("<a/>"), encoding="SCSU")'
 }
 
+# SCSU is an encoding that ICU alone has.
 SMOKE() {
     python3 -c 'from lxml import etree; import gzip, io, ssl; f = io.BytesIO(); etree.ElementTree(etree.XML("<a/>")).write(f, compression=9); assert gzip.decompress(f.getvalue()) == b"<a/>"'
+    python3 -c 'from lxml import etree; assert etree.tostring(etree.XML("<a>h&#233;</a>"), encoding="SCSU", xml_declaration=False) == b"<a>h\xe9</a>"'
 }
