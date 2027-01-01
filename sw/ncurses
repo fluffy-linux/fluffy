@@ -11,25 +11,75 @@ VERSION=6.6
 # snapshot tag, which equals the release tarball, LFS's curses.h edit
 # among them): swbuild fetches the pinned commit with git.
 ARCHIVES=(
-    ed28b0c49f04d2b95b338c555200c154026780fb https://github.com/fluffy-linux/ncurses-snapshots.git#refs/heads/fluffy/v${VERSION//./_}
+    20476fce7520d1cc9fc65e4cb696341607ca47b9 https://github.com/fluffy-linux/ncurses-snapshots.git#refs/heads/fluffy/v${VERSION//./_}-parts
 )
 
-if test -v CROSS
-then
-    NEEDS=(
-        bash-pass1
-        glibc
-        libgcc
-        libstdcpp
-    )
-else
-    NEEDS=(
-        bash
-        glibc
-        libgcc
-        libstdcpp
-    )
-fi
+# ncurses itself is empty: the libraries, the programs and the terminals of
+# today are the core; the parts are what alone wants something more, and the
+# other terminals' descriptions, most of the package's size.
+NEEDS=(
+    ncurses-config
+    ncurses-core
+    ncurses-cxx
+    ncurses-terms
+)
+
+PARTS=(config core cxx terms)
+# ncursesw6-config, a shell script.
+CONFIG_NEEDS=(
+    bash
+    coreutils
+    ncurses-core
+    sed
+)
+CORE_NEEDS=(glibc)
+CXX_NEEDS=(
+    glibc
+    libgcc
+    libstdcpp
+    ncurses-core
+)
+# (linux-s has an iprog, a command that runs bash, cut and stty.)
+TERMS_NEEDS=(
+    bash
+    coreutils
+    ncurses-core
+)
+
+# The terminals that the core describes: Linux's console, and what the
+# terminal emulators and multiplexers in use today call themselves.
+TERMS=(
+    alacritty
+    ansi
+    dumb
+    foot
+    ghostty
+    konsole
+    konsole-256color
+    linux
+    linux-16color
+    rxvt
+    rxvt-256color
+    screen
+    screen-16color
+    screen-256color
+    st
+    st-256color
+    tmux
+    tmux-256color
+    tmux-direct
+    vt100
+    vt102
+    vt220
+    vte
+    vte-256color
+    wezterm
+    xterm
+    xterm-16color
+    xterm-256color
+    xterm-color
+    xterm-direct
+)
 
 if test -v CROSS
 then
@@ -76,8 +126,8 @@ source drop.common
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/ncurses \
-        --mandir=/sw/ncurses/share/man \
+        --prefix=/sw/ncurses-core \
+        --mandir=/sw/ncurses-core/share/man \
         --with-manpage-format=normal \
         --with-terminfo-dirs="/etc/terminfo:/sw/*/share/terminfo" \
         --with-shared \
@@ -85,7 +135,7 @@ MAKE() {
         --without-normal \
         --with-cxx-shared \
         --enable-pc-files \
-        --with-pkg-config-libdir=/sw/ncurses/lib/pkgconfig \
+        --with-pkg-config-libdir=/sw/ncurses-core/lib/pkgconfig \
         --enable-widec \
         --enable-overwrite \
         AWK=gawk
@@ -104,21 +154,46 @@ CHECK() {
     export LD_LIBRARY_PATH=lib
     progs/tic -x -o terminfo -e xterm-direct misc/terminfo.src
     test "$(TERMINFO=$PWD/terminfo progs/tput -T xterm-direct colors)" = 16777216
+    # The library looks for terminals in every package when it runs.
+    grep -F '#define TERMINFO_DIRS "/etc/terminfo:/sw/*/share/terminfo"' include/ncurses_cfg.h
+    # The core's terminals: each is described without another's description.
+    local IFS=, term
+    progs/tic -x -o core-terms -e "${TERMS[*]}" misc/terminfo.src
+    for term in "${TERMS[@]}"
+    do
+        progs/infocmp -x -A core-terms $term
+    done
 }
 
 INSTALL() {
     config_shell
-    make install
+    local core=$CORE_DESTDIR/sw/ncurses-core cxx=$CXX_DESTDIR/sw/ncurses-cxx config=$CONFIG_DESTDIR/sw/ncurses-config terms=$TERMS_DESTDIR/sw/ncurses-terms
+    local lib term
+    make install DESTDIR=$CORE_DESTDIR
 
-    local lib
     for lib in ncurses form panel menu ncurses++
     do
-        ln -sfv lib${lib}w.so $DESTDIR/sw/ncurses/lib/lib${lib}.so
-        ln -sfv ${lib}w.pc    $DESTDIR/sw/ncurses/lib/pkgconfig/${lib}.pc
+        ln -sfv lib${lib}w.so $core/lib/lib${lib}.so
+        ln -sfv ${lib}w.pc    $core/lib/pkgconfig/${lib}.pc
     done
-    ln -sfv libncursesw.so $DESTDIR/sw/ncurses/lib/libcurses.so
+    ln -sfv libncursesw.so $core/lib/libcurses.so
+    ln -sfv . $core/include/ncursesw
 
-    ln -sfv . $DESTDIR/sw/ncurses/include/ncursesw
-    drop_docs $DESTDIR/sw/ncurses
-    drop_debug $DESTDIR/sw/ncurses
+    mkdir -p $cxx/{include,lib/pkgconfig} $config/bin $terms/share
+    mv $core/bin/ncursesw6-config $config/bin
+    mv $core/include/{cursesapp,cursesf,cursesm,cursesp,cursesw,cursslk,etip}.h $cxx/include
+    mv $core/lib/libncurses++* $cxx/lib
+    mv $core/lib/pkgconfig/ncurses++* $cxx/lib/pkgconfig
+    sed -i 's|/sw/ncurses-core|/sw/ncurses-cxx|' $cxx/lib/pkgconfig/ncurses++w.pc
+
+    mv $core/share/terminfo $terms/share
+    for term in "${TERMS[@]}"
+    do
+        mkdir -p $core/share/terminfo/${term::1}
+        mv $terms/share/terminfo/${term::1}/$term $core/share/terminfo/${term::1}
+    done
+
+    drop_docs $core
+    drop_debug $core
+    drop_debug $cxx
 }
