@@ -162,9 +162,12 @@ MAKE() {
 # No documentation: the man pages (help2man's and pod2man's) are left out of every make.
 NO_DOCS='man_MANS='
 
-# The core without texinfo-dvi: it says so, and fails.
+# The core without texinfo-dvi: it says so, and fails.  (TEXINFO_XS, here and
+# below: a module in C that can't be loaded is an error, and not a reason to
+# do its work in Perl.)
 check_core() {
-    local -x TEXINFO_DEV_SOURCE=1 t2a_srcdir=$PWD/tta t2a_builddir=$PWD/tta
+    local -x TEXINFO_XS=required TEXINFO_DEV_SOURCE=1
+    local -x t2a_srcdir=$PWD/tta t2a_builddir=$PWD/tta
     printf '%s\n' '\input texinfo' '@node Top' '@top Hello' '@bye' > core.texi
     test "$(perl tta/perl/texi2any --plaintext core.texi)" == $'Hello\n*****'
     if perl tta/perl/texi2any --pdf -c TEXI2DVI=no-texi2dvi core.texi 2> core.err
@@ -174,8 +177,6 @@ check_core() {
     grep "Can't exec \"no-texi2dvi\"" core.err
 }
 
-# TEXINFO_XS: a module in C that can't be loaded is an error, and not a
-# reason to do its work in Perl.
 CHECK() {
     config_shell
     if test "$HOSTTYPE" = wasm64
