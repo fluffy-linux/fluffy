@@ -2,7 +2,8 @@ source fluffy-build
 
 VERSION=4.20.0
 
-# Xfce's application menu, as BLFS 13.1-systemd builds it.  Built straight from
+# Xfce's application menu, as BLFS 13.1-systemd builds it: garcon-core reads
+# it, garcon-gtk3 shows it.  garcon itself is empty: both.  Built straight from
 # Fluffy's branch (upstream's tag and the generated files a release tarball
 # has): swbuild fetches the pinned commit.
 ARCHIVES=(
@@ -10,34 +11,55 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    at-spi2-core
-    cairo
-    gdk-pixbuf
-    glib
-    glibc
-    gtk3
-    harfbuzz
-    pango
-    libxfce4ui
-    libxfce4util
-    zlib
+    garcon-core
+    garcon-gtk3
 )
 
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+PARTS=(core gtk3 lang)
+
+CORE_NEEDS=(
+    glib
+    glibc
+    libxfce4util
+)
+
+GTK3_NEEDS=(
+    garcon-core
+    glib
+    glibc
+    gtk3-core
+    libxfce4ui
+    libxfce4util
+)
+
+LANG_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
+    cairo
     coreutils
     diffutils
     findutils
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     gobject-introspection
     grep
+    gtk3-core
+    harfbuzz
     libgcc
+    libxfce4ui
+    libxfce4util
     linux-headers
     make
+    pango
     pkgconf
     python
     sed
@@ -45,29 +67,73 @@ BUILD_NEEDS=(
     xorgproto
 )
 
-# Its translations but English, in the build-only part garcon-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/garcon \
+        --prefix=/sw/garcon-core \
         --disable-static \
-        --enable-introspection
+        --enable-introspection \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
+}
+
+# Xfce's menu as garcon installs it, with one program in it, read by a program
+# that links nothing of GTK.
+CHECK() {
+    config_shell
+    make install DESTDIR=$PWD/check
+    mkdir check/applications
+    cat > check/applications/a.desktop << "END"
+[Desktop Entry]
+Type=Application
+Name=A Calculator
+Exec=a
+Categories=Utility;
+END
+    cat > check/a.c << "END"
+#include <garcon/garcon.h>
+
+int
+main (int argc, char **argv)
+{
+  GarconMenu *menu = garcon_menu_new_for_path (argv[1]), *accessories;
+  GError *error = NULL;
+
+  garcon_menu_load (menu, NULL, &error);
+  g_assert_no_error (error);
+  accessories = garcon_menu_get_menu_with_name (menu, "Accessories");
+  g_assert_nonnull (accessories);
+  g_assert_cmpstr (garcon_menu_element_get_name (GARCON_MENU_ELEMENT (accessories)), ==, "Accessories");
+  g_assert_cmpint (g_list_length (garcon_menu_get_items (accessories)), ==, 1);
+  return 0;
+}
+END
+    gcc check/a.c -o check/a -I. $(pkgconf --cflags --libs gio-2.0) -Lgarcon/.libs -Wl,-rpath,$PWD/garcon/.libs -lgarcon-1
+    mkdir check/data
+    mv check/applications check/data
+    cp -r check/sw/garcon-core/share/desktop-directories check/data
+    XDG_DATA_DIRS=$PWD/check/data check/a check/sw/garcon-core/etc/xdg/menus/xfce-applications.menu
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/garcon/share/locale $LANG_DESTDIR/sw/garcon-lang/share/locale
-    drop_docs $DESTDIR/sw/garcon
-    drop_debug $DESTDIR/sw/garcon
-    drop_la $DESTDIR/sw/garcon
+    make install DESTDIR=$CORE_DESTDIR
+    local file
+    cd $CORE_DESTDIR/sw/garcon-core
+    for file in lib/libgarcon-gtk3-1.so* lib/pkgconfig/garcon-gtk3-1.pc lib/girepository-1.0/GarconGtk-1.0.typelib share/gir-1.0/GarconGtk-1.0.gir include/garcon-gtk3-1
+    do
+        mkdir -p $GTK3_DESTDIR/sw/garcon-gtk3/${file%/*}
+        mv $file $GTK3_DESTDIR/sw/garcon-gtk3/$file
+    done
+    sed -i 's:^prefix=.*:prefix=/sw/garcon-gtk3:' $GTK3_DESTDIR/sw/garcon-gtk3/lib/pkgconfig/garcon-gtk3-1.pc
+    split_lang $CORE_DESTDIR/sw/garcon-core/share/locale $LANG_DESTDIR/sw/garcon-lang/share/locale
+    drop_docs $CORE_DESTDIR/sw/garcon-core
+    drop_debug $CORE_DESTDIR/sw/garcon-core
+    drop_debug $GTK3_DESTDIR/sw/garcon-gtk3
+    drop_la $CORE_DESTDIR/sw/garcon-core
 }
