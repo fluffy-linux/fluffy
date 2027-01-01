@@ -6,11 +6,12 @@ VERSION=261.2
 # built straight from Fluffy's branch of systemd, fluffy/v261.2, as
 # sw/udev builds udev from it (Fluffy's service supervisor is nitro, not
 # systemd).  The branch's commits it relies on: journald.conf read from
-# every package's etc (/sw/*/etc/systemd/journald.conf), /etc's last.
+# every package's etc (/sw/*/etc/systemd/journald.conf), /etc's last; and
+# /var/log/journal, which systemd's tmpfiles would make, made by journald.
 ARCHIVES=(
-    77470c78cfa3a0904ab1d71207de811c27200b74 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-parts-journald
+    8adbc0ed7e0910e631c72f532a2763b189253383 https://github.com/fluffy-linux/systemd.git#refs/heads/fluffy/v$VERSION-parts-journald
     2b3122b19b2b95ed98195effe6fda453e9d54d85fc9ebf5612fa5d89c298ad21 file://journald.conf
-    ef4e479fd76a74899ee41a8db8eb9f8ad174f28b940deed04445f7918deb35b9 file://journald.nitro-journald
+    784f59233546fb7f208d3f36ff1e8545712b18be188ecf5b8e5b22c914788194 file://journald.nitro-journald
 )
 
 # journald itself is empty: journald-core, and the libraries that it opens
@@ -27,13 +28,9 @@ NEEDS=(
 )
 
 PARTS=(core)
-# libsystemd-shared links glibc alone.  The service's run script: bash,
-# coreutils' mkdir and ctypes.sh (/var/log/journal made without
-# copy-on-write).
+# libsystemd-shared links glibc alone.  The service's run script: bash.
 CORE_NEEDS=(
     bash
-    coreutils
-    ctypes-sh
     glibc
 )
 
@@ -105,34 +102,20 @@ MAKE() {
     ninja systemd-journald journalctl systemd-cat
 }
 
-# journald without the three libraries: the journal's own test, with them and
-# with ones that can't be opened; and the notes name all three.
-check_core() {
-    local t=$PWD/check-core library
-    mkdir -p $t
-    for library in libacl.so.1 libpcre2-8.so.0 libzstd.so.1
-    do
-        : > $t/$library
-        if test "$HOSTTYPE" != wasm64 # (whose programs have no notes)
-        then
-            grep -aqF "\"soname\":[\"$library\"]" src/shared/libsystemd-shared-${VERSION%%.*}.so
-        fi
-    done
-    ninja test-journal
-    ./test-journal
-    LD_LIBRARY_PATH=$t ./test-journal 2>&1 | tee $t/log
-    grep "Shared library 'libzstd.so.1' is not available" $t/log
-}
-
-# The fork's test of the stream it keeps in its socket until each line is
-# in the journal (test-journald-stream: killed with SIGKILL again and
+# The journal's own test, with libzstd and with one that can't be opened;
+# and the fork's test of the stream it keeps in its socket until each line
+# is in the journal (test-journald-stream: killed with SIGKILL again and
 # again, it loses no line), what install-test's kill -9 of journald
 # relies on.
 CHECK() {
     config_shell
     cd build
-    check_core
-    ninja test-journald-stream
+    local t=$PWD/check-none
+    ninja test-journal test-journald-stream
+    ./test-journal
+    mkdir -p $t
+    : > $t/libzstd.so.1
+    LD_LIBRARY_PATH=$t ./test-journal
     ./test-journald-stream
 }
 
@@ -155,10 +138,6 @@ INSTALL() {
     then
         # A file is mapped by one window, of 2 MB (mmap-cache.c in our fork).
         printf 'SystemMaxFileSize=2M\nRuntimeMaxFileSize=2M\n' >> $d/etc/systemd/journald.conf
-        # ioctl's third argument is one of its "...", which are passed in
-        # memory: dlcall has to know.
-        sed -i 's,dlcall ioctl,dlcall -f 2 ioctl,; s,dlcall -n r -r int ioctl,dlcall -f 2 -n r -r int ioctl,' \
-            $d/etc/nitro/journald/run
     fi
     drop_docs $d
     drop_debug $d
