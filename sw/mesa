@@ -6,17 +6,22 @@ VERSION=26.1.7
 # branch: upstream's tag, BLFS's glxinfo and glxgears, the Rust crates of
 # NVK, which meson would download, two later fixes of upstream's (drawing
 # in software on an Arm processor whose kernel shows no SVE, with LLVM 22),
-# and libmesa-debug.
+# libmesa-debug, and libXxf86vm opened late.
 #
-# mesa-core is OpenGL.  The Vulkan drivers, which alone want udev, are
+# mesa-core is OpenGL.  On an NVIDIA card from 2018 on (Turing) Mesa draws it
+# with Vulkan (zink): there OpenGL wants mesa-vulkan and vulkan-loader, or it
+# is drawn in software.  The Vulkan drivers, which alone want udev, are
 # mesa-vulkan.  mesa-debug is a library that the drivers open when they are
 # asked for a report (RADV_DEBUG=hang, GALLIUM_DDEBUG): it runs commands and
-# prints SPIR-V.  mesa itself is empty: all of it, and vulkan-loader.
+# prints SPIR-V.  mesa itself is empty: all of it, and the libraries that it
+# opens.
 ARCHIVES=(
-    6f49a79d0efb11e31ece73a7b2b7b6ed356f1c42 https://github.com/fluffy-linux/mesa.git#refs/heads/fluffy/mesa-$VERSION-parts
+    c0c78d0f7c9c477ec6be2cf46ebeddda8c3cf9fa https://github.com/fluffy-linux/mesa.git#refs/heads/fluffy/mesa-$VERSION-parts
 )
 
 NEEDS=(
+    # the refresh rate, for glXGetMscRateOML.
+    libxxf86vm
     mesa-core
     mesa-debug
     mesa-vulkan
@@ -31,21 +36,26 @@ CORE_NEEDS=(
     expat
     glibc
     libdrm-core
-    # the i915 driver
-    libdrm-intel
-    libelf
     libgcc
     libstdcpp
     libx11
-    libxcb
+    libxcb-core
     libxext
     libxshmfence
-    libxxf86vm
     llvm-lib
     wayland-core
     zlib
     zstd-core
 )
+if test "$HOSTTYPE" = x86_64
+then
+    CORE_NEEDS+=(
+        # the i915 driver
+        libdrm-intel
+        # the driver for AMD's cards
+        libelf-core
+    )
+fi
 
 DEBUG_NEEDS=(
     bash
@@ -62,11 +72,11 @@ VULKAN_NEEDS=(
     expat
     glibc
     libdrm-core
-    libelf
+    libelf-core
     libgcc
     libstdcpp
     libx11
-    libxcb
+    libxcb-core
     libxshmfence
     llvm-lib
     # its share/drirc.d, what some programs want done for them
@@ -93,12 +103,12 @@ BUILD_NEEDS=(
     glslang
     grep
     libdrm
-    libelf
+    libelf-core
     libgcc
     libstdcpp
     libva
     libx11
-    libxcb
+    libxcb-core
     libxext
     libxfixes
     libxrandr
@@ -222,4 +232,23 @@ INSTALL() {
     drop_debug $core
     drop_debug $debug
     drop_debug $vulkan
+}
+
+# (glxinfo ends with -1, which refuses takes for a crash.)
+CORE_SMOKE() {
+    [[ $(glxinfo 2>&1 || true) == *"unable to open display"* ]]
+    loads /sw/mesa-core/lib/lib{EGL,GL,GLESv2,gbm,gallium-*}.so
+}
+
+DEBUG_SMOKE() {
+    loads /sw/mesa-debug/lib/libmesa-debug.so
+}
+
+VULKAN_SMOKE() {
+    loads /sw/mesa-vulkan/lib/libvulkan_*.so
+}
+
+# What mesa-core opens by name.
+SMOKE() {
+    loads /sw/*/lib/libmesa-debug.so /sw/*/lib/libvulkan.so.1 /sw/*/lib/libXxf86vm.so.1
 }
