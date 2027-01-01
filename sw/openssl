@@ -8,14 +8,19 @@ fi
 VERSION=4.0.1
 
 ARCHIVES=(
-    63cad92b443f79d5f056a614546ac519196e587c https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION
+    832c7830434dfb694bf49b4e095be6b951855067 https://github.com/fluffy-linux/openssl.git#refs/heads/fluffy/openssl-$VERSION-parts
     e79bbce6dc62e794eab651d4be29b3d499d6df5c https://github.com/fluffy-linux/fuzz-corpora.git corpora
 )
 
+# openssl itself is empty: openssl-core, and zlib, which libcrypto opens when
+# it is to compress something.
 NEEDS=(
-    glibc
+    openssl-core
     zlib
 )
+
+PARTS=(core)
+CORE_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -80,7 +85,7 @@ MAKE() {
         config=(./Configure linux-generic64)
     fi
     "${config[@]}" \
-        --prefix=/sw/openssl \
+        --prefix=/sw/openssl-core \
         --openssldir='/sw/*/etc/ssl' \
         --libdir=lib \
         shared \
@@ -89,8 +94,29 @@ MAKE() {
     make -j$(nproc)
 }
 
+# The program with zlib, and with one that can't be opened.
+check_core() (
+    local t=$PWD/check-core
+    mkdir -p $t/none
+    : > $t/none/libz.so
+    export LD_LIBRARY_PATH=$t/none:$PWD OPENSSL_CONF=$PWD/apps/openssl.cnf
+    echo "hello world" > $t/a
+    apps/openssl sha256 $t/a | grep a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447
+    apps/openssl enc -aes-256-cbc -pbkdf2 -pass pass:x -in $t/a |
+        apps/openssl enc -d -aes-256-cbc -pbkdf2 -pass pass:x | cmp $t/a
+    if apps/openssl zlib -in $t/a -out $t/z 2> $t/err
+    then
+        echo "compressed without zlib"
+        exit 1
+    fi
+    grep "zlib's library can't be opened" $t/err
+    LD_LIBRARY_PATH=$PWD
+    apps/openssl zlib -in $t/a | apps/openssl zlib -d | cmp $t/a
+)
+
 CHECK() {
     config_shell
+    check_core
     HARNESS_JOBS=$(nproc) make -j$(nproc) test
 }
 if test "$HOSTTYPE" = wasm64
@@ -102,15 +128,16 @@ fi
 # DESTDIR = itself, which one in the environment doesn't override.
 INSTALL() {
     config_shell
-    make DESTDIR=$DESTDIR INSTALL_LIBS= OPENSSLDIR=/sw/openssl/etc/ssl install
-    drop_debug $DESTDIR/sw/openssl
+    local core=$CORE_DESTDIR/sw/openssl-core
+    make DESTDIR=$CORE_DESTDIR INSTALL_LIBS= OPENSSLDIR=/sw/openssl-core/etc/ssl install
+    drop_debug $core
     # Not LFS's: openssl's perl scripts, etc/ssl/misc's CA.pl (a demo CA
     # around openssl req and ca) and tsget (RFC 3161 timestamps over HTTP,
     # through CPAN's WWW::Curl, which Fluffy's perl doesn't have), aren't
     # packaged: the system's openssl needs no perl (user, 2026-12-12:
     # "Drop them"), and the openssl command does all they do.
-    rm -r $DESTDIR/sw/openssl/etc/ssl/misc
+    rm -r $core/etc/ssl/misc
     # The same two files again, to compare with when the first ones were
     # changed in place, which no one does here.
-    rm $DESTDIR/sw/openssl/etc/ssl/{openssl,ct_log_list}.cnf.dist
+    rm $core/etc/ssl/{openssl,ct_log_list}.cnf.dist
 }
