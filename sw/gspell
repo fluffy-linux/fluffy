@@ -79,7 +79,8 @@ MAKE() {
     ninja -C build
 }
 
-# The names of two languages, without the plugin and with it.
+# The names of two languages, without the plugin and with it, by a program
+# made for it: none of gspell's prints them.
 check_parts() (
     t=$PWD/check-parts
     mkdir -p $t/{core,icu}
@@ -139,4 +140,23 @@ INSTALL() {
     split_lang $CORE_DESTDIR/sw/gspell-core/share/locale $LANG_DESTDIR/sw/gspell-lang/share/locale
     drop_docs $CORE_DESTDIR/sw/gspell-core
     drop_debug $CORE_DESTDIR/sw/gspell-core
+}
+
+# Its example program needs no dictionary to start.
+CORE_SMOKE() {
+    refuses "annot open display" gspell-app1
+}
+
+ICU_SMOKE() {
+    loads /sw/gspell-icu/lib/libgspell-icu.so
+}
+
+# A language that aspell has a dictionary of, and its name by ICU.
+SMOKE() {
+    printf 'name en\ncharset iso8859-1\n' > en.dat
+    printf 'personal_ws-1.1 en 1\nhello\n' > en.pws
+    echo 'add en.pws' > en.multi
+    export ASPELL_CONF='word-list-path /tmp'
+    [[ $(gspell-app1 2>&1 || true) == *"language codes: en"* ]]
+    [[ $(LD_DEBUG=files gspell-app1 2>&1 || true) == *"init: /sw/gspell-icu/"* ]]
 }
