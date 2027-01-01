@@ -2,23 +2,56 @@ source fluffy-build
 
 VERSION=2.3.3
 
-# A small language and its library for the terminal's screen.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# The terminal's screen for programs, and a small language.  The library is
+# slang-core; slsh, which runs scripts, and the modules that want a library
+# are parts.  slang itself is empty: what BLFS 13.1-systemd has by default.
 ARCHIVES=(
-    ad9df4886518d23f897dc18208f70b6732082237 https://github.com/fluffy-linux/slang.git#refs/heads/fluffy/v$VERSION
+    0abb8fb8496301daf570cf66d140fae2e5e62724 https://github.com/fluffy-linux/slang.git#refs/heads/fluffy/$VERSION-parts
 )
 
 NEEDS=(
+    slang-core
+    slang-shell
+    slang-slsh
+    slang-zlib
+)
+
+PARTS=(core png shell slsh zlib)
+
+# (ncurses-core: the terminals' descriptions.)
+CORE_NEEDS=(
     glibc
-    libpng
-    pcre2
+    ncurses-core
+)
+
+# (slsh: png.sl uses its glob.sl.)
+PNG_NEEDS=(
+    glibc
+    libpng-core
+    slang-core
+    slang-slsh
+)
+
+# The library that the core opens to run a command.
+SHELL_NEEDS=(
+    bash
+    glibc
+    slang-core
+)
+
+SLSH_NEEDS=(
+    glibc
     readline
+    slang-core
+)
+
+ZLIB_NEEDS=(
+    glibc
+    slang-core
     zlib
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
@@ -26,38 +59,115 @@ BUILD_NEEDS=(
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
+    libpng-core
     linux-headers
     make
-    ncurses
+    ncurses-config
+    ncurses-core
     pkgconf
+    readline
     sed
+    zlib
 )
 
 source config_shell.common
 source drop.common
 
+# -j1: its Makefiles need it.  Programs it names by their paths.  SLANG_LIB is
+# for the modules: what they use of the library is linked.
+slang_make() {
+    make -j1 RPATH= LN="ln -sf" CP="cp -p" SLANG_LIB="-L$PWD/src/elfobjs -lslang" "$@"
+}
+
+# Where a package has its modules and its scripts, below its directory.
+MODULES=lib/slang/v2/modules
+SCRIPTS=share/slsh
+
 MAKE() {
     config_shell
     # (ncurses says where terminfo is, or it links the old termcap library.)
-    ac_cv_path_nc5config=/sw/ncurses/bin/ncursesw6-config \
+    ac_cv_path_nc5config=/sw/ncurses-config/bin/ncursesw6-config \
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/slang \
-        --with-readline=gnu
-    # -j1: its Makefiles need it.  Programs it names by their paths.
-    make -j1 RPATH= LN="ln -sf" CP="cp -p"
+        --prefix=/sw/slang-core \
+        --with-png=/sw/libpng-core \
+        --with-readline=gnu \
+        --with-z=/sw/zlib
+    # The library links what it uses, and looks for its files in every
+    # package.
+    slang_make \
+        LDFLAGS=-Wl,--as-needed \
+        MISC_TERMINFO_DIRS='/etc/terminfo:/sw/*/share/terminfo' \
+        MODULE_INSTALL_DIR="/sw/*/$MODULES" \
+        SLSH_CONF_DIR='/sw/*/etc:/etc' \
+        SLSH_LIB_DIR="/sw/*/$SCRIPTS"
 }
 
 CHECK() {
     config_shell
-    make -j1 RPATH= LN="ln -sf" CP="cp -p" check
+    # Where the tests find libslang-shell.so.
+    LD_LIBRARY_PATH=$PWD/src/elfobjs slang_make check
 }
 
 INSTALL() {
     config_shell
-    make RPATH= LN="ln -sf" CP="cp -p" install
-    drop_docs $DESTDIR/sw/slang
-    drop_debug $DESTDIR/sw/slang
-    drop_la $DESTDIR/sw/slang
+    local part dir slsh=$SLSH_DESTDIR/sw/slang-slsh
+    slang_make install \
+        DESTDIR=$CORE_DESTDIR \
+        LDFLAGS=-Wl,--as-needed \
+        BIN_DIR=/sw/slang-slsh/bin \
+        MODULE_INSTALL_DIR=/sw/slang-slsh/$MODULES \
+        SLSH_CONF_DIR=/sw/slang-slsh/etc \
+        SLSH_DIR=/sw/slang-slsh/$SCRIPTS \
+        SLSH_LIB_DIR=/sw/slang-slsh/$SCRIPTS
+    mv $CORE_DESTDIR/sw/slang-slsh/* $slsh
+    rmdir $CORE_DESTDIR/sw/slang-slsh
+    mkdir $SHELL_DESTDIR/sw/slang-shell/lib
+    mv $CORE_DESTDIR/sw/slang-core/lib/libslang-shell.so $SHELL_DESTDIR/sw/slang-shell/lib
+    for part in png zlib
+    do
+        dir=${part^^}_DESTDIR
+        dir=${!dir}/sw/slang-$part
+        mkdir -p $dir/$MODULES $dir/$SCRIPTS
+        mv $slsh/$MODULES/$part-module.so $dir/$MODULES
+        mv $slsh/$SCRIPTS/$part.sl $dir/$SCRIPTS
+    done
+    mv $slsh/$SCRIPTS/cmaps $PNG_DESTDIR/sw/slang-png/$SCRIPTS
+    for dir in $CORE_DESTDIR/sw/slang-core $PNG_DESTDIR/sw/slang-png $SHELL_DESTDIR/sw/slang-shell $slsh $ZLIB_DESTDIR/sw/slang-zlib
+    do
+        drop_docs $dir
+        drop_debug $dir
+    done
+}
+
+CORE_SMOKE() {
+    loads /sw/slang-core/lib/libslang.so.2
+}
+
+PNG_SMOKE() {
+    printf '%s\n' 'require ("png");' 'png_write ("a.png", UChar_Type[2,3]);' 'vmessage ("%S", png_read ("a.png"));' > a.sl
+    [[ $(slsh a.sl 2>&1) == *UChar_Type\[2,3\]* ]]
+}
+
+SHELL_SMOKE() {
+    loads /sw/slang-shell/lib/libslang-shell.so
+}
+
+SLSH_SMOKE() {
+    printf '%s\n' 'require ("base64"); message (strjoin (strchop ("a b", 32, 0), "+"));' > a.sl
+    [[ $(slsh a.sl 2>&1) == a+b ]]
+    refuses 'Unable to run commands: libslang-shell.so' slsh -e '() = system ("echo");'
+    refuses 'cannot open shared object file' slsh -e 'import ("zlib");'
+}
+
+ZLIB_SMOKE() {
+    loads /sw/slang-zlib/lib/slang/v2/modules/zlib-module.so
+}
+
+SMOKE() {
+    [[ $(slsh -e '() = system ("echo one");') == one ]]
+    [[ $(slsh -e 'variable p = popen ("echo two", "r"), s; () = fgets (&s, p); message (s);' 2>&1) == two* ]]
+    [[ $(slsh -e 'require ("zlib"); message (string (strlen (zlib_inflate (zlib_deflate ("abc")))));' 2>&1) == 3 ]]
 }
