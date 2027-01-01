@@ -3,7 +3,9 @@ source fluffy-build
 VERSION=4.20.0
 
 # What Thunar does when a disc, stick, camera or printer is plugged in, as
-# BLFS 13.1-systemd builds it.  Mounting one takes GVfs too, which the book
+# BLFS 13.1-systemd builds it: thunar-volman-core, which thunar starts.
+# thunar-volman itself is empty: that, and the window that sets what is done.
+# Mounting one takes GVfs too, which the book
 # recommends and Fluffy hasn't packaged yet.  Built straight from Fluffy's
 # branch (upstream's tag and the generated files a release tarball has):
 # swbuild fetches the pinned commit.
@@ -12,44 +14,74 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    cairo
-    gdk-pixbuf
+    # its icons and its text.
+    adwaita-icon-theme
+    dejavu-fonts
+    thunar-volman-core
+    thunar-volman-settings
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# settings: the window for what is done.
+PARTS=(core lang settings)
+
+CORE_NEEDS=(
+    exo-core
     glib
     glibc
-    gtk3
-    pango
-    exo
+    gtk3-core
     libgudev
     libnotify
+    libxfce4util
+    pango
+    xfconf
+)
+
+LANG_NEEDS=(glibc)
+
+SETTINGS_NEEDS=(
+    glib
+    glibc
+    gtk3-core
     libxfce4ui
     libxfce4util
+    pango
     xfconf
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    at-spi2-core
     bash
     binutils
+    cairo
     coreutils
     diffutils
+    exo-core
     findutils
     gawk
     gcc
+    gdk-pixbuf
     gettext
+    glib
+    glibc
     grep
+    gtk3-core
+    harfbuzz
     libgcc
+    libgudev
+    libnotify
+    libxfce4ui
+    libxfce4util
     linux-headers
     make
+    pango
     pkgconf
     sed
     wayland
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part thunar-volman-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -57,17 +89,33 @@ source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/thunar-volman \
-        --disable-static
+        --prefix=/sw/thunar-volman-core \
+        --disable-static \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
+}
+
+# move_file FILE DIRECTORY: FILE, a path in this directory, to the same path in
+# DIRECTORY, and no empty directory left behind.
+move_file() {
+    mkdir -p $2/${1%/*}
+    mv $1 $2/$1
+    rmdir -p --ignore-fail-on-non-empty ${1%/*}
 }
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/thunar-volman/share/locale $LANG_DESTDIR/sw/thunar-volman-lang/share/locale
-    drop_docs $DESTDIR/sw/thunar-volman
-    drop_debug $DESTDIR/sw/thunar-volman
-    drop_la $DESTDIR/sw/thunar-volman
+    make install DESTDIR=$CORE_DESTDIR
+    cd $CORE_DESTDIR/sw/thunar-volman-core
+    split_lang share/locale $LANG_DESTDIR/sw/thunar-volman-lang/share/locale
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_la $PWD
+    local file
+    for file in bin/thunar-volman-settings share/applications
+    do
+        move_file $file $SETTINGS_DESTDIR/sw/thunar-volman-settings
+    done
 }
