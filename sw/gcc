@@ -37,8 +37,9 @@ fi
 # gcc itself is empty: the compiler as LFS has it, all the parts but the
 # translations.  The driver finds what it runs (cc1plus, lto1) and its files
 # (libgcov.a) in every package (STANDARD_LIBEXEC_PREFIX, below).
-#   core      C: gcc, cc, cpp, cc1, collect2, gcc-ar and the like, libgcc's
-#             static half
+#   core      C: gcc, cc, cpp, cc1, collect2, gcc-ar and the like (what
+#             every program is linked with, crtbegin.o and libgcc.a, is in
+#             libgcc)
 #   cxx       C++: g++, cc1plus
 #   lto       link-time optimization: lto1, lto-wrapper
 #   gcov      coverage: gcov (libgcov is in libgcc)
@@ -424,12 +425,12 @@ INSTALL() {
     part cxx bin/{,*-}{c++,g++} libexec/$m/{cc1plus,g++-mapper-server}
     part lto bin/lto-dump libexec/$m/{lto1,lto-wrapper}
     part gcov bin/{gcov,gcov-dump,gcov-tool}
-    rm $core/lib/$m/libgcov.a # (libgcc has it)
     part plugin {lib,libexec}/$m/plugin lib/libcc1.so*
     part atomic lib/libatomic*
     part gomp lib/libgomp*
     part quadmath lib/libquadmath*
     set +f
+    rm $core/lib/$m/{crt*.o,lib*.a} # (libgcc has them)
     # (Their headers where every package has its own.)
     mkdir -p {$GCOV_DESTDIR/sw/gcc-gcov,$GOMP_DESTDIR/sw/gcc-gomp,$QUADMATH_DESTDIR/sw/gcc-quadmath}/include
     mv $core/lib/$m/include/gcov.h $GCOV_DESTDIR/sw/gcc-gcov/include/
