@@ -2,35 +2,42 @@ source fluffy-build
 
 VERSION=5.0.2
 
-# Several terminals in one, which survive a lost connection.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Several terminals in one, which survive a lost connection.  screen itself
+# is empty: what BLFS 13.1-systemd has by default, with libxcrypt, which
+# screen opens to check a password (auth on).
 ARCHIVES=(
-    e9206eff9c9c97bdae4809c97c801e221fcf641c https://github.com/fluffy-linux/screen.git#refs/heads/fluffy/v.$VERSION
+    874d7b6acf2ce679461aabdc990eda0277c2d357 https://github.com/fluffy-linux/screen.git#refs/heads/fluffy/v.$VERSION-parts
 )
 
 NEEDS=(
-    glibc
     libxcrypt
-    ncurses
+    screen-core
+)
+
+PARTS=(core)
+
+# (bash: the shell in its windows, where SHELL names none.)
+CORE_NEEDS=(
+    bash
+    glibc
+    ncurses-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
     binutils
     coreutils
     diffutils
-    findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
+    libxcrypt
     linux-headers
     make
-    pkgconf
+    ncurses-core
     sed
-    xorgproto
 )
 
 source config_shell.common
@@ -38,24 +45,44 @@ source drop.common
 
 MAKE() {
     config_shell
+    cd src
+    # Without BLFS's --enable-socket-dir=/run/screen, which each boot would
+    # have to make, for everyone to write to: sockets are in ~/.screen.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/screen \
+        --prefix=/sw/screen-core \
         --disable-pam \
-        --enable-socket-dir=/run/screen \
         --with-pty-group=5 \
-        --with-system_screenrc=/etc/screenrc
-    make -j$(nproc)
+        --with-system_screenrc=/etc/screenrc \
+        LDFLAGS=-Wl,--as-needed
+    make -j$(nproc) SHELL=$CONFIG_SHELL
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    cd src
+    make check SHELL=$CONFIG_SHELL
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/screen
-    drop_debug $DESTDIR/sw/screen
-    drop_la $DESTDIR/sw/screen
+    local core=$CORE_DESTDIR/sw/screen-core
+    cd src
+    make install SHELL=$CONFIG_SHELL DESTDIR=$CORE_DESTDIR
+    drop_docs $core
+    drop_debug $core
+    # Setuid root, as make install makes it where it is root: for a session
+    # shared with other users, and a password asked for (auth on).
+    chmod 4755 $core/bin/screen-$VERSION
+}
+
+# (HOME is /tmp in both.)
+CORE_SMOKE() {
+    screen -D -m bash -c 'echo one > a'
+    [[ $(< a) == one ]]
+    refuses 'Cannot check passwords: libcrypt.so.2' screen -P -D -m bash -c true
+}
+
+SMOKE() {
+    screen -P -D -m bash -c 'echo one > a'
+    [[ $(< a) == one ]]
 }
