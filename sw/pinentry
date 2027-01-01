@@ -3,30 +3,44 @@ source fluffy-build
 VERSION=1.3.3
 
 # Asks for GnuPG's passphrases, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
 ARCHIVES=(
-    36b9be0f92c1a3f94f43d6cd7170a404322c7d23 https://github.com/fluffy-linux/pinentry.git#refs/heads/fluffy/pinentry-$VERSION
+    2b210851e60a9ed0aa8b0623d06a6a80ab7402f2 https://github.com/fluffy-linux/pinentry.git#refs/heads/fluffy/pinentry-$VERSION-parts
 )
 
+# pinentry itself is empty: pinentry-tty, which asks with a line of text, is
+# the core, and each that asks with more is a part.  gpg-agent runs the
+# program `pinentry' of any package, a link to that part's, and pinentry-tty
+# where there is none.
 NEEDS=(
+    pinentry-core
+    pinentry-curses
+)
+
+PARTS=(core curses)
+CORE_NEEDS=(
     glibc
     libassuan
-    libgpg-error
-    ncurses
+    libgpg-error-core
+)
+CURSES_NEEDS=(
+    glibc
+    libassuan
+    libgpg-error-core
+    ncurses-core
 )
 
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    "${CURSES_NEEDS[@]}"
     bash
     binutils
-    coreutils
+    coreutils-default
     diffutils
     findutils
     gawk
     gcc
-    grep
+    grep-default
     libgcc
+    libgpg-error-config
     linux-headers
     make
     pkgconf
@@ -40,20 +54,32 @@ MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
         --disable-doc \
-        --prefix=/sw/pinentry \
+        --prefix=/sw/pinentry-core \
         --enable-pinentry-tty
     make -j$(nproc)
 }
 
+# (The package has no tests of its own.)
 CHECK() {
     config_shell
     make -j$(nproc) check
+    local program answer
+    for program in tty curses
+    do
+        answer=$(printf 'GETINFO flavor\nGETINFO version\nBYE\n' | $program/pinentry-$program)
+        echo "$answer"
+        grep "^D $program" <<< "$answer"
+        grep "^D $VERSION$" <<< "$answer"
+    done
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/pinentry
-    drop_debug $DESTDIR/sw/pinentry
-    drop_la $DESTDIR/sw/pinentry
+    local core=$CORE_DESTDIR/sw/pinentry-core curses=$CURSES_DESTDIR/sw/pinentry-curses
+    make install DESTDIR=$CORE_DESTDIR
+    mkdir -p $curses/bin
+    mv $core/bin/{pinentry,pinentry-curses} $curses/bin
+    drop_docs $core
+    drop_debug $core
+    drop_debug $curses
 }
