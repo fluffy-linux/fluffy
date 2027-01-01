@@ -7,7 +7,7 @@ VERSION=2.9.3
 # decompress a page.  (brotli, which BLFS doesn't name, is opened too where it
 # is installed.)
 ARCHIVES=(
-    815599c92f975d4ba9b8b4c05c9986c2102f0491 https://github.com/fluffy-linux/lynx-snapshots.git#refs/heads/fluffy/v2-9-3-parts
+    0d8726f65dbe83640e3afd5a222dfc813b8e220d https://github.com/fluffy-linux/lynx-snapshots.git#refs/heads/fluffy/v2-9-3-parts
 )
 
 NEEDS=(
@@ -68,10 +68,10 @@ source lang.common
 MAKE() {
     config_shell
     # The programs it runs are found by PATH, whatever this build has of
-    # them.
+    # them.  (bsdunzip, of libarchive, is the one unzip that Fluffy has.)
     ac_cv_path_BROTLI=brotli ac_cv_path_BZIP2=bzip2 ac_cv_path_GZIP=gzip \
     ac_cv_path_RLOGIN=rlogin ac_cv_path_TELNET=telnet \
-    ac_cv_path_UNCOMPRESS=gunzip ac_cv_path_UNZIP=unzip \
+    ac_cv_path_UNCOMPRESS=gunzip ac_cv_path_UNZIP=bsdunzip \
     ac_cv_path_ZIP=zip ac_cv_path_ZSTD=zstd \
     $CONFIG_SHELL ./configure \
         --prefix=/sw/lynx-core \
@@ -107,7 +107,9 @@ CORE_SMOKE() {
     printf '<p>one' > a.html
     [[ $(lynx -dump a.html) == *one* ]]
     printf '\x28\xb5\x2f\xfd\x00\x58\x31\x00\x00<p>one' > a.html.zst
-    [[ $(lynx -dump a.html.zst 2>&1) == *libzstd.so.1* ]]
+    refuses libzstd.so.1 lynx -dump a.html.zst
+    printf '\x42\x5a\x68\x39\x31\x41\x59\x26\x53\x59\xff\x08\x5c\xd5\x00\x00\x00\x09\x80\x00\x05\x02\x01\xc0\x00\x20\x00\x30\xc0\x08\x61\xa3\x28\x18\x5d\xc9\x14\xe1\x42\x43\xfc\x21\x73\x54' > a.html.bz2
+    refuses libbz2.so.1.0 lynx -dump a.html.bz2
 }
 
 SHELL_SMOKE() {
@@ -117,5 +119,8 @@ SHELL_SMOKE() {
 SMOKE() {
     printf '\x28\xb5\x2f\xfd\x00\x58\x31\x00\x00<p>one' > a.html.zst
     text=$(lynx -dump a.html.zst)
+    [[ ${text//[[:space:]]} == one ]]
+    printf '\x42\x5a\x68\x39\x31\x41\x59\x26\x53\x59\xff\x08\x5c\xd5\x00\x00\x00\x09\x80\x00\x05\x02\x01\xc0\x00\x20\x00\x30\xc0\x08\x61\xa3\x28\x18\x5d\xc9\x14\xe1\x42\x43\xfc\x21\x73\x54' > a.html.bz2
+    text=$(lynx -dump a.html.bz2)
     [[ ${text//[[:space:]]} == one ]]
 }
