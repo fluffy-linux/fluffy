@@ -931,9 +931,9 @@ cat "$OUT/guest-lib.sh" - > "$OUT/3-guest.sh" << "EOF"
 # (dbus's).
 whole
 before="$(packages)"
-if ! test -d "$sw/gcc/bin" || ! up dbus
+if ! test -d "$sw/gcc-core/bin" || ! up dbus
 then
-    fail "no /sw/gcc/bin, or dbus not running, at boot with world"
+    fail "no /sw/gcc-core/bin, or dbus not running, at boot with world"
 fi
 if test "$(snapshots)" != 0
 then
@@ -1037,29 +1037,29 @@ done
 declare -A boot=()
 services boot
 linux_dev="$(dev "$sw/linux")"
-gcc_img="$(source_of /etc/sw/fstab /sw/gcc)"
+gcc_img="$(source_of /etc/sw/fstab /sw/gcc-core)"
 
 live remove world
 removed="$(packages)"
-if test -e "$sw/gcc" || new_sees /sw/gcc || login_sees /sw/gcc
+if test -e "$sw/gcc-core" || new_sees /sw/gcc-core || login_sees /sw/gcc-core
 then
-    fail "PID 1, a new service or a new login sees /sw/gcc after swctl remove world"
+    fail "PID 1, a new service or a new login sees /sw/gcc-core after swctl remove world"
 fi
 # Running services, and the processes outside nitro, keep the tree they
 # started on: world's.  (dhcpcd's, chrooted, has no /sw.)
 for name in "${!boot[@]}"
 do
     if test -n "$(nitroctl pidof "$name" 2> /dev/null)" && test -d "/proc/${boot[$name]}/root/sw" &&
-        ! test -d "/proc/${boot[$name]}/root/sw/gcc/bin"
+        ! test -d "/proc/${boot[$name]}/root/sw/gcc-core/bin"
     then
-        fail "$name, started before swctl remove world, lost /sw/gcc"
+        fail "$name, started before swctl remove world, lost /sw/gcc-core"
     fi
 done
 for p in "$outside" "$session" $$
 do
-    if ! test -d "/proc/$p/root/sw/gcc/bin"
+    if ! test -d "/proc/$p/root/sw/gcc-core/bin"
     then
-        fail "$p, started before swctl remove world outside nitro, lost /sw/gcc"
+        fail "$p, started before swctl remove world outside nitro, lost /sw/gcc-core"
     fi
 done
 if ! down dbus
@@ -1117,9 +1117,9 @@ fi
 snaps=(/.snapshots/*.swctl-remove)
 cp -a --update=none --reflink=always "${snaps[0]}"/var/sw/*.erofs /var/sw/
 live add world
-if ! test -d "$sw/gcc/bin" || ! test -f "$gcc_img" || ! new_sees /sw/gcc/bin || ! login_sees /sw/gcc/bin
+if ! test -d "$sw/gcc-core/bin" || ! test -f "$gcc_img" || ! new_sees /sw/gcc-core/bin || ! login_sees /sw/gcc-core/bin
 then
-    fail "no /sw/gcc/bin for PID 1, a new service or a login, or no gcc image in /var/sw, after swctl add world"
+    fail "no /sw/gcc-core/bin for PID 1, a new service or a login, or no gcc image in /var/sw, after swctl add world"
 fi
 if ! up dbus || test "$(ns "$(nitroctl pidof dbus)")" != "$(ns 1)"
 then
@@ -1128,7 +1128,7 @@ fi
 whole
 running "after swctl add world"
 live remove world
-if test "$(packages)" != "$removed" || test -e "$sw/gcc" || test -e "$gcc_img" || ! down dbus
+if test "$(packages)" != "$removed" || test -e "$sw/gcc-core" || test -e "$gcc_img" || ! down dbus
 then
     fail "$(packages) packages after swctl remove world again ($removed without world), or gcc or dbus still there"
 fi
