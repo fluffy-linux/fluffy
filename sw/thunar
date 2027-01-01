@@ -2,25 +2,122 @@ source fluffy-build
 
 VERSION=4.20.9
 
-# Xfce's file manager, as BLFS 13.1-systemd builds it.  Built straight from
-# Fluffy's branch (upstream's tag and the generated files a release tarball
-# has): swbuild fetches the pinned commit.
+# Xfce's file manager, as BLFS 13.1-systemd builds it: thunar-core.  thunar
+# itself is empty: the file manager and all its extensions.  Built straight
+# from Fluffy's branch (upstream's tag, the generated files a release tarball
+# has, and the extensions of every package): swbuild fetches the pinned commit.
 ARCHIVES=(
-    4e6acfbc39ab411feba8957d9bcefbd1da442254 https://github.com/fluffy-linux/thunar.git#refs/heads/fluffy/thunar-$VERSION-wasm64
+    2f5ef6e4893150ef2f043b400aa7e29720ea9e1b https://github.com/fluffy-linux/thunar.git#refs/heads/fluffy/thunar-$VERSION-parts
 )
 
 NEEDS=(
+    # its icons and its text.
+    adwaita-icon-theme
+    dejavu-fonts
+    # tells when a device is written and can be unplugged.
+    libnotify
+    thunar-core
+    thunar-panel
+    thunar-sbr
+    thunar-uca
+    thunar-wallpaper
+)
+
+# lang: the translations but English, build-only, which sw/lang sorts by
+# language into its packs.
+# panel: the trash can in Xfce's panel.
+# sbr: what the bulk renamer can do to names, and its entry in the menu.
+# thunarx: the library of the extensions, for xfdesktop too, which has them in
+# the menus of the desktop's files.
+# uca: the user's own actions, each a command for the shell.
+# wallpaper: a picture as the desktop's background, from its menu.
+PARTS=(core lang panel sbr thunarx uca wallpaper)
+
+CORE_NEEDS=(
     at-spi2-core
     cairo
+    exo-core
     gdk-pixbuf
     glib
     glibc
-    gtk3
-    harfbuzz
+    gtk3-core
+    libice
+    libsm
+    libxfce4ui
+    libxfce4util
     pango
+    shared-mime-info
+    thunar-thunarx
+    xfconf
+)
+
+LANG_NEEDS=(glibc)
+
+PANEL_NEEDS=(
+    glib
+    glibc
+    gtk3-core
+    libxfce4ui
+    xfce4-panel-lib
+)
+
+SBR_NEEDS=(
+    at-spi2-core
+    glib
+    glibc
+    gtk3-core
+    pcre2
+    thunar-core
+    thunar-thunarx
+)
+
+THUNARX_NEEDS=(
+    glib
+    glibc
+    gtk3-core
+)
+
+UCA_NEEDS=(
     bash
-    exo
-    hicolor-icon-theme
+    exo-core
+    glib
+    glibc
+    gtk3-core
+    libxfce4ui
+    libxfce4util
+    thunar-thunarx
+)
+
+WALLPAPER_NEEDS=(
+    glib
+    glibc
+    gtk3-core
+    libx11
+    thunar-thunarx
+    xfconf
+)
+
+BUILD_NEEDS=(
+    at-spi2-core
+    bash
+    binutils
+    cairo
+    coreutils
+    desktop-file-utils
+    diffutils
+    exo-core
+    findutils
+    gawk
+    gcc
+    gdk-pixbuf
+    gettext
+    glib
+    glibc
+    gobject-introspection
+    grep
+    gtk3-core
+    harfbuzz
+    libgcc
     libgudev
     libice
     libnotify
@@ -28,39 +125,19 @@ NEEDS=(
     libx11
     libxfce4ui
     libxfce4util
-    pcre2
-    shared-mime-info
-    xfce4-panel
-    xfconf
-    zlib
-)
-
-BUILD_NEEDS=(
-    "${NEEDS[@]}"
-    binutils
-    coreutils
-    desktop-file-utils
-    diffutils
-    findutils
-    gawk
-    gcc
-    gettext
-    gobject-introspection
-    grep
-    libgcc
     linux-headers
     make
+    pango
+    pcre2
     pkgconf
     python
     sed
+    shared-mime-info
     wayland
+    xfce4-panel-lib
+    xfconf
     xorgproto
 )
-
-# Its translations but English, in the build-only part thunar-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -68,22 +145,86 @@ source lang.common
 
 MAKE() {
     config_shell
+    # Each file links what it uses, not all the libraries that GTK names.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/thunar \
+        --prefix=/sw/thunar-core \
         --disable-static \
-        --enable-introspection
+        --enable-introspection \
+        --with-thunarx-dirs='/sw/*/lib/thunarx-3' \
+        CC='gcc -Wl,--as-needed'
     make -j$(nproc)
 }
 
-# (No CHECK: its one test, of its symbols, is for its maintainers alone.)
+# The extensions found with thunar-core alone, then with its parts.  In a copy,
+# whose libthunarx looks for them there.  (Its own one test, of its symbols, is
+# for its maintainers alone.)
+CHECK() {
+    config_shell
+    cp -r . ../check
+    cd ../check
+    local check=$PWD
+    mkdir -p core parts
+    cp plugins/*/.libs/thunar-{apr,sbr,uca,wallpaper-plugin}.so parts
+    mv parts/thunar-apr.so core
+    rm thunarx/*provider-factory.lo
+    make -C thunarx DEFAULT_THUNARX_DIRS="$check/core:$check/found/*" libthunarx-3.la
+    cat > check.c << "END"
+#include <thunarx/thunarx.h>
+
+int
+main (void)
+{
+  ThunarxProviderFactory *factory = thunarx_provider_factory_get_default ();
+
+  g_print ("%u menus, %u property pages, %u renamers\n",
+           g_list_length (thunarx_provider_factory_list_providers (factory, THUNARX_TYPE_MENU_PROVIDER)),
+           g_list_length (thunarx_provider_factory_list_providers (factory, THUNARX_TYPE_PROPERTY_PAGE_PROVIDER)),
+           g_list_length (thunarx_provider_factory_list_providers (factory, THUNARX_TYPE_RENAMER_PROVIDER)));
+  return 0;
+}
+END
+    gcc check.c -o check-extensions -I. $(pkgconf --cflags --libs gtk+-3.0) -Lthunarx/.libs -lthunarx-3
+    test "$(LD_LIBRARY_PATH=thunarx/.libs ./check-extensions)" == "0 menus, 1 property pages, 0 renamers"
+    mkdir found
+    mv parts found
+    test "$(LD_LIBRARY_PATH=thunarx/.libs ./check-extensions)" == "2 menus, 1 property pages, 1 renamers"
+}
+
+# move_file FILE DIRECTORY: FILE, a path in this directory, to the same path in
+# DIRECTORY, and no empty directory left behind.
+move_file() {
+    mkdir -p $2/${1%/*}
+    mv $1 $2/$1
+    rmdir -p --ignore-fail-on-non-empty ${1%/*}
+}
 
 INSTALL() {
     config_shell
-    make install
+    make install DESTDIR=$CORE_DESTDIR
+    cd $CORE_DESTDIR/sw/thunar-core
+    drop_docs $PWD
+    drop_debug $PWD
+    drop_la $PWD
+    split_lang share/locale $LANG_DESTDIR/sw/thunar-lang/share/locale
+    local file
+    for file in lib/xfce4/panel/plugins share/xfce4/panel/plugins
+    do
+        move_file $file $PANEL_DESTDIR/sw/thunar-panel
+    done
+    for file in lib/thunarx-3/thunar-sbr.so share/applications/thunar-bulk-rename.desktop
+    do
+        move_file $file $SBR_DESTDIR/sw/thunar-sbr
+    done
+    for file in lib/libthunarx-3.so* lib/{pkgconfig,girepository-1.0} share/gir-1.0 include/thunarx-3
+    do
+        move_file $file $THUNARX_DESTDIR/sw/thunar-thunarx
+    done
+    sed -i 's:^prefix=.*:prefix=/sw/thunar-thunarx:' $THUNARX_DESTDIR/sw/thunar-thunarx/lib/pkgconfig/thunarx-3.pc
+    for file in lib/thunarx-3/thunar-uca.so etc/xdg/Thunar/uca.xml
+    do
+        move_file $file $UCA_DESTDIR/sw/thunar-uca
+    done
+    move_file lib/thunarx-3/thunar-wallpaper-plugin.so $WALLPAPER_DESTDIR/sw/thunar-wallpaper
     # Which program opens a file of which type: GIO reads each package's list.
-    update-desktop-database $DESTDIR/sw/thunar/share/applications
-    split_lang $DESTDIR/sw/thunar/share/locale $LANG_DESTDIR/sw/thunar-lang/share/locale
-    drop_docs $DESTDIR/sw/thunar
-    drop_debug $DESTDIR/sw/thunar
-    drop_la $DESTDIR/sw/thunar
+    update-desktop-database share/applications
 }
