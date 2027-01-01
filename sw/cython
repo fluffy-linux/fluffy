@@ -1,0 +1,122 @@
+source fluffy-build
+
+VERSION=3.2.9
+
+# Compiles Python, with types of C, to C: as BLFS 13.1-systemd builds it.
+# cython itself is empty, and cython-core the compiler, which needs Python
+# and its zlib (it compresses the strings in the C) alone.
+#   setuptools  what has the C compiled too, by setuptools: cythonize,
+#               inline code, Cython.Distutils and pyximport
+#   debugger    cygdb: gdb for Cython's code.  Not in the default set: to
+#               BLFS gdb is optional.
+ARCHIVES=(
+    03dc92857d5dc06c8b54bdcbeb9a26f3e6ff89c2 https://github.com/fluffy-linux/cython.git#refs/heads/fluffy/$VERSION-parts
+)
+
+NEEDS=(
+    cython-core
+    cython-setuptools
+)
+
+PARTS=(
+    core
+    debugger
+    setuptools
+)
+CORE_NEEDS=(
+    glibc
+    python
+    python-zlib
+)
+DEBUGGER_NEEDS=(
+    cython-core
+    gdb-python
+    python
+    python-expat
+)
+# (Not a C compiler: which one is the caller's choice, by CC.)
+SETUPTOOLS_NEEDS=(
+    cython-core
+    python
+    setuptools
+)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    gcc
+    glibc
+    grep
+    libgcc
+    linux-headers
+    make
+    python
+    python-pip
+    python-zlib
+    setuptools
+    wheel
+)
+
+source config_shell.common
+source drop.common
+source pip.common
+
+MAKE() {
+    config_shell
+    pip_wheel "$PWD"
+}
+
+CHECK() {
+    config_shell
+    python3 runtests.py -j$(nproc) --no-cpp --no-code-style -vv
+}
+
+INSTALL() {
+    local lib=lib/python3.14/site-packages f
+    local core=$CORE_DESTDIR/sw/cython-core
+    local debugger=$DEBUGGER_DESTDIR/sw/cython-debugger
+    local setuptools=$SETUPTOOLS_DESTDIR/sw/cython-setuptools
+    DESTDIR=$CORE_DESTDIR pip_install /sw/cython-core Cython
+    mkdir -p $debugger/{bin,$lib/Cython/Debugger} $setuptools/{bin,$lib/Cython/Build}
+    # (Its compiler writes the debugger's files.)
+    mv $core/bin/cygdb $debugger/bin
+    mv $core/$lib/Cython/Debugger/{Cygdb,libcython,libpython}.py $debugger/$lib/Cython/Debugger
+    mv $core/bin/cythonize $setuptools/bin
+    mv $core/$lib/pyximport $setuptools/$lib
+    mv $core/$lib/Cython/Distutils $setuptools/$lib/Cython
+    for f in BuildExecutable Cythonize Distutils Inline IpythonMagic
+    do
+        mv $core/$lib/Cython/Build/$f.py $setuptools/$lib/Cython/Build
+    done
+    # Its own tests, which need more.
+    rm -r $core/$lib/Cython/{Tests,Build/Tests,Debugger/Tests}
+    drop_docs $core
+    drop_debug $core
+}
+
+CORE_SMOKE() {
+    printf 'def double(int x): return 2 * x\n' > twice.pyx
+    cython --gdb twice.pyx
+    [[ $(< twice.c) == *PyInit_twice* ]]
+    refuses "No module named 'Cython.Build.Inline'" python3 -c 'import cython; cython.inline("return 1")'
+}
+
+DEBUGGER_SMOKE() {
+    printf 'def double(int x): return 2 * x\n' > twice.pyx
+    cython --gdb twice.pyx
+    [[ $(cygdb --build-dir . -- -batch -ex 'help cy break') == *'Set a breakpoint for Cython code'* ]]
+}
+
+# As far as the C compiler, which this package doesn't name.
+SETUPTOOLS_SMOKE() {
+    printf 'def double(int x): return 2 * x\n' > twice.pyx
+    export CC=my-cc
+    refuses "No such file or directory: 'my-cc'" cythonize -i twice.pyx
+}
+
+SMOKE() {
+    printf 'def double(int x): return 2 * x\n' > twice.pyx
+    cythonize twice.pyx
+    [[ $(< twice.c) == *PyInit_twice* ]]
+}
