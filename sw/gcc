@@ -623,7 +623,9 @@ LTO_SMOKE() {
 if test "$HOSTTYPE" = wasm64
 then
     PLUGIN_SMOKE() {
-        /sw/gcc-plugin/libexec/gcc/aarch64-unknown-linux-gnu/16.2.0/plugin/gengtype -V
+        printf '%s\n' 'struct GTY(()) mine { tree t; };' 'static GTY(()) struct mine *root;' > mine.cc
+        /sw/gcc-plugin/libexec/gcc/*/*/plugin/gengtype -r /sw/gcc-plugin/lib/gcc/*/*/plugin/gtype.state -P mine.h mine.cc
+        [[ $(< mine.h) == *gt_ggc_mx_mine* ]]
     }
     LIBS_SMOKE() {
         loads /sw/gcc-libs/lib/libstdc++.so.6
