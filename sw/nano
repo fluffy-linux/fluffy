@@ -2,42 +2,51 @@ source fluffy-build
 
 VERSION=9.2
 
-# A small text editor, as BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# A small text editor.  nano itself is empty: what BLFS 13.1-systemd has by
+# default, nano-core with the library that it opens to tell a file's syntax by
+# its contents (--magic), and bash, by which it runs commands where SHELL
+# names no other.
 ARCHIVES=(
-    7ad16bd09eac13291ad904b6da6d95136a792c95 https://github.com/fluffy-linux/nano.git#refs/heads/fluffy/v$VERSION
+    b84c62ce84ba94a6ccc5c64e0dca0d0fc4c5f442 https://github.com/fluffy-linux/nano.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 NEEDS=(
-    file
-    glibc
-    ncurses
-)
-
-BUILD_NEEDS=(
-    "${NEEDS[@]}"
     bash
-    binutils
-    coreutils
-    diffutils
-    findutils
-    gawk
-    gcc
-    gettext
-    grep
-    libgcc
-    linux-headers
-    make
-    pkgconf
-    sed
-    texinfo
+    file-core
+    nano-core
 )
 
 # Its translations but English, in the build-only part nano-lang, which
 # sw/lang sorts by language into its packs.
-PARTS=(lang)
+PARTS=(core lang)
+
+CORE_NEEDS=(
+    glibc
+    ncurses-core
+)
+
 LANG_NEEDS=(glibc)
+
+BUILD_NEEDS=(
+    bash
+    binutils
+    coreutils
+    diffutils
+    file-core
+    findutils
+    gawk
+    gcc
+    gettext
+    glibc
+    grep
+    libgcc
+    linux-headers
+    make
+    ncurses-core
+    pkgconf
+    sed
+    texinfo-core
+)
 
 source config_shell.common
 source drop.common
@@ -45,22 +54,32 @@ source lang.common
 
 MAKE() {
     config_shell
+    # /etc: only the administrator has settings for every user, in
+    # /etc/nanorc.
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/nano \
-        --enable-utf8
+        --prefix=/sw/nano-core \
+        --sysconfdir=/etc \
+        --enable-utf8 \
+        LDFLAGS=-Wl,--as-needed
     make -j$(nproc)
 }
 
-CHECK() {
-    config_shell
-    make -j$(nproc) check
-}
+# (Its make check has nothing to check.)
 
 INSTALL() {
     config_shell
-    make install
-    split_lang $DESTDIR/sw/nano/share/locale $LANG_DESTDIR/sw/nano-lang/share/locale
-    drop_docs $DESTDIR/sw/nano
-    drop_debug $DESTDIR/sw/nano
-    drop_la $DESTDIR/sw/nano
+    local core=$CORE_DESTDIR/sw/nano-core
+    make install DESTDIR=$CORE_DESTDIR
+    split_lang $core/share/locale $LANG_DESTDIR/sw/nano-lang/share/locale
+    drop_docs $core
+    drop_debug $core
+}
+
+# (It edits nothing where there is no terminal.)
+CORE_SMOKE() {
+    refuses 'Standard output is not a terminal' nano a
+}
+
+SMOKE() {
+    loads /sw/file-core/lib/libmagic.so.1
 }
