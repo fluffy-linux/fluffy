@@ -2,41 +2,52 @@ source fluffy-build
 
 VERSION=3.8.9
 
-# Archives of many formats read and written: bsdtar, bsdcpio, bsdunzip.  As BLFS 13.1-systemd builds it.
-# TODO: a shell, never built.  To settle at its first build: what it
-# really links to, its generated files on the fork, its tests.
+# Archives of many formats read and written: bsdtar, bsdcpio, bsdunzip.
+# As BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    831e1f9eff71de0d3176c28e9c7dc8ad56ddd67a https://github.com/fluffy-linux/libarchive.git#refs/heads/fluffy/v$VERSION
+    2ebb22c0cba28e5ec82c0b64607f4faf648d075f https://github.com/fluffy-linux/libarchive.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# libarchive itself is empty: libarchive-core, the library and the programs,
+# and the libraries that libarchive opens when an archive needs them.
 NEEDS=(
     acl
-    attr
-    bzip2
+    bzip2-core
     expat
-    glibc
+    libarchive-core
     lz4
-    openssl
-    xz
+    openssl-core
+    xz-core
     zlib
-    zstd
+    zstd-core
 )
 
+PARTS=(core)
+CORE_NEEDS=(glibc)
+
 BUILD_NEEDS=(
-    "${NEEDS[@]}"
+    acl
     bash
     binutils
+    bzip2-core
     coreutils
     diffutils
+    expat
     findutils
     gawk
     gcc
+    glibc
     grep
     libgcc
     linux-headers
+    lz4
     make
+    openssl-core
     pkgconf
     sed
+    xz-core
+    zlib
+    zstd-core
 )
 
 source config_shell.common
@@ -45,20 +56,48 @@ source drop.common
 MAKE() {
     config_shell
     $CONFIG_SHELL ./configure \
-        --prefix=/sw/libarchive \
+        --prefix=/sw/libarchive-core \
         --disable-static
     make -j$(nproc)
 }
 
 CHECK() {
     config_shell
-    make -j$(nproc) check
+    make -j$(nproc) check VERBOSE=1
 }
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/libarchive
-    drop_debug $DESTDIR/sw/libarchive
-    drop_la $DESTDIR/sw/libarchive
+    local core=$CORE_DESTDIR/sw/libarchive-core
+    make install DESTDIR=$CORE_DESTDIR
+    # As BLFS does: nobody else has an unzip.
+    ln -s bsdunzip $core/bin/unzip
+    drop_docs $core
+    drop_debug $core
+    drop_la $core
+}
+
+CORE_SMOKE() {
+    echo hello > file
+    bsdtar -cf a.tar file
+    [[ $(bsdtar -xOf a.tar) == hello ]]
+    bsdtar -cf a.zip --format zip --options zip:compression=store file
+    [[ $(unzip -p a.zip) == hello ]]
+    refuses "libz.so.1: cannot open shared object file" bsdtar -czf a.tgz file
+    printf 'BZh91AY&SY%020d' 0 > a.tbz
+    refuses "libbz2.so.1.0: cannot open shared object file" bsdtar -tf a.tbz
+}
+
+SMOKE() {
+    local filter
+    echo hello > file
+    for filter in bzip2 gzip lz4 xz zstd
+    do
+        bsdtar -cf a.tar --$filter file
+        [[ $(bsdtar -xOf a.tar) == hello ]]
+    done
+    bsdtar -cf a.zip --format zip --options zip:encryption=aes256 --passphrase secret file
+    [[ $(bsdtar -xOf a.zip --passphrase secret) == hello ]]
+    loads /sw/expat/lib/libexpat.so.1
+    loads /sw/acl/lib/libacl.so.1
 }
