@@ -3,8 +3,7 @@ source fluffy-build
 VERSION=0.26.5
 
 # Built straight from Fluffy's branch (our commits on upstream's 0.26.5
-# tag, BLFS's anchor hook among them, and one that drops the
-# submodules): swbuild fetches GitHub's tarball of the pinned commit, and
+# tag, one of which drops the submodules): swbuild fetches GitHub's tarball of the pinned commit, and
 # of pkcs11-json's, its ARCHIVES entry.  Built with meson, as BLFS
 # 13.1-systemd builds it, without the man pages (meson's man option, off
 # by default: BLFS turns it on to make them with xsltproc) or the gtk-doc
@@ -15,7 +14,6 @@ ARCHIVES=(
 )
 
 NEEDS=(
-    bash
     glibc
     libffi
     libtasn1
@@ -94,8 +92,10 @@ CHECK() {
 INSTALL() {
     config_shell
     ninja -C build install
-    ln -sfv ../libexec/p11-kit/trust-extract-compat \
-        $DESTDIR/sw/p11-kit/bin/update-ca-certificates
+    # trust extract-compat's script, which rewrites /etc/ssl with make-ca:
+    # Fluffy has none, and its programs read the certificates of every
+    # package's etc/ssl/certs as they are.
+    rm -v $DESTDIR/sw/p11-kit/libexec/p11-kit/trust-extract-compat
     ln -sfv ./pkcs11/p11-kit-trust.so $DESTDIR/sw/p11-kit/lib/libnssckbi.so
     split_lang $DESTDIR/sw/p11-kit/share/locale $LANG_DESTDIR/sw/p11-kit-lang/share/locale
     drop_docs $DESTDIR/sw/p11-kit
