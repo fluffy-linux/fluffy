@@ -65,6 +65,7 @@ BUILD_NEEDS=(
     ninja
     pkgconf
     python
+    sed
     wayland-core
     wayland-protocols
     wayland-scanner
@@ -88,8 +89,23 @@ MAKE() {
     ninja -C build
 }
 
+# The library without libx11's Compose tables: it says so, and a layout needs
+# none.
+check_core() {
+    mkdir check-empty
+    if XLOCALEDIR=$PWD/check-empty build/xkbcli-compile-compose --locale en_US.UTF-8 < /dev/null 2> compose.err
+    then
+        echo "a Compose table came from nowhere"
+        exit 1
+    fi
+    cat compose.err
+    [[ "$(< compose.err)" == *"Couldn't create compose from locale"* ]]
+    XLOCALEDIR=$PWD/check-empty build/xkbcli-compile-keymap --layout de > /dev/null
+}
+
 CHECK() {
     config_shell
+    check_core
     # Not the x11 suite: its two tests need Xvfb, the X server's.
     meson test -C build --print-errorlogs --no-suite x11
 }
