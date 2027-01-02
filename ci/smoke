@@ -120,8 +120,8 @@ room() {
     wait "$x"
 }
 
-# recipe_tests RECIPE: each test of RECIPE whose package is there, as its
-# room's SCRIPT, into $tmp/PACKAGE.test; a missing one into $tmp/failed.
+# recipe_tests RECIPE: each test of RECIPE, as its room's SCRIPT, into
+# $tmp/PACKAGE.test; a test or a package that is missing into $tmp/failed.
 recipe_tests() (
     unset CROSS
     shopt -u sourcepath
@@ -138,6 +138,8 @@ recipe_tests() (
             if test -v "names[$pkg]"
             then
                 echo "$(declare -f refuses loads inside "$test"); declare -ft $test; inside; $test" > "$tmp/$pkg.test"
+            else
+                echo "$pkg: no such package in the fstab" >> "$tmp/failed"
             fi
         elif test "$part" != lang && test "${1##*/}" != lang && [[ "${PARTS[*]}" != @(|lang) ]]
         then
