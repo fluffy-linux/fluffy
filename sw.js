@@ -57,7 +57,20 @@ const CACHE = "fluffy-pinned";
 // which the disk can't (the user, 2026-12-29: "our implementation can't
 // risk dropping user data").  index.html opens it the same way.
 const BUCKET = "fluffy-pinned";
-const kept = async () => (await navigator.storageBuckets?.open(BUCKET) ?? self).caches.open(CACHE);
+// (Held while it opens the cache: in a service worker Chrome's garbage
+// collector takes a bucket that nothing holds, and then that never ends,
+// and the page waited for ever for its SDK at one visit in five.
+// test/sw.mjs.)
+const opening = new Set();
+async function kept() {
+	const bucket = await navigator.storageBuckets?.open(BUCKET) ?? self;
+	opening.add(bucket);
+	try {
+		return await bucket.caches.open(CACHE);
+	} finally {
+		opening.delete(bucket);
+	}
+}
 // Nothing is kept with less room than this left to the site: the rest is
 // the disk's.
 const ROOM = 1024 * 1024 * 1024;
