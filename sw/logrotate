@@ -4,13 +4,14 @@ VERSION=3.22.0
 
 # Log files put aside before they grow too large.  As BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    135807599c4f5b0034135269e72665060dd69cf1 https://github.com/fluffy-linux/logrotate.git#refs/heads/fluffy/$VERSION-parts
+    aef893d41aa2faa2c7650bb640ded0f8a630c220 https://github.com/fluffy-linux/logrotate.git#refs/heads/fluffy/$VERSION-parts
 )
 
-# logrotate itself is empty: logrotate-core, and what it runs by default: bash
-# the scripts of its configuration, gzip what it is to compress.
+# logrotate itself is empty: logrotate-core, and what it has run by default:
+# the scripts of its configuration by glibc-shell, which it opens for them,
+# and gzip for what it is to compress.
 NEEDS=(
-    bash
+    glibc-shell
     gzip-core
     logrotate-core
 )
@@ -31,6 +32,7 @@ BUILD_NEEDS=(
     gawk
     gcc
     glibc
+    glibc-shell
     grep
     gzip
     libgcc
@@ -77,14 +79,17 @@ CORE_SMOKE() {
     echo hello > log
     printf '%s\n' "/tmp/log {" "rotate 1" compress "}" > conf
     refuses "cannot execute compress command" logrotate -f -s state conf
+    echo hello > log
+    printf '%s\n' "/tmp/log {" "rotate 1" postrotate "echo done" endscript "}" > conf
+    refuses "libglibc-shell.so.1: cannot open" logrotate -f -s state conf
 }
 
 SMOKE() {
     umask 022
-    printf '%s\n' "/tmp/log {" "rotate 1" compress maillast "mail root" postrotate "echo done > ran" endscript "}" > conf
+    printf '%s\n' "/tmp/log {" "rotate 1" compress maillast "mail root" postrotate 'echo "$1" > ran' endscript "}" > conf
     echo "echo mailed > sent" > log
     logrotate -f -s state conf
-    [[ $(< ran) == done ]]
+    [[ $(< ran) == /tmp/log ]]
     [[ $(gzip -dc log.1.gz) == "echo mailed > sent" ]]
     # The old log is mailed uncompressed: to bash, whose script it is.
     echo hello > log
