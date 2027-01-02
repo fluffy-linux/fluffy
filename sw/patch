@@ -13,12 +13,19 @@ VERSION=2.8
 # autotools patch's release tarball was made with): swbuild fetches
 # GitHub's tarball of the pinned commit.
 ARCHIVES=(
-    06cc504debeb82bce403641ddc0979282b1e4c45 https://github.com/fluffy-linux/patch.git#refs/heads/fluffy/v$VERSION
+    2059ca67303499382c14ea25a922746bcba89da7 https://github.com/fluffy-linux/patch.git#refs/heads/fluffy/v$VERSION-parts
 )
 
+# patch itself is empty: patch-core, and glibc-shell, which patch opens to get
+# a file from version control (RCS and the like).
 NEEDS=(
+    glibc-shell
+    patch-core
+)
+
+PARTS=(core)
+CORE_NEEDS=(
     attr
-    bash # runs ed, for ed scripts, and version control (RCS and the like)
     glibc
 )
 
@@ -52,10 +59,12 @@ else
         bison
         coreutils
         diffutils
+        ed-core
         findutils
         gawk
         gcc
         glibc
+        glibc-shell
         grep
         gzip
         libgcc
@@ -70,10 +79,12 @@ fi
 source config_shell.common
 source drop.common
 
+# (configure would write down where it finds ed, which only ed scripts want.)
 MAKE() {
     config_shell
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ./configure \
-        --prefix=/sw/patch
+        --prefix=/sw/patch-core \
+        ac_cv_path_ED=ed
     make -j$(nproc)
 }
 
@@ -84,7 +95,24 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    make install
-    drop_docs $DESTDIR/sw/patch
-    drop_debug $DESTDIR/sw/patch
+    make install DESTDIR=$CORE_DESTDIR
+    drop_docs $CORE_DESTDIR/sw/patch-core
+    drop_debug $CORE_DESTDIR/sw/patch-core
+}
+
+# (b is for RCS to get.)
+CORE_SMOKE() {
+    printf '%s\n' '--- a' '+++ a' '@@ -1 +1 @@' -one +two > d
+    echo one > a
+    patch -i d
+    [[ $(< a) == two ]]
+    refuses "Can't run ed" patch -e a <<< 1d
+    > b,v
+    refuses 'libglibc-shell.so.1: cannot open' patch -g 1 b d
+}
+
+SMOKE() {
+    printf '%s\n' '--- a' '+++ a' '@@ -1 +1 @@' -one +two > d
+    > b,v
+    refuses 'co: command not found' patch -g 1 b d
 }
