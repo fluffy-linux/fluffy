@@ -8,15 +8,30 @@ fi
 VERSION=5.3
 
 ARCHIVES=(
-    bddffa5e5ea7f99b7ff380c83e2650691dac3c2f https://github.com/fluffy-linux/bash.git#refs/heads/fluffy/bash-$VERSION
+    586c9155df759f8923abfc41a8dcbbd36e423a10 https://github.com/fluffy-linux/bash.git#refs/heads/fluffy/bash-$VERSION-parts
     87ef290ee333e41566fa7358cdc11b43218aaaf6 https://github.com/fluffy-linux/readline.git readline
 )
 
-NEEDS=(
+# Line editing and completion, which alone need readline, are in a library
+# that bash opens when it is first needed: for an interactive shell, bind,
+# complete, compgen, read -e and set -o vi.  Few scripts use any of these:
+# a package with one that does names bash-readline.
+NEEDS=(glibc)
+
+PARTS=(default lang readline)
+READLINE_NEEDS=(
+    bash
     glibc
-    ncurses
     readline
 )
+# What people install: bash with its line editing.
+DEFAULT_NEEDS=(
+    bash
+    bash-readline
+)
+# Its translations but English, build-only, which sw/lang sorts by language
+# into its packs.
+LANG_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -34,7 +49,7 @@ then
         libgcc
         linux-headers
         make-pass1
-        ncurses
+        ncurses-core
         perl-pass1
         readline
         sed-pass1
@@ -60,7 +75,7 @@ else
         libgcc
         linux-headers
         make
-        ncurses
+        ncurses-core
         perl
         readline
         sed
@@ -70,11 +85,6 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part bash-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
-LANG_NEEDS=(glibc)
-
 source config_shell.common
 source drop.common
 source lang.common
@@ -83,9 +93,9 @@ source lang.common
 # (MAKE_SHELL), whose rules run $(SHELL) scripts, and Fluffy has no
 # /bin/sh: every make names bash.
 MAKE() {
-    # lib/readline, upstream's submodule, from its ARCHIVES entry: built
-    # against Fluffy's readline, bash still includes its headers
-    # (keymaps.h).
+    # lib/readline, upstream's submodule, from its ARCHIVES entry, which
+    # must be sw/readline's commit: its history library is linked into bash,
+    # and Fluffy's readline, in bash-readline, uses that one's list.
     mv ../readline lib/readline
     config_shell
     local lists='-DSYS_PROFILE="\"/sw/*/etc/profile:/etc/profile\""'
@@ -116,7 +126,7 @@ exit $value
     # fails the build.
     for t in run-glob-test run-glob-bracket run-globstar run-extglob run-extglob2 run-extglob3
     do
-        env -C tests TMPDIR=/tmp BASH_TSTOUT=/tmp/bashtst-$$ THIS_SH=$PWD/bash BUILD_DIR=$PWD PATH=$PWD:$PATH $PWD/bash $t
+        env -C tests LD_LIBRARY_PATH=$PWD TMPDIR=/tmp BASH_TSTOUT=/tmp/bashtst-$$ THIS_SH=$PWD/bash BUILD_DIR=$PWD PATH=$PWD:$PATH $PWD/bash $t
     done
 }
 
@@ -161,4 +171,23 @@ EOF
     split_lang $DESTDIR/sw/bash/share/locale $LANG_DESTDIR/sw/bash-lang/share/locale
     drop_docs $DESTDIR/sw/bash
     drop_debug $DESTDIR/sw/bash
+
+    install -D libbash-readline.so -t $READLINE_DESTDIR/sw/bash-readline/lib
+    drop_debug $READLINE_DESTDIR/sw/bash-readline
+}
+
+SMOKE() {
+    [[ $(bash -c 'for i in 6 7; do echo $i; done | while read -r i; do printf %s $i; done') == 67 ]]
+    [[ $(bash --norc -i <<< $'echo 42\n!!' 2>&1) == *'need the package bash-readline'*42*42* ]]
+    refuses 'need the package bash-readline' bash -c 'compgen -A builtin'
+}
+
+# (^B is a character back, ^P the line before, from bash's history.)
+READLINE_SMOKE() {
+    [[ $(bash --norc -i <<< $'echo 6\x027\n\x10' 2> /dev/null) == $'76\n76' ]]
+    [[ $(bash -c 'compgen -A builtin expo') == export ]]
+}
+
+DEFAULT_SMOKE() {
+    [[ $(bash --norc -i <<< $'echo 6\x027' 2> /dev/null) == 76 ]]
 }

@@ -3,28 +3,24 @@ source host-build
 VERSION=5.3
 
 ARCHIVES=(
-    bddffa5e5ea7f99b7ff380c83e2650691dac3c2f https://github.com/fluffy-linux/bash.git#refs/heads/fluffy/bash-$VERSION
+    586c9155df759f8923abfc41a8dcbbd36e423a10 https://github.com/fluffy-linux/bash.git#refs/heads/fluffy/bash-$VERSION-parts
     87ef290ee333e41566fa7358cdc11b43218aaaf6 https://github.com/fluffy-linux/readline.git readline
 )
 
-NEEDS=(
-    glibc-pass1
-    ncurses-pass1
-)
+NEEDS=(glibc-pass1)
 
 BUILD_NEEDS=(
     gcc-pass1
     glibc-pass1
     linux-headers
-    ncurses-pass1
 )
 
 source config_shell.common
 source drop.common
 
 MAKE() {
-    # lib/readline, upstream's submodule, from its ARCHIVES entry: this
-    # bash builds it.
+    # lib/readline, upstream's submodule, from its ARCHIVES entry: bash
+    # links its history library.
     mv ../readline lib/readline
     config_shell
     # Cross-compiling, configure can't run its test of getcwd(NULL, 0) and
@@ -40,8 +36,9 @@ MAKE() {
         --build=$($CONFIG_SHELL support/config.guess) \
         --host=$FLUFFY_TGT \
         --without-bash-malloc \
+        --disable-readline \
         bash_cv_getcwd_malloc=yes \
-        CPPFLAGS='-I/sw/ncurses/include -DSYS_PROFILE="\"/sw/*/etc/profile:/etc/profile\"" -DSYS_INPUTRC="\"/sw/*/etc/inputrc:/etc/inputrc\""'
+        CPPFLAGS='-DSYS_PROFILE="\"/sw/*/etc/profile:/etc/profile\""'
     make -j$(nproc)
 }
 
