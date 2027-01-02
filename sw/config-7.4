@@ -62,6 +62,55 @@ CONFIG_VIRT_DRIVERS=y
 CONFIG_VMGENID=y
 # A machine's NVMe disk as its root, built in.
 CONFIG_BLK_DEV_NVME=y
+# File systems that are programs: fuse3, sshfs, ntfs3g's ntfs-3g.  Built
+# in, not a module: what they open is /dev/fuse, which there is only once
+# the driver is there, so no open would ever ask for the module (elsewhere
+# systemd-tmpfiles makes the devices of modules not loaded yet; Fluffy
+# has nothing that does).
+CONFIG_FUSE_FS=y
+# What follows for disks is modules wherever it can be: the kernel has
+# kmod's modprobe (CONFIG_MODPROBE_PATH, below) load each when it is asked
+# for it by name.
+# XFS (xfsprogs), for mount: with ACLs, as / has them, and the quotas that
+# xfs_quota sets.  (Checking while mounted, xfs_scrub's, is on by
+# default.)
+CONFIG_XFS_FS=m
+CONFIG_XFS_POSIX_ACL=y
+CONFIG_XFS_QUOTA=y
+# Windows' disks, by mount -t ntfs3: files that Windows 10 compressed
+# (compact /exe) too.
+CONFIG_NTFS3_FS=m
+CONFIG_NTFS3_LZX_XPRESS=y
+CONFIG_NTFS3_FS_POSIX_ACL=y
+# The device mapper, which lvm2's libdevmapper talks to.  Built in, as
+# defconfig has it (/dev/mapper/control is there from the start); what it
+# maps with, modules.
+CONFIG_MD=y
+CONFIG_BLK_DEV_DM=y
+# cryptsetup's encrypted disks, with what its LUKS2 default asks of the
+# kernel: aes-xts-plain64.  (Its key derivation, argon2id, is its own.)
+CONFIG_DM_CRYPT=m
+CONFIG_CRYPTO_AES=y
+CONFIG_CRYPTO_XTS=m
+# Its --integrity hmac-sha256.
+CONFIG_CRYPTO_AUTHENC=y
+CONFIG_CRYPTO_HMAC=y
+CONFIG_CRYPTO_SHA256=y
+# The kernel's ciphers for a program: cryptsetup benchmark, and the
+# ciphers that OpenSSL hasn't.
+CONFIG_CRYPTO_USER_API_SKCIPHER=m
+# lvm2's snapshots, thin pools, and RAID volumes (lvcreate --type raid1
+# and up; dm-raid selects md's RAID levels, as modules too); pvmove's
+# mirror, as defconfig has it.
+CONFIG_DM_SNAPSHOT=m
+CONFIG_DM_THIN_PROVISIONING=m
+CONFIG_DM_RAID=m
+CONFIG_DM_MIRROR=y
+# cryptsetup's veritysetup (sha256, above) and integritysetup, whose
+# default checksum is crc32c.
+CONFIG_DM_VERITY=m
+CONFIG_DM_INTEGRITY=m
+CONFIG_CRYPTO_CRC32C=m
 # The screen: core-services' getty@tty1 on a virtual terminal, on the
 # firmware's framebuffer (simpledrm) with a font for a 4K screen
 # (Terminus 16x32), the VGA font's 8x16 left out.
