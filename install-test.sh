@@ -264,12 +264,13 @@ bash -c "$script" bash "$mnt" "$repo"
 EOF
 }
 
-# vim_image VAR FSTAB: into VAR, the image FSTAB's line of vim names,
-# when FSTAB.images (on_image's) has it.
+# vim_image VAR FSTAB: into VAR, the image FSTAB's line of vim-core (vim's
+# program; vim itself is empty) names, when FSTAB.images (on_image's) has
+# it.
 vim_image() {
     local -n img="$1"
     local src=""
-    fstab_source src "$2" /sw/vim
+    fstab_source src "$2" /sw/vim-core
     img="${src##*/}"
     test -n "$img" && grep -qxF -- "$img" "$2.images"
 }
@@ -347,7 +348,9 @@ then
 fi
 
 say "2: swctl add vim, then swctl add world"
-on_image "$OUT/2-add-vim.fstab" add vim
+# (And ctypes-sh, which the guest's scripts read fstabs with: no system has
+# it by itself.)
+on_image "$OUT/2-add-vim.fstab" add vim ctypes-sh
 if ! in_group "$OUT/2-add-vim.fstab" default vim
 then
     die "vim isn't in the group default after swctl add vim"
@@ -373,7 +376,7 @@ cat > "$OUT/guest-lib.sh" << "EOF"
 set -u
 swctl=/sw/swctl/bin/swctl
 # (fstabs read and written by libmount and libfluffy, through ctypes.sh,
-# as the image has them (journald NEEDS ctypes-sh, swctl libfluffy): the
+# as the image has them (step 2 adds ctypes-sh, swctl NEEDS libfluffy): the
 # checkout's common.sh, put here in its place, below.)
 # @common.sh@
 sw=/proc/1/root/sw
@@ -537,7 +540,7 @@ unnamed_holders() {
     done 2> /dev/null | head -n 200
     echo "threads in another mount namespace than their process: $(for p in /proc/[0-9]*; do m="$(readlink "$p/ns/mnt" 2> /dev/null)"; for t in "$p"/task/*; do test "$(readlink "$t/ns/mnt" 2> /dev/null)" != "$m" && echo "${t#/proc/}"; done; done 2> /dev/null | head -n 20 | tr '\n' ' ')"
     echo "nsfs mounts: $(cat /proc/[0-9]*/mountinfo 2> /dev/null | grep -c ' - nsfs ')"
-    /sw/util-linux/bin/lsns -t mnt 2> /dev/null | head -n 20
+    /sw/util-linux-core/bin/lsns -t mnt 2> /dev/null | head -n 20
     sleep 30
     echo "unnamed erofs superblocks 30 s later: $(sbs_of /none) of $(sbs)"
 }
@@ -661,7 +664,7 @@ new_sees() {
 # program, nsenter into PID 1's mount namespace, from this script's (an
 # old generation's).
 login_sees() {
-    /sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- /sw/bash/bin/bash -c "test -e $1"
+    /sw/util-linux-shell/bin/nsenter --mount=/proc/1/ns/mnt -- /sw/bash/bin/bash -c "test -e $1"
 }
 # live CHANGE...: swctl CHANGE run; fails unless it succeeded as a new
 # generation: PID 1 the same process, in a namespace other than before,
@@ -760,12 +763,12 @@ fstab_tree() {
     dlcall mnt_free_table "$t"
 }
 # image_has IMAGE PATH FILE: whether FILE is the image IMAGE's PATH, the
-# same bytes (sha256sum), IMAGE mounted to look.
+# same bytes (sha256sum: no answer is no), IMAGE mounted to look.
 image_has() {
-    local d r=1
+    local d sum r=1
     d="$(mktemp -d)"
     mount -t erofs -o ro "$1" "$d"
-    if test "$(sha256sum < "$d/$2")" == "$(sha256sum < "$3")"
+    if sum="$(sha256sum < "$3")" && test "$(sha256sum < "$d/$2")" == "$sum"
     then
         r=0
     fi
@@ -1018,7 +1021,7 @@ echo "before the generations: journald $journald, the ticker $ticker, install-te
 # (setsid), and a login's stand-in, in PID 1's namespace then.
 setsid sleep 1000 &
 outside=$!
-/sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- sleep 1000 &
+/sw/util-linux-shell/bin/nsenter --mount=/proc/1/ns/mnt -- sleep 1000 &
 session=$!
 # Until both are sleep (nsenter in PID 1's namespace by then), up to
 # 120 s: emulated, an exec takes long, and one landing after remove
@@ -1258,7 +1261,7 @@ live remove which
 cp -a /root/install-test-which "$which_img"
 # A login's stand-in started on the tree without which, in PID 1's
 # namespace then, until it is sleep (as above).
-/sw/util-linux/bin/nsenter --mount=/proc/1/ns/mnt -- sleep 1000 &
+/sw/util-linux-shell/bin/nsenter --mount=/proc/1/ns/mnt -- sleep 1000 &
 early=$!
 for _ in $(seq 1200)
 do
@@ -1283,7 +1286,7 @@ fi
 # started without which runs it at once, still on its own generation,
 # its which PID 1's mount (the same superblock, counted above).
 if test "$(ns "$early")" == "$(ns 1)" ||
-    ! /sw/util-linux/bin/nsenter --mount="/proc/$early/ns/mnt" -- /sw/which/bin/which bash > /dev/null ||
+    ! /sw/util-linux-shell/bin/nsenter --mount="/proc/$early/ns/mnt" -- /sw/which/bin/which bash > /dev/null ||
     test "$(dev "/proc/$early/root/sw/which")" != "$(dev "$sw/which")"
 then
     fail "a session started before swctl add which, in an older generation, doesn't run which, or not PID 1's mount of it"
@@ -1392,7 +1395,10 @@ cp -a --reflink=always "$linux_img" /root/install-test-linux
 image_parts "$linux_img" pkg ver
 cp --reflink=always "$linux_img" /var/sw/install-test-next
 head -c 4096 /dev/zero >> /var/sw/install-test-next
-next_img="$(sha256sum < /var/sw/install-test-next)"
+if ! next_img="$(sha256sum < /var/sw/install-test-next)"
+then
+    fail "no sha256sum"
+fi
 next_img="/var/sw/linux-$ver.${next_img%% *}.erofs"
 mv /var/sw/install-test-next "$next_img"
 world="$(< /var/sw/fstab)"
@@ -1784,7 +1790,7 @@ say "9: an image /etc/sw/fstab names spoiled: swmount halts"
 # at swmount's halt, which names the way out; then the image mended.
 on_root 'set -e
 source "$2/common.sh"
-fstab_source src "$1/etc/sw/fstab" /sw/vim
+fstab_source src "$1/etc/sw/fstab" /sw/vim-core
 dd if="$1$src" of="$1/root/install-test-vim-head" bs=4096 count=1 status=none
 dd if=/dev/zero of="$1$src" bs=4096 count=1 conv=notrunc status=none
 sed -i "s/set default=1/set default=0/" "$1/etc/sw/grub.head" "$1/boot/grub/grub.cfg"'
@@ -1799,7 +1805,7 @@ then
 fi
 on_root 'set -e
 source "$2/common.sh"
-fstab_source src "$1/etc/sw/fstab" /sw/vim
+fstab_source src "$1/etc/sw/fstab" /sw/vim-core
 dd if="$1/root/install-test-vim-head" of="$1$src" bs=4096 count=1 conv=notrunc status=none
 rm "$1/root/install-test-vim-head"'
 

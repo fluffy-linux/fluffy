@@ -188,7 +188,7 @@ try {
 		let r = await run(`swctl add ${add}`, 1200);
 		console.error(r.out);
 		check(r.code === 0, `swctl add ${add} (${r.code})`);
-		r = await run(`chroot /proc/1/root /sw/${add}/bin/${add} --version | head -n 1`, 120);
+		r = await run(`chroot /proc/1/root ${add} --version | head -n 1`, 120);
 		check(r.code === 0 && r.out !== "", `${add} in the new generation's /sw runs (${r.out.split("\n")[0]})`);
 		r = await run(`swctl remove ${add}`, 1200);
 		console.error(r.out);
