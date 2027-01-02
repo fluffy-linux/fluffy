@@ -14,8 +14,19 @@ ARCHIVES=(
     03970bae9f9a33845a9ef7b0e178170892a1647a https://github.com/fluffy-linux/libcap.git#refs/heads/fluffy/libcap-$VERSION
 )
 
+# libcap itself is empty: the library with getcap, setcap and getpcaps, and
+# capsh, which starts a shell.
 NEEDS=(
+    libcap-core
+    libcap-shell
+)
+
+PARTS=(core shell)
+CORE_NEEDS=(glibc)
+SHELL_NEEDS=(
+    bash
     glibc
+    libcap-core
 )
 
 if test -v CROSS
@@ -66,7 +77,7 @@ libcap_make() {
     then
         psx=(PTHREADS=no)
     fi
-    make "${psx[@]}" prefix=/sw/libcap lib=lib sbin=bin "$@"
+    make "${psx[@]}" prefix=/sw/libcap-core lib=lib sbin=bin "$@"
 }
 
 MAKE() {
@@ -81,7 +92,20 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    libcap_make install
-    drop_docs $DESTDIR/sw/libcap
-    drop_debug $DESTDIR/sw/libcap
+    local core=$CORE_DESTDIR/sw/libcap-core shell=$SHELL_DESTDIR/sw/libcap-shell
+    libcap_make DESTDIR=$CORE_DESTDIR install
+    mkdir $shell/bin
+    mv $core/bin/capsh $shell/bin
+    drop_docs $core
+    drop_debug $core
+    drop_debug $shell
+}
+
+CORE_SMOKE() {
+    [[ "$(getpcaps $$ 2>&1)" == $$:* ]]
+}
+
+SHELL_SMOKE() {
+    [[ "$(capsh --print)" == *Current:* ]]
+    [[ "$(capsh -- -c 'echo hello')" == hello ]]
 }
