@@ -17,6 +17,7 @@ VERSION=26.1.7
 # opens.
 ARCHIVES=(
     c0c78d0f7c9c477ec6be2cf46ebeddda8c3cf9fa https://github.com/fluffy-linux/mesa.git#refs/heads/fluffy/mesa-$VERSION-parts
+    75d05f9c4b1d3717d406aa4c7dc7269ef41829d9259b29afe686bcb85605c69a file://mesa.frame.c
 )
 
 NEEDS=(
@@ -215,6 +216,9 @@ INSTALL() {
     local core=$CORE_DESTDIR/sw/mesa-core debug=$DEBUG_DESTDIR/sw/mesa-debug vulkan=$VULKAN_DESTDIR/sw/mesa-vulkan
     DESTDIR=$CORE_DESTDIR ninja -C build install
     drop_docs $core
+    # What CORE_SMOKE draws with.
+    mkdir $core/libexec
+    gcc -O2 -I$core/include ../mesa.frame.c -o $core/libexec/mesa-frame -L$core/lib -lEGL -lGLESv2 -Wl,--allow-shlib-undefined
 
     mkdir -p $debug/lib
     mv $core/lib/libmesa-debug.so $debug/lib
@@ -234,8 +238,11 @@ INSTALL() {
     drop_debug $vulkan
 }
 
+# Mesa always draws, in software when there is no graphics card that it can
+# use, as in the tests' room: llvmpipe, or on wasm64 softpipe.
 # (glxinfo ends with -1, which refuses takes for a crash.)
 CORE_SMOKE() {
+    [[ $(/sw/mesa-core/libexec/mesa-frame) == *pipe* ]]
     [[ $(glxinfo 2>&1 || true) == *"unable to open display"* ]]
     loads /sw/mesa-core/lib/lib{EGL,GL,GLESv2,gbm,gallium-*}.so
 }
