@@ -17,20 +17,20 @@ VERSION=1.35
 # commit.  The translations are the Translation Project's files, merged
 # as the release's make dist did.
 ARCHIVES=(
-    4d739bbb7b8925c8ba45692839ff6f0bedc98f2b https://github.com/fluffy-linux/tar.git#refs/heads/fluffy/v$VERSION-parts
+    5f11b6fee00c8a1cdcddf808a79eb02f1fbb00f0 https://github.com/fluffy-linux/tar.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-# tar itself is empty: tar-core, and libacl, which tar opens for --acls.
+# tar itself is empty: tar-core, and what tar opens: libacl for --acls, and
+# glibc-shell for a command that is more than a program and its options (-I
+# 'xz -9' is no more).
 NEEDS=(
     acl
+    glibc-shell
     tar-core
 )
 
 PARTS=(core lang)
-CORE_NEEDS=(
-    bash # runs gzip and the like, and the user's own commands
-    glibc
-)
+CORE_NEEDS=(glibc)
 # Its translations but English, build-only, which sw/lang sorts by language
 # into its packs.
 LANG_NEEDS=(glibc)
@@ -80,6 +80,7 @@ else
         gcc
         gettext-tools
         glibc
+        glibc-shell
         grep
         gzip
         libgcc
@@ -137,10 +138,13 @@ CORE_SMOKE() {
     tar -cf a.tar f
     [[ $(tar -xOf a.tar) == hello ]]
     refuses 'is not available' tar --acls -cf b.tar f
+    refuses 'Cannot exec' tar -cf b.tar -I 'nothing -9' f
+    refuses 'libglibc-shell.so.1: cannot open' tar -xf a.tar --to-command='read x; echo $x'
 }
 
 SMOKE() {
     echo hello > f
     tar --acls -cf a.tar f
     [[ $(tar --acls -xOf a.tar) == hello ]]
+    [[ $(tar -xf a.tar --to-command='read x; echo "$x"') == hello ]]
 }
