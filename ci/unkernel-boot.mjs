@@ -1,7 +1,7 @@
 // ci/unkernel-boot.mjs SEEDDIR [--cpus N | --add PKG]: what
 // ci/unkernel-seed made in SEEDDIR
 // (its seed.json names it), booted as the page boots it, under Node:
-// Unkernel's kernel beside the seed (vmlinux32.wasm,
+// Unkernel's kernel beside the seed (vmlinux32.wasm.gz,
 // sw/unkernel's) through the SDK beside it (sdk/, sw/unkernel's
 // part unkernel-sdk: its js/node.js), the two a browser pins with the
 // seed, of its world (so that what is published has booted), with no
@@ -26,7 +26,7 @@
 // seed).  Exits 0 when every check passed; the console goes to stdout.
 //
 // With --cpus N, the same on N processors: the kernel built for several
-// (vmlinux32-smp.wasm), each processor a thread of Node's.
+// (vmlinux32-smp.wasm.gz), each processor a thread of Node's.
 //
 // With --add PKG (the light lane's test: NOTES, "Light: a small browser
 // world first, the full world behind it"; the user, 2026-12-20: "Light

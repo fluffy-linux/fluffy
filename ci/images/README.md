@@ -19,8 +19,8 @@ kept for a year.
 - `seed.btrfs`, the disk, holds many programs, each under the license of the
   project it comes from, many of them the GNU General Public License.  In the
   running system, look in the program's directory, `/sw/NAME`.
-- `vmlinux32.wasm` and `vmlinux32-smp.wasm` are Linux, with Unkernel's and our
-  changes, under the GNU General Public License, version 2 (`LICENSE.GPL-2.0`).
+- `vmlinux32.wasm.gz` and `vmlinux32-smp.wasm.gz` (without `.gz` in directories of
+  before 2027) are Linux, with Unkernel's and our changes, under the GNU General Public License, version 2 (`LICENSE.GPL-2.0`).
 - `sdk/` is Unkernel's SDK, under the MIT License (`LICENSE.MIT`).
 
 The complete source of a directory's files is public.  In

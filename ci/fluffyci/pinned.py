@@ -4,8 +4,11 @@ locked to exactly what booted on the first visit, the seed, the kernel and
 the SDK): unkernel's vmlinux32.wasm, for one processor, its
 vmlinux32-smp.wasm, for several, and unkernel-sdk's tree, the modules
 the page imports, all of the seed's own world, by the names they are
-published by: the kernels by their own, the SDK the directory sdk/, its
-tree's sha256 (tree) in seed.json.  ci/unkernel-seed puts them beside the
+published by: the kernels by their own and .gz, the SDK the directory
+sdk/, its tree's sha256 (tree) in seed.json.  (Hugging Face sends a file
+of this size as it is, and a kernel is a third as large gzipped; the SDK
+unpacks it, js/core/load.ts.  gzip, as every browser's DecompressionStream
+has it, and not zstd.)  ci/unkernel-seed puts them beside the
 seed (stage) and names them in seed.json; ci/unkernel-boot.mjs boots
 them; ci/unkernel-publish checks each against seed.json and uploads them
 in the seed's directory, where the page reads them for good.
@@ -16,6 +19,7 @@ compositor (wland's modules and wasm), files of the page's source on the
 fluffy repository's branch pages, which must be the world's byte for byte
 (the user, 2026-12-18: "The page's copy must equal CI's output byte for
 byte"): page checks them."""
+import gzip
 import hashlib
 import os
 import shutil
@@ -79,8 +83,12 @@ def stage(lines_path, name, out, tmp):
         reg.unpack(lines[pkg], root[pkg])
     entries = {}
     for key, (pkg, path) in (("kernel", KERNEL), ("kernel-smp", KERNEL_SMP)):
-        kernel, kfile = os.path.join(root[pkg], path), os.path.basename(path)
-        shutil.copyfile(kernel, os.path.join(out, kfile))
+        kfile = os.path.basename(path) + ".gz"
+        kernel = os.path.join(out, kfile)
+        # (No time in it: the same kernel is the same file, which a browser
+        # that has it doesn't fetch again.)
+        with open(os.path.join(root[pkg], path), "rb") as plain, open(kernel, "wb") as packed:
+            packed.write(gzip.compress(plain.read(), 9, mtime=0))
         entries[key] = {"file": kfile, "size": os.path.getsize(kernel), "sha256": sha256(kernel)}
     sdk = os.path.join(root[SDK[0]], SDK[1])
     t, n = tree(sdk)
