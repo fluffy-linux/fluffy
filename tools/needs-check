@@ -22,7 +22,8 @@ packages built anew.  Errors, in each package (or each of --only's):
   BROKEN   a program or library that can't be read
 
 To use a package is to link to its library, to have its program as loader or
-in a #! line, to call system(), popen() or wordexp() (bash runs them), to
+in a #! line, to call system(), popen() or wordexp() of libc.so.6 (bash runs
+them; a program linked since they left it has libglibc-shell.so.1), to
 have the path of one of its programs, /sw/PKG/bin/NAME, in a program, a
 library or an executable script, to have a link to a file of it, or to take
 symbols from its programs, as a plugin does.
@@ -455,7 +456,7 @@ def check(w, n):
             elif priority == "required" and not any(p in needs for p, _ in have):
                 use(*have[0], q)
             used.update(p for p, _ in have)
-        for s in {"system", "popen", "wordexp"} & {s for s, *_ in e["und"]}:
+        for s in {"system", "popen", "wordexp"} & {s for s, _, lib, _ in e["und"] if lib != "libglibc-shell.so.1"}:
             if w.program("/sw/bash/bin/sh"):
                 use("bash", s + "()", q)
             else:

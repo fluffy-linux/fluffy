@@ -12,7 +12,7 @@ import atexit, hashlib, http.server, os, shutil, subprocess, sys, tempfile, thre
 HERE = os.path.dirname(os.path.realpath(__file__))
 TOP = tempfile.mkdtemp(prefix="needs-check-test.")
 atexit.register(shutil.rmtree, TOP)
-VERSIONS = {"V1": "V1 { bar; };", "V2": "V1 { bar; }; V2 { baz; };"}
+VERSIONS = {"V1": "V1 { bar; };", "V2": "V1 { bar; }; V2 { baz; };", "SHELL": "SHELL { system; };"}
 
 
 class C:
@@ -139,6 +139,11 @@ case("named", {"libc": LIBC_SYSTEM, "foo": FOO, "bash": BASH, "true": {"bin/true
      ["UNNAMED elf: foo (libfoo.so.1) for bin/elf", "MISSING path: true (/sw/true/bin/true) for lib/libpath.so",
       "MISSING script: bash (/sw/bash/bin/sh) for bin/script", "UNNAMED link: true (/sw/true/bin/true) for bin/link",
       "MISSING shell: bash (system()) for bin/shell"])
+
+# A program that runs the shell by glibc-shell's library: it isn't bash's user.
+case("shell", {"libc": LIBC_SYSTEM, "bash": BASH, "glibc-shell": {"lib/libglibc-shell.so.1": lib("libglibc-shell.so.1", "int system() { return 0; }", flags=versions("SHELL"))},
+               **{n: {"bin/" + n: C("int system(); int main() { return system(0); }", "glibc-shell/lib/libglibc-shell.so.1")} for n in ("good", "forgot")}},
+     {"good": ["glibc-shell", "libc"], "forgot": ["libc"]}, ["MISSING forgot: glibc-shell (libglibc-shell.so.1) for bin/forgot"])
 
 # A plugin takes what it lacks from a program of its package or its NEEDS,
 # in lib/ or deeper; what only another library has, it must link to.

@@ -22,7 +22,7 @@ TZDATA_VERSION=2026c
 # tarball's; the tarball's leapseconds is generated, and INSTALL makes
 # it as the release's Makefile does.
 ARCHIVES=(
-    1fb5e127353d00d3fd1374b9c028f9fed89fdd3d https://github.com/fluffy-linux/glibc.git#refs/heads/fluffy/$VERSION-parts
+    3cafd246fe9c9e1eb39bddc34817777d91f88726 https://github.com/fluffy-linux/glibc.git#refs/heads/fluffy/$VERSION-parts
     71f28b9ab3b67c0f9466803f6151812d4fc8e357 https://github.com/fluffy-linux/tz.git#refs/heads/fluffy/$TZDATA_VERSION
     0d0ebdf6c6a81658e352a96e703815779105a3489a52bc3c74746e07d368dda0 file://glibc.passwd
     b2b74131611f9116dfbae38c97575816812fe6273ccf795582bb12a5c21e2fea file://glibc.group
@@ -98,7 +98,8 @@ fi
 # SUPPORTED is, in its language's pack.  world NEEDS it; system doesn't.
 # localedef finds the sources in every /sw/*/share/i18n (the branch's
 # default search lists; I18NPATH is looked in first), and reads the
-# charmaps, which glibc installs gzipped, through gzip (posix_spawnp).
+# charmaps, which INSTALL unpacks: the image is compressed itself, and
+# localedef would run gzip for each.
 # scripts: ldd, mtrace, sotruss, tzselect and xtrace, which are bash's, and
 # what they run (perl: mtrace, which addr2line of binutils serves too).  The
 # package itself keeps its name, not glibc-core: every program has
@@ -106,8 +107,9 @@ fi
 # shell: libglibc-shell.so.1, with system, popen and wordexp, which run bash.
 # The linker makes it a library that a program needs, by its name in libc.so,
 # if the program calls one of them: so the program's package NEEDS glibc-shell,
-# as with any library, and what links programs (gcc) NEEDS it too.  (A
-# program linked elsewhere finds them in libc.so.6, and has to have bash.)
+# as with any library.  What links programs (gcc) doesn't: lib/libglibc-shell.so,
+# the same library by its name for linking, is glibc's own.  (A program linked
+# elsewhere finds them in libc.so.6, and has to have bash.)
 # default: all that glibc has for who runs programs.
 if test -v CROSS
 then
@@ -120,7 +122,7 @@ fi
 PARTS=(locales i18n scripts shell default)
 DEFAULT_NEEDS=(glibc glibc-scripts glibc-shell)
 LOCALES_NEEDS=(glibc)
-I18N_NEEDS=(glibc gzip)
+I18N_NEEDS=(glibc)
 
 source config_shell.common
 source drop.common
@@ -137,7 +139,6 @@ rootsbindir=/sw/glibc/bin
 sbindir=/sw/glibc/bin
 user-defined-trusted-dirs=/sw/*/lib
 localtime-file=/etc/localtime
-glibc-shell-libdir=/sw/glibc-shell/lib
 EOF
 
     CONFIG_SITE=/sw/glibc/share/config.site $CONFIG_SHELL ../configure \
@@ -290,9 +291,13 @@ INSTALL() {
     # The sources, into glibc-i18n (PARTS, above).
     mkdir -p $I18N_DESTDIR/sw/glibc-i18n/share
     mv $DESTDIR/sw/glibc/share/i18n $I18N_DESTDIR/sw/glibc-i18n/share
+    gzip -d $I18N_DESTDIR/sw/glibc-i18n/share/i18n/charmaps/*.gz
     mkdir -p $SCRIPTS_DESTDIR/sw/glibc-scripts/bin
     mv $DESTDIR/sw/glibc/bin/{ldd,mtrace,sotruss,tzselect,xtrace} $SCRIPTS_DESTDIR/sw/glibc-scripts/bin/
     mkdir -p $SHELL_DESTDIR/sw/glibc-shell/lib
+    # (The name for linking, a file in place of a link to what goes: PARTS.)
+    rm $DESTDIR/sw/glibc/lib/libglibc-shell.so
+    cp $DESTDIR/sw/glibc/lib/libglibc-shell.so.1 $DESTDIR/sw/glibc/lib/libglibc-shell.so
     mv $DESTDIR/sw/glibc/lib/libglibc-shell.so.1 $SHELL_DESTDIR/sw/glibc-shell/lib/
     # No other script stays, or it would want bash.
     if grep -rlI '^#!' $DESTDIR/sw/glibc/bin $DESTDIR/sw/glibc/libexec
