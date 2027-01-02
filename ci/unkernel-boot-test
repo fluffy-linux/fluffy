@@ -95,7 +95,7 @@ OUT="$(realpath -m "$1")"
 root="$OUT/root"
 if test -e "$OUT"
 then
-    if findmnt -rn -o TARGET | grep -qF -- "$OUT"
+    if findmnt -rn -o TARGET | grep -F -- "$OUT" > /dev/null  # (not -q: pipefail)
     then
         die "something is mounted under $OUT: left as it is"
     fi
@@ -106,7 +106,7 @@ mkdir -p "$root"
 # However it ends: the root removed when nothing is mounted under it, and
 # OUT given back.
 cleanup() {
-    if findmnt -rn -o TARGET | grep -qF -- "$root"
+    if findmnt -rn -o TARGET | grep -F -- "$root" > /dev/null  # (not -q: pipefail)
     then
         say "something is still mounted under $root: left as it is"
     else
