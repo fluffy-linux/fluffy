@@ -4,15 +4,15 @@ VERSION=3.5.0
 
 # Copies only what differs, as BLFS 13.1-systemd builds it.
 ARCHIVES=(
-    fb7c50da66f9667ab46b685289d95da385d0f887 https://github.com/fluffy-linux/rsync.git#refs/heads/fluffy/v$VERSION-parts
+    fc9ede54b36def668e79e96db06eee266ff724e9 https://github.com/fluffy-linux/rsync.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 # rsync itself is empty: rsync-core, the libraries that it opens when a
-# transfer needs them (-A, -z, faster checksums), bash for a daemon's
-# commands, and rsync-ssl, a script (ssl).
+# transfer needs them (-A, -z, faster checksums) or a daemon has commands to
+# run (glibc-shell), and rsync-ssl, a script (ssl).
 NEEDS=(
     acl
-    bash
+    glibc-shell
     lz4
     openssl-core
     rsync-core
@@ -43,6 +43,7 @@ BUILD_NEEDS=(
     gawk
     gcc
     glibc
+    glibc-shell
     grep
     libgcc
     linux-headers
@@ -51,6 +52,7 @@ BUILD_NEEDS=(
     openssl-core
     popt
     python
+    python-ctypes
     sed
     zlib
     zstd-core
@@ -91,6 +93,7 @@ CORE_SMOKE() {
     refuses "libz.so.1: cannot open shared object file" rsync -az file copy2
     refuses "libacl.so.1: cannot open shared object file" rsync -aA file copy2
     refuses "libcrypto.so.4: cannot open shared object file" rsync -a --checksum-choice=sha1 file copy2
+    RSYNC_CONNECT_PROG=true refuses "libglibc-shell.so.1: cannot open shared object file" rsync rsync://localhost/
 }
 
 # (A server of TLS would need more than the script: that it finds openssl.)
@@ -106,5 +109,6 @@ SMOKE() {
         rsync -aA --compress-choice=$compression --checksum-choice=sha1 file $compression
         [[ $(< $compression) == hello ]]
     done
+    RSYNC_CONNECT_PROG='echo it ran >&2' refuses "it ran" rsync rsync://localhost/
     refuses "Connection refused" rsync-ssl --type=openssl rsync://127.0.0.1/
 }

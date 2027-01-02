@@ -16,13 +16,12 @@ VERSION=4.10
 # translations are the Translation Project's files, merged as the
 # release's make dist did.
 ARCHIVES=(
-    00ffa101db6b9507a48760b98cad707fea9cb72e https://github.com/fluffy-linux/sed.git#refs/heads/fluffy/v$VERSION-parts
+    86f3c02f11197918e57dde7a65db78c465c60711 https://github.com/fluffy-linux/sed.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-NEEDS=(
-    bash # runs the commands of its e
-    glibc
-)
+# (Nothing of bash's: sed opens glibc-shell for the commands of its e.  The
+# package itself keeps its name, not sed-core: scripts call it by path.)
+NEEDS=(glibc)
 
 # acl: by it configure sees that there are ACLs, and gnulib's tests look
 # whether they were copied; sed -i itself does that by glibc.
@@ -62,6 +61,7 @@ else
         gcc
         gettext-tools
         glibc
+        glibc-shell
         grep
         gzip
         libgcc
@@ -75,9 +75,14 @@ else
     )
 fi
 
-# Its translations but English, in the build-only part sed-lang, which
-# sw/lang sorts by language into its packs.
-PARTS=(lang)
+# default: all that sed has for who uses it.  And its translations but
+# English, in the build-only part sed-lang, which sw/lang sorts by language
+# into its packs.
+PARTS=(default lang)
+DEFAULT_NEEDS=(
+    glibc-shell
+    sed
+)
 LANG_NEEDS=(glibc)
 
 # gettext gives the build xgettext, msgmerge and msgfmt.
@@ -106,4 +111,13 @@ INSTALL() {
     split_lang $DESTDIR/sw/sed/share/locale $LANG_DESTDIR/sw/sed-lang/share/locale
     drop_docs $DESTDIR/sw/sed
     drop_debug $DESTDIR/sw/sed
+}
+
+SMOKE() {
+    [[ $(sed s/a/b/ <<< a) == b ]]
+    refuses 'cannot run a command: libglibc-shell.so.1' sed 'e echo one' <<< a
+}
+
+DEFAULT_SMOKE() {
+    [[ $(sed 's/a/echo one/e' <<< a) == one ]]
 }

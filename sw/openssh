@@ -5,7 +5,7 @@ VERSION=10.5p1
 # A shell and files on another computer, encrypted.  As BLFS 13.1-systemd
 # builds it.
 ARCHIVES=(
-    19b3d6dcdc89b97277b14d76727e49e5982733e9 https://github.com/fluffy-linux/openssh-portable.git#refs/heads/fluffy/V_10_5_P1-parts
+    8602747dc62ae6da50f3e3dc65628926dd028b92 https://github.com/fluffy-linux/openssh-portable.git#refs/heads/fluffy/V_10_5_P1-parts
     d7106ff6a937792d6034bceeb74d0dfba5ec4f8d2fb5d5578c388fa7da158532 file://openssh.nitro-sshd
     e3fa9736db43847ba412afbc0ed03b18edce2b17f3a703180f14b62f4baa02db file://openssh.passwd
     05220d032cff73e867ef8257ced2583f011b5723f19ea23fb1208d279aafacfe file://openssh.group
@@ -14,13 +14,13 @@ ARCHIVES=(
 # openssh itself is empty: what BLFS's has.
 #   core      ssh, scp, sftp, and the keys' programs
 #   copy-id   ssh-copy-id, a script
-#   server    sshd, and its end of sftp; bash runs a user's ~/.ssh/rc
+#   server    sshd, and its end of sftp; the shell runs a user's ~/.ssh/rc
 #   service   starts sshd with the machine: who wants that, installs it
-# zlib is opened when a connection is to be compressed (ssh -C), and bash
-# runs the commands of ssh's configuration (ProxyCommand) and of sftp (!) for
-# who has no $SHELL: without them the rest works.
+# zlib is opened when a connection is to be compressed (ssh -C), and
+# glibc-shell to run the commands of ssh's configuration (ProxyCommand) and of
+# sftp (!) for who has no $SHELL: without them the rest works.
 NEEDS=(
-    bash
+    glibc-shell
     openssh-copy-id
     openssh-core
     openssh-server
@@ -39,9 +39,11 @@ CORE_NEEDS=(
     glibc
     openssl-core
 )
+# (bash itself is the shell of an account that names none.)
 SERVER_NEEDS=(
     bash
     glibc
+    glibc-shell
     libxcrypt
     openssl-core
 )
@@ -61,6 +63,7 @@ BUILD_NEEDS=(
     gawk
     gcc
     glibc
+    glibc-shell
     grep
     libgcc
     libxcrypt
@@ -135,6 +138,8 @@ CORE_SMOKE() {
     ssh-keygen -q -t ed25519 -N '' -f key
     [[ $(ssh-keygen -yf key) == "ssh-ed25519 "* ]]
     [[ $(ssh -G -p 2222 localhost) == *"port 2222"* ]]
+    unset SHELL
+    [[ $(ssh -o ProxyCommand=echo localhost 2>&1 || :) == *"there is no other shell: libglibc-shell.so.1"* ]]
 }
 
 COPY_ID_SMOKE() {
@@ -160,5 +165,6 @@ SMOKE() {
     ssh-keygen -q -t ed25519 -N '' -f key
     printf '%s\n' "#!/sw/bash/bin/bash" "exec /sw/openssh-server/bin/sshd -i -f /sw/openssh-server/etc/ssh/sshd_config -h /tmp/key -o AuthorizedKeysFile=/tmp/key.pub -o StrictModes=no" > server
     chmod +x server
+    unset SHELL
     [[ $(ssh -C -i key -o StrictHostKeyChecking=no -o ProxyCommand=/tmp/server localhost "echo hello") == hello ]]
 }
