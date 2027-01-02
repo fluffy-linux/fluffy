@@ -314,20 +314,38 @@ def world_rows(packages, targets, mounted):
     package stays, NEEDed or not, and with it what it NEEDS, a -passN as
     its final: so the manifest is closed under NEEDS, as a system installs
     it (llvm, in Unkernel's light world only to build the kernel, brings
-    its part llvm-lib).  A mirror of common.sh's needs_closure -f (NOTES,
+    its part llvm-lib).  But one that nobody NEEDS, and that NEEDS what
+    this plan doesn't build, is left out, and said: a recipe's default
+    set, where only one of its parts was wanted (gzip, for gzip-core: its
+    scripts NEED less).  A mirror of common.sh's needs_closure -f (NOTES,
     "One closure, in common.sh")."""
     packages = [p for p in packages if not PASS.search(p["name"])]
     by = {p["name"]: p for p in packages}
-    closure, todo = set(), [*targets, *mounted, *(p["name"] for p in packages if p["part"] is None)]
-    while todo:
-        n = PASS.sub("", todo.pop())
-        if n in closure:
-            continue
-        if n not in by:
-            fatal(f"promote: the plan's packages NEED {n}, which has no row")
-        closure.add(n)
-        todo.extend(by[n]["needs"])
-    return [p for p in packages if p["part"] is None or p["name"] in closure]
+
+    def close(roots):
+        """What roots NEED, themselves with it; and a name that has no row (or None)."""
+        closure, todo = set(), list(roots)
+        while todo:
+            n = PASS.sub("", todo.pop())
+            if n in closure:
+                continue
+            if n not in by:
+                return closure, n
+            closure.add(n)
+            todo.extend(by[n]["needs"])
+        return closure, None
+
+    closure, missing = close([*targets, *mounted])
+    if missing:
+        fatal(f"promote: the plan's packages NEED {missing}, which has no row")
+    for p in packages:
+        if p["part"] is None and p["name"] not in closure:
+            own, missing = close([p["name"]])
+            if missing:
+                log(f"promote: {p['name']} is left out: it NEEDS {missing}, which this plan doesn't build")
+            else:
+                closure |= own
+    return [p for p in packages if p["name"] in closure]
 
 
 def write_json(path, value):
