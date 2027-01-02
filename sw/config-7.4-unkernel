@@ -1,10 +1,10 @@
 # Fluffy on Unkernel: Unkernel's own kernel configuration (kw_defconfig)
-# and, on top of it, only what Fluffy's boot needs that it lacks.  The
-# kernel mounts the btrfs root itself, with no initramfs, and runs
-# Fluffy's own PID 1 (init=/swmount), as on a machine; kw_defconfig has
-# the rest Fluffy's boot uses (devtmpfs mounted by the kernel, erofs
-# with zstd mounted straight from its files (EROFS_FS_BACKED_BY_FILE)
-# for swmount, overlayfs, cgroups for nitro).
+# and, on top of it, only what Fluffy's boot and its packages need that
+# it lacks.  The kernel mounts the btrfs root itself, with no initramfs,
+# and runs Fluffy's own PID 1 (init=/swmount), as on a machine;
+# kw_defconfig has the rest Fluffy's boot uses (devtmpfs mounted by the
+# kernel, erofs with zstd mounted straight from its files
+# (EROFS_FS_BACKED_BY_FILE) for swmount, overlayfs, cgroups for nitro).
 # sw/unkernel adds this file to kw_defconfig.
 #
 # / is btrfs, the seed and its sprout (Fluffy is btrfs only: swctl's
@@ -15,6 +15,41 @@ CONFIG_BTRFS_FS=y
 CONFIG_BTRFS_FS_POSIX_ACL=y
 # And on what the SDK mounts from its machine (9p).
 CONFIG_9P_FS_POSIX_ACL=y
+#
+# What the packages for disks ask of a kernel, as Fluffy's own has it
+# (sw/config-7.4, which says what each is for).  There are no modules here,
+# so each is a part of the kernel that every browser fetches: nothing beyond
+# what the packages need.  (FUSE, for fuse3, sshfs and ntfs3g, is in
+# kw_defconfig.)
+#
+# XFS (xfsprogs): 0.8 MB.  Without quotas and without xfs_scrub's checks,
+# which would be 0.3 MB more.
+CONFIG_XFS_FS=y
+CONFIG_XFS_POSIX_ACL=y
+# CONFIG_XFS_ONLINE_SCRUB is not set
+# Windows' disks: 0.2 MB.
+CONFIG_NTFS3_FS=y
+CONFIG_NTFS3_LZX_XPRESS=y
+CONFIG_NTFS3_FS_POSIX_ACL=y
+# The device mapper (lvm2) and cryptsetup's encrypted disks, with their
+# ciphers and checksums: 0.2 MB.
+CONFIG_MD=y
+CONFIG_BLK_DEV_DM=y
+CONFIG_DM_CRYPT=y
+CONFIG_CRYPTO_AES=y
+CONFIG_CRYPTO_XTS=y
+CONFIG_CRYPTO_AUTHENC=y
+CONFIG_CRYPTO_HMAC=y
+CONFIG_CRYPTO_SHA256=y
+CONFIG_CRYPTO_USER_API_SKCIPHER=y
+# lvm2's snapshots and thin pools: 0.2 MB.  Not its RAID volumes, 0.4 MB
+# more: a browser's tab has no second disk that could outlive the first.
+CONFIG_DM_SNAPSHOT=y
+CONFIG_DM_THIN_PROVISIONING=y
+# veritysetup and integritysetup: 0.1 MB.
+CONFIG_DM_VERITY=y
+CONFIG_DM_INTEGRITY=y
+CONFIG_CRYPTO_CRC32C=y
 #
 # IPv6: ::1, and programs that listen on ::, as many servers do for both kinds
 # of addresses.  Beyond the machine there is IPv4 alone (the SDK's network),
@@ -37,5 +72,5 @@ CONFIG_LOCALVERSION="-unkernel"
 #
 # No x86-64 programs, which kw_defconfig has on: what runs here is
 # WebAssembly, and arm64's for the kernel's own tests.  With them each
-# kernel is 1.9 MB larger, 0.4 MB of what a browser fetches.
+# kernel, and what a browser fetches, is 1.9 MB larger.
 # CONFIG_WASM_X86 is not set
