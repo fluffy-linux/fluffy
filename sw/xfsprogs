@@ -90,8 +90,10 @@ INSTALL() {
     local python=$PYTHON_DESTDIR/sw/xfsprogs-python
     local scripts=$SCRIPTS_DESTDIR/sw/xfsprogs-scripts
 
-    make DEBUG=-DNDEBUG DIST_ROOT=$CORE_DESTDIR install install-dev
-    rm -r $CORE_DESTDIR/var
+    # (It makes a directory in /var too, which no package has.)
+    local stage=$PWD/stage
+    make DEBUG=-DNDEBUG DIST_ROOT=$stage install install-dev
+    mv $stage/sw/xfsprogs-core/* $core
     rm $core/lib/libhandle.a
 
     mkdir -p $python/bin $scripts/bin

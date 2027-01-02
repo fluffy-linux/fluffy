@@ -35,16 +35,13 @@ source drop.common
 
 MAKE() {
     config_shell
-    # Fluffy has no /etc/mtab to be written.  No setuid fusermount3: packages
-    # are mounted nosuid, so only root mounts.
+    # Fluffy has no /etc/mtab to be written.
     meson setup build \
         --prefix=/sw/fuse3 \
         --buildtype=release \
         --sbindir=bin \
         --sysconfdir=/etc \
-        -D disable-mtab=true \
-        -D useroot=false \
-        -D initscriptdir=
+        -D disable-mtab=true
     ninja -C build
 }
 
@@ -55,9 +52,10 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    ninja -C build install
-    # All comments: every setting at its default.
-    rm -r $DESTDIR/etc
+    # By tags, which leaves out install_helper.sh: a setuid fusermount3 (packages
+    # are mounted nosuid, so only root mounts) and an /etc/fuse.conf that is all
+    # comments.
+    meson install -C build --no-rebuild --tags runtime,devel
     drop_docs $DESTDIR/sw/fuse3
     drop_debug $DESTDIR/sw/fuse3
 }
