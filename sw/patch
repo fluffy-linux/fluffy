@@ -59,7 +59,6 @@ else
         bison
         coreutils
         diffutils
-        ed-core
         findutils
         gawk
         gcc
@@ -91,6 +90,15 @@ MAKE() {
 CHECK() {
     config_shell
     make -j$(nproc) check
+    # An ed script, by a stand-in for ed: ed builds with make, and make with
+    # patch.  (ed's 1d is sed's too; patch ends the script with w and q.)
+    mkdir -p ed-test
+    cd ed-test
+    printf '%s\n' '#!/sw/bash/bin/sh' 'for file; do :; done' 'grep -vx "[wq]" > script' 'exec sed -i -f script "$file"' > ed
+    chmod +x ed
+    printf '%s\n' one two > a
+    PATH="$PWD:$PATH" ../src/patch -e a <<< 1d
+    test "$(< a)" = two
 }
 
 INSTALL() {
