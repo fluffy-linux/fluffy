@@ -174,10 +174,14 @@ MAKE() {
 INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/xscreensaver-core settings=$SETTINGS_DESTDIR/sw/xscreensaver-settings f part dir
-    make_xscreensaver install DESTDIR=$CORE_DESTDIR
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    make_xscreensaver install DESTDIR=$stage
+    mv $stage/sw/xscreensaver-core/* $core
     split_lang $core/share/locale $LANG_DESTDIR/sw/xscreensaver-lang/share/locale
-    mkdir -p ${settings%/*}
-    mv ${core%/*}/xscreensaver-settings ${settings%/*}
+    mkdir -p $settings
+    mv $stage/sw/xscreensaver-settings/* $settings
     mkdir -p $settings/{bin,share/applications}
     mv $core/bin/xscreensaver-{demo,settings} $settings/bin
     mv $core/share/applications/xscreensaver-settings.desktop $settings/share/applications

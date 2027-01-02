@@ -134,16 +134,20 @@ INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/p11-kit-core tools=$TOOLS_DESTDIR/sw/p11-kit-tools trust=$TRUST_DESTDIR/sw/p11-kit-trust
     # What meson installs as the directories of the modules: a `*' by name.
-    local any="$CORE_DESTDIR/sw/*"
-    DESTDIR=$CORE_DESTDIR ninja -C build install
+    local any="$PWD/stage/sw/*"
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    DESTDIR=$stage ninja -C build install
+    mv $stage/sw/p11-kit-core/* $core
     mkdir -p $core/lib/pkcs11 $tools $trust/{bin,lib/pkcs11,share/{bash-completion/completions,p11-kit/modules,zsh/site-functions}}
     mv "$any"/lib/pkcs11/p11-kit-client.so $core/lib/pkcs11
     mv "$any"/lib/pkcs11/p11-kit-trust.so $trust/lib/pkcs11
     mv "$any"/share/p11-kit/modules/p11-kit-trust.module $trust/share/p11-kit/modules
     rm -r "$any" $core/share/p11-kit
 
-    mv $CORE_DESTDIR/sw/p11-kit-tools/* $tools
-    rmdir $CORE_DESTDIR/sw/p11-kit-tools
+    mv $stage/sw/p11-kit-tools/* $tools
+    rmdir $stage/sw/p11-kit-tools
     mkdir -p $tools/share/zsh/site-functions
     mv $core/share/zsh/site-functions/_p11-kit $tools/share/zsh/site-functions
 

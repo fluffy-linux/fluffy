@@ -92,10 +92,14 @@ INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/libxml2-core config=$CONFIG_DESTDIR/sw/libxml2-config
     local icu=$ICU_DESTDIR/sw/libxml2-icu tools=$TOOLS_DESTDIR/sw/libxml2-tools
-    DESTDIR=$CORE_DESTDIR ninja -C build install
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    DESTDIR=$stage ninja -C build install
+    mv $stage/sw/libxml2-core/* $core
     mkdir -p $config/bin $icu/lib $tools
-    mv $CORE_DESTDIR/sw/libxml2-tools/bin $tools
-    rmdir $CORE_DESTDIR/sw/libxml2-tools
+    mv $stage/sw/libxml2-tools/bin $tools
+    rmdir $stage/sw/libxml2-tools
     mv $tools/bin/xml2-config $config/bin
     mv $core/lib/libxml2-icu.so $icu/lib
     drop_docs $core

@@ -112,13 +112,16 @@ INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/openssh-core part=$SERVER_DESTDIR$server
     local service=$SERVICE_DESTDIR/sw/openssh-service/etc/nitro/sshd
-    mkdir -p $CORE_DESTDIR$server/libexec
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    mkdir -p $stage$server/libexec
     # (The empty directory that sshd wants is made when the service starts.)
-    make "${paths[@]}" DESTDIR=$CORE_DESTDIR PRIVSEP_PATH=$server/empty install-nosysconf
-    rmdir $CORE_DESTDIR$server/empty
+    make "${paths[@]}" DESTDIR=$stage PRIVSEP_PATH=$server/empty install-nosysconf
+    mv $stage/sw/openssh-core/* $core
+    rmdir $stage$server/empty
     mkdir -p $part
-    mv $CORE_DESTDIR$server/* $part
-    rmdir $CORE_DESTDIR$server
+    mv $stage$server/* $part
     # The configuration of a machine that has none in /etc/ssh.
     mkdir -p $part/etc/ssh
     install -m 644 moduli.out $part/etc/ssh/moduli

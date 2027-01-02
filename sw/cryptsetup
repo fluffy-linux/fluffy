@@ -89,9 +89,13 @@ INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/cryptsetup-core
     local tools=$TOOLS_DESTDIR/sw/cryptsetup-tools
-    make install DESTDIR=$CORE_DESTDIR
-    mv $CORE_DESTDIR/sw/cryptsetup-tools/bin $tools
-    rmdir $CORE_DESTDIR/sw/cryptsetup-tools
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    make install DESTDIR=$stage
+    mv $stage/sw/cryptsetup-core/* $core
+    mv $stage/sw/cryptsetup-tools/bin $tools
+    rmdir $stage/sw/cryptsetup-tools
     split_lang $core/share/locale $LANG_DESTDIR/sw/cryptsetup-lang/share/locale
     drop_docs $core
     drop_debug $core

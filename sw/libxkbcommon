@@ -100,10 +100,14 @@ INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/libxkbcommon-core tools=$TOOLS_DESTDIR/sw/libxkbcommon-tools
     local registry=$REGISTRY_DESTDIR/sw/libxkbcommon-registry x11=$X11_DESTDIR/sw/libxkbcommon-x11
-    DESTDIR=$CORE_DESTDIR ninja -C build install
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    DESTDIR=$stage ninja -C build install
+    mv $stage/sw/libxkbcommon-core/* $core
     mkdir -p {$registry,$x11}/{include/xkbcommon,lib/pkgconfig} $tools
-    mv $CORE_DESTDIR/sw/libxkbcommon-tools/{bin,libexec} $tools
-    rmdir $CORE_DESTDIR/sw/libxkbcommon-tools
+    mv $stage/sw/libxkbcommon-tools/{bin,libexec} $tools
+    rmdir $stage/sw/libxkbcommon-tools
     drop_docs $core
     # (Left in it: xkbcli's completions.)
     mv $core/share $tools

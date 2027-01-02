@@ -115,15 +115,19 @@ CHECK() {
 INSTALL() {
     config_shell
     local bus=$BUS_DESTDIR/sw/at-spi2-core-bus core=$CORE_DESTDIR/sw/at-spi2-core-core
-    DESTDIR=$CORE_DESTDIR ninja -C build install
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    DESTDIR=$stage ninja -C build install
+    mv $stage/sw/at-spi2-core-core/* $core
     # (Meson leaves it out of some builds without a word.)
     test -e $core/lib/girepository-1.0/Atspi-2.0.typelib
     # Copies the bus's address to Xwayland with systemd's busctl.
     rm -r $core/etc/xdg/Xwayland-session.d
     # (The bus's two files below share stay, where its launcher looks for them.)
     mkdir -p $bus
-    mv $CORE_DESTDIR/sw/at-spi2-core-bus/* $bus
-    rmdir $CORE_DESTDIR/sw/at-spi2-core-bus
+    mv $stage/sw/at-spi2-core-bus/* $bus
+    rmdir $stage/sw/at-spi2-core-bus
     mv $core/etc $bus
     split_lang $core/share/locale $LANG_DESTDIR/sw/at-spi2-core-lang/share/locale
     drop_docs $core

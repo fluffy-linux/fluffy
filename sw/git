@@ -246,15 +246,19 @@ fi
 INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/git-core exec=libexec/git-core
-    make install DESTDIR=$CORE_DESTDIR
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    make install DESTDIR=$stage
+    mv $stage/sw/git-core/* $core
     split_lang $core/share/locale $LANG_DESTDIR/sw/git-lang/share/locale
     mkdir -p {$HTTP_DESTDIR/sw/git-http,$HTTP_PUSH_DESTDIR/sw/git-http-push,$IMAP_SEND_DESTDIR/sw/git-imap-send,$P4_DESTDIR/sw/git-p4,$PERL_DESTDIR/sw/git-perl,$SCRIPTS_DESTDIR/sw/git-scripts}/$exec
     mv $core/$exec/git-{http-fetch,remote-{ftp,ftps,http,https}} $HTTP_DESTDIR/sw/git-http/$exec
     mv $core/$exec/git-http-push $HTTP_PUSH_DESTDIR/sw/git-http-push/$exec
     mv $core/$exec/git-imap-send $IMAP_SEND_DESTDIR/sw/git-imap-send/$exec
     mv $core/$exec/git-p4 $P4_DESTDIR/sw/git-p4/$exec
-    mv $CORE_DESTDIR/sw/git-perl/* $PERL_DESTDIR/sw/git-perl
-    rmdir $CORE_DESTDIR/sw/git-perl
+    mv $stage/sw/git-perl/* $PERL_DESTDIR/sw/git-perl
+    rmdir $stage/sw/git-perl
     mv $core/$exec/git-{archimport,cvsexportcommit,cvsimport,cvsserver,instaweb,send-email,svn} $PERL_DESTDIR/sw/git-perl/$exec
     mkdir $PERL_DESTDIR/sw/git-perl/bin
     mv $core/bin/git-cvsserver $PERL_DESTDIR/sw/git-perl/bin

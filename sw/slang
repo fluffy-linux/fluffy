@@ -116,16 +116,19 @@ CHECK() {
 INSTALL() {
     config_shell
     local part dir slsh=$SLSH_DESTDIR/sw/slang-slsh
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
     slang_make install \
-        DESTDIR=$CORE_DESTDIR \
+        DESTDIR=$stage \
         LDFLAGS=-Wl,--as-needed \
         BIN_DIR=/sw/slang-slsh/bin \
         MODULE_INSTALL_DIR=/sw/slang-slsh/$MODULES \
         SLSH_CONF_DIR=/sw/slang-slsh/etc \
         SLSH_DIR=/sw/slang-slsh/$SCRIPTS \
         SLSH_LIB_DIR=/sw/slang-slsh/$SCRIPTS
-    mv $CORE_DESTDIR/sw/slang-slsh/* $slsh
-    rmdir $CORE_DESTDIR/sw/slang-slsh
+    mv $stage/sw/slang-core/* $CORE_DESTDIR/sw/slang-core
+    mv $stage/sw/slang-slsh/* $slsh
     mkdir $SHELL_DESTDIR/sw/slang-shell/lib
     mv $CORE_DESTDIR/sw/slang-core/lib/libslang-shell.so $SHELL_DESTDIR/sw/slang-shell/lib
     for part in png zlib

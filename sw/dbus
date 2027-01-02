@@ -128,10 +128,13 @@ INSTALL() {
     local core=$CORE_DESTDIR/sw/dbus-core
     local daemon=$DAEMON_DESTDIR/sw/dbus-daemon
     local system=$SYSTEM_DESTDIR/sw/dbus-system
-    DESTDIR=$DAEMON_DESTDIR ninja -C build install
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    DESTDIR=$stage ninja -C build install
     mkdir -p $core/bin
-    mv $DAEMON_DESTDIR/sw/dbus-core/var $core
-    rmdir $DAEMON_DESTDIR/sw/dbus-core
+    mv $stage/sw/dbus-core/var $core
+    mv $stage/sw/dbus-daemon/* $daemon
     mv $daemon/{include,lib} $core
     mv $daemon/bin/dbus-{cleanup-sockets,monitor,send,test-tool,update-activation-environment,uuidgen} $core/bin
     # (meson wants these two directories below the prefix.  The others that

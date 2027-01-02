@@ -114,9 +114,13 @@ CHECK() {
 INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/less-core shell=$SHELL_DESTDIR/sw/less-shell
-    make install DESTDIR=$CORE_DESTDIR
-    mv $CORE_DESTDIR/sw/less-shell/* $core/lib $shell
-    rmdir $CORE_DESTDIR/sw/less-shell
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    make install DESTDIR=$stage
+    mv $stage/sw/less-core/* $core
+    mv $stage/sw/less-shell/* $core/lib $shell
+    rmdir $stage/sw/less-shell
     drop_docs $core
     drop_debug $core
     drop_debug $shell

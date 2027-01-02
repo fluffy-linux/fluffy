@@ -115,10 +115,14 @@ INSTALL() {
     config_shell
     local core=$CORE_DESTDIR/sw/icu-core tools=$TOOLS_DESTDIR/sw/icu-tools data=/sw/icu-core/share/icu/$VERSION
     cd icu4c/source
-    make install DESTDIR=$CORE_DESTDIR
+    # (A part's DESTDIR takes that part alone: all into a directory of the
+    # build's first.)
+    local stage=$PWD/stage
+    make install DESTDIR=$stage
+    mv $stage/sw/icu-core/* $core
     mkdir -p $core/bin $tools/{lib,share/icu/$VERSION}
-    mv $CORE_DESTDIR/sw/icu-tools/bin $tools
-    rmdir $CORE_DESTDIR/sw/icu-tools
+    mv $stage/sw/icu-tools/bin $tools
+    rmdir $stage/sw/icu-tools
     mv $tools/bin/uconv $core/bin
     mv $core/lib/{icu,libicutest.so*,libicutu.so*} $tools/lib
     mv $core/share/icu/$VERSION/{LICENSE,config,install-sh,mkinstalldirs} $tools/share/icu/$VERSION
