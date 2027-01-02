@@ -254,12 +254,21 @@ check_parts() {
 
     # gprofng, alone and with its script.  (-O: it replaces what is there.)
     LD_LIBRARY_PATH+=:$d-gprofng/lib
+    export GPROFNG_PRELOAD_LIBDIRS=$d-gprofng/lib/gprofng
     # (Without MAKE's system_rc_files it looks for its settings in the
     # core's etc alone, and says nothing when it finds none.)
     grep --text --count --fixed-strings '/etc/gprofng.rc:/sw/*/etc/gprofng.rc' $d-gprofng/lib/libgprofng.so
     $d-gprofng/bin/gprofng collect app -O main.er ./main
     $d-gprofng/bin/gprofng collect app -O main.er ./main
     $d-gprofng/bin/gprofng display text -functions main.er > functions
+    # Its library stands before system and popen, which it looks up by name:
+    # they are in glibc's part shell.
+    printf '#include <stdio.h>\n#include <stdlib.h>\nint main(void) { char b[9] = ""; FILE *p = popen("echo seen", "r"); fgets(b, 9, p); pclose(p); printf("%%s", b); return WEXITSTATUS(system("exit 7")); }\n' > shell.c
+    gcc shell.c -o shell
+    local status=0
+    $d-gprofng/bin/gprofng collect app -O shell.er ./shell > said || status=$?
+    grep -x seen said
+    test $status = 7
     grep '\<main$' functions
     if PATH=$d-gprofng/bin $d-gprofng/bin/gprofng display html -o report main.er 2> message
     then
