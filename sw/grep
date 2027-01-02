@@ -16,22 +16,22 @@ VERSION=3.12
 # translations are the Translation Project's files, merged as the
 # release's make dist did.
 ARCHIVES=(
-    a13a12bc4e9ac85fd1ca937faaddc50533692e27 https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION-parts
+    c39a2820119eb0b2a43159903eae2e6c22e074dc https://github.com/fluffy-linux/grep.git#refs/heads/fluffy/v$VERSION-parts
 )
 
-# grep -P is a library that grep opens for it, the part perl; grep-default,
+# grep -P is a library that grep opens for it, the part pcre; grep-default,
 # empty, is grep with it.
 NEEDS=(glibc)
 
-PARTS=(default lang perl)
+PARTS=(default lang pcre)
 DEFAULT_NEEDS=(
     grep
-    grep-perl
+    grep-pcre
 )
 # Its translations but English, build-only, which sw/lang sorts by language
 # into its packs.
 LANG_NEEDS=(glibc)
-PERL_NEEDS=(
+PCRE_NEEDS=(
     glibc
     grep
     pcre2-core
@@ -124,9 +124,9 @@ INSTALL() {
     split_lang $DESTDIR/sw/grep/share/locale $LANG_DESTDIR/sw/grep-lang/share/locale
     drop_docs $DESTDIR/sw/grep
     drop_debug $DESTDIR/sw/grep
-    mkdir $PERL_DESTDIR/sw/grep-perl/lib
-    cp src/libgrep-perl.so $PERL_DESTDIR/sw/grep-perl/lib
-    drop_debug $PERL_DESTDIR/sw/grep-perl
+    mkdir $PCRE_DESTDIR/sw/grep-pcre/lib
+    cp src/libgrep-pcre.so $PCRE_DESTDIR/sw/grep-pcre/lib
+    drop_debug $PCRE_DESTDIR/sw/grep-pcre
 }
 
 SMOKE() {
@@ -136,7 +136,7 @@ SMOKE() {
     refuses 'is not available' grep -P b f
 }
 
-PERL_SMOKE() {
+PCRE_SMOKE() {
     echo abc > f
     [[ $(grep -oP 'a(?=b)' f) == a ]]
 }

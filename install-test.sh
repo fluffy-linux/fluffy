@@ -942,9 +942,9 @@ fi
 
 # The kernel's own module requests (CONFIG_MODPROBE_PATH): a sit tunnel
 # made with ip has the kernel ask for its module (request_module), which
-# it loads with /sw/kmod/bin/modprobe.  (The tunnel has its own ends:
+# it loads with /sw/kmod-core/bin/modprobe.  (The tunnel has its own ends:
 # sit, loaded, makes sit0, which has none.)
-if test "$(< /proc/sys/kernel/modprobe)" != /sw/kmod/bin/modprobe
+if test "$(< /proc/sys/kernel/modprobe)" != /sw/kmod-core/bin/modprobe
 then
     fail "the kernel's modprobe is $(< /proc/sys/kernel/modprobe)"
 fi
@@ -963,7 +963,7 @@ then
     fail "the kernel's request for sit loaded nothing"
 fi
 ip link del t0
-echo "kernel module request: /proc/sys/kernel/modprobe is /sw/kmod/bin/modprobe; sit loaded for ip link add type sit"
+echo "kernel module request: /proc/sys/kernel/modprobe is /sw/kmod-core/bin/modprobe; sit loaded for ip link add type sit"
 
 # The journal on disk, made without copy-on-write (lsattr's C).
 if ! [[ "$(lsattr -d /var/log/journal)" == *C*" /var/log/journal" ]]

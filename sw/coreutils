@@ -17,18 +17,15 @@ VERSION=9.11
 # own, where TP's no longer give them), merged as the release's make
 # dist did.
 ARCHIVES=(
-    56e712204c0d142d0f225eb28bfb2b1d808d19cc https://github.com/fluffy-linux/coreutils.git#refs/heads/fluffy/v$VERSION-parts
+    78736bd0629c84a47a82727271e46f635140fd02 https://github.com/fluffy-linux/coreutils.git#refs/heads/fluffy/v$VERSION-parts
 )
 
 # The programs that hash by OpenSSL are the part checksum (b2sum and sum do
 # it themselves).  coreutils-default, empty, has it, and what programs of
-# coreutils want for one option each: sort -R opens libcrypto, and split
-# --filter, as chroot without a command, runs /sw/bash/bin/sh if SHELL names
-# no shell.
-NEEDS=(
-    attr
-    glibc
-)
+# coreutils want now and then: cp -a and mv open libattr for a file that has
+# extended attributes besides an ACL, sort -R libcrypto, and split --filter, as
+# chroot without a command, runs /sw/bash/bin/sh if SHELL names no shell.
+NEEDS=(glibc)
 
 PARTS=(checksum default lang)
 CHECKSUM_NEEDS=(
@@ -36,6 +33,7 @@ CHECKSUM_NEEDS=(
     openssl-core
 )
 DEFAULT_NEEDS=(
+    attr
     bash
     coreutils
     coreutils-checksum
@@ -170,6 +168,9 @@ CHECKSUM_SMOKE() {
 DEFAULT_SMOKE() {
     echo hello > a
     [[ $(sort -R a) == hello ]]
+    setfattr -n user.a -v b a
+    cp -a a c
+    [[ $(getfattr --only-values -n user.a c) == b ]]
     split --filter='cat > $FILE' a
     [[ $(< xaa) == hello ]]
     [[ $(md5sum < a) == b1946ac92492d2347c6235b4d2611184* ]]

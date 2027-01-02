@@ -19,18 +19,18 @@ ARCHIVES=(
 # sqlite itself is empty: the library, which needs nothing, and the program,
 # sqlite3, which has its own copy of it.
 NEEDS=(
+    sqlite-cli
     sqlite-core
-    sqlite-shell
 )
 
-PARTS=(core shell)
-CORE_NEEDS=(glibc)
+PARTS=(cli core)
 # (bash runs what .shell, .once | and .edit say.)
-SHELL_NEEDS=(
+CLI_NEEDS=(
     bash
     glibc
     zlib
 )
+CORE_NEEDS=(glibc)
 
 if test -v CROSS
 then
@@ -119,20 +119,20 @@ CHECK() {
 
 INSTALL() {
     config_shell
-    local core=$CORE_DESTDIR/sw/sqlite-core shell=$SHELL_DESTDIR/sw/sqlite-shell
+    local core=$CORE_DESTDIR/sw/sqlite-core cli=$CLI_DESTDIR/sw/sqlite-cli
     make -C autoconf-package install DESTDIR=$CORE_DESTDIR
-    mkdir -p $shell
-    mv $core/bin $shell
+    mkdir -p $cli
+    mv $core/bin $cli
     drop_docs $core
     drop_debug $core
-    drop_debug $shell
+    drop_debug $cli
 }
 
 CORE_SMOKE() {
     loads /sw/sqlite-core/lib/libsqlite3.so.0
 }
 
-SHELL_SMOKE() {
+CLI_SMOKE() {
     [[ $(sqlite3 a.db 'create table t(a); insert into t values (42); select a from t') == 42 ]]
     [[ $(sqlite3 a.db '.shell echo hello') == hello ]]
 }

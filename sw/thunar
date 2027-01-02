@@ -22,20 +22,16 @@ NEEDS=(
     libnotify
     thunar-core
     thunar-panel
-    thunar-sbr
     thunar-uca
-    thunar-wallpaper
 )
 
 # lang: the translations but English, build-only, which sw/lang sorts by
 # language into its packs.
 # panel: the trash can in Xfce's panel.
-# sbr: what the bulk renamer can do to names, and its entry in the menu.
 # thunarx: the library of the extensions, for xfdesktop too, which has them in
 # the menus of the desktop's files.
 # uca: the user's own actions, each a command for the shell.
-# wallpaper: a picture as the desktop's background, from its menu.
-PARTS=(core lang panel sbr thunarx uca wallpaper)
+PARTS=(core lang panel thunarx uca)
 
 CORE_NEEDS=(
     at-spi2-core
@@ -47,9 +43,11 @@ CORE_NEEDS=(
     gtk3-core
     libice
     libsm
+    libx11
     libxfce4ui
     libxfce4util
     pango
+    pcre2-core
     shared-mime-info
     thunar-thunarx
     xfconf
@@ -63,16 +61,6 @@ PANEL_NEEDS=(
     gtk3-core
     libxfce4ui
     xfce4-panel-lib
-)
-
-SBR_NEEDS=(
-    at-spi2-core
-    glib
-    glibc
-    gtk3-core
-    pcre2
-    thunar-core
-    thunar-thunarx
 )
 
 THUNARX_NEEDS=(
@@ -90,15 +78,6 @@ UCA_NEEDS=(
     libxfce4ui
     libxfce4util
     thunar-thunarx
-)
-
-WALLPAPER_NEEDS=(
-    glib
-    glibc
-    gtk3-core
-    libx11
-    thunar-thunarx
-    xfconf
 )
 
 BUILD_NEEDS=(
@@ -167,16 +146,18 @@ CORE_SMOKE() {
     exec {server}< <(exec broadwayd :5)
     read -r -u $server # "Listening on ..."
     exec {said}< <(LD_DEBUG=files GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 exec thunar --bulk-rename 2>&1)
-    until [[ ${line:-} == *'init: /sw/thunar-core/lib/thunarx-3/thunar-apr.so'* ]]
+    opened=
+    until [[ $opened == *thunar-apr* && $opened == *thunar-sbr* && $opened == *thunar-wallpaper* ]]
     do
         read -r -u $said line
+        if [[ $line == *'init: /sw/thunar-core/lib/thunarx-3/'* ]]
+        then
+            opened+=$line
+        fi
     done
 }
 PANEL_SMOKE() {
     loads /sw/thunar-panel/lib/xfce4/panel/plugins/libthunar-tpa.so
-}
-SBR_SMOKE() {
-    loads /sw/thunar-sbr/lib/thunarx-3/thunar-sbr.so
 }
 THUNARX_SMOKE() {
     loads /sw/thunar-thunarx/lib/libthunarx-3.so.0
@@ -184,18 +165,15 @@ THUNARX_SMOKE() {
 UCA_SMOKE() {
     loads /sw/thunar-uca/lib/thunarx-3/thunar-uca.so
 }
-WALLPAPER_SMOKE() {
-    loads /sw/thunar-wallpaper/lib/thunarx-3/thunar-wallpaper-plugin.so
-}
 SMOKE() {
     exec {server}< <(exec broadwayd :5)
     read -r -u $server # "Listening on ..."
     exec {said}< <(LD_DEBUG=files GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 exec thunar --bulk-rename 2>&1)
     opened=
-    until [[ $opened == *libgudev* && $opened == *thunar-sbr* && $opened == *thunar-uca* && $opened == *thunar-wallpaper* ]]
+    until [[ $opened == *libgudev* && $opened == *thunar-uca* ]]
     do
         read -r -u $said line
-        if [[ $line == *'init: /sw/'*/@(libgudev-1.0|thunar-*).so* ]]
+        if [[ $line == *'init: /sw/'*/@(libgudev-1.0|thunar-uca).so* ]]
         then
             opened+=$line
         fi
@@ -225,10 +203,6 @@ INSTALL() {
     do
         move_file $file $PANEL_DESTDIR/sw/thunar-panel
     done
-    for file in lib/thunarx-3/thunar-sbr.so share/applications/thunar-bulk-rename.desktop
-    do
-        move_file $file $SBR_DESTDIR/sw/thunar-sbr
-    done
     for file in lib/libthunarx-3.so* lib/{pkgconfig,girepository-1.0} share/gir-1.0 include/thunarx-3
     do
         move_file $file $THUNARX_DESTDIR/sw/thunar-thunarx
@@ -238,7 +212,6 @@ INSTALL() {
     do
         move_file $file $UCA_DESTDIR/sw/thunar-uca
     done
-    move_file lib/thunarx-3/thunar-wallpaper-plugin.so $WALLPAPER_DESTDIR/sw/thunar-wallpaper
     # Which program opens a file of which type: GIO reads each package's list.
     update-desktop-database share/applications
 }
