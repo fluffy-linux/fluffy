@@ -17,17 +17,24 @@ ARCHIVES=(
     9c3c17f467dc2f448bea2b70cf9d60bb02729c16 https://github.com/fluffy-linux/curl.git#refs/heads/fluffy/curl-${VERSION//./_}-parts
 )
 
-# curl itself is empty: curl-core, the library and the program, the scripts
-# wcurl and curl-config, and the libraries that libcurl opens to decode
-# compressed content (curl --compressed).
+# curl itself is empty: curl-core, the library and the program; curl-config, a
+# script that tells builds how to link the library, with libcurl.m4, which runs
+# it; curl-scripts, wcurl, which downloads; and the libraries that libcurl opens
+# to decode compressed content (curl --compressed).
 NEEDS=(
+    curl-config
     curl-core
     curl-scripts
     zlib
     zstd-core
 )
 
-PARTS=(core scripts)
+PARTS=(config core scripts)
+CONFIG_NEEDS=(
+    bash
+    coreutils
+    curl-core
+)
 CORE_NEEDS=(
     ca-certificates
     glibc
@@ -177,16 +184,21 @@ fi
 
 INSTALL() {
     config_shell
-    local core=$CORE_DESTDIR/sw/curl-core scripts=$SCRIPTS_DESTDIR/sw/curl-scripts
+    local config=$CONFIG_DESTDIR/sw/curl-config core=$CORE_DESTDIR/sw/curl-core
+    local scripts=$SCRIPTS_DESTDIR/sw/curl-scripts
     make install DESTDIR=$CORE_DESTDIR
-    mkdir -p $scripts/bin
-    mv $core/bin/{curl-config,wcurl} $scripts/bin
-    # (libcurl.m4 runs curl-config.)
-    mv $core/share $scripts
+    mkdir -p $config/bin $scripts/bin
+    mv $core/bin/curl-config $config/bin
+    mv $core/share $config
+    mv $core/bin/wcurl $scripts/bin
     drop_docs $core
-    drop_docs $scripts
+    drop_docs $config
     drop_debug $core
     drop_la $core
+}
+
+CONFIG_SMOKE() {
+    [[ "$(curl-config --libs)" == *-lcurl* ]]
 }
 
 CORE_SMOKE() {
@@ -198,7 +210,6 @@ CORE_SMOKE() {
 
 SCRIPTS_SMOKE() {
     [[ "$(wcurl --dry-run https://example.org/a)" == *curl*https://example.org/a* ]]
-    [[ "$(curl-config --libs)" == *-lcurl* ]]
 }
 
 SMOKE() {
