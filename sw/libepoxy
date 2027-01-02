@@ -15,7 +15,7 @@ ARCHIVES=(
 
 NEEDS=(
     libepoxy-core
-    mesa
+    mesa-core
 )
 
 PARTS=(core)
@@ -26,20 +26,21 @@ CORE_NEEDS=(
 
 BUILD_NEEDS=(
     bash
-    binutils
+    binutils-core
     coreutils
     diffutils
-    gcc
+    gcc-core
     glibc
     grep
     libgcc
     libx11
     linux-headers
-    mesa
-    meson
+    mesa-core
+    meson-core
     ninja
     pkgconf
     python
+    python-expat
     sed
     xorgproto
 )
@@ -63,6 +64,9 @@ CHECK() {
 INSTALL() {
     config_shell
     DESTDIR=$CORE_DESTDIR ninja -C build install
+    # It opens the three by name, when they are there: without this line gone,
+    # pkg-config finds no GTK 3 where a build doesn't bring Mesa.
+    sed -i '/^Requires.private/d' $CORE_DESTDIR/sw/libepoxy-core/lib/pkgconfig/epoxy.pc
     drop_docs $CORE_DESTDIR/sw/libepoxy-core
     drop_debug $CORE_DESTDIR/sw/libepoxy-core
 }
